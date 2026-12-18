@@ -1,6 +1,15 @@
-# 恶意不息 Open Beta 外部修改器 / NRFW Open Beta Trainer (`v0.2.1`)
+# 恶意不息 Open Beta 外部修改器 / NRFW Open Beta Trainer (`v0.2.2`)
 
 适用于 **《恶意不息》（No Rest for the Wicked）Open Beta**（Unity 6 / IL2CPP / Photon Quantum）的纯外部单文件 Windows 桌面修改器。
+
+## 下载方式（国内 / 海外双通道）
+
+| 资源 | 国内推荐（夸克网盘 · 永久免提取码） | 海外推荐（GitHub Releases） |
+| --- | --- | --- |
+| **Open Beta 外部修改器 (`NRFW_OpenBeta_Trainer.exe`)** | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) |
+| **配套 Open Beta 汉化优化包 (`nrfw_zh`)** | [夸克网盘永久链接](https://pan.quark.cn/s/8fa2911ac20e) | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) |
+
+> 建议收藏永久夸克网盘链接，后续新版直接在同一分享目录内更新，无需重新找链接。
 
 ## 核心特点
 
@@ -36,18 +45,17 @@
 | 刷装备 / 物品替换 | 内置 **2,244** 项 Open Beta 全量物品库 | 带实景缩略图，按中/英文名、武器类型、职业或套装关键词及分类筛选，原地安全替换选中背包槽位并触发即时属性重算（已装备槽位自动拦截跨类型替换） |
 | 装备词条搜索与编辑 | 内置 **1,010** 条词条库 + 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`专注`/`吸血`/`护甲`）及类型搜索（自动标注 `新版`/`旧版`/来源无重名歧义），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并立即写入重算 |
 
-### 3. 检测升级页签（内置默认更新源 · F9 零重启热重载）
-- **单文件内置默认更新源**：已内置 `https://nrfw-openbeta-update.venompool.fun`（无需外部 `updater_config.json`）；如需自定义更新源或游戏目录，界面修改后会自动保存至 `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`。
-- **探测修改器升级**：支持 Cloudflare Worker/R2 直链自动下载 + SHA-256 校验 + 自动退出替换并重启，或外链跳转（如 QQ 闪传）下载。
-- **探测汉化包升级 & F9 热重载汉化**：
+### 3. 检测升级页签（国内夸克网盘 + 海外 GitHub Release · F9 热重载）
+- **单文件内置默认更新源**：已内置 `https://nrfw-openbeta-update.venompool.fun`（无需外部配置文件）；若主更新源不可达，自动回退至 **GitHub Releases API** 探测最新版本；自定义配置自动保存至 `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`。
+- **修改器升级**：一键探测新版本，提供 **夸克网盘(国内)** 与 **GitHub(海外)** 双下载通道（直链模式亦支持 SHA-256 校验后自动替换并重启）。
+- **汉化包升级 & F9 零重启热重载**：
   - 自动识别游戏目录及本地 `nrfw_zh` 版本（优先读取 `version.dll` 的 PE `VS_VERSION_INFO` 版本资源，回退本地记录与 SHA-256 指纹）。
-  - **直链模式**：自动跳过未变动文件；`runtime_patch_delta.json` 词库支持**游戏运行中零重启实时热更新**（`.bak` 备份 + SHA-256 校验 + 原子替换 + 自动发送 `F9` 热重载刷新游戏内文本）；仅在 `version.dll` 本身需要升级时提示关闭游戏。
+  - 提供 **夸克网盘(国内)** 与 **GitHub(海外)** 双下载通道；直链模式下词库 `runtime_patch_delta.json` 支持**游戏运行中零重启实时热更新**并自动发送 `F9` 刷新游戏内文本（未安装汉化时弹窗二次确认，仅升级 `version.dll` 时提示先关闭游戏）。
   - **一键「F9 热重载汉化」**：不抢占游戏焦点直接向运行中的游戏发送 `F9` 热重载指令，并检查 `nrfw_zh_patch.log` 确认刷新结果。
-  - **QQ 闪传外链模式**：自动读取公开页面最近上传时间与文件 SHA-1，精准比对本地 `version.dll` 与 `runtime_patch_delta.json` 是否有变动，并一键跳转浏览器下载。
 
 ## 快速上手
 
-1. 从 [Releases](../../releases) 下载单个 `NRFW_OpenBeta_Trainer.exe` 到任意目录（无需放到游戏目录）。
+1. 通过上方**夸克网盘（国内）**或 **GitHub Releases（海外）**下载单个 `NRFW_OpenBeta_Trainer.exe` 到任意目录（**无需放到游戏目录**）。
 2. 启动《恶意不息》Open Beta 并进入游戏世界，双击运行 `NRFW_OpenBeta_Trainer.exe`（若游戏以管理员权限启动，请同样右键以管理员身份运行修改器）。
 3. 顶部显示绿色 `已连接 · PID · V+P` 后即可使用全部功能与 `F1–F5` 全局热键。
 
@@ -63,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 ## 自建更新源（Cloudflare Worker）
 
-`cloudflare-worker/`（以及打包好的 `dist/nrfw-update-worker.zip`）包含完整的 Cloudflare Worker 后端源码、R2/KV/QQ 闪传清单模板、`scripts/publish-release.ps1` 一键哈希清单生成脚本，以及详细的中文部署指南 [cloudflare-worker/README-部署说明.md](cloudflare-worker/README-部署说明.md)（含国内直连自定义域名绑定说明）。
+`cloudflare-worker/`（以及打包好的 `dist/nrfw-update-worker.zip`）包含完整的 Cloudflare Worker 后端源码、R2/KV/夸克+GitHub 清单模板、`scripts/publish-release.ps1` 一键哈希清单生成脚本，以及详细的中文部署指南 [cloudflare-worker/README-部署说明.md](cloudflare-worker/README-部署说明.md)（含国内直连自定义域名绑定说明）。
 
 ## 目录结构
 
@@ -84,7 +92,7 @@ OpenBetaTrainer/
 │   ├── memory_engine.hpp/.cpp     # 自适应外部内存引擎（Verified + Predicted 双帧同步）
 │   ├── il2cpp_resolver.hpp/.cpp   # 无硬编码 RVA 的 IL2CPP / Quantum 动态地址解析
 │   ├── item_catalog.hpp/.cpp      # 内置 2,244 物品 + 1,010 词条 UTF-16 目录
-│   ├── updater_api.hpp/.cpp       # WinHTTP + BCrypt SHA-256/SHA-1 + PE 版本与 F9 热重载
+│   ├── updater_api.hpp/.cpp       # WinHTTP + BCrypt SHA-256 + PE 版本、GitHub 回退与 F9 热重载
 │   ├── asset_manifest.hpp/.cpp    # NPAK 嵌入式资源索引表
 │   ├── asset_loader.hpp/.cpp      # Windows 原生 WIC + AlphaBlend 256 项 LRU 图标缓存
 │   ├── class_catalog.hpp          # Open Beta 24 个可玩职业目录

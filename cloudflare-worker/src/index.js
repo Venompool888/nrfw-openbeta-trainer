@@ -18,37 +18,26 @@ const DEFAULT_MANIFEST = {
   notice: "",
   channels: {
     trainer: {
-      version: "0.2.1",
+      version: "0.2.2",
       publishedAt: "2026-12-18",
       // "direct": 一键自动下载 + SHA-256 校验 + 自动替换重启
-      // "external_link": 弹出更新提示并跳转到 externalUrl（如 QQ 闪传）
+      // "external_link": 国内夸克网盘 + 海外 GitHub Release 双通道下载
       mode: "external_link",
-      changelog: "v0.2.1：纯外部单文件修改器，支持实时锁血/锁体力/无限专注/无敌防死/隐身、等级与24职业洞察、可视化背包物品刷取与词条编辑、修改器/汉化包在线探测与 F9 汉化热重载。",
-      externalUrl: "https://qfile.qq.com/q/wUFhvD1n0s",
-      externalLabel: "前往 QQ 闪传下载修改器",
+      changelog: "v0.2.2：纯外部单文件修改器，升级国内夸克网盘 + 海外 GitHub Release 双通道更新源（Worker 不可达时自动回退 GitHub Releases 探测），支持 F9 汉化热重载与零重启词库热更新。",
+      externalUrl: "https://pan.quark.cn/s/1815c6081126",
+      externalLabel: "夸克网盘(国内)",
+      githubUrl: "https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest",
       files: []
     },
     zh_patch: {
-      version: "0.2.5",
+      version: "0.2.9",
       publishedAt: "2026-12-18",
       mode: "external_link",
-      changelog: "Open Beta 独立汉化优化补丁 v0.2.5：1,985 条翻译纠错与补全 + 65 处硬编码 UI 修复 + F8 双向热切换 + F9 热重载。",
-      externalUrl: "https://qfile.qq.com/q/wUFhvD1n0s",
-      externalLabel: "前往 QQ 闪传下载汉化包",
-      files: [
-        {
-          name: "version.dll",
-          url: "/files/version.dll",
-          sha256: "664a84368f24e91a12778e1f1ab2c1d54d1c3cfec5cc01074976ea1d35eb2eca",
-          size: 290816
-        },
-        {
-          name: "runtime_patch_delta.json",
-          url: "/files/runtime_patch_delta.json",
-          sha256: "197d8cd208508f158228e62ca38da40546008c81056d22c07b3eaa9c07e648c5",
-          size: 372755
-        }
-      ]
+      changelog: "Open Beta 独立汉化优化补丁 v0.2.9：持续更新精选汉化优化与硬编码 UI 补全，支持游戏内 F8 双向热切换与 F9 实时热重载。",
+      externalUrl: "https://pan.quark.cn/s/8fa2911ac20e",
+      externalLabel: "夸克网盘(国内)",
+      githubUrl: "https://github.com/Venompool888/nrfw-zh/releases/latest",
+      files: []
     }
   }
 };
@@ -221,7 +210,7 @@ async function handleFileDownload(request, env, rawName) {
         method: isHead ? "HEAD" : "GET",
         redirect: "follow",
         headers: {
-          "User-Agent": "NRFW-OpenBeta-Update-Worker/0.2.1"
+          "User-Agent": "NRFW-OpenBeta-Update-Worker/0.2.2"
         }
       });
     } catch (err) {

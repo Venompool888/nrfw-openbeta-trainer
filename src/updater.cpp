@@ -29,9 +29,27 @@ constexpr const wchar_t* kZhDllFileName        = L"version.dll";
 constexpr const wchar_t* kZhJsonFileName       = L"runtime_patch_delta.json";
 constexpr const wchar_t* kZhLogFileName        = L"nrfw_zh_patch.log";
 constexpr const wchar_t* kAppDataSubDir        = L"NRFWOpenBetaTrainer";
-constexpr const wchar_t* kHttpUserAgent        = L"NRFW-OpenBeta-Trainer-Updater/0.2.1";
-constexpr const wchar_t* kDefaultWorkerBaseUrl = L"https://nrfw-openbeta-update.venompool.fun";
-constexpr const wchar_t* kQqShareHostPrefix    = L"https://qfile.qq.com/q/";
+constexpr const wchar_t* kHttpUserAgent           = L"NRFW-OpenBeta-Trainer-Updater/0.2.2";
+constexpr const wchar_t* kDefaultWorkerBaseUrl    = L"https://nrfw-openbeta-update.venompool.fun";
+constexpr const wchar_t* kDefaultTrainerQuarkUrl  = L"https://pan.quark.cn/s/1815c6081126";
+constexpr const wchar_t* kDefaultZhPatchQuarkUrl  = L"https://pan.quark.cn/s/8fa2911ac20e";
+constexpr const wchar_t* kDefaultTrainerGitHubUrl = L"https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest";
+constexpr const wchar_t* kDefaultZhPatchGitHubUrl = L"https://github.com/Venompool888/nrfw-zh/releases/latest";
+constexpr const wchar_t* kTrainerGitHubApiUrl     = L"https://api.github.com/repos/Venompool888/nrfw-openbeta-trainer/releases/latest";
+constexpr const wchar_t* kZhPatchGitHubApiUrl     = L"https://api.github.com/repos/Venompool888/nrfw-zh/releases/latest";
+constexpr const wchar_t* kDefaultDomesticLabel    = L"夸克网盘(国内)";
+
+const wchar_t* DefaultQuarkUrlFor(UpdateChannel ch) noexcept {
+    return (ch == UpdateChannel::Trainer) ? kDefaultTrainerQuarkUrl : kDefaultZhPatchQuarkUrl;
+}
+
+const wchar_t* DefaultGitHubUrlFor(UpdateChannel ch) noexcept {
+    return (ch == UpdateChannel::Trainer) ? kDefaultTrainerGitHubUrl : kDefaultZhPatchGitHubUrl;
+}
+
+const wchar_t* GitHubApiUrlFor(UpdateChannel ch) noexcept {
+    return (ch == UpdateChannel::Trainer) ? kTrainerGitHubApiUrl : kZhPatchGitHubApiUrl;
+}
 
 // Built-in default updater configuration embedded directly into the single-file .exe
 constexpr const char* kBuiltinDefaultConfigJson = R"json({
@@ -213,6 +231,11 @@ bool IsPlaceholderBaseUrl(const std::wstring& url) {
         return true;
     }
     return false;
+}
+
+bool IsLegacyDeprecatedShareUrl(const std::wstring& url) {
+    const std::wstring lower = ToLowerWide(TrimWide(url));
+    return lower.find(L"qfile.") != std::wstring::npos;
 }
 
 std::wstring StripTrailingSlashes(std::wstring s) {
@@ -862,10 +885,6 @@ bool ComputeFileHash(const std::wstring& filePath,
 
 bool ComputeFileSha256(const std::wstring& filePath, std::wstring& outHexLower, std::wstring& outError) {
     return ComputeFileHash(filePath, BCRYPT_SHA256_ALGORITHM, 32, outHexLower, outError);
-}
-
-bool ComputeFileSha1(const std::wstring& filePath, std::wstring& outHexLower, std::wstring& outError) {
-    return ComputeFileHash(filePath, BCRYPT_SHA1_ALGORITHM, 20, outHexLower, outError);
 }
 
 std::wstring NormalizePeVersionString(std::wstring raw) {
@@ -1765,198 +1784,7 @@ bool LaunchSelfReplaceHelper(const std::wstring& currentExe,
 }
 
 // ============================================================================
-// Public QQ 闪传 SSR Metadata Inspector (Read-Only __NUXT_DATA__, Zero Auth/Bypass)
-// ============================================================================
-
-struct QqShareFileMeta {
-    std::wstring name;
-    std::wstring sha1Lower; // 40-char lowercase hex
-    uint64_t sizeBytes = 0;
-    uint64_t createTimestampMs = 0;
-};
-
-struct QqShareMetadata {
-    bool valid = false;
-    std::wstring filesetName;
-    uint64_t lastUpdateMs = 0;
-    std::vector<QqShareFileMeta> files;
-};
-
-std::wstring FormatEpochMsUtc8(uint64_t epochMs) {
-    if (epochMs == 0) {
-        return {};
-    }
-    // Convert Unix epoch ms + 8 hours (UTC+8 Beijing time) to Windows FILETIME (100ns since 1601-01-01)
-    const uint64_t unixSecUtc8 = (epochMs / 1000ull) + 8ull * 3600ull;
-    const uint64_t ftVal = (unixSecUtc8 + 11644473600ull) * 10000000ull;
-    FILETIME ft{};
-    ft.dwLowDateTime = static_cast<DWORD>(ftVal & 0xFFFFFFFFull);
-    ft.dwHighDateTime = static_cast<DWORD>(ftVal >> 32);
-    SYSTEMTIME st{};
-    if (!FileTimeToSystemTime(&ft, &st)) {
-        return {};
-    }
-    wchar_t buf[32] = {};
-    swprintf(buf, 32, L"%04u-%02u-%02u %02u:%02u",
-             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
-    return buf;
-}
-
-const JsonValue* NuxtResolveRef(const std::vector<JsonValue>& table, const JsonValue* v, int depth = 0) {
-    if (!v || depth > 12) {
-        return nullptr;
-    }
-    if (v->type == JsonValue::Type::Number && v->intVal >= 0 &&
-        static_cast<size_t>(v->intVal) < table.size()) {
-        return NuxtResolveRef(table, &table[static_cast<size_t>(v->intVal)], depth + 1);
-    }
-    if (v->type == JsonValue::Type::Array && v->arrVal.size() == 2 &&
-        v->arrVal[0].type == JsonValue::Type::String &&
-        (v->arrVal[0].strVal == "ShallowReactive" ||
-         v->arrVal[0].strVal == "Reactive" ||
-         v->arrVal[0].strVal == "Ref")) {
-        return NuxtResolveRef(table, &v->arrVal[1], depth + 1);
-    }
-    return v;
-}
-
-std::string NuxtGetString(const std::vector<JsonValue>& table, const JsonValue* obj, const char* key) {
-    if (!obj || obj->type != JsonValue::Type::Object) {
-        return {};
-    }
-    const JsonValue* resolved = NuxtResolveRef(table, obj->Get(key));
-    if (resolved && resolved->type == JsonValue::Type::String) {
-        return resolved->strVal;
-    }
-    return {};
-}
-
-uint64_t NuxtGetUInt64(const std::vector<JsonValue>& table, const JsonValue* obj, const char* key) {
-    if (!obj || obj->type != JsonValue::Type::Object) {
-        return 0;
-    }
-    const JsonValue* resolved = NuxtResolveRef(table, obj->Get(key));
-    if (!resolved) {
-        return 0;
-    }
-    if (resolved->type == JsonValue::Type::Number && resolved->intVal > 0) {
-        return static_cast<uint64_t>(resolved->intVal);
-    }
-    if (resolved->type == JsonValue::Type::String && !resolved->strVal.empty()) {
-        return std::strtoull(resolved->strVal.c_str(), nullptr, 10);
-    }
-    return 0;
-}
-
-bool ParseQqShareNuxtHtml(std::string_view html, QqShareMetadata& out) {
-    out = {};
-    const size_t idPos = html.find("id=\"__NUXT_DATA__\"");
-    if (idPos == std::string_view::npos) {
-        return false;
-    }
-    const size_t openEnd = html.find('>', idPos);
-    if (openEnd == std::string_view::npos) {
-        return false;
-    }
-    const size_t closeStart = html.find("</script>", openEnd + 1);
-    if (closeStart == std::string_view::npos || closeStart <= openEnd + 1) {
-        return false;
-    }
-    const std::string_view jsonSlice = html.substr(openEnd + 1, closeStart - (openEnd + 1));
-
-    JsonValue root;
-    JsonParser parser(jsonSlice);
-    if (!parser.Parse(root) || root.type != JsonValue::Type::Array || root.arrVal.empty()) {
-        return false;
-    }
-    const auto& table = root.arrVal;
-    const JsonValue* topObj = NuxtResolveRef(table, &table[0]);
-    if (!topObj || topObj->type != JsonValue::Type::Object) {
-        return false;
-    }
-    const JsonValue* dataObj = NuxtResolveRef(table, topObj->Get("data"));
-    if (!dataObj || dataObj->type != JsonValue::Type::Object) {
-        return false;
-    }
-
-    for (const auto& kv : dataObj->objVal) {
-        if (kv.first.find("GetFileset") != std::string::npos) {
-            const JsonValue* resp = NuxtResolveRef(table, &kv.second);
-            const JsonValue* inner = resp ? NuxtResolveRef(table, resp->Get("data")) : nullptr;
-            const JsonValue* fsObj = inner ? NuxtResolveRef(table, inner->Get("fileset")) : nullptr;
-            if (fsObj && fsObj->type == JsonValue::Type::Object) {
-                out.filesetName = Utf8ToWide(NuxtGetString(table, fsObj, "name"));
-                uint64_t updMs = NuxtGetUInt64(table, fsObj, "update_timestamp");
-                if (updMs == 0) {
-                    const uint64_t appendSec = NuxtGetUInt64(table, fsObj, "last_append_time");
-                    if (appendSec > 0) {
-                        updMs = appendSec * 1000ull;
-                    }
-                }
-                if (updMs > out.lastUpdateMs) {
-                    out.lastUpdateMs = updMs;
-                }
-            }
-        } else if (kv.first.find("GetFileList") != std::string::npos) {
-            const JsonValue* resp = NuxtResolveRef(table, &kv.second);
-            const JsonValue* inner = resp ? NuxtResolveRef(table, resp->Get("data")) : nullptr;
-            const JsonValue* listsArr = inner ? NuxtResolveRef(table, inner->Get("file_lists")) : nullptr;
-            if (listsArr && listsArr->type == JsonValue::Type::Array) {
-                for (const JsonValue& listRef : listsArr->arrVal) {
-                    const JsonValue* listObj = NuxtResolveRef(table, &listRef);
-                    const JsonValue* flArr = listObj ? NuxtResolveRef(table, listObj->Get("file_list")) : nullptr;
-                    if (!flArr || flArr->type != JsonValue::Type::Array) {
-                        continue;
-                    }
-                    for (const JsonValue& fileRef : flArr->arrVal) {
-                        const JsonValue* fObj = NuxtResolveRef(table, &fileRef);
-                        if (!fObj || fObj->type != JsonValue::Type::Object) {
-                            continue;
-                        }
-                        QqShareFileMeta meta;
-                        meta.name = Utf8ToWide(NuxtGetString(table, fObj, "name"));
-                        meta.sha1Lower = ToLowerWide(Utf8ToWide(NuxtGetString(table, fObj, "file_sha1")));
-                        meta.sizeBytes = NuxtGetUInt64(table, fObj, "file_size");
-                        meta.createTimestampMs = NuxtGetUInt64(table, fObj, "create_timestamp");
-                        if (meta.createTimestampMs > out.lastUpdateMs) {
-                            out.lastUpdateMs = meta.createTimestampMs;
-                        }
-                        if (!meta.name.empty() && meta.sha1Lower.size() == 40) {
-                            out.files.push_back(std::move(meta));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    out.valid = !out.files.empty();
-    return out.valid;
-}
-
-bool FetchQqShareMetadata(const std::wstring& shareUrl,
-                          const std::atomic<bool>& cancelFlag,
-                          CancellableHttpSlot& cancelSlot,
-                          QqShareMetadata& out) {
-    out = {};
-    if (!StartsWithIgnoreCase(shareUrl, kQqShareHostPrefix)) {
-        return false;
-    }
-    std::string html;
-    std::wstring err;
-    // Public read-only SSR HTML GET (no auth/CAPTCHA bypass)
-    const wchar_t* htmlHeaders =
-        L"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n"
-        L"Accept-Language: zh-CN,zh;q=0.9\r\n"
-        L"Cache-Control: no-cache\r\n";
-    if (!HttpGetToString(shareUrl, 1024u * 1024u, cancelFlag, cancelSlot, html, err, htmlHeaders)) {
-        return false;
-    }
-    return ParseQqShareNuxtHtml(html, out);
-}
-
-// ============================================================================
-// Manifest & Metadata Parsing
+// Manifest, GitHub Releases Fallback & Metadata Parsing
 // ============================================================================
 
 struct ParsedChannelManifest {
@@ -1966,10 +1794,12 @@ struct ParsedChannelManifest {
     std::wstring changelog;
     std::wstring externalUrl;
     std::wstring externalLabel;
+    std::wstring githubUrl;
     std::vector<UpdateFileInfo> files;
 };
 
 bool ParseChannelManifestObj(const JsonValue& obj,
+                             UpdateChannel ch,
                              const std::wstring& workerBaseUrl,
                              ParsedChannelManifest& out) {
     if (obj.type != JsonValue::Type::Object) {
@@ -1980,9 +1810,20 @@ bool ParseChannelManifestObj(const JsonValue& obj,
     out.publishedAt = TrimWide(obj.GetWString("publishedAt"));
     out.changelog = obj.GetWString("changelog");
     out.externalUrl = TrimWide(obj.GetWString("externalUrl"));
-    out.externalLabel = TrimWide(obj.GetWString("externalLabel", L"前往下载"));
-    if (out.externalLabel.empty()) {
-        out.externalLabel = L"前往下载";
+    out.externalLabel = TrimWide(obj.GetWString("externalLabel", kDefaultDomesticLabel));
+    out.githubUrl = TrimWide(obj.GetWString("githubUrl"));
+
+    // Substitute permanent Quark Drive URL if externalUrl is absent or points to a legacy host
+    if (out.externalUrl.empty() || IsLegacyDeprecatedShareUrl(out.externalUrl)) {
+        out.externalUrl = DefaultQuarkUrlFor(ch);
+        out.externalLabel = kDefaultDomesticLabel;
+    }
+    if (out.externalLabel.empty() ||
+        ToLowerWide(out.externalLabel).find(L"qq") != std::wstring::npos) {
+        out.externalLabel = kDefaultDomesticLabel;
+    }
+    if (out.githubUrl.empty() || !IsHttpOrHttpsUrl(out.githubUrl)) {
+        out.githubUrl = DefaultGitHubUrlFor(ch);
     }
 
     const std::wstring modeStr = ToLowerWide(TrimWide(obj.GetWString("mode")));
@@ -2015,11 +1856,70 @@ bool ParseChannelManifestObj(const JsonValue& obj,
     if (out.mode == UpdateMode::Unknown) {
         if (!out.files.empty()) {
             out.mode = UpdateMode::Direct;
-        } else if (!out.externalUrl.empty()) {
+        } else {
             out.mode = UpdateMode::ExternalLink;
         }
     }
     return !out.version.empty();
+}
+
+bool FetchGitHubReleaseFallback(UpdateChannel ch,
+                                const std::atomic<bool>& cancelFlag,
+                                CancellableHttpSlot& cancelSlot,
+                                ParsedChannelManifest& out,
+                                std::wstring& outError) {
+    out = {};
+    const std::wstring apiUrl = GitHubApiUrlFor(ch);
+    const wchar_t* ghHeaders =
+        L"Accept: application/vnd.github+json\r\n"
+        L"X-GitHub-Api-Version: 2022-11-28\r\n"
+        L"Cache-Control: no-cache\r\n";
+
+    std::string body;
+    if (!HttpGetToString(apiUrl, kMaxManifestBytes, cancelFlag, cancelSlot, body, outError, ghHeaders)) {
+        return false;
+    }
+
+    JsonValue root;
+    JsonParser parser(body);
+    if (!parser.Parse(root) || root.type != JsonValue::Type::Object) {
+        outError = L"GitHub Releases API 返回 JSON 无效";
+        return false;
+    }
+
+    std::wstring tag = TrimWide(root.GetWString("tag_name"));
+    if (!tag.empty() && (tag.front() == L'v' || tag.front() == L'V')) {
+        tag.erase(tag.begin());
+    }
+    if (tag.empty()) {
+        outError = L"GitHub Releases API 缺少 tag_name";
+        return false;
+    }
+
+    std::wstring pub = TrimWide(root.GetWString("published_at"));
+    if (pub.size() >= 10) {
+        pub.resize(10); // YYYY-MM-DD
+    }
+
+    std::wstring notes = TrimWide(root.GetWString("body"));
+    if (notes.size() > 600) {
+        notes.resize(600);
+        notes += L"...";
+    }
+
+    std::wstring htmlUrl = TrimWide(root.GetWString("html_url"));
+    if (!IsHttpOrHttpsUrl(htmlUrl)) {
+        htmlUrl = DefaultGitHubUrlFor(ch);
+    }
+
+    out.version = std::move(tag);
+    out.publishedAt = std::move(pub);
+    out.mode = UpdateMode::ExternalLink;
+    out.changelog = std::move(notes);
+    out.externalUrl = DefaultQuarkUrlFor(ch);
+    out.externalLabel = kDefaultDomesticLabel;
+    out.githubUrl = std::move(htmlUrl);
+    return true;
 }
 
 std::wstring ReadLocalZhMetaVersion(const std::wstring& gameDir) {
@@ -2303,48 +2203,65 @@ struct UpdateManager::Impl {
 
         if (IsPlaceholderBaseUrl(cfg.workerBaseUrl)) {
             SetChannelError(
-                ch, L"尚未配置更新服务器域名：请先部署 Cloudflare Worker 并在 updater_config.json 中填入 workerBaseUrl");
+                ch, L"尚未配置更新服务器域名：请填入 Cloudflare Worker 自定义域名");
             return;
         }
+
+        // Primary: fetch Cloudflare Worker manifest; automatic fallback to GitHub Releases API on failure
+        ParsedChannelManifest parsed{};
+        bool loadedOk = false;
+        bool usedGitHubFallback = false;
+        std::wstring primaryErr;
 
         const std::wstring manifestUrl = ResolveManifestUrl(cfg.workerBaseUrl, cfg.manifestPath);
         std::string body;
-        std::wstring err;
-        if (!HttpGetToString(manifestUrl, kMaxManifestBytes, cancelRequested, HttpSlotRef(ch), body, err)) {
-            SetChannelError(ch, L"探测更新失败：" + err);
-            return;
+        if (HttpGetToString(manifestUrl, kMaxManifestBytes, cancelRequested, HttpSlotRef(ch), body, primaryErr)) {
+            JsonValue root;
+            JsonParser parser(body);
+            if (parser.Parse(root) && root.type == JsonValue::Type::Object) {
+                const char* channelKey = (ch == UpdateChannel::Trainer) ? "trainer" : "zh_patch";
+                const JsonValue* channelsObj = root.Get("channels");
+                const JsonValue* chVal = nullptr;
+                if (channelsObj && channelsObj->type == JsonValue::Type::Object) {
+                    chVal = channelsObj->Get(channelKey);
+                }
+                if (!chVal) {
+                    chVal = root.Get(channelKey);
+                }
+                if (chVal && ParseChannelManifestObj(*chVal, ch, cfg.workerBaseUrl, parsed)) {
+                    loadedOk = true;
+                } else {
+                    primaryErr = L"更新清单缺少有效通道或版本号";
+                }
+            } else {
+                primaryErr = L"更新清单 JSON 格式无效";
+            }
         }
 
-        JsonValue root;
-        JsonParser parser(body);
-        if (!parser.Parse(root) || root.type != JsonValue::Type::Object) {
-            SetChannelError(ch, L"更新清单 JSON 格式无效，请检查 Cloudflare Worker 配置");
-            return;
+        if (!loadedOk && !cancelRequested.load(std::memory_order_acquire)) {
+            {
+                SrwExclusiveLock guard(lock);
+                auto& st = ChannelRefLocked(ch);
+                st.statusMessage = L"主更新源不可达，正在自动回退 GitHub Releases 探测...";
+                st.statusSeq++;
+            }
+            std::wstring ghErr;
+            if (FetchGitHubReleaseFallback(ch, cancelRequested, HttpSlotRef(ch), parsed, ghErr)) {
+                loadedOk = true;
+                usedGitHubFallback = true;
+            } else {
+                SetChannelError(ch, L"探测更新失败（主源：" + primaryErr + L"；GitHub 回退：" + ghErr + L"）");
+                return;
+            }
         }
 
-        const char* channelKey = (ch == UpdateChannel::Trainer) ? "trainer" : "zh_patch";
-        const JsonValue* channelsObj = root.Get("channels");
-        const JsonValue* chVal = nullptr;
-        if (channelsObj && channelsObj->type == JsonValue::Type::Object) {
-            chVal = channelsObj->Get(channelKey);
-        }
-        if (!chVal) {
-            chVal = root.Get(channelKey);
-        }
-        if (!chVal) {
-            SetChannelError(ch, std::wstring(L"更新清单中缺少通道配置：") + Utf8ToWide(channelKey));
-            return;
-        }
-
-        ParsedChannelManifest parsed{};
-        if (!ParseChannelManifestObj(*chVal, cfg.workerBaseUrl, parsed)) {
-            SetChannelError(ch, L"更新清单缺少有效版本号（version）");
+        if (!loadedOk) {
+            SetChannelError(ch, L"探测更新已取消");
             return;
         }
 
         bool hasUpdate = false;
         std::wstring effectiveLocalVer = localVer;
-        std::wstring qqSummaryNote;
 
         if (ch == UpdateChannel::Trainer) {
             hasUpdate = (UpdateManager::CompareSemVer(kTrainerVersion, parsed.version) < 0);
@@ -2377,78 +2294,6 @@ struct UpdateManager::Impl {
             } else {
                 hasUpdate = (UpdateManager::CompareSemVer(localVer, parsed.version) < 0);
             }
-
-            // In external_link mode pointing to public QQ 闪传, inspect public SSR metadata
-            // (file_sha1 + last upload timestamp) to detect newly uploaded files automatically.
-            if (parsed.mode == UpdateMode::ExternalLink &&
-                StartsWithIgnoreCase(parsed.externalUrl, kQqShareHostPrefix)) {
-                QqShareMetadata qqMeta;
-                if (FetchQqShareMetadata(parsed.externalUrl, cancelRequested, HttpSlotRef(ch), qqMeta) &&
-                    qqMeta.valid) {
-                    const std::wstring uploadTimeStr = FormatEpochMsUtc8(qqMeta.lastUpdateMs);
-                    if (!uploadTimeStr.empty()) {
-                        parsed.publishedAt = uploadTimeStr;
-                    }
-
-                    const QqShareFileMeta* qqDll = nullptr;
-                    const QqShareFileMeta* qqJson = nullptr;
-                    for (const auto& f : qqMeta.files) {
-                        if (_wcsicmp(f.name.c_str(), kZhDllFileName) == 0) {
-                            qqDll = &f;
-                        } else if (_wcsicmp(f.name.c_str(), kZhJsonFileName) == 0) {
-                            qqJson = &f;
-                        }
-                    }
-
-                    if (qqDll || qqJson) {
-                        std::vector<std::wstring> changedNames;
-                        bool comparedAny = false;
-                        auto checkOne = [&](const QqShareFileMeta* qf) {
-                            if (!qf) return;
-                            comparedAny = true;
-                            if (gameDir.empty()) {
-                                changedNames.push_back(qf->name);
-                                return;
-                            }
-                            std::wstring localSha1, sha1Err;
-                            if (!ComputeFileSha1(JoinPath(gameDir, qf->name), localSha1, sha1Err) ||
-                                localSha1 != qf->sha1Lower) {
-                                changedNames.push_back(qf->name);
-                            }
-                        };
-                        checkOne(qqDll);
-                        checkOne(qqJson);
-
-                        if (comparedAny && changedNames.empty()) {
-                            // Local files match QQ 闪传's exact SHA-1s byte-for-byte!
-                            hasUpdate = false;
-                            if (effectiveLocalVer == L"已安装(版本未知)") {
-                                effectiveLocalVer = parsed.version;
-                            }
-                            if (!uploadTimeStr.empty()) {
-                                qqSummaryNote = L"QQ 闪传文件校验一致（最近上传 " + uploadTimeStr + L"）";
-                            }
-                        } else if (!changedNames.empty()) {
-                            hasUpdate = true;
-                            std::wstring diffList;
-                            for (size_t i = 0; i < changedNames.size(); ++i) {
-                                if (i > 0) diffList += L"、";
-                                diffList += changedNames[i];
-                            }
-                            qqSummaryNote = L"QQ 闪传检测到文件更新";
-                            if (!uploadTimeStr.empty()) {
-                                qqSummaryNote += L"（最近上传 " + uploadTimeStr + L"）";
-                            }
-                            qqSummaryNote += L"：" + diffList;
-                            if (!parsed.changelog.empty()) {
-                                parsed.changelog += L"\r\n[" + qqSummaryNote + L"]";
-                            } else {
-                                parsed.changelog = qqSummaryNote;
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         SrwExclusiveLock guard(lock);
@@ -2460,33 +2305,29 @@ struct UpdateManager::Impl {
         st.changelog = parsed.changelog;
         st.externalUrl = parsed.externalUrl;
         st.externalLabel = parsed.externalLabel;
+        st.githubUrl = parsed.githubUrl;
         st.files = parsed.files;
         st.updateAvailable = hasUpdate;
         st.lastSuccess = true;
         st.progressPercent = 0;
 
+        const std::wstring fallbackTag = usedGitHubFallback ? L" · GitHub 回退" : L"";
         if (!hasUpdate) {
             st.phase = UpdatePhase::UpToDate;
-            if (!qqSummaryNote.empty()) {
-                st.statusMessage = L"汉化包已是最新 (v" + st.localVersion + L") · " + qqSummaryNote;
-            } else {
-                st.statusMessage = (ch == UpdateChannel::Trainer)
-                                       ? (L"修改器已是最新版本 (v" + st.localVersion + L")")
-                                       : (L"汉化包已是最新版本 (v" + st.localVersion + L")");
-            }
+            st.statusMessage = (ch == UpdateChannel::Trainer)
+                                   ? (L"修改器已是最新版本 (v" + st.localVersion + L")" + fallbackTag)
+                                   : (L"汉化包已是最新版本 (v" + st.localVersion + L")" + fallbackTag);
         } else {
             st.phase = UpdatePhase::UpdateAvailable;
             const std::wstring modeHint = (parsed.mode == UpdateMode::ExternalLink)
-                                              ? L"（外链下载）"
+                                              ? L"（国内夸克 / 海外 GitHub 下载）"
                                               : L"（支持一键自动升级）";
             if (ch == UpdateChannel::Trainer) {
-                st.statusMessage = L"发现修改器新版本 v" + parsed.version + modeHint;
-            } else if (!qqSummaryNote.empty()) {
-                st.statusMessage = qqSummaryNote + L"，请点击前往下载";
+                st.statusMessage = L"发现修改器新版本 v" + parsed.version + modeHint + fallbackTag;
             } else if (!zhDetected) {
-                st.statusMessage = L"可一键安装汉化包 v" + parsed.version + modeHint;
+                st.statusMessage = L"发现汉化包 v" + parsed.version + L"（当前未安装）" + fallbackTag;
             } else {
-                st.statusMessage = L"发现汉化包新版本 v" + parsed.version + modeHint;
+                st.statusMessage = L"发现汉化包新版本 v" + parsed.version + modeHint + fallbackTag;
             }
         }
         st.statusSeq++;
@@ -2715,6 +2556,16 @@ struct UpdateManager::Impl {
         }
 
         const bool gameIsRunning = running || UpdateManager::IsGameProcessRunning();
+
+        // Safety fix: if zh_patch is NOT installed yet and the game is running, never half-write
+        // runtime_patch_delta.json without version.dll — cleanly require closing the game first.
+        if (!snapSt.zhPatchDetected && gameIsRunning) {
+            SetChannelError(
+                UpdateChannel::ZhPatch,
+                L"当前未安装汉化补丁且游戏正在运行，请先关闭游戏后再安装");
+            return;
+        }
+
         std::vector<UpdateFileInfo> filesToApply;
         bool deferredDllBecauseRunning = false;
 
@@ -3042,9 +2893,17 @@ bool UpdateManager::Initialize() {
         impl_->zhPatchHttpSlot.Reset();
         impl_->snapshot = {};
         impl_->snapshot.trainer.channel = UpdateChannel::Trainer;
+        impl_->snapshot.trainer.mode = UpdateMode::ExternalLink;
         impl_->snapshot.trainer.localVersion = kTrainerVersion;
+        impl_->snapshot.trainer.externalUrl = kDefaultTrainerQuarkUrl;
+        impl_->snapshot.trainer.externalLabel = kDefaultDomesticLabel;
+        impl_->snapshot.trainer.githubUrl = kDefaultTrainerGitHubUrl;
         impl_->snapshot.trainer.statusMessage = L"点击“探测修改器升级”检查最新版本";
         impl_->snapshot.zhPatch.channel = UpdateChannel::ZhPatch;
+        impl_->snapshot.zhPatch.mode = UpdateMode::ExternalLink;
+        impl_->snapshot.zhPatch.externalUrl = kDefaultZhPatchQuarkUrl;
+        impl_->snapshot.zhPatch.externalLabel = kDefaultDomesticLabel;
+        impl_->snapshot.zhPatch.githubUrl = kDefaultZhPatchGitHubUrl;
         impl_->snapshot.zhPatch.statusMessage = L"点击“探测汉化包升级”检查最新版本";
         impl_->LoadConfigLocked();
     }
@@ -3149,9 +3008,8 @@ bool UpdateManager::OpenExternalDownloadLink(UpdateChannel channel) {
         SrwSharedLock guard(impl_->lock);
         url = impl_->ChannelRefLocked(channel).externalUrl;
     }
-    if (!IsHttpOrHttpsUrl(url)) {
-        impl_->SetChannelError(channel, L"当前没有可用的外链下载地址");
-        return false;
+    if (!IsHttpOrHttpsUrl(url) || IsLegacyDeprecatedShareUrl(url)) {
+        url = DefaultQuarkUrlFor(channel);
     }
     const HINSTANCE res = ShellExecuteW(
         nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -3162,7 +3020,30 @@ bool UpdateManager::OpenExternalDownloadLink(UpdateChannel channel) {
     SrwExclusiveLock guard(impl_->lock);
     auto& st = impl_->ChannelRefLocked(channel);
     st.lastSuccess = true;
-    st.statusMessage = L"已在默认浏览器打开外链下载页";
+    st.statusMessage = L"已在默认浏览器打开夸克网盘下载页";
+    st.statusSeq++;
+    return true;
+}
+
+bool UpdateManager::OpenGitHubReleaseLink(UpdateChannel channel) {
+    std::wstring url;
+    {
+        SrwSharedLock guard(impl_->lock);
+        url = impl_->ChannelRefLocked(channel).githubUrl;
+    }
+    if (!IsHttpOrHttpsUrl(url)) {
+        url = DefaultGitHubUrlFor(channel);
+    }
+    const HINSTANCE res = ShellExecuteW(
+        nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(res) <= 32) {
+        impl_->SetChannelError(channel, L"打开 GitHub Release 页面失败");
+        return false;
+    }
+    SrwExclusiveLock guard(impl_->lock);
+    auto& st = impl_->ChannelRefLocked(channel);
+    st.lastSuccess = true;
+    st.statusMessage = L"已在默认浏览器打开 GitHub Release 下载页";
     st.statusSeq++;
     return true;
 }

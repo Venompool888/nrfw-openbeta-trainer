@@ -5,42 +5,44 @@
 .EXAMPLE
     # 仅生成 manifest.json（直连 R2 一键升级模式）
     .\scripts\publish-release.ps1 `
-        -TrainerVersion "0.2.1" `
+        -TrainerVersion "0.2.2" `
         -TrainerExe "..\dist\NRFW_OpenBeta_Trainer.exe" `
-        -ZhVersion "0.2.5" `
+        -ZhVersion "0.2.9" `
         -ZhDir "D:\path\to\NRFW_OpenBeta_ZH_Standalone"
 
 .EXAMPLE
     # 生成 manifest.json 并自动上传所有文件到 Cloudflare R2
     .\scripts\publish-release.ps1 `
-        -TrainerVersion "0.2.1" `
+        -TrainerVersion "0.2.2" `
         -TrainerExe "..\dist\NRFW_OpenBeta_Trainer.exe" `
-        -ZhVersion "0.2.6" `
+        -ZhVersion "0.2.9" `
         -ZhDir "D:\path\to\NRFW_OpenBeta_ZH_Standalone" `
         -UploadToR2 -BucketName "nrfw-openbeta-releases"
 
 .EXAMPLE
-    # 使用 QQ 闪传外链模式（无需 R2 上传大文件）
+    # 使用国内夸克网盘 + 海外 GitHub Release 双通道外链模式（无需 R2 上传大文件）
     .\scripts\publish-release.ps1 `
-        -TrainerVersion "0.2.1" -TrainerMode "external_link" -TrainerExternalUrl "https://qfile.qq.com/q/xxxx" `
-        -ZhVersion "0.2.6" -ZhMode "external_link" -ZhExternalUrl "https://qfile.qq.com/q/yyyy"
+        -TrainerVersion "0.2.2" -TrainerMode "external_link" -TrainerExternalUrl "https://pan.quark.cn/s/1815c6081126" `
+        -ZhVersion "0.2.9" -ZhMode "external_link" -ZhExternalUrl "https://pan.quark.cn/s/8fa2911ac20e"
 #>
 param(
-    [string]$TrainerVersion = "0.2.1",
+    [string]$TrainerVersion = "0.2.2",
     [ValidateSet("direct", "external_link")]
     [string]$TrainerMode = "direct",
     [string]$TrainerExe = "..\dist\NRFW_OpenBeta_Trainer.exe",
     [string]$TrainerChangelog = "恶意不息 Open Beta 外部修改器更新。",
-    [string]$TrainerExternalUrl = "",
-    [string]$TrainerExternalLabel = "前往 QQ 闪传下载修改器",
+    [string]$TrainerExternalUrl = "https://pan.quark.cn/s/1815c6081126",
+    [string]$TrainerExternalLabel = "夸克网盘(国内)",
+    [string]$TrainerGitHubUrl = "https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest",
 
-    [string]$ZhVersion = "0.2.5",
+    [string]$ZhVersion = "0.2.9",
     [ValidateSet("direct", "external_link")]
     [string]$ZhMode = "direct",
     [string]$ZhDir = "",
     [string]$ZhChangelog = "恶意不息 Open Beta 独立汉化优化补丁更新（version.dll + runtime_patch_delta.json）。",
-    [string]$ZhExternalUrl = "",
-    [string]$ZhExternalLabel = "前往 QQ 闪传下载汉化包",
+    [string]$ZhExternalUrl = "https://pan.quark.cn/s/8fa2911ac20e",
+    [string]$ZhExternalLabel = "夸克网盘(国内)",
+    [string]$ZhGitHubUrl = "https://github.com/Venompool888/nrfw-zh/releases/latest",
 
     [string]$Notice = "",
     [string]$OutManifest = ".\manifest.json",
@@ -98,6 +100,7 @@ $manifest = [ordered]@{
             changelog     = $TrainerChangelog
             externalUrl   = $TrainerExternalUrl
             externalLabel = $TrainerExternalLabel
+            githubUrl     = $TrainerGitHubUrl
             files         = $trainerFiles
         }
         zh_patch = [ordered]@{
@@ -107,6 +110,7 @@ $manifest = [ordered]@{
             changelog     = $ZhChangelog
             externalUrl   = $ZhExternalUrl
             externalLabel = $ZhExternalLabel
+            githubUrl     = $ZhGitHubUrl
             files         = $zhFiles
         }
     }

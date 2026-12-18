@@ -19,7 +19,7 @@ compatibility_date = "2025-12-01"
 # 2. Cloudflare R2 存储桶绑定（用于 "mode": "direct" 一键自动下载更新）
 #    先执行：npx wrangler r2 bucket create nrfw-openbeta-releases
 #    然后取消下方注释并部署即可。
-#    如果只使用 QQ 闪传外链（"mode": "external_link"），可以完全不启用 R2！
+#    如果只使用夸克网盘 + GitHub Release 外链（"mode": "external_link"），可以完全不启用 R2！
 # ---------------------------------------------------------------------------
 # [[r2_buckets]]
 # binding = "RELEASES_BUCKET"

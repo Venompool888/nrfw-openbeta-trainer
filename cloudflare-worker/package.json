@@ -1,6 +1,6 @@
 {
   "name": "nrfw-openbeta-update-worker",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Cloudflare Worker update manifest & release file server for NRFW Open Beta External Trainer and nrfw_zh Chinese Patch",

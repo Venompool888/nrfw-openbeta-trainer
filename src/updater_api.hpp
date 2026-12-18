@@ -7,7 +7,7 @@
 
 namespace nrfw {
 
-inline constexpr const wchar_t* kTrainerVersion = L"0.2.1";
+inline constexpr const wchar_t* kTrainerVersion = L"0.2.2";
 inline constexpr const wchar_t* kDefaultConfigFileName = L"updater_config.json";
 inline constexpr const wchar_t* kZhVersionMetaFileName = L"nrfw_zh_version.json";
 
@@ -19,7 +19,7 @@ enum class UpdateChannel : uint8_t {
 enum class UpdateMode : uint8_t {
     Unknown = 0,
     Direct = 1,       // Cloudflare Worker/R2 direct download + SHA-256 verify + auto-replace
-    ExternalLink = 2, // External share link (e.g., QQ 闪传) opened in default browser
+    ExternalLink = 2, // External download link (Quark Drive / GitHub Release) opened in browser
 };
 
 enum class UpdatePhase : uint8_t {
@@ -51,8 +51,9 @@ struct ChannelUpdateStatus {
     std::wstring remoteVersion;  // Version reported by Worker manifest
     std::wstring publishedAt;    // Optional ISO date/timestamp from manifest
     std::wstring changelog;      // Release notes / summary for display
-    std::wstring externalUrl;    // QQ 闪传 / fallback browser download URL
-    std::wstring externalLabel;  // Button label (e.g. L"前往 QQ 闪传下载" or L"前往下载")
+    std::wstring externalUrl;    // Domestic Quark Drive share URL (external_link or backup)
+    std::wstring externalLabel;  // Button label (e.g. L"夸克网盘(国内)")
+    std::wstring githubUrl;      // Overseas GitHub Releases URL
     std::vector<UpdateFileInfo> files;
 
     bool updateAvailable = false;
@@ -124,8 +125,11 @@ public:
     // - ExternalLink mode: opens externalUrl in default browser via ShellExecuteW (HTTPS/HTTP only).
     bool ApplyUpdateAsync(UpdateChannel channel);
 
-    // Opens the channel's externalUrl in the default browser (safe http/https only).
+    // Opens the channel's domestic externalUrl (Quark Drive) in the default browser (http/https only).
     bool OpenExternalDownloadLink(UpdateChannel channel);
+
+    // Opens the channel's overseas githubUrl (GitHub Releases) in the default browser (http/https only).
+    bool OpenGitHubReleaseLink(UpdateChannel channel);
 
     // Sends WM_KEYDOWN/WM_KEYUP VK_F9 to running NoRestForTheWicked.exe so nrfw_zh hot-reloads
     // runtime_patch_delta.json in-game without restarting or stealing focus.

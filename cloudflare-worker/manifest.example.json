@@ -1,43 +1,45 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-18T16:00:00Z",
+  "updatedAt": "2026-12-18T19:15:00Z",
   "notice": "",
   "channels": {
     "trainer": {
-      "version": "0.2.1",
+      "version": "0.2.2",
       "publishedAt": "2026-12-18",
       "mode": "direct",
-      "changelog": "v0.2.1：纯外部单文件修改器，支持实时锁血/锁体力/无限专注/无敌防死/隐身、等级与24职业洞察、可视化背包物品刷取与词条编辑、修改器/汉化包在线探测与 F9 汉化热重载。",
-      "externalUrl": "https://qfile.qq.com/q/REPLACE_WITH_OPTIONAL_BACKUP_QQ_LINK",
-      "externalLabel": "前往 QQ 闪传下载",
+      "changelog": "v0.2.2：纯外部单文件修改器，支持实时锁血/锁体力/无限专注/无敌防死/隐身、等级与24职业洞察、可视化物品栏与词条编辑、国内夸克+海外GitHub双通道更新与 F9 汉化热重载。",
+      "externalUrl": "https://pan.quark.cn/s/1815c6081126",
+      "externalLabel": "夸克网盘(国内)",
+      "githubUrl": "https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest",
       "files": [
         {
           "name": "NRFW_OpenBeta_Trainer.exe",
           "url": "/files/NRFW_OpenBeta_Trainer.exe",
           "sha256": "REPLACE_WITH_64_HEX_SHA256",
-          "size": 360448
+          "size": 7284224
         }
       ]
     },
     "zh_patch": {
-      "version": "0.2.5",
+      "version": "0.2.9",
       "publishedAt": "2026-12-18",
       "mode": "direct",
-      "changelog": "Open Beta 独立汉化优化补丁 v0.2.5：1,985 条翻译纠错与补全 + 65 处硬编码 UI 修复 + F8 双向热切换 + F9 热重载。",
-      "externalUrl": "https://qfile.qq.com/q/REPLACE_WITH_OPTIONAL_BACKUP_QQ_LINK",
-      "externalLabel": "前往 QQ 闪传下载",
+      "changelog": "Open Beta 独立汉化优化补丁 v0.2.9：持续更新精选汉化优化与硬编码 UI 补全，支持游戏内 F8 双向热切换与 F9 实时热重载。",
+      "externalUrl": "https://pan.quark.cn/s/8fa2911ac20e",
+      "externalLabel": "夸克网盘(国内)",
+      "githubUrl": "https://github.com/Venompool888/nrfw-zh/releases/latest",
       "files": [
         {
           "name": "version.dll",
           "url": "/files/version.dll",
-          "sha256": "664a84368f24e91a12778e1f1ab2c1d54d1c3cfec5cc01074976ea1d35eb2eca",
-          "size": 290816
+          "sha256": "REPLACE_WITH_64_HEX_SHA256",
+          "size": 0
         },
         {
           "name": "runtime_patch_delta.json",
           "url": "/files/runtime_patch_delta.json",
-          "sha256": "197d8cd208508f158228e62ca38da40546008c81056d22c07b3eaa9c07e648c5",
-          "size": 372755
+          "sha256": "REPLACE_WITH_64_HEX_SHA256",
+          "size": 0
         }
       ]
     }

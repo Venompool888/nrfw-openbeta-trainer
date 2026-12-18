@@ -435,8 +435,8 @@ bool ParseEditInt(HWND hEdit, int32_t& outVal) {
 const wchar_t* UpdateModeLabel(nrfw::UpdateMode mode) noexcept {
     switch (mode) {
         case nrfw::UpdateMode::Direct:       return L"Cloudflare 直链自动更新 (SHA-256)";
-        case nrfw::UpdateMode::ExternalLink: return L"外链下载模式 (如 QQ 闪传)";
-        default:                             return L"未检测";
+        case nrfw::UpdateMode::ExternalLink: return L"国内夸克网盘 / 海外 GitHub Release";
+        default:                             return L"内置双通道 (夸克网盘 / GitHub)";
     }
 }
 
@@ -1004,13 +1004,13 @@ private:
 
         // ---------------- Tab 2: Auto-Updater ----------------
         hBtnCheckTrainer_ = CreateCustomButton(hwnd_, ID_BTN_CHECK_TRAINER, L"探测修改器升级", ButtonStyle::PrimaryGold);
-        hBtnApplyTrainer_ = CreateCustomButton(hwnd_, ID_BTN_APPLY_TRAINER, L"暂无更新",       ButtonStyle::Normal);
-        hBtnLinkTrainer_  = CreateCustomButton(hwnd_, ID_BTN_LINK_TRAINER,  L"外链下载",       ButtonStyle::Normal);
+        hBtnApplyTrainer_ = CreateCustomButton(hwnd_, ID_BTN_APPLY_TRAINER, L"夸克网盘(国内)", ButtonStyle::Normal);
+        hBtnLinkTrainer_  = CreateCustomButton(hwnd_, ID_BTN_LINK_TRAINER,  L"GitHub(海外)",   ButtonStyle::Normal);
 
         hBtnCheckZh_      = CreateCustomButton(hwnd_, ID_BTN_CHECK_ZHPATCH, L"探测汉化包升级", ButtonStyle::PrimaryGold);
-        hBtnApplyZh_      = CreateCustomButton(hwnd_, ID_BTN_APPLY_ZHPATCH, L"暂无更新",       ButtonStyle::Normal);
+        hBtnApplyZh_      = CreateCustomButton(hwnd_, ID_BTN_APPLY_ZHPATCH, L"夸克网盘(国内)", ButtonStyle::Normal);
         hBtnZhHotReload_  = CreateCustomButton(hwnd_, ID_BTN_ZH_HOTRELOAD,  L"F9 热重载汉化",  ButtonStyle::Normal);
-        hBtnLinkZh_       = CreateCustomButton(hwnd_, ID_BTN_LINK_ZHPATCH,  L"外链下载",       ButtonStyle::Normal);
+        hBtnLinkZh_       = CreateCustomButton(hwnd_, ID_BTN_LINK_ZHPATCH,  L"GitHub(海外)",   ButtonStyle::Normal);
         hBtnRefreshLocal_ = CreateCustomButton(hwnd_, ID_BTN_REFRESH_LOCAL, L"刷新本地检测",   ButtonStyle::Normal);
 
         hEditWorkerUrl_   = CreateDarkEdit(hwnd_, ID_EDIT_WORKER_URL, L"", ID_BTN_SAVE_WORKER_URL, false, 512);
@@ -2011,12 +2011,14 @@ private:
             layout_.trainerChangelogBox = { lx + padX, contentTop + S(118), lx + halfW - padX, contentTop + topCardH - S(52) };
             {
                 const int rowY = layout_.trainerUpdCard.bottom - S(12) - btnH;
-                const int wCheck = S(122);
-                const int wLink  = S(84);
-                const int wApply = std::max(S(110), (halfW - 2 * padX) - wCheck - wLink - S(12));
+                const int innerW = halfW - 2 * padX;
+                const int gap3 = S(6);
+                const int wCheck = (innerW - 2 * gap3) * 34 / 100;
+                const int wApply = (innerW - 2 * gap3) * 35 / 100;
+                const int wLink  = innerW - 2 * gap3 - wCheck - wApply;
                 MoveWindow(hBtnCheckTrainer_, lx + padX, rowY, wCheck, btnH, TRUE);
-                MoveWindow(hBtnApplyTrainer_, lx + padX + wCheck + S(6), rowY, wApply, btnH, TRUE);
-                MoveWindow(hBtnLinkTrainer_,  lx + halfW - padX - wLink, rowY, wLink, btnH, TRUE);
+                MoveWindow(hBtnApplyTrainer_, lx + padX + wCheck + gap3, rowY, wApply, btnH, TRUE);
+                MoveWindow(hBtnLinkTrainer_,  lx + padX + wCheck + gap3 + wApply + gap3, rowY, wLink, btnH, TRUE);
             }
 
             // Right: ZhPatch Update Card
@@ -2325,23 +2327,18 @@ private:
             bool busy = IsChannelBusy(t.phase);
             SetButtonTitleAndEnabled(ID_BTN_CHECK_TRAINER, hBtnCheckTrainer_,
                                      busy ? L"检测/处理中..." : L"探测修改器升级", !busy);
-            std::wstring applyLbl = L"暂无更新";
-            bool applyEnabled = false;
-            if (!busy && t.updateAvailable) {
-                if (t.mode == nrfw::UpdateMode::Direct) {
-                    applyLbl = L"一键下载并重启";
-                    applyEnabled = true;
-                } else if (t.mode == nrfw::UpdateMode::ExternalLink) {
-                    applyLbl = !t.externalLabel.empty() ? t.externalLabel : L"前往外链下载";
-                    applyEnabled = !t.externalUrl.empty();
-                }
+            std::wstring applyLbl = L"夸克网盘(国内)";
+            bool applyEnabled = !busy && !t.externalUrl.empty();
+            if (!busy && t.updateAvailable && t.mode == nrfw::UpdateMode::Direct) {
+                applyLbl = L"一键自动更新";
+                applyEnabled = true;
             } else if (t.phase == nrfw::UpdatePhase::RestartRequired) {
                 applyLbl = L"正在重启替换...";
+                applyEnabled = false;
             }
             SetButtonTitleAndEnabled(ID_BTN_APPLY_TRAINER, hBtnApplyTrainer_, applyLbl, applyEnabled);
-            bool hasLink = !t.externalUrl.empty();
-            SetButtonTitleAndEnabled(ID_BTN_LINK_TRAINER, hBtnLinkTrainer_,
-                                     hasLink ? L"外链下载" : L"无外链", hasLink);
+            bool hasGh = !t.githubUrl.empty();
+            SetButtonTitleAndEnabled(ID_BTN_LINK_TRAINER, hBtnLinkTrainer_, L"GitHub(海外)", hasGh);
         }
 
         {
@@ -2349,23 +2346,18 @@ private:
             bool busy = IsChannelBusy(z.phase);
             SetButtonTitleAndEnabled(ID_BTN_CHECK_ZHPATCH, hBtnCheckZh_,
                                      busy ? L"检测/处理中..." : L"探测汉化包升级", !busy);
-            std::wstring applyLbl = L"暂无更新";
-            bool applyEnabled = false;
-            if (!busy && z.updateAvailable) {
-                if (z.mode == nrfw::UpdateMode::Direct) {
-                    applyLbl = updaterSnap_.gameRunning ? L"热更词库 / 更新" : L"一键更新汉化包";
-                    applyEnabled = true;
-                } else if (z.mode == nrfw::UpdateMode::ExternalLink) {
-                    applyLbl = !z.externalLabel.empty() ? z.externalLabel : L"前往外链下载";
-                    applyEnabled = !z.externalUrl.empty();
-                }
+            std::wstring applyLbl = L"夸克网盘(国内)";
+            bool applyEnabled = !busy && !z.externalUrl.empty();
+            if (!busy && z.updateAvailable && z.mode == nrfw::UpdateMode::Direct) {
+                applyLbl = updaterSnap_.gameRunning ? L"热更词库 / 更新" : L"一键更新汉化包";
+                applyEnabled = true;
             } else if (!busy && z.phase == nrfw::UpdatePhase::Installed) {
                 applyLbl = L"汉化包已更新";
+                applyEnabled = false;
             }
             SetButtonTitleAndEnabled(ID_BTN_APPLY_ZHPATCH, hBtnApplyZh_, applyLbl, applyEnabled);
-            bool hasLink = !z.externalUrl.empty();
-            SetButtonTitleAndEnabled(ID_BTN_LINK_ZHPATCH, hBtnLinkZh_,
-                                     hasLink ? L"外链下载" : L"无外链", hasLink);
+            bool hasGh = !z.githubUrl.empty();
+            SetButtonTitleAndEnabled(ID_BTN_LINK_ZHPATCH, hBtnLinkZh_, L"GitHub(海外)", hasGh);
         }
     }
 
@@ -2977,16 +2969,24 @@ private:
                 }
                 break;
             }
-            case ID_BTN_APPLY_TRAINER:
-                if (!updater_.ApplyUpdateAsync(nrfw::UpdateChannel::Trainer)) {
-                    SetToast(L"当前无法执行修改器更新，请先探测升级", false);
+            case ID_BTN_APPLY_TRAINER: {
+                const auto& t = updaterSnap_.trainer;
+                if (t.mode == nrfw::UpdateMode::Direct && t.updateAvailable) {
+                    if (!updater_.ApplyUpdateAsync(nrfw::UpdateChannel::Trainer)) {
+                        SetToast(L"当前无法执行修改器更新，请稍候重试", false);
+                    }
+                } else if (updater_.OpenExternalDownloadLink(nrfw::UpdateChannel::Trainer)) {
+                    SetToast(L"已在默认浏览器打开修改器夸克网盘下载页（国内推荐）", true);
+                } else {
+                    SetToast(L"未配置有效的修改器夸克网盘链接", false);
                 }
                 break;
+            }
             case ID_BTN_LINK_TRAINER:
-                if (updater_.OpenExternalDownloadLink(nrfw::UpdateChannel::Trainer)) {
-                    SetToast(L"已在默认浏览器打开修改器下载链接", true);
+                if (updater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::Trainer)) {
+                    SetToast(L"已在默认浏览器打开修改器 GitHub Releases 下载页（海外推荐）", true);
                 } else {
-                    SetToast(L"未配置有效的修改器外链下载 URL", false);
+                    SetToast(L"未配置有效的修改器 GitHub Release 链接", false);
                 }
                 break;
             case ID_BTN_CHECK_ZHPATCH: {
@@ -2997,11 +2997,30 @@ private:
                 }
                 break;
             }
-            case ID_BTN_APPLY_ZHPATCH:
-                if (!updater_.ApplyUpdateAsync(nrfw::UpdateChannel::ZhPatch)) {
-                    SetToast(L"当前无法执行汉化包更新，请先探测升级", false);
+            case ID_BTN_APPLY_ZHPATCH: {
+                const auto& z = updaterSnap_.zhPatch;
+                if (z.mode == nrfw::UpdateMode::Direct && z.updateAvailable) {
+                    if (!z.zhPatchDetected) {
+                        int ans = MessageBoxW(
+                            hwnd_,
+                            L"检测到当前游戏目录尚未安装汉化补丁，是否确认下载并安装到游戏目录？",
+                            L"安装汉化补丁确认",
+                            MB_YESNO | MB_ICONQUESTION);
+                        if (ans != IDYES) {
+                            SetToast(L"已取消汉化补丁安装", true);
+                            break;
+                        }
+                    }
+                    if (!updater_.ApplyUpdateAsync(nrfw::UpdateChannel::ZhPatch)) {
+                        SetToast(L"当前无法执行汉化包更新，请稍候重试", false);
+                    }
+                } else if (updater_.OpenExternalDownloadLink(nrfw::UpdateChannel::ZhPatch)) {
+                    SetToast(L"已在默认浏览器打开汉化包夸克网盘下载页（国内推荐）", true);
+                } else {
+                    SetToast(L"未配置有效的汉化包夸克网盘链接", false);
                 }
                 break;
+            }
             case ID_BTN_ZH_HOTRELOAD: {
                 std::wstring msg;
                 bool ok = updater_.TriggerZhPatchHotReload(&msg);
@@ -3012,10 +3031,10 @@ private:
                 break;
             }
             case ID_BTN_LINK_ZHPATCH:
-                if (updater_.OpenExternalDownloadLink(nrfw::UpdateChannel::ZhPatch)) {
-                    SetToast(L"已在默认浏览器打开汉化包下载链接", true);
+                if (updater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::ZhPatch)) {
+                    SetToast(L"已在默认浏览器打开汉化包 GitHub Releases 下载页（海外推荐）", true);
                 } else {
-                    SetToast(L"未配置有效的汉化包外链下载 URL", false);
+                    SetToast(L"未配置有效的汉化包 GitHub Release 链接", false);
                 }
                 break;
             case ID_BTN_REFRESH_LOCAL:
@@ -3535,7 +3554,7 @@ private:
         } else if (!st.statusMessage.empty()) {
             bodyText = st.statusMessage;
         } else {
-            bodyText = L"点击下方“探测升级”从 Cloudflare Worker 拉取最新清单（支持直链自动替换与 QQ 闪传外链）。";
+            bodyText = L"点击下方“探测升级”从 Cloudflare Worker 拉取最新版本（不可达时自动回退 GitHub Releases）；支持国内夸克网盘与海外 GitHub 双通道下载。";
         }
         RECT logTxt = { logRc.left + S(10), logRc.top + S(8), logRc.right - S(10), logRc.bottom - S(8) };
         DrawTextStyled(hdc, bodyText.c_str(), logTxt, fonts_.small,
@@ -3564,7 +3583,7 @@ private:
         const RECT& cfg = layout_.configCard;
         DrawCardPanel(hdc, cfg, L"更新源与游戏目录配置", fonts_, dpi_);
         RECT subRc = { cfg.left + S(170), cfg.top + S(9), cfg.right - S(14), cfg.top + S(28) };
-        DrawTextStyled(hdc, L"支持自建 Cloudflare Worker 绑定国内直连域名或 QQ 闪传外链",
+        DrawTextStyled(hdc, L"国内推荐夸克网盘 · 海外支持 GitHub Release",
                        subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         const int padX = S(14);
@@ -3577,7 +3596,7 @@ private:
         DrawRoundRect(hdc, layout_.gameDirEditFrame, S(5), kBgInput, (GetFocus() == hEditGameDir_) ? kAccentGold : kBorderSubtle, 1);
 
         RECT hintRc = { cfg.left + padX, layout_.gameDirEditFrame.bottom + S(12), cfg.right - padX, cfg.bottom - S(10) };
-        DrawTextStyled(hdc, L"默认更新源 (https://nrfw-openbeta-update.venompool.fun) 已内置于单文件 .exe，无需外部配置文件；自定义修改自动保存至 %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json。",
+        DrawTextStyled(hdc, L"默认更新源已内置于单文件 .exe；国内推荐夸克网盘下载，海外支持 GitHub Release（Worker 不可达时自动回退 GitHub Releases 探测，自定义配置保存至 %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json）。",
                        hintRc, fonts_.small, kTextMuted, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
     }
 
