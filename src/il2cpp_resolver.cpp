@@ -1,0 +1,503 @@
+#include "il2cpp_resolver.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <vector>
+
+namespace nrfw {
+
+namespace {
+
+// Verified Unity 6 (IL2CPP metadata v39) struct offsets (docs/quantum-memory-spec.md Section 1.2)
+constexpr size_t kOffAsmImage            = 0x00;
+constexpr size_t kOffImageName           = 0x00;
+constexpr size_t kOffImageTypeCount      = 0x18;
+constexpr size_t kOffImageMetadataHandle = 0x28;
+
+constexpr size_t kOffClassName           = 0x10; // +0x18 is namespaze (read together as 2 pointers)
+constexpr size_t kOffClassParent         = 0x58;
+constexpr size_t kOffClassFields         = 0x80;
+constexpr size_t kOffClassStaticFields   = 0xB8;
+constexpr size_t kOffClassFieldCount     = 0x124;
+
+constexpr size_t kFieldInfoStride        = 0x20;
+constexpr size_t kOffFieldName           = 0x00;
+constexpr size_t kOffFieldOffset         = 0x18;
+
+// System.Collections.Generic.Dictionary<string, int> & Il2CppString layouts
+constexpr size_t kOffDictEntries         = 0x18;
+constexpr size_t kOffDictCount           = 0x20;
+constexpr size_t kOffArrayMaxLength      = 0x18;
+constexpr size_t kOffArrayData           = 0x20;
+constexpr size_t kOffStringLength        = 0x10;
+constexpr size_t kOffStringChars         = 0x14;
+
+#pragma pack(push, 1)
+struct DictStringIntEntry {
+    int32_t hashCode;
+    int32_t next;
+    uint64_t keyPtr;
+    int32_t value;
+    int32_t pad;
+};
+#pragma pack(pop)
+static_assert(sizeof(DictStringIntEntry) == 0x18, "Unexpected Dictionary Entry stride");
+
+bool ReadIl2CppStringAscii(const ProcessMemory& proc, uintptr_t strObj, std::string& out) {
+    out.clear();
+    if (!ProcessMemory::IsValidUserAddress(strObj)) {
+        return false;
+    }
+    int32_t len = 0;
+    if (!proc.Read<int32_t>(strObj + kOffStringLength, len) || len <= 0 || len > 256) {
+        return false;
+    }
+    std::vector<uint16_t> chars(static_cast<size_t>(len), 0);
+    if (!proc.ReadBytes(strObj + kOffStringChars, chars.data(), chars.size() * sizeof(uint16_t))) {
+        return false;
+    }
+    out.reserve(static_cast<size_t>(len));
+    for (uint16_t ch : chars) {
+        if (ch == 0) {
+            break;
+        }
+        out.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
+    }
+    return !out.empty();
+}
+
+} // namespace
+
+void Il2CppResolver::Reset() noexcept {
+    initialized_ = false;
+    pAssembliesBegin_ = 0;
+    pAssembliesEnd_ = 0;
+    pTypeInfoTablePtr_ = 0;
+}
+
+bool Il2CppResolver::FindExportRva(
+    const ProcessMemory& proc,
+    uintptr_t moduleBase,
+    const char* exportName,
+    uint32_t& outRva) const {
+    outRva = 0;
+    if (!ProcessMemory::IsValidUserAddress(moduleBase) || exportName == nullptr) {
+        return false;
+    }
+
+    IMAGE_DOS_HEADER dos{};
+    if (!proc.Read<IMAGE_DOS_HEADER>(moduleBase, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE) {
+        return false;
+    }
+    if (dos.e_lfanew <= 0 || dos.e_lfanew > 0x10000) {
+        return false;
+    }
+
+    IMAGE_NT_HEADERS64 nt{};
+    if (!proc.Read<IMAGE_NT_HEADERS64>(moduleBase + static_cast<uintptr_t>(dos.e_lfanew), nt)) {
+        return false;
+    }
+    if (nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return false;
+    }
+
+    const IMAGE_DATA_DIRECTORY& expDirInfo = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (expDirInfo.VirtualAddress == 0 || expDirInfo.Size < sizeof(IMAGE_EXPORT_DIRECTORY)) {
+        return false;
+    }
+
+    IMAGE_EXPORT_DIRECTORY expDir{};
+    if (!proc.Read<IMAGE_EXPORT_DIRECTORY>(moduleBase + expDirInfo.VirtualAddress, expDir)) {
+        return false;
+    }
+    if (expDir.NumberOfNames == 0 || expDir.NumberOfNames > 65536 ||
+        expDir.NumberOfFunctions == 0 || expDir.NumberOfFunctions > 65536) {
+        return false;
+    }
+
+    std::vector<uint32_t> nameRvas(expDir.NumberOfNames);
+    if (!proc.ReadBytes(
+            moduleBase + expDir.AddressOfNames,
+            nameRvas.data(),
+            nameRvas.size() * sizeof(uint32_t))) {
+        return false;
+    }
+
+    // Export name pointer table is sorted lexicographically; binary search first.
+    int64_t lo = 0;
+    int64_t hi = static_cast<int64_t>(expDir.NumberOfNames) - 1;
+    int64_t foundIdx = -1;
+    std::string curName;
+    while (lo <= hi) {
+        const int64_t mid = lo + (hi - lo) / 2;
+        if (!proc.ReadCString(moduleBase + nameRvas[static_cast<size_t>(mid)], curName, 128)) {
+            break;
+        }
+        const int cmp = std::strcmp(curName.c_str(), exportName);
+        if (cmp == 0) {
+            foundIdx = mid;
+            break;
+        }
+        if (cmp < 0) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    // Fallback linear scan if export table is not sorted.
+    if (foundIdx < 0) {
+        for (size_t i = 0; i < nameRvas.size(); ++i) {
+            if (proc.ReadCString(moduleBase + nameRvas[i], curName, 128) &&
+                curName == exportName) {
+                foundIdx = static_cast<int64_t>(i);
+                break;
+            }
+        }
+    }
+    if (foundIdx < 0) {
+        return false;
+    }
+
+    uint16_t ordinal = 0;
+    if (!proc.Read<uint16_t>(
+            moduleBase + expDir.AddressOfNameOrdinals + static_cast<uintptr_t>(foundIdx) * sizeof(uint16_t),
+            ordinal)) {
+        return false;
+    }
+    if (ordinal >= expDir.NumberOfFunctions) {
+        return false;
+    }
+
+    uint32_t funcRva = 0;
+    if (!proc.Read<uint32_t>(
+            moduleBase + expDir.AddressOfFunctions + static_cast<uintptr_t>(ordinal) * sizeof(uint32_t),
+            funcRva)) {
+        return false;
+    }
+    if (funcRva == 0) {
+        return false;
+    }
+
+    outRva = funcRva;
+    return true;
+}
+
+bool Il2CppResolver::Initialize(const ProcessMemory& proc, const ModuleInfo& gameAssembly) {
+    Reset();
+    if (!ProcessMemory::IsValidUserAddress(gameAssembly.base)) {
+        return false;
+    }
+
+    // 1. Resolve s_Assemblies.begin / s_Assemblies.end from il2cpp_domain_get_assemblies
+    uint32_t rvaGetAssemblies = 0;
+    if (!FindExportRva(proc, gameAssembly.base, "il2cpp_domain_get_assemblies", rvaGetAssemblies)) {
+        return false;
+    }
+
+    uint8_t asmCode[32]{};
+    const uintptr_t addrGetAssemblies = gameAssembly.base + rvaGetAssemblies;
+    if (!proc.ReadBytes(addrGetAssemblies, asmCode, sizeof(asmCode))) {
+        return false;
+    }
+    // 48 8B 05 <dispEnd>   mov rax, [rip + dispEnd]
+    // 48 2B 05 <dispBegin> sub rax, [rip + dispBegin]
+    if (asmCode[0] != 0x48 || asmCode[1] != 0x8B || asmCode[2] != 0x05 ||
+        asmCode[7] != 0x48 || asmCode[8] != 0x2B || asmCode[9] != 0x05) {
+        return false;
+    }
+    int32_t dispEnd = 0;
+    int32_t dispBegin = 0;
+    std::memcpy(&dispEnd, asmCode + 3, sizeof(dispEnd));
+    std::memcpy(&dispBegin, asmCode + 10, sizeof(dispBegin));
+
+    const uintptr_t pEnd = static_cast<uintptr_t>(
+        static_cast<int64_t>(addrGetAssemblies + 7) + dispEnd);
+    const uintptr_t pBegin = static_cast<uintptr_t>(
+        static_cast<int64_t>(addrGetAssemblies + 14) + dispBegin);
+
+    uintptr_t asmBegin = 0;
+    uintptr_t asmEnd = 0;
+    if (!proc.ReadPointer(pBegin, asmBegin) || !proc.ReadPointer(pEnd, asmEnd)) {
+        return false;
+    }
+    if (!ProcessMemory::IsValidUserAddress(asmBegin) || asmEnd <= asmBegin) {
+        return false;
+    }
+    const size_t asmCount = (asmEnd - asmBegin) / sizeof(uintptr_t);
+    if (asmCount == 0 || asmCount > 4096) {
+        return false;
+    }
+
+    // 2. Resolve s_TypeInfoDefinitionTable from il2cpp_image_get_class
+    uint32_t rvaImageGetClass = 0;
+    if (!FindExportRva(proc, gameAssembly.base, "il2cpp_image_get_class", rvaImageGetClass)) {
+        return false;
+    }
+
+    uint8_t imgCode[128]{};
+    const uintptr_t addrImageGetClass = gameAssembly.base + rvaImageGetClass;
+    if (!proc.ReadBytes(addrImageGetClass, imgCode, sizeof(imgCode))) {
+        return false;
+    }
+    // Pattern: 48 8B 05 ?? ?? ?? ?? 4A 8D 0C C0
+    uintptr_t pTypeInfoPtr = 0;
+    for (size_t i = 0; i + 11 <= sizeof(imgCode); ++i) {
+        if (imgCode[i] == 0x48 && imgCode[i + 1] == 0x8B && imgCode[i + 2] == 0x05 &&
+            imgCode[i + 7] == 0x4A && imgCode[i + 8] == 0x8D &&
+            imgCode[i + 9] == 0x0C && imgCode[i + 10] == 0xC0) {
+            int32_t disp = 0;
+            std::memcpy(&disp, imgCode + i + 3, sizeof(disp));
+            pTypeInfoPtr = static_cast<uintptr_t>(
+                static_cast<int64_t>(addrImageGetClass + i + 7) + disp);
+            break;
+        }
+    }
+    if (!ProcessMemory::IsValidUserAddress(pTypeInfoPtr)) {
+        return false;
+    }
+
+    uintptr_t typeInfoTable = 0;
+    if (!proc.ReadPointer(pTypeInfoPtr, typeInfoTable) ||
+        !ProcessMemory::IsValidUserAddress(typeInfoTable)) {
+        return false;
+    }
+
+    pAssembliesBegin_ = pBegin;
+    pAssembliesEnd_ = pEnd;
+    pTypeInfoTablePtr_ = pTypeInfoPtr;
+    initialized_ = true;
+    return true;
+}
+
+uintptr_t Il2CppResolver::FindClass(
+    const ProcessMemory& proc,
+    const char* imageName,
+    const char* namespaceName,
+    const char* className) const {
+    if (!initialized_ || className == nullptr) {
+        return 0;
+    }
+
+    uintptr_t asmBegin = 0;
+    uintptr_t asmEnd = 0;
+    uintptr_t typeInfoTable = 0;
+    if (!proc.ReadPointer(pAssembliesBegin_, asmBegin) ||
+        !proc.ReadPointer(pAssembliesEnd_, asmEnd) ||
+        !proc.ReadPointer(pTypeInfoTablePtr_, typeInfoTable)) {
+        return 0;
+    }
+    if (!ProcessMemory::IsValidUserAddress(asmBegin) ||
+        !ProcessMemory::IsValidUserAddress(typeInfoTable) ||
+        asmEnd <= asmBegin) {
+        return 0;
+    }
+
+    const size_t asmCount = (asmEnd - asmBegin) / sizeof(uintptr_t);
+    if (asmCount == 0 || asmCount > 4096) {
+        return 0;
+    }
+
+    std::vector<uintptr_t> assemblies(asmCount);
+    if (!proc.ReadBytes(asmBegin, assemblies.data(), assemblies.size() * sizeof(uintptr_t))) {
+        return 0;
+    }
+
+    const bool filterImage = (imageName != nullptr && imageName[0] != '\0');
+    const char* targetNs = (namespaceName != nullptr) ? namespaceName : "";
+
+    std::string tmpStr;
+    for (uintptr_t asmPtr : assemblies) {
+        if (!ProcessMemory::IsValidUserAddress(asmPtr)) {
+            continue;
+        }
+        uintptr_t imgPtr = 0;
+        if (!proc.ReadPointer(asmPtr + kOffAsmImage, imgPtr) ||
+            !ProcessMemory::IsValidUserAddress(imgPtr)) {
+            continue;
+        }
+
+        if (filterImage) {
+            uintptr_t imgNamePtr = 0;
+            if (!proc.ReadPointer(imgPtr + kOffImageName, imgNamePtr) ||
+                !proc.ReadCString(imgNamePtr, tmpStr, 128) ||
+                tmpStr != imageName) {
+                continue;
+            }
+        }
+
+        uint32_t typeCount = 0;
+        uintptr_t metaHandle = 0;
+        if (!proc.Read<uint32_t>(imgPtr + kOffImageTypeCount, typeCount) ||
+            typeCount == 0 || typeCount > 200000) {
+            continue;
+        }
+        if (!proc.ReadPointer(imgPtr + kOffImageMetadataHandle, metaHandle) ||
+            !ProcessMemory::IsValidUserAddress(metaHandle)) {
+            continue;
+        }
+
+        int32_t typeStart = -1;
+        if (!proc.Read<int32_t>(metaHandle, typeStart) || typeStart < 0) {
+            continue;
+        }
+
+        std::vector<uintptr_t> klasses(typeCount);
+        const uintptr_t tableSlice = typeInfoTable + static_cast<size_t>(typeStart) * sizeof(uintptr_t);
+        if (!proc.ReadBytes(tableSlice, klasses.data(), klasses.size() * sizeof(uintptr_t))) {
+            continue;
+        }
+
+        for (uintptr_t klass : klasses) {
+            if (!ProcessMemory::IsValidUserAddress(klass)) {
+                continue;
+            }
+            uintptr_t nameAndNs[2]{};
+            if (!proc.ReadBytes(klass + kOffClassName, nameAndNs, sizeof(nameAndNs))) {
+                continue;
+            }
+            if (!proc.ReadCString(nameAndNs[0], tmpStr, 128) || tmpStr != className) {
+                continue;
+            }
+            if (targetNs[0] == '\0') {
+                if (nameAndNs[1] == 0) {
+                    return klass;
+                }
+                if (proc.ReadCString(nameAndNs[1], tmpStr, 128) && tmpStr.empty()) {
+                    return klass;
+                }
+            } else {
+                if (proc.ReadCString(nameAndNs[1], tmpStr, 128) && tmpStr == targetNs) {
+                    return klass;
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+bool Il2CppResolver::GetStaticFields(
+    const ProcessMemory& proc,
+    uintptr_t klass,
+    uintptr_t& outStaticFields) const {
+    outStaticFields = 0;
+    if (!ProcessMemory::IsValidUserAddress(klass)) {
+        return false;
+    }
+    uintptr_t ptr = 0;
+    if (!proc.ReadPointer(klass + kOffClassStaticFields, ptr) ||
+        !ProcessMemory::IsValidUserAddress(ptr)) {
+        return false;
+    }
+    outStaticFields = ptr;
+    return true;
+}
+
+bool Il2CppResolver::GetFieldOffset(
+    const ProcessMemory& proc,
+    uintptr_t klass,
+    const char* fieldName,
+    int32_t& outOffset,
+    bool walkParents) const {
+    outOffset = 0;
+    if (!ProcessMemory::IsValidUserAddress(klass) || fieldName == nullptr) {
+        return false;
+    }
+
+    uintptr_t cur = klass;
+    std::string curFieldName;
+    for (int depth = 0; depth < 16 && ProcessMemory::IsValidUserAddress(cur); ++depth) {
+        uintptr_t fieldsPtr = 0;
+        uint16_t fieldCount = 0;
+        if (proc.ReadPointer(cur + kOffClassFields, fieldsPtr) &&
+            proc.Read<uint16_t>(cur + kOffClassFieldCount, fieldCount) &&
+            ProcessMemory::IsValidUserAddress(fieldsPtr) &&
+            fieldCount > 0 && fieldCount <= 2048) {
+            std::vector<uint8_t> rawFields(static_cast<size_t>(fieldCount) * kFieldInfoStride);
+            if (proc.ReadBytes(fieldsPtr, rawFields.data(), rawFields.size())) {
+                for (uint16_t i = 0; i < fieldCount; ++i) {
+                    const uint8_t* entry = rawFields.data() + static_cast<size_t>(i) * kFieldInfoStride;
+                    uintptr_t namePtr = 0;
+                    int32_t offset = 0;
+                    std::memcpy(&namePtr, entry + kOffFieldName, sizeof(namePtr));
+                    std::memcpy(&offset, entry + kOffFieldOffset, sizeof(offset));
+                    if (proc.ReadCString(namePtr, curFieldName, 128) &&
+                        curFieldName == fieldName) {
+                        outOffset = offset;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if (!walkParents) {
+            break;
+        }
+        uintptr_t parent = 0;
+        if (!proc.ReadPointer(cur + kOffClassParent, parent) || parent == cur) {
+            break;
+        }
+        cur = parent;
+    }
+    return false;
+}
+
+bool Il2CppResolver::ReadComponentTypeIds(
+    const ProcessMemory& proc,
+    uintptr_t componentTypeIdClass,
+    std::unordered_map<std::string, int32_t>& outMap) const {
+    outMap.clear();
+    if (!ProcessMemory::IsValidUserAddress(componentTypeIdClass)) {
+        return false;
+    }
+
+    uintptr_t staticFields = 0;
+    if (!GetStaticFields(proc, componentTypeIdClass, staticFields)) {
+        return false;
+    }
+
+    int32_t dictFieldOff = 0x08;
+    GetFieldOffset(proc, componentTypeIdClass, "_reverseStringLookup", dictFieldOff, false);
+
+    uintptr_t dictPtr = 0;
+    if (!proc.ReadPointer(staticFields + static_cast<uintptr_t>(dictFieldOff), dictPtr) ||
+        !ProcessMemory::IsValidUserAddress(dictPtr)) {
+        return false;
+    }
+
+    uintptr_t entriesArr = 0;
+    int32_t dictCount = 0;
+    if (!proc.ReadPointer(dictPtr + kOffDictEntries, entriesArr) ||
+        !proc.Read<int32_t>(dictPtr + kOffDictCount, dictCount) ||
+        !ProcessMemory::IsValidUserAddress(entriesArr) ||
+        dictCount <= 0 || dictCount > 4096) {
+        return false;
+    }
+
+    uint32_t arrayMaxLen = 0;
+    if (!proc.Read<uint32_t>(entriesArr + kOffArrayMaxLength, arrayMaxLen) ||
+        arrayMaxLen == 0 || arrayMaxLen > 8192) {
+        return false;
+    }
+
+    const size_t entryCount = std::min<size_t>(static_cast<size_t>(dictCount), static_cast<size_t>(arrayMaxLen));
+    std::vector<DictStringIntEntry> entries(entryCount);
+    if (!proc.ReadBytes(entriesArr + kOffArrayData, entries.data(), entries.size() * sizeof(DictStringIntEntry))) {
+        return false;
+    }
+
+    std::string compName;
+    for (const auto& e : entries) {
+        if (e.hashCode < 0 || e.value <= 0 || e.value > 2048) {
+            continue;
+        }
+        if (ReadIl2CppStringAscii(proc, static_cast<uintptr_t>(e.keyPtr), compName)) {
+            outMap[compName] = e.value;
+        }
+    }
+
+    return !outMap.empty();
+}
+
+} // namespace nrfw

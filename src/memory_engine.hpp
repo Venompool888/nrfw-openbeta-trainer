@@ -1,0 +1,129 @@
+#pragma once
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+namespace nrfw {
+
+struct ModuleInfo {
+    uintptr_t base = 0;
+    uint32_t size = 0;
+    std::wstring path;
+};
+
+// Pure external process memory helper using OpenProcess + ReadProcessMemory / WriteProcessMemory.
+// Strictly RAII: owns HANDLE and closes it on Detach() and destruction.
+class ProcessMemory {
+public:
+    ProcessMemory() = default;
+    ~ProcessMemory() { Detach(); }
+
+    ProcessMemory(const ProcessMemory&) = delete;
+    ProcessMemory& operator=(const ProcessMemory&) = delete;
+
+    // Finds a running process by executable filename (case-insensitive) and opens it.
+    bool AttachByName(const wchar_t* processName);
+
+    // Closes the open handle and clears cached process info.
+    void Detach();
+
+    bool IsAttached() const noexcept { return handle_ != nullptr; }
+    bool IsProcessAlive() const;
+
+    uint32_t Pid() const noexcept { return pid_; }
+    const std::wstring& ExeDir() const noexcept { return exeDir_; }
+
+    // Locates a loaded module (e.g. L"GameAssembly.dll") inside the attached process.
+    bool GetModuleInfo(const wchar_t* moduleName, ModuleInfo& out) const;
+
+    static constexpr bool IsValidUserAddress(uintptr_t addr) noexcept {
+        return addr >= 0x10000ULL && addr < 0x00007FFFFFFFFFFFULL;
+    }
+
+    bool ReadBytes(uintptr_t address, void* buffer, size_t size) const;
+    bool WriteBytes(uintptr_t address, const void* buffer, size_t size) const;
+
+    template <typename T>
+    bool Read(uintptr_t address, T& out) const {
+        static_assert(std::is_trivially_copyable_v<T>, "T must be trivially copyable");
+        return ReadBytes(address, &out, sizeof(T));
+    }
+
+    template <typename T>
+    bool Write(uintptr_t address, const T& value) const {
+        static_assert(std::is_trivially_copyable_v<T>, "T must be trivially copyable");
+        return WriteBytes(address, &value, sizeof(T));
+    }
+
+    bool ReadPointer(uintptr_t address, uintptr_t& out) const {
+        uint64_t val = 0;
+        if (!Read<uint64_t>(address, val)) {
+            return false;
+        }
+        out = static_cast<uintptr_t>(val);
+        return true;
+    }
+
+    // Reads a null-terminated UTF-8/ASCII string up to maxLen bytes.
+    bool ReadCString(uintptr_t address, std::string& out, size_t maxLen = 256) const;
+
+    // Reads a remote module image into a local buffer (for AoB/PE inspection without injection).
+    bool ReadModuleImage(const ModuleInfo& mod, std::vector<uint8_t>& out) const;
+
+private:
+    HANDLE handle_ = nullptr;
+    uint32_t pid_ = 0;
+    std::wstring exeDir_;
+};
+
+// Quantum FP (signed Q48.16 fixed-point, RawValue / 65536.0)
+inline constexpr int64_t kFpOne = 65536LL;
+
+inline float FpRawToFloat(int64_t raw) noexcept {
+    return static_cast<float>(static_cast<double>(raw) / 65536.0);
+}
+
+inline int64_t FloatToFpRaw(float value) noexcept {
+    return static_cast<int64_t>(static_cast<double>(value) * 65536.0);
+}
+
+// The 24 playable Open Beta character class IDs (from open beta/diff/classes.tsv).
+inline constexpr int32_t kPlayableOpenBetaClassIds[] = {
+    1,  // Marauder (掠夺者)
+    2,  // Cutthroat (割喉者)
+    3,  // Fencer (剑斗士)
+    4,  // Cleric (牧师)
+    7,  // Pyromancer (炎术师)
+    8,  // Frost Mage (冰霜法师)
+    9,  // Storm Bringer (驭雷者)
+    10, // Brute (蛮兵)
+    11, // Guardian (守护者)
+    12, // Paladin (圣骑士)
+    15, // Assassin (刺客)
+    16, // Wraith (幽魂)
+    17, // Dragoon (龙骑兵)
+    21, // Berserker (狂战士)
+    22, // Barbarian (野蛮人)
+    24, // Archer (弓箭手)
+    25, // Rogue (游侠)
+    27, // Sentinel (哨兵)
+    29, // Warlord (军阀)
+    30, // Knight (骑士)
+    31, // Crusader (圣战骑士)
+    34, // Harbinger (预言者)
+    37, // Monk (僧人)
+    40, // Plaguebearer (瘟疫使者)
+};
+
+} // namespace nrfw

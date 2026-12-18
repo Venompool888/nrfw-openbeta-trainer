@@ -1,0 +1,225 @@
+param(
+    [switch]$Debug,
+    [switch]$RebuildAssets,
+    [string]$OutputPath = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+$RootDir    = $PSScriptRoot
+$SrcDir     = Join-Path $RootDir "src"
+$ScriptsDir = Join-Path $RootDir "scripts"
+$ObjDir     = Join-Path $RootDir "obj"
+$DistDir    = Join-Path $RootDir "dist"
+$OutExe     = if ($OutputPath -ne "") { $OutputPath } else { Join-Path $DistDir "NRFW_OpenBeta_Trainer.exe" }
+$StageExe   = Join-Path $ObjDir "NRFW_OpenBeta_Trainer.stage.exe"
+
+function Resolve-ZigCompiler {
+    if ($env:ZIG_EXE -and (Test-Path $env:ZIG_EXE)) {
+        return $env:ZIG_EXE
+    }
+    $cmd = Get-Command zig -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
+    }
+    if ($env:LOCALAPPDATA) {
+        $zigRoot = Join-Path $env:LOCALAPPDATA "Programs\zig"
+        if (Test-Path $zigRoot) {
+            $found = Get-ChildItem -Path $zigRoot -Filter "zig.exe" -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+                     Sort-Object FullName -Descending |
+                     Select-Object -First 1
+            if ($found) {
+                return $found.FullName
+            }
+        }
+    }
+    throw "Zig compiler not found. Install Zig (0.17+) on PATH or set ZIG_EXE."
+}
+
+function Resolve-NodeExe {
+    if ($env:NODE_EXE -and (Test-Path $env:NODE_EXE)) {
+        return $env:NODE_EXE
+    }
+    $cmd = Get-Command node -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
+    }
+    $candidates = @()
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\nodejs\node.exe")
+    }
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles "nodejs\node.exe")
+    }
+    foreach ($p in $candidates) {
+        if (Test-Path $p) {
+            return $p
+        }
+    }
+    return ""
+}
+
+$ZigExe  = Resolve-ZigCompiler
+$NodeExe = Resolve-NodeExe
+
+New-Item -ItemType Directory -Force -Path $ObjDir  | Out-Null
+New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+
+# Clean up any previously parked old running binaries that have since exited
+Get-ChildItem -Path $ObjDir -Filter "NRFW_OpenBeta_Trainer.*.bak" -ErrorAction SilentlyContinue | ForEach-Object {
+    Remove-Item -Force -Path $_.FullName -ErrorAction SilentlyContinue
+}
+
+# 0. Ensure embedded Open Beta UI-kit / icon asset pack exists when pack_assets.mjs is present
+$PackScript  = Join-Path $ScriptsDir "pack_assets.mjs"
+$AssetPak    = Join-Path $SrcDir "nrfw_assets.pak"
+$AssetHeader = Join-Path $SrcDir "asset_manifest.hpp"
+if ((Test-Path $PackScript) -and ($RebuildAssets -or -not (Test-Path $AssetPak) -or -not (Test-Path $AssetHeader))) {
+    if ($NodeExe -eq "") {
+        throw "Node.js not found to run $PackScript"
+    }
+    Write-Host "[0/3] Packing Open Beta UI-kit & icon assets..."
+    & $NodeExe $PackScript
+    if ($LASTEXITCODE -ne 0) {
+        throw "Asset packing failed with exit code $LASTEXITCODE"
+    }
+}
+
+# 1. Compile Win32 resources (manifest + version info + embedded nrfw_assets.pak)
+$RcFile  = Join-Path $SrcDir "app.rc"
+$ResFile = Join-Path $ObjDir "app.res"
+$LinkInputs = @()
+
+if (Test-Path $RcFile) {
+    Write-Host "[1/3] Compiling resources (app.rc)..."
+    & $ZigExe rc "/I$SrcDir" "/fo" $ResFile $RcFile
+    if ($LASTEXITCODE -ne 0) {
+        throw "Resource compilation failed with exit code $LASTEXITCODE"
+    }
+    $LinkInputs += $ResFile
+}
+
+# 2. Collect C++ sources
+$Sources = @()
+foreach ($optional in @(
+    "il2cpp_resolver.cpp",
+    "memory_engine.cpp",
+    "updater.cpp",
+    "item_catalog.cpp",
+    "asset_manifest.cpp",
+    "asset_loader.cpp",
+    "ui_main.cpp"
+)) {
+    $full = Join-Path $SrcDir $optional
+    if (Test-Path $full) {
+        $Sources += $full
+    } elseif ($optional -in @("memory_engine.cpp", "ui_main.cpp")) {
+        throw "Missing required source file: $full"
+    }
+}
+
+$OptFlags = if ($Debug) { @("-O0", "-g") } else { @("-O2", "-s") }
+
+$CompileArgs = @(
+    "c++",
+    "-target", "x86_64-windows-gnu",
+    "-std=c++20",
+    "-Wall", "-Wextra",
+    "-DUNICODE", "-D_UNICODE",
+    "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX",
+    "-municode",
+    "-static",
+    "-Wl,--subsystem,windows",
+    "-I$SrcDir"
+) + $OptFlags + $Sources + $LinkInputs + @(
+    "-o", $StageExe,
+    "-luser32",
+    "-lgdi32",
+    "-lcomctl32",
+    "-ldwmapi",
+    "-luxtheme",
+    "-lmsimg32",
+    "-lshell32",
+    "-lole32",
+    "-ladvapi32",
+    "-lwinhttp",
+    "-lbcrypt",
+    "-lwindowscodecs"
+)
+
+Write-Host "[2/3] Building NRFW_OpenBeta_Trainer.exe..."
+& $ZigExe @CompileArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "Build failed with exit code $LASTEXITCODE"
+}
+
+# 3. Verify PE import table has ZERO non-system DLL dependencies
+Write-Host "[3/3] Auditing PE import table..."
+$bytes = [System.IO.File]::ReadAllBytes($StageExe)
+$peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+$numSec = [BitConverter]::ToUInt16($bytes, $peOff + 6)
+$optSize = [BitConverter]::ToUInt16($bytes, $peOff + 20)
+$subsystem = [BitConverter]::ToUInt16($bytes, $peOff + 24 + 68)
+$impRva = [BitConverter]::ToUInt32($bytes, $peOff + 24 + 120)
+
+$secOff = $peOff + 24 + $optSize
+$secs = @()
+for ($i = 0; $i -lt $numSec; $i++) {
+    $o = $secOff + $i * 40
+    $secs += [PSCustomObject]@{
+        VA  = [BitConverter]::ToUInt32($bytes, $o + 12)
+        VS  = [BitConverter]::ToUInt32($bytes, $o + 8)
+        Raw = [BitConverter]::ToUInt32($bytes, $o + 20)
+        RS  = [BitConverter]::ToUInt32($bytes, $o + 16)
+    }
+}
+
+function Convert-RvaToOffset([uint32]$rva) {
+    foreach ($s in $secs) {
+        $sz = [Math]::Max($s.VS, $s.RS)
+        if ($rva -ge $s.VA -and $rva -lt ($s.VA + $sz)) {
+            return [int]($rva - $s.VA + $s.Raw)
+        }
+    }
+    return -1
+}
+
+$imports = @()
+$off = Convert-RvaToOffset $impRva
+while ($off -ge 0) {
+    $nameRva = [BitConverter]::ToUInt32($bytes, $off + 12)
+    if ($nameRva -eq 0) { break }
+    $nOff = Convert-RvaToOffset $nameRva
+    if ($nOff -lt 0) { break }
+    $end = $nOff
+    while ($bytes[$end] -ne 0) { $end++ }
+    $imports += [System.Text.Encoding]::ASCII.GetString($bytes, $nOff, $end - $nOff)
+    $off += 20
+}
+
+$forbidden = $imports | Where-Object {
+    $_ -match "libstdc\+\+|libgcc|winpthread|vcruntime|msvcp"
+}
+if ($forbidden) {
+    throw "Non-system DLL dependencies detected: $($forbidden -join ', ')"
+}
+
+# Deploy staged exe into $OutExe (safely parks a locked running instance into obj\ without killing it)
+$outParent = Split-Path -Parent $OutExe
+if ($outParent) {
+    New-Item -ItemType Directory -Force -Path $outParent | Out-Null
+}
+if (Test-Path $OutExe) {
+    try {
+        Remove-Item -Force -Path $OutExe -ErrorAction Stop
+    } catch {
+        $parkPath = Join-Path $ObjDir ("NRFW_OpenBeta_Trainer." + (Get-Date -Format "yyyyMMddHHmmss") + ".bak")
+        Move-Item -Force -Path $OutExe -Destination $parkPath
+        Write-Host "Note: Parked currently running binary to $parkPath"
+    }
+}
+Move-Item -Force -Path $StageExe -Destination $OutExe
+
+$sizeKb = [Math]::Round((Get-Item $OutExe).Length / 1024.0, 1)
+Write-Host "Build succeeded: $OutExe ($sizeKb KB, Subsystem=$subsystem)"
+Write-Host "Imported DLLs ($($imports.Count)): $($imports -join ', ')"

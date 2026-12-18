@@ -1,0 +1,305 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace nrfw {
+
+inline constexpr size_t kMaxClassCount = 64;
+inline constexpr int32_t kMaxClassId = 42;
+inline constexpr int32_t kMinLevel = 1;
+inline constexpr int32_t kMaxLevel = 60;
+inline constexpr int32_t kMaxInsightPoints = 60000;
+
+inline constexpr size_t kMaxItemAffixes = 6;
+inline constexpr size_t kMaxItemGems = 4;
+inline constexpr int32_t kMinItemLevel = 1;
+inline constexpr int32_t kMaxItemLevel = 40;
+inline constexpr int32_t kMaxAffixExalt = 3;
+inline constexpr int32_t kMinAffixTier = 1;
+inline constexpr int32_t kMaxAffixTier = 10;
+inline constexpr int32_t kMaxExtraGemSlots = 3;
+inline constexpr int32_t kMaxCurrency = 999999999;
+
+// Shared Open Beta item category enum (used by item_catalog.hpp, memory_engine, and UI).
+enum class ItemCat : uint8_t {
+    Weapon = 0,
+    Shield = 1,
+    Helm = 2,
+    Body = 3,
+    Gloves = 4,
+    Pants = 5,
+    Ring = 6,
+    Rune = 7,
+    Gem = 8,
+    Food = 9,
+    Consumable = 10,
+    Material = 11,
+    Tool = 12,
+    Recipe = 13,
+    Housing = 14,
+    Other = 15,
+};
+
+inline constexpr bool IsArmorCategory(ItemCat cat) noexcept {
+    return cat == ItemCat::Helm || cat == ItemCat::Body ||
+           cat == ItemCat::Gloves || cat == ItemCat::Pants;
+}
+
+inline constexpr bool IsWeaponOrShieldCategory(ItemCat cat) noexcept {
+    return cat == ItemCat::Weapon || cat == ItemCat::Shield;
+}
+
+inline constexpr bool IsEnchantableCategory(ItemCat cat) noexcept {
+    return IsWeaponOrShieldCategory(cat) || IsArmorCategory(cat) || cat == ItemCat::Ring;
+}
+
+inline constexpr bool IsStackableCategory(ItemCat cat) noexcept {
+    return !IsEnchantableCategory(cat) && cat != ItemCat::Tool;
+}
+
+struct ClassInsightEntry {
+    int32_t classId = 0;
+    bool valid = false;
+    bool discovered = false;
+    int32_t currentPoints = 0;
+    int32_t totalPoints = 0;
+};
+
+struct ItemRefHandle {
+    int32_t index = 0;
+    int32_t version = 0;
+
+    bool operator==(const ItemRefHandle& other) const noexcept {
+        return index == other.index && version == other.version;
+    }
+    bool operator!=(const ItemRefHandle& other) const noexcept {
+        return !(*this == other);
+    }
+    bool Valid() const noexcept {
+        return index != 0 || version != 0;
+    }
+};
+
+struct ItemAffixEntry {
+    int64_t guid = 0;        // Resolved via SmallAssetRefStorage (0 if empty/unresolved)
+    uint16_t smallRefId = 0; // Runtime 1-based SmallRefEnchantmentData
+    int16_t exaltStacks = 0; // 0..3
+    int16_t level = 1;       // Roll quality tier 1..10
+};
+
+struct ItemGemEntry {
+    int64_t gemGuid = 0;     // Resolved via SmallAssetRefStorage (gem)
+    uint16_t gemSmallRefId = 0;
+    ItemAffixEntry enchantment{};
+};
+
+struct BagItemSnapshot {
+    int32_t slotIndex = 0;       // Index inside Inventory.items[]
+    ItemRefHandle itemRef{};     // Stable handle used for mutations & equipped cross-ref
+    int64_t itemGuid = 0;        // ItemComponent.ItemData AssetGuid
+
+    uint8_t creationLevel = 1;
+    uint8_t level = 1;           // 1..40
+    uint8_t rarity = 0;          // 0=Common, 1=Magic(Blue), 2=Plagued(Purple), 3=Unique(Gold)
+    uint16_t count = 1;          // Stack count
+
+    bool equipped = false;
+    int32_t equipSlotIndex = -1; // 0..35 when equipped, -1 otherwise
+
+    bool hasStats = false;
+    bool hasDurability = false;
+    int32_t durability = 0;
+    int32_t maxDurability = 0;
+
+    bool hasEnchantment = false;
+    uint8_t affixCount = 0;
+    std::array<ItemAffixEntry, kMaxItemAffixes> affixes{};
+    uint8_t gemCount = 0;
+    uint8_t extraGemSlots = 0;
+    std::array<ItemGemEntry, kMaxItemGems> gems{};
+    ItemAffixEntry facet{};
+
+    bool hasWeapon = false;
+    int32_t armamentIdx = 0;
+};
+
+// Zero-copy refcounted snapshot list (O(1) copy across worker/UI snapshots;
+// drop-in read-only API matching std::vector<BagItemSnapshot>).
+class SharedBagList {
+public:
+    using value_type = BagItemSnapshot;
+    using const_iterator = std::vector<BagItemSnapshot>::const_iterator;
+
+    SharedBagList() = default;
+    explicit SharedBagList(std::shared_ptr<const std::vector<BagItemSnapshot>> data) noexcept
+        : data_(std::move(data)) {}
+
+    bool empty() const noexcept { return !data_ || data_->empty(); }
+    size_t size() const noexcept { return data_ ? data_->size() : 0; }
+    const BagItemSnapshot& operator[](size_t i) const noexcept { return (*data_)[i]; }
+    const BagItemSnapshot* data() const noexcept { return data_ ? data_->data() : nullptr; }
+    const_iterator begin() const noexcept { return data_ ? data_->begin() : EmptyVec().begin(); }
+    const_iterator end() const noexcept { return data_ ? data_->end() : EmptyVec().end(); }
+
+private:
+    static const std::vector<BagItemSnapshot>& EmptyVec() noexcept {
+        static const std::vector<BagItemSnapshot> kEmpty;
+        return kEmpty;
+    }
+    std::shared_ptr<const std::vector<BagItemSnapshot>> data_;
+};
+
+struct TransformItemRequest {
+    ItemRefHandle itemRef{};
+    int64_t targetGuid = 0;
+    ItemCat currentCategory = ItemCat::Other;
+    ItemCat targetCategory = ItemCat::Other;
+    uint8_t level = 0;         // 0 = preserve existing (or default to clamped hero level)
+    uint8_t rarity = 0xFF;     // 0xFF = auto (preserve for gear, 0 for non-gear)
+    uint16_t count = 0;        // 0 = auto (1 for gear, preserve/1 for stackables)
+    bool resetAffixes = false; // if true, clears existing enchantments on transform
+};
+
+struct EditAffixSpec {
+    int64_t guid = 0;        // Enchantment AssetGuid (resolved dynamically to SmallRefId)
+    int16_t exaltStacks = 0; // 0..3
+    int16_t level = 10;      // 1..10
+};
+
+struct EditItemStatsRequest {
+    ItemRefHandle itemRef{};
+    bool setLevel = false;
+    uint8_t level = 1;             // 1..40
+    bool setRarity = false;
+    uint8_t rarity = 0;            // 0..3
+    bool setCount = false;
+    uint16_t count = 1;            // 1..9999
+    bool repairDurability = false; // sets durability = maxDurability
+    bool setExtraGemSlots = false;
+    uint8_t extraGemSlots = 0;     // 0..3
+};
+
+struct EditItemAffixesRequest {
+    ItemRefHandle itemRef{};
+    std::vector<EditAffixSpec> affixes; // 0..kMaxItemAffixes (6)
+    bool autoUpgradeRarity = true;      // if !affixes.empty() && rarity == 0 -> Magic (1)
+    bool setFacet = false;
+    EditAffixSpec facet{};              // guid == 0 clears facet
+};
+
+struct LiveSnapshot {
+    // Connection & frame state
+    bool connected = false;
+    bool inWorld = false;
+    bool hasVerifiedFrame = false;
+    bool hasPredictedFrame = false;
+    uint32_t pid = 0;
+    std::wstring statusMessage = L"未检测到游戏";
+
+    // Real-time vitals (Quantum FP converted to float)
+    float hp = 0.0f;
+    float maxHp = 0.0f;
+    float stamina = 0.0f;
+    float maxStamina = 0.0f;
+    float focus = 0.0f;
+    float maxFocus = 0.0f;
+
+    // Character progression
+    int32_t level = 0;
+    int64_t experience = 0;
+    int32_t activeClassId = 0;
+
+    // Indexed directly by CharacterClass enum value (0 .. kMaxClassCount-1).
+    // Each entry also carries its own classId field.
+    std::array<ClassInsightEntry, kMaxClassCount> classInsights{};
+
+    // Currency & Live Inventory (Phase 2)
+    int32_t gold = 0;
+    int32_t crucibleCurrency = 0;
+    bool itemTablesReady = false;
+    uint64_t bagRevision = 0;
+    SharedBagList bagItems;
+
+    // Active toggle states
+    bool lockHp = false;
+    bool lockStamina = false;
+    bool infiniteFocus = false;
+    bool invincible = false;
+    bool invisible = false;
+
+    // Monotonic action feedback for UI toast display
+    uint64_t lastActionSeq = 0;
+    bool lastActionSuccess = true;
+    std::wstring lastActionMessage;
+
+    const ClassInsightEntry* FindClassInsight(int32_t classId) const noexcept {
+        if (classId < 0 || static_cast<size_t>(classId) >= classInsights.size()) {
+            return nullptr;
+        }
+        return &classInsights[static_cast<size_t>(classId)];
+    }
+
+    const BagItemSnapshot* FindBagItem(const ItemRefHandle& ref) const noexcept {
+        for (const auto& item : bagItems) {
+            if (item.itemRef == ref) {
+                return &item;
+            }
+        }
+        return nullptr;
+    }
+};
+
+// Thread-safe external memory trainer engine.
+// All methods may be called safely from the Win32 UI thread; memory I/O runs
+// exclusively on the internal 60Hz worker thread.
+class TrainerEngine {
+public:
+    TrainerEngine();
+    ~TrainerEngine();
+
+    TrainerEngine(const TrainerEngine&) = delete;
+    TrainerEngine& operator=(const TrainerEngine&) = delete;
+
+    // Lifecycle
+    bool Start();
+    void Stop();
+
+    // Thread-safe snapshot copy for UI rendering (~20Hz)
+    LiveSnapshot GetSnapshot() const;
+
+    // Real-time toggles (applied continuously on Verified + Predicted frames;
+    // original flags are cleanly restored on toggle-off and Stop())
+    void SetLockHp(bool enabled);
+    void SetLockStamina(bool enabled);
+    void SetInfiniteFocus(bool enabled);
+    void SetInvincible(bool enabled);
+    void SetInvisible(bool enabled);
+
+    // Queued one-shot mutations (non-blocking; result reported via lastActionSeq / lastActionMessage)
+    bool RequestSetLevel(int32_t level);
+    bool RequestSetClassInsight(int32_t classId, int32_t currentPoints, bool setDiscovered = true);
+    bool RequestAddClassInsight(int32_t classId, int32_t delta);
+    bool RequestAddAllClassesInsight(int32_t delta);
+    bool RequestAddClassesInsight(const int32_t* classIds, size_t count, int32_t delta);
+    bool RequestUnlockAllClasses();
+    bool RequestUnlockClasses(const int32_t* classIds, size_t count);
+
+    // Phase 2: Item/Equipment Spawner (in-place transform), Affix/Stats Editor, & Currency
+    bool RequestTransformBagItem(const TransformItemRequest& req);
+    bool RequestEditBagItemStats(const EditItemStatsRequest& req);
+    bool RequestSetBagItemAffixes(const EditItemAffixesRequest& req);
+    bool RequestSetGold(int32_t gold);
+    bool RequestSetCrucibleCurrency(int32_t amount);
+    void RequestRefreshBag();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace nrfw

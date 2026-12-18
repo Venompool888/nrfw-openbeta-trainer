@@ -1,0 +1,565 @@
+#!/usr/bin/env node
+// Packs official No Rest for the Wicked Open Beta UI kit sprites, 25 class crests
+// (24 playable + Cerim), and deduplicated item icons for all catalog items into a
+// single compact binary archive (src/nrfw_assets.pak) plus C++20 manifest files
+// (src/asset_manifest.hpp & src/asset_manifest.cpp).
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const trainerRoot = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(trainerRoot, '..', '..');
+
+const require = createRequire(import.meta.url);
+const sharp = require(path.join(repoRoot, 'node_modules', 'sharp'));
+
+const uiKitRoot = path.join(repoRoot, 'open beta', 'ui-kit', 'NRFW-Open-Beta-UI');
+const openBetaRoot = path.join(repoRoot, 'open beta');
+const itemsTsvPath = path.join(openBetaRoot, 'diff', 'items.tsv');
+const classesTsvPath = path.join(openBetaRoot, 'diff', 'classes.tsv');
+const itemCatalogCppPath = path.join(trainerRoot, 'src', 'item_catalog.cpp');
+const classCatalogHppPath = path.join(trainerRoot, 'src', 'class_catalog.hpp');
+
+const outPakPath = path.join(trainerRoot, 'src', 'nrfw_assets.pak');
+const outHppPath = path.join(trainerRoot, 'src', 'asset_manifest.hpp');
+const outCppPath = path.join(trainerRoot, 'src', 'asset_manifest.cpp');
+
+const TRANSPARENT = { r: 0, g: 0, b: 0, alpha: 0 };
+
+// Curated official NRFW Open Beta UI kit sprites.
+// Enum order here matches asset indices 0..(UI_SPRITES.length - 1) in nrfw_assets.pak.
+const UI_SPRITES = [
+  // --- Inventory Category Tab Bar Icons (48x48 square, crisp alpha) ---
+  { name: 'CatAll',                 rel: '07-icons-hud-input-glyphs/界面标记/uiMenuHubInventoryIcon.png',        w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Inventory / All category icon' },
+  { name: 'CatGear',                rel: '06-icons-skills-runes-status/技能与效果/uiInventoryTabGearIcon.png',   w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Equipment/Gear tab icon (inactive)' },
+  { name: 'CatGearSelected',        rel: '01-ui-frames-panels/按钮与槽位/uiInventoryTabGearIconSelected.png',    w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Equipment/Gear tab icon (selected gold)' },
+  { name: 'CatWeapon',              rel: '06-icons-skills-runes-status/技能与效果/uiInventoryTabMainhandIcon.png', w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Weapons tab icon (inactive)' },
+  { name: 'CatWeaponSelected',      rel: '01-ui-frames-panels/按钮与槽位/uiInventoryTabMainhandIconSelected.png', w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Weapons tab icon (selected gold)' },
+  { name: 'CatArmor',               rel: '06-icons-skills-runes-status/技能与效果/uiInventoryTabArmorIcon.png',  w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Armor tab icon (inactive)' },
+  { name: 'CatArmorSelected',       rel: '01-ui-frames-panels/按钮与槽位/uiInventoryTabArmorIconSelected.png',   w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Armor tab icon (selected gold)' },
+  { name: 'CatTools',               rel: '06-icons-skills-runes-status/技能与效果/uiInventoryTabToolsIcon.png',  w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Tools tab icon (inactive)' },
+  { name: 'CatToolsSelected',       rel: '01-ui-frames-panels/按钮与槽位/uiInventoryTabToolsIconSelected.png',   w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Tools tab icon (selected gold)' },
+  { name: 'CatFood',                rel: '06-icons-skills-runes-status/增益与状态/uiInventoryFoodIcon.png',      w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Food/Consumables tab icon (inactive)' },
+  { name: 'CatFoodSelected',        rel: '01-ui-frames-panels/按钮与槽位/uiInventoryTabFoodIconSelected.png',    w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Food/Consumables tab icon (selected gold)' },
+  { name: 'CatConsumables',         rel: '06-icons-skills-runes-status/技能与效果/uiInventoryTabConsumablesIcon.png', w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Potions/Runes tab icon (inactive)' },
+  { name: 'CatConsumablesSelected', rel: '01-ui-frames-panels/按钮与槽位/uiInventoryTabConsumablesIconSelected.png', w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Potions/Runes tab icon (selected gold)' },
+  { name: 'CatCrafting',            rel: '06-icons-skills-runes-status/技能与效果/uiInventoryTabCraftingIcon.png', w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Resources/Materials anvil icon (inactive)' },
+  { name: 'CatCraftingSelected',    rel: '01-ui-frames-panels/按钮与槽位/uiInventoryTabCraftingIconSelected.png', w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Resources/Materials anvil icon (selected gold)' },
+  { name: 'CatMisc',                rel: '06-icons-skills-runes-status/技能与效果/uiInventoryTabMiscIcon.png',   w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Misc/Pouch tab icon (inactive)' },
+  { name: 'CatMiscSelected',        rel: '01-ui-frames-panels/按钮与槽位/uiInventoryTabMiscIconSelected.png',    w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Misc/Pouch tab icon (selected gold)' },
+  { name: 'CatKeys',                rel: '07-icons-hud-input-glyphs/界面标记/uiInventoryTabKeyIcon.png',         w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Keys/Quest tab icon (inactive)' },
+  { name: 'CatKeysSelected',        rel: '01-ui-frames-panels/按钮与槽位/uiInventoryTabKeyIconSelected.png',     w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Keys/Quest tab icon (selected gold)' },
+  { name: 'CatTrinkets',            rel: '06-icons-skills-runes-status/技能与效果/uiInventoryTabTrinketsIcon.png', w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Rings/Trinkets tab icon (inactive)' },
+  { name: 'CatTrinketsSelected',    rel: '01-ui-frames-panels/按钮与槽位/uiInventoryTabTrinketsIconSelected.png', w: 48, h: 48, mode: 'iconPad', pad: 4, rgba: true, desc: 'Rings/Trinkets tab icon (selected gold)' },
+
+  // --- Selection Ring & Inventory Tile Chrome ---
+  { name: 'TabSelectionRing',       rel: '01-ui-frames-panels/按钮与槽位/uiCircleSelectedButton.png',            w: 72, h: 72, mode: 'iconPad', pad: 2, rgba: true, desc: 'Hand-painted golden circular halo for active category tab' },
+  { name: 'SlotBgNormal',           rel: '01-ui-frames-panels/按钮与槽位/uiSlotBgLatest.png',                    w: 84, h: 84, mode: 'trimFill',        rgba: true, desc: 'Dark recessed chipped-edge inventory tile background' },
+  { name: 'SlotBgMasterwork',       rel: '01-ui-frames-panels/按钮与槽位/uiMasterWorksSlotBg.png',               w: 84, h: 84, mode: 'trimFill',        rgba: true, desc: 'Warm dark-bronze masterwork tile background' },
+  { name: 'SlotBgMagical',          rel: '01-ui-frames-panels/按钮与槽位/uiRarityMagicalSlotBg.png',             w: 84, h: 84, mode: 'trimFill',        rgba: true, desc: 'Sapphire painterly stardust tile background (Magic/Blue)' },
+  { name: 'SlotBgPlagued',          rel: '01-ui-frames-panels/按钮与槽位/uiRarityPlaguedSlotBg.png',             w: 84, h: 84, mode: 'trimFill',        rgba: true, desc: 'Crimson-plum infected vein tile background (Plagued/Purple)' },
+  { name: 'SlotBgUnique',           rel: '01-ui-frames-panels/按钮与槽位/uiRarityUniquedSlotBg.png',             w: 84, h: 84, mode: 'trimFill',        rgba: true, desc: 'Burnished amber dust tile background (Unique/Gold)' },
+  { name: 'SlotSelectedFrame',      rel: '01-ui-frames-panels/按钮与槽位/uiInventoryHighlightSlot04.png',        w: 88, h: 88, mode: 'trimFill',        rgba: true, desc: 'Hand-painted warm-white frame for selected inventory tile' },
+  { name: 'SlotSelectedGlow',       rel: '01-ui-frames-panels/按钮与槽位/uiMenuSlotSelect.png',                  w: 88, h: 88, mode: 'trimFill',        rgba: true, desc: 'Luminous chipped hover/selection border for item tile' },
+  { name: 'SlotEquippedBadge',      rel: '07-icons-hud-input-glyphs/界面标记/uiMenuInventoryEquipedIcon.png',    w: 32, h: 32, mode: 'contain',         rgba: true, desc: 'Official equipped hand/crest corner badge' },
+  { name: 'SlotCountBackdrop',      rel: '01-ui-frames-panels/界面底板/uiInventoryCountBackground02.png',        w: 48, h: 36, mode: 'contain',         rgba: true, desc: 'Dark ink corner brush behind bottom-right stack count' },
+  { name: 'SlotExaltedIndicator',   rel: '01-ui-frames-panels/按钮与槽位/uiExaltedSlotIndicator.png',            w: 64, h: 64, mode: 'contain',         rgba: true, desc: 'Exalted item corner glow indicator' },
+  { name: 'GemSocketEmpty',         rel: '01-ui-frames-panels/按钮与槽位/uiGemSlot01.png',                       w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Circular runic gem socket icon' },
+
+  // --- Atmospheric Painterly Textures, Dividers, Frames & Ornaments ---
+  { name: 'PanelBackdropWide',      rel: '01-ui-frames-panels/边框与面板/uiPopupWindowBackground02.png',         w: 640, h: 295, mode: 'fitInside',     rgba: false, quality: 92, desc: 'Dark painterly wide panel texture with filigree arcs' },
+  { name: 'PanelBackdropSquare',    rel: '01-ui-frames-panels/边框与面板/uiPopupBackground.png',                 w: 512, h: 539, mode: 'fitInside',     rgba: false, quality: 92, desc: 'Dark painterly square panel texture with Cerim border' },
+  { name: 'HeaderBannerGold',       rel: '01-ui-frames-panels/通知与提示/uiHudNotificationBackTextureGoldRim.png', w: 512, h: 54, mode: 'fitInside',    rgba: true, desc: 'Warm bronze-sepia header banner with gold rim & diamond' },
+  { name: 'DividerWicked',          rel: '01-ui-frames-panels/花纹与分隔线/uiWickedDivider.png',                 w: 560, h: 14, mode: 'fitInside',     rgba: true, desc: 'Distressed horizontal divider with center diamond chevron' },
+  { name: 'DividerInventory',       rel: '01-ui-frames-panels/花纹与分隔线/uiInventoryPanelSeperator.png',       w: 480, h: 6,  mode: 'fitInside',     rgba: true, desc: 'Subtle horizontal inventory panel separator line' },
+  { name: 'OrnamentTopCentre',      rel: '01-ui-frames-panels/花纹与分隔线/uiOrnamentTopCentre.png',             w: 222, h: 42, mode: 'fitInside',     rgba: true, desc: 'Hand-painted cream chevron-diamond top ornament' },
+  { name: 'OrnamentGoldFiligree',   rel: '01-ui-frames-panels/花纹与分隔线/uiFoundersTag.png',                   w: 220, h: 110, mode: 'fitInside',    rgba: true, desc: 'Molten-gold curved filigree flourish' },
+  { name: 'ButtonHighlightFrame',   rel: '01-ui-frames-panels/按钮与槽位/uiButtonHighlightTexture02.png',        w: 344, h: 45, mode: 'fitInside',     rgba: true, desc: 'Pointed-diamond gold button highlight border' },
+  { name: 'ButtonDoubleDiamondFrame', rel: '01-ui-frames-panels/按钮与槽位/uiMenuButtonFrameTexture.png',      w: 260, h: 72, mode: 'fitInside',     rgba: true, desc: 'Double-diamond beveled title/button frame' },
+  { name: 'LogoHorizontal',         rel: '10-official-media-kit/标志/nrftw-logo-horizontal.png',                 w: 360, h: 101, mode: 'fitInside',    rgba: true, desc: 'Official molten-gold No Rest for the Wicked horizontal logo' },
+
+  // --- Painterly Vital Bars (HP / Stamina / Focus / Meter Frame) ---
+  { name: 'BarHpBack',              rel: '07-icons-hud-input-glyphs/血条与进度/UiHudHpBarBackTextureDaniel.png', w: 320, h: 43, mode: 'fitInside',     rgba: true, desc: 'Painterly HP bar angled track background' },
+  { name: 'BarHpFill',              rel: '07-icons-hud-input-glyphs/血条与进度/uiHudHpBarDaniel.png',            w: 320, h: 43, mode: 'fitInside',     rgba: true, desc: 'Painterly crimson HP bar fill' },
+  { name: 'BarStaminaBack',         rel: '07-icons-hud-input-glyphs/血条与进度/uiStaminaBarCellBackground_0.png', w: 320, h: 12, mode: 'fitInside',    rgba: true, desc: 'Painterly Stamina bar track background' },
+  { name: 'BarStaminaFill',         rel: '07-icons-hud-input-glyphs/血条与进度/uiStaminaBarCellFill02_0.png',    w: 320, h: 12, mode: 'fitInside',     rgba: true, desc: 'Painterly moss-emerald Stamina bar fill' },
+  { name: 'BarFocusBack',           rel: '07-icons-hud-input-glyphs/血条与进度/focusBarCellBack02.png',          w: 320, h: 14, mode: 'fitInside',     rgba: true, desc: 'Painterly Focus bar track background' },
+  { name: 'BarFocusFill',           rel: '07-icons-hud-input-glyphs/血条与进度/focusBarCellFill02.png',          w: 320, h: 14, mode: 'fitInside',     rgba: true, desc: 'Painterly burnished-amber Focus bar fill' },
+  { name: 'BarMeterFrame',          rel: '07-icons-hud-input-glyphs/钓鱼界面/meterFrame.png',                    w: 320, h: 33, mode: 'fitInside',     rgba: true, desc: 'Hand-painted cream-gold chipped meter frame' },
+
+  // --- Currency, Top-Level Navigation & Utility Glyphs ---
+  { name: 'CurrencyGold',           rel: '07-icons-hud-input-glyphs/货币/uiHudMoneyGoldIcon.png',                w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official Cerim Gold Coin' },
+  { name: 'CurrencySilver',         rel: '07-icons-hud-input-glyphs/货币/uiHudMoneySilverIcon.png',              w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official Silver Coin' },
+  { name: 'CurrencyBronze',         rel: '07-icons-hud-input-glyphs/货币/uiHudMoneyBronzeIcon.png',              w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official Copper/Bronze Coin' },
+  { name: 'CurrencyCrucible',       rel: '05-icons-items-equipment/道具与材料/gloamseed.png',                    w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official Gloamseed (Crucible currency)' },
+  { name: 'NavTabStats',            rel: '07-icons-hud-input-glyphs/界面标记/uiMenuHubStatsIcon.png',            w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Navigation icon: Stats / Tab 0' },
+  { name: 'NavTabClasses',          rel: '07-icons-hud-input-glyphs/界面标记/uiMenuHubClassesIcon.png',          w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Navigation icon: Classes section' },
+  { name: 'NavTabInventory',        rel: '07-icons-hud-input-glyphs/界面标记/uiMenuHubInventoryIcon.png',        w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Navigation icon: Inventory / Tab 1' },
+  { name: 'NavTabSettings',         rel: '07-icons-hud-input-glyphs/界面标记/uiMenuHubSettingsIcon.png',         w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Navigation icon: Settings & Updater / Tab 2' },
+  { name: 'IconSearch',             rel: '07-icons-hud-input-glyphs/界面标记/uiSearchIcon.png',                  w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Distressed painterly search magnifying glass' },
+  { name: 'IconIchor',              rel: '07-icons-hud-input-glyphs/界面标记/ichorIcon.png',                     w: 40, h: 48, mode: 'contain',         rgba: true, desc: 'Plague Ichor crest emblem' },
+  { name: 'IconPlagueSkull',        rel: '01-ui-frames-panels/通知与提示/uiPlagueToastSkull.png',                w: 48, h: 48, mode: 'iconPad', pad: 2, rgba: true, desc: 'Plague skull emblem' },
+];
+
+// Fallback icon files for items whose icon column in items.tsv is blank but a real texture exists.
+const FALLBACK_ITEM_ICONS = new Map([
+  ['3998023958571820679', path.join(openBetaRoot, 'public', 'game-assets', 'icons', 'plagueFrenzy_Icon_-5751878154652447922.png')],
+  ['1600292959367603929', path.join(repoRoot, 'public', 'game-assets', 'icons', 'reinforcedBowgun_25181.png')],
+]);
+
+function parseTsv(filePath) {
+  const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  const lines = raw.split(/\r?\n/);
+  if (lines.length === 0) return [];
+  const header = lines[0].split('\t').map((h) => h.trim());
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line) continue;
+    const cols = line.split('\t');
+    const obj = {};
+    for (let j = 0; j < header.length; j++) {
+      obj[header[j]] = cols[j] ?? '';
+    }
+    rows.push(obj);
+  }
+  return rows;
+}
+
+function parseCatalogItemGuids(cppPath) {
+  const src = fs.readFileSync(cppPath, 'utf8');
+  const guids = [];
+  const re = /\{(-?\d+)LL,\s*ItemCat::\w+,/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    guids.push(m[1]);
+  }
+  return guids;
+}
+
+function parsePlayableClassIds(hppPath) {
+  const src = fs.readFileSync(hppPath, 'utf8');
+  const ids = [];
+  const re = /\{\s*(\d+),\s*L"[^"]+",\s*L"[^"]+",\s*\d+,/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    ids.push(Number(m[1]));
+  }
+  return ids;
+}
+
+async function encodeUiSprite(spec) {
+  const srcPath = path.join(uiKitRoot, spec.rel);
+  if (!fs.existsSync(srcPath)) {
+    throw new Error(`Missing UI kit sprite: ${srcPath}`);
+  }
+  let pipe = sharp(srcPath).ensureAlpha();
+  if (spec.mode === 'iconPad') {
+    const pad = spec.pad ?? 2;
+    const innerW = Math.max(1, spec.w - pad * 2);
+    const innerH = Math.max(1, spec.h - pad * 2);
+    // Trim transparent margin first so icons fill the square uniformly.
+    const trimmed = await pipe.trim({ threshold: 4 }).toBuffer();
+    pipe = sharp(trimmed)
+      .resize(innerW, innerH, { fit: 'contain', background: TRANSPARENT, kernel: sharp.kernel.lanczos3 })
+      .extend({ top: pad, bottom: pad, left: pad, right: pad, background: TRANSPARENT });
+  } else if (spec.mode === 'trimFill') {
+    const trimmed = await pipe.trim({ threshold: 4 }).toBuffer();
+    pipe = sharp(trimmed).resize(spec.w, spec.h, { fit: 'fill', kernel: sharp.kernel.lanczos3 });
+  } else if (spec.mode === 'contain') {
+    pipe = pipe.resize(spec.w, spec.h, { fit: 'contain', background: TRANSPARENT, kernel: sharp.kernel.lanczos3 });
+  } else if (spec.mode === 'fitInside') {
+    pipe = pipe.resize(spec.w, spec.h, { fit: 'inside', withoutEnlargement: true, kernel: sharp.kernel.lanczos3 });
+  } else {
+    throw new Error(`Unknown resize mode: ${spec.mode}`);
+  }
+
+  const pngOpts = spec.rgba
+    ? { compressionLevel: 9, adaptiveFiltering: true }
+    : { compressionLevel: 9, palette: true, quality: spec.quality ?? 92, effort: 8, dither: 0.4 };
+
+  const { data, info } = await pipe.png(pngOpts).toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height, srcPath };
+}
+
+async function encodeClassIcon(srcPath) {
+  const trimmed = await sharp(srcPath).ensureAlpha().trim({ threshold: 4 }).toBuffer();
+  const { data, info } = await sharp(trimmed)
+    .resize(44, 44, { fit: 'contain', background: TRANSPARENT, kernel: sharp.kernel.lanczos3 })
+    .extend({ top: 2, bottom: 2, left: 2, right: 2, background: TRANSPARENT })
+    .png({ compressionLevel: 9, adaptiveFiltering: true })
+    .toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
+
+async function encodeItemIcon(srcPath) {
+  const { data, info } = await sharp(srcPath)
+    .ensureAlpha()
+    .resize(72, 72, { fit: 'contain', background: TRANSPARENT, kernel: sharp.kernel.lanczos3 })
+    .png({ compressionLevel: 9, palette: true, quality: 92, effort: 8, dither: 0.4 })
+    .toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
+
+async function runPool(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  async function worker() {
+    while (true) {
+      const i = nextIdx++;
+      if (i >= items.length) break;
+      results[i] = await fn(items[i], i);
+    }
+  }
+  const workers = [];
+  for (let w = 0; w < Math.min(concurrency, items.length); w++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+  return results;
+}
+
+function sha256File(filePath) {
+  const buf = fs.readFileSync(filePath);
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function compareSignedInt64Str(a, b) {
+  const ba = BigInt(a);
+  const bb = BigInt(b);
+  return ba < bb ? -1 : ba > bb ? 1 : 0;
+}
+
+async function main() {
+  const t0 = Date.now();
+  console.log('[pack_assets] Loading Open Beta catalogs & TSVs...');
+
+  const catalogGuids = parseCatalogItemGuids(itemCatalogCppPath);
+  const playableClassIds = parsePlayableClassIds(classCatalogHppPath);
+  const itemRows = parseTsv(itemsTsvPath);
+  const classRows = parseTsv(classesTsvPath);
+
+  console.log(`[pack_assets] Catalog items: ${catalogGuids.length}, playable classes: ${playableClassIds.length}`);
+
+  const itemTsvByGuid = new Map();
+  for (const row of itemRows) {
+    if (row.guid) itemTsvByGuid.set(row.guid.trim(), row);
+  }
+  const classTsvById = new Map();
+  for (const row of classRows) {
+    const cid = Number(row.classId);
+    if (Number.isFinite(cid) && cid > 0) classTsvById.set(cid, row);
+  }
+
+  // 1. Encode all UI kit sprites (indices 0 .. UI_SPRITES.length - 1)
+  console.log(`[pack_assets] Encoding ${UI_SPRITES.length} official UI kit sprites...`);
+  const uiEncoded = await runPool(UI_SPRITES, 12, async (spec) => {
+    const res = await encodeUiSprite(spec);
+    return { ...spec, ...res };
+  });
+
+  // 2. Encode class icons (all 24 playable classes + Cerim classId 42)
+  const targetClassIds = [...playableClassIds];
+  if (!targetClassIds.includes(42)) targetClassIds.push(42);
+  targetClassIds.sort((a, b) => a - b);
+
+  const classJobs = [];
+  for (const cid of targetClassIds) {
+    const row = classTsvById.get(cid);
+    if (!row || !row.icon) {
+      console.warn(`[pack_assets] WARN: classId ${cid} has no icon in classes.tsv`);
+      continue;
+    }
+    const srcPath = path.join(openBetaRoot, row.icon);
+    if (!fs.existsSync(srcPath)) {
+      console.warn(`[pack_assets] WARN: missing class icon file: ${srcPath}`);
+      continue;
+    }
+    classJobs.push({ classId: cid, srcPath, name: row.name || String(cid) });
+  }
+  console.log(`[pack_assets] Encoding ${classJobs.length} class icons (48x48 RGBA PNG)...`);
+  const classEncoded = await runPool(classJobs, 12, async (job) => {
+    const res = await encodeClassIcon(job.srcPath);
+    return { ...job, ...res };
+  });
+
+  // 3. Resolve & deduplicate item icons (by normalized path + SHA-256 content hash)
+  const uniqueSourceByHash = new Map(); // hash -> { hash, srcPath, assetSlot }
+  const uniqueSources = [];
+  const itemGuidToHash = []; // { guid, hash }
+  let missingItemIcons = 0;
+
+  for (const guid of catalogGuids) {
+    let resolvedPath = null;
+    const row = itemTsvByGuid.get(guid);
+    if (row && row.icon) {
+      const pBeta = path.join(openBetaRoot, row.icon);
+      const pMain = path.join(repoRoot, row.icon);
+      if (fs.existsSync(pBeta)) resolvedPath = pBeta;
+      else if (fs.existsSync(pMain)) resolvedPath = pMain;
+    }
+    if (!resolvedPath && FALLBACK_ITEM_ICONS.has(guid)) {
+      const fb = FALLBACK_ITEM_ICONS.get(guid);
+      if (fs.existsSync(fb)) resolvedPath = fb;
+    }
+    if (!resolvedPath) {
+      missingItemIcons++;
+      continue;
+    }
+
+    const hash = sha256File(resolvedPath);
+    if (!uniqueSourceByHash.has(hash)) {
+      const rec = { hash, srcPath: resolvedPath, localIdx: uniqueSources.length };
+      uniqueSourceByHash.set(hash, rec);
+      uniqueSources.push(rec);
+    }
+    itemGuidToHash.push({ guid, hash });
+  }
+
+  console.log(
+    `[pack_assets] Encoding ${uniqueSources.length} unique item icons (covering ${itemGuidToHash.length}/${catalogGuids.length} items, ${missingItemIcons} without icon)...`
+  );
+  const itemEncoded = await runPool(uniqueSources, 12, async (rec) => {
+    const res = await encodeItemIcon(rec.srcPath);
+    return { ...rec, ...res };
+  });
+
+  // 4. Assemble unified entry list
+  const entries = [];
+  let uiBytes = 0;
+  for (const u of uiEncoded) {
+    entries.push({ data: u.data, width: u.width, height: u.height, tag: `ui:${u.name}` });
+    uiBytes += u.data.length;
+  }
+
+  const classMap = []; // { classId, assetIndex }
+  let classBytes = 0;
+  for (const c of classEncoded) {
+    const assetIndex = entries.length;
+    entries.push({ data: c.data, width: c.width, height: c.height, tag: `class:${c.classId}` });
+    classMap.push({ classId: c.classId, assetIndex });
+    classBytes += c.data.length;
+  }
+
+  const hashToAssetIndex = new Map();
+  let itemBytes = 0;
+  for (const it of itemEncoded) {
+    const assetIndex = entries.length;
+    entries.push({ data: it.data, width: it.width, height: it.height, tag: `item:${path.basename(it.srcPath)}` });
+    hashToAssetIndex.set(it.hash, assetIndex);
+    itemBytes += it.data.length;
+  }
+
+  const itemMap = itemGuidToHash
+    .map(({ guid, hash }) => ({ guid, assetIndex: hashToAssetIndex.get(hash) }))
+    .sort((a, b) => compareSignedInt64Str(a.guid, b.guid));
+
+  // Verify no duplicate GUIDs in sorted lookup table
+  for (let i = 1; i < itemMap.length; i++) {
+    if (itemMap[i].guid === itemMap[i - 1].guid) {
+      throw new Error(`Duplicate item GUID in manifest: ${itemMap[i].guid}`);
+    }
+  }
+
+  // 5. Write binary NPAK archive
+  // Header (16B): magic "NPAK" (4B), version (u32=1), entryCount (u32), reserved (u32=0)
+  // Directory (entryCount * 12B): { uint32_t offset; uint32_t size; uint16_t width; uint16_t height; }
+  // Data: 4-byte aligned raw PNG blobs
+  const headerSize = 16;
+  const dirSize = entries.length * 12;
+  let dataOffset = (headerSize + dirSize + 3) & ~3;
+
+  const offsets = new Array(entries.length);
+  for (let i = 0; i < entries.length; i++) {
+    offsets[i] = dataOffset;
+    dataOffset = (dataOffset + entries[i].data.length + 3) & ~3;
+  }
+
+  const totalPakSize = dataOffset;
+  const pakBuf = Buffer.alloc(totalPakSize, 0);
+
+  pakBuf.write('NPAK', 0, 4, 'ascii');
+  pakBuf.writeUInt32LE(1, 4);
+  pakBuf.writeUInt32LE(entries.length, 8);
+  pakBuf.writeUInt32LE(0, 12);
+
+  for (let i = 0; i < entries.length; i++) {
+    const dirPos = headerSize + i * 12;
+    const e = entries[i];
+    pakBuf.writeUInt32LE(offsets[i], dirPos);
+    pakBuf.writeUInt32LE(e.data.length, dirPos + 4);
+    pakBuf.writeUInt16LE(e.width, dirPos + 8);
+    pakBuf.writeUInt16LE(e.height, dirPos + 10);
+    e.data.copy(pakBuf, offsets[i]);
+  }
+
+  fs.writeFileSync(outPakPath, pakBuf);
+
+  // 6. Generate lightweight C++20 header (src/asset_manifest.hpp)
+  const enumLines = UI_SPRITES.map(
+    (s, idx) => `    ${s.name.padEnd(28)} = ${String(idx).padStart(2)}u, // ${uiEncoded[idx].width}x${uiEncoded[idx].height} - ${s.desc}`
+  ).join('\n');
+
+  const hppContent = `#pragma once
+
+// Auto-generated by scripts/pack_assets.mjs — DO NOT EDIT MANUALLY.
+// Binary archive format ("NPAK" v1) embedded via app.rc:
+//   201 RCDATA "nrfw_assets.pak"
+
+#include <cstdint>
+
+namespace nrfw {
+
+inline constexpr uint32_t kAssetPakResourceId = 201u;
+inline constexpr uint32_t kAssetPakMagic      = 0x4B41504Eu; // "NPAK" (little-endian)
+inline constexpr uint32_t kAssetPakVersion    = 1u;
+
+struct PakHeader {
+    char     magic[4];   // "NPAK"
+    uint32_t version;    // 1
+    uint32_t entryCount; // total PNG entries in directory
+    uint32_t reserved;   // 0
+};
+static_assert(sizeof(PakHeader) == 16, "PakHeader must be 16 bytes");
+
+struct PakEntry {
+    uint32_t offset; // byte offset from start of .pak to raw PNG data
+    uint32_t size;   // PNG byte length
+    uint16_t width;  // decoded pixel width
+    uint16_t height; // decoded pixel height
+};
+static_assert(sizeof(PakEntry) == 12, "PakEntry must be 12 bytes");
+
+enum class UiSprite : uint16_t {
+${enumLines}
+    Count                        = ${UI_SPRITES.length}u
+};
+
+// Returns the NPAK directory entry index for a UI kit sprite.
+uint32_t GetUiSpriteAssetIndex(UiSprite s) noexcept;
+
+// Fast O(log N) binary search for an item icon by AssetGuid. Returns -1 if no icon is packed.
+int32_t FindItemIconAssetIndex(int64_t itemGuid) noexcept;
+
+// Fast lookup for a class crest icon by Open Beta classId (all 24 playable classes + Cerim 42).
+// Returns -1 if no icon is packed.
+int32_t FindClassIconAssetIndex(int32_t classId) noexcept;
+
+// Total number of packed PNG entries in nrfw_assets.pak.
+uint32_t GetTotalPackedAssetCount() noexcept;
+
+} // namespace nrfw
+`;
+
+  // 7. Generate C++20 implementation (src/asset_manifest.cpp)
+  const classTableLines = classMap
+    .map((c) => `    { ${String(c.classId).padStart(2)}, ${c.assetIndex}u },`)
+    .join('\n');
+
+  const itemTableLines = itemMap
+    .map((it) => `    { ${it.guid}LL, ${it.assetIndex}u },`)
+    .join('\n');
+
+  const cppContent = `// Auto-generated by scripts/pack_assets.mjs — DO NOT EDIT MANUALLY.
+#include "asset_manifest.hpp"
+
+#include <algorithm>
+#include <cstddef>
+
+namespace nrfw {
+
+namespace {
+
+struct ItemIconMapping {
+    int64_t  guid;
+    uint32_t assetIndex;
+};
+
+struct ClassIconMapping {
+    int32_t  classId;
+    uint32_t assetIndex;
+};
+
+constexpr uint32_t kTotalPackedAssets = ${entries.length}u;
+
+constexpr ClassIconMapping kClassIconTable[${classMap.length}] = {
+${classTableLines}
+};
+
+constexpr ItemIconMapping kItemIconTable[${itemMap.length}] = {
+${itemTableLines}
+};
+
+} // namespace
+
+uint32_t GetUiSpriteAssetIndex(UiSprite s) noexcept {
+    const uint16_t idx = static_cast<uint16_t>(s);
+    if (idx >= static_cast<uint16_t>(UiSprite::Count)) {
+        return 0u;
+    }
+    return static_cast<uint32_t>(idx);
+}
+
+int32_t FindClassIconAssetIndex(int32_t classId) noexcept {
+    for (const auto& entry : kClassIconTable) {
+        if (entry.classId == classId) {
+            return static_cast<int32_t>(entry.assetIndex);
+        }
+    }
+    return -1;
+}
+
+int32_t FindItemIconAssetIndex(int64_t itemGuid) noexcept {
+    const auto* begin = kItemIconTable;
+    const auto* end   = kItemIconTable + (sizeof(kItemIconTable) / sizeof(kItemIconTable[0]));
+    const auto* it    = std::lower_bound(
+        begin, end, itemGuid,
+        [](const ItemIconMapping& entry, int64_t target) noexcept {
+            return entry.guid < target;
+        });
+    if (it != end && it->guid == itemGuid) {
+        return static_cast<int32_t>(it->assetIndex);
+    }
+    return -1;
+}
+
+uint32_t GetTotalPackedAssetCount() noexcept {
+    return kTotalPackedAssets;
+}
+
+} // namespace nrfw
+`;
+
+  fs.writeFileSync(outHppPath, hppContent, 'utf8');
+  fs.writeFileSync(outCppPath, cppContent, 'utf8');
+
+  const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
+  console.log('\n=== NPAK Pack Summary ===');
+  console.log(`Output archive : ${outPakPath}`);
+  console.log(`Total .pak size: ${totalPakSize.toLocaleString()} bytes (${(totalPakSize / 1024 / 1024).toFixed(2)} MB)`);
+  console.log(`Total entries  : ${entries.length}`);
+  console.log(`  UI sprites   : ${uiEncoded.length} (${(uiBytes / 1024).toFixed(1)} KB)`);
+  console.log(`  Class icons  : ${classEncoded.length} (${(classBytes / 1024).toFixed(1)} KB) [24/24 playable + Cerim(42)]`);
+  console.log(`  Item icons   : ${itemEncoded.length} unique PNGs (${(itemBytes / 1024 / 1024).toFixed(2)} MB)`);
+  console.log(`  Item coverage: ${itemMap.length} / ${catalogGuids.length} (${((itemMap.length / catalogGuids.length) * 100).toFixed(2)}%)`);
+  console.log(`  Header + dir : ${(headerSize + dirSize).toLocaleString()} bytes`);
+  console.log(`Generated C++  : ${outHppPath}, ${outCppPath}`);
+  console.log(`Elapsed        : ${elapsed}s`);
+
+  // Also print UI sprite size details for documentation
+  console.log('\n--- UI Sprite Breakdown ---');
+  for (let i = 0; i < uiEncoded.length; i++) {
+    const u = uiEncoded[i];
+    console.log(`  [${String(i).padStart(2)}] ${u.name.padEnd(26)} ${String(u.width).padStart(3)}x${String(u.height).padEnd(3)}  ${String(u.data.length).padStart(7)} B  (${u.rel})`);
+  }
+}
+
+main().catch((err) => {
+  console.error('[pack_assets] FATAL:', err);
+  process.exit(1);
+});

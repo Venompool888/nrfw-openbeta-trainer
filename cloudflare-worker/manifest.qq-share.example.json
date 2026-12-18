@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-18T16:00:00Z",
+  "notice": "当前使用 QQ 闪传外链分发，点击「前往下载」将在默认浏览器打开分享页。",
+  "channels": {
+    "trainer": {
+      "version": "0.2.1",
+      "publishedAt": "2026-12-18",
+      "mode": "external_link",
+      "changelog": "v0.2.1：示例外链模式（QQ 闪传）。用户点击更新按钮后自动打开浏览器下载。",
+      "externalUrl": "https://qfile.qq.com/q/REPLACE_WITH_TRAINER_QQ_SHARE_LINK",
+      "externalLabel": "前往 QQ 闪传下载修改器",
+      "files": []
+    },
+    "zh_patch": {
+      "version": "0.2.6",
+      "publishedAt": "2026-12-18",
+      "mode": "external_link",
+      "changelog": "v0.2.6：示例外链模式（QQ 闪传）。关闭游戏后将压缩包内的 version.dll 与 runtime_patch_delta.json 覆盖到游戏根目录即可。",
+      "externalUrl": "https://qfile.qq.com/q/REPLACE_WITH_ZH_PATCH_QQ_SHARE_LINK",
+      "externalLabel": "前往 QQ 闪传下载汉化包",
+      "files": []
+    }
+  }
+}

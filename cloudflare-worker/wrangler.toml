@@ -1,0 +1,46 @@
+# Cloudflare Worker 配置 — 恶意不息 Open Beta 修改器 & 汉化包更新服务
+# 文档：见同目录 README-部署说明.md
+
+name = "nrfw-openbeta-updater"
+main = "src/index.js"
+compatibility_date = "2025-12-01"
+
+# ---------------------------------------------------------------------------
+# 1. 自定义域名路由（强烈推荐！中国大陆直连必备，避免 *.workers.dev 被阻断）
+#    请将 update.your-domain.com 替换为你托管在 Cloudflare 上的自定义域名。
+#    如果已在 Cloudflare Dashboard -> Workers -> Settings -> Domains & Routes
+#    手动绑定 Custom Domain，则此处保持注释即可。
+# ---------------------------------------------------------------------------
+# routes = [
+#   { pattern = "update.your-domain.com", custom_domain = true }
+# ]
+
+# ---------------------------------------------------------------------------
+# 2. Cloudflare R2 存储桶绑定（用于 "mode": "direct" 一键自动下载更新）
+#    先执行：npx wrangler r2 bucket create nrfw-openbeta-releases
+#    然后取消下方注释并部署即可。
+#    如果只使用 QQ 闪传外链（"mode": "external_link"），可以完全不启用 R2！
+# ---------------------------------------------------------------------------
+# [[r2_buckets]]
+# binding = "RELEASES_BUCKET"
+# bucket_name = "nrfw-openbeta-releases"
+
+# ---------------------------------------------------------------------------
+# 3. 可选：Cloudflare KV 绑定（仅存放 manifest.json 时使用，优先级低于 R2）
+# ---------------------------------------------------------------------------
+# [[kv_namespaces]]
+# binding = "MANIFEST_KV"
+# id = "YOUR_KV_NAMESPACE_ID"
+
+# ---------------------------------------------------------------------------
+# 4. 可选环境变量
+#    - GITHUB_RELEASE_BASE: 若不想用 R2，可填 GitHub Release 下载前缀，Worker
+#      将通过你的自定义域名中转流式代理 /files/<filename>：
+#      例如 "https://github.com/OWNER/REPO/releases/latest/download"
+#    - MANIFEST_CACHE_SECONDS: manifest.json 边缘缓存秒数（默认 60）
+#    - FILE_CACHE_SECONDS: /files/* 边缘缓存秒数（默认 300）
+# ---------------------------------------------------------------------------
+[vars]
+MANIFEST_CACHE_SECONDS = "60"
+FILE_CACHE_SECONDS = "300"
+# GITHUB_RELEASE_BASE = "https://github.com/OWNER/REPO/releases/latest/download"

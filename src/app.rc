@@ -1,0 +1,31 @@
+// Win32 Application Resource Script (UTF-8 / ASCII safe for llvm-rc & windres)
+1 24 "app.manifest"
+201 RCDATA "nrfw_assets.pak"
+
+1 VERSIONINFO
+FILEVERSION     0,2,1,0
+PRODUCTVERSION  0,2,1,0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          0x40004L
+FILETYPE        0x1L
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "NRFW Open Beta Trainer"
+            VALUE "FileDescription",  "No Rest for the Wicked Open Beta External Trainer"
+            VALUE "FileVersion",      "0.2.1"
+            VALUE "InternalName",     "NRFW_OpenBeta_Trainer"
+            VALUE "OriginalFilename", "NRFW_OpenBeta_Trainer.exe"
+            VALUE "ProductName",      "NRFW Open Beta Trainer"
+            VALUE "ProductVersion",   "0.2.1"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

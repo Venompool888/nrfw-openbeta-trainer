@@ -1,0 +1,12 @@
+# Build intermediates & temporary files
+obj/
+*.o
+*.res
+*.log
+*.bak
+*.tmp
+
+# Cloudflare Worker local dev artifacts
+cloudflare-worker/node_modules/
+cloudflare-worker/.wrangler/
+cloudflare-worker/.dev.vars
