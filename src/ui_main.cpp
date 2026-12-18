@@ -40,10 +40,31 @@ using namespace trainer;
 using namespace trainer::i18n;
 using namespace trainer::theme;
 
+#ifndef EM_SETCUEBANNER
+#define EM_SETCUEBANNER 0x1501
+#endif
+
 constexpr wchar_t kWindowClassName[] = L"NRFW_OpenBeta_Trainer_MainWnd";
 constexpr wchar_t kGridClassName[]   = L"NRFW_OpenBeta_InventoryGridWnd";
 constexpr wchar_t kWindowTitleZh[]   = L"恶意不息 Open Beta 外部修改器 - NRFW Open Beta Trainer";
 constexpr wchar_t kWindowTitleEn[]   = L"NRFW Open Beta External Trainer";
+
+constexpr int kDefaultClientW = 940;
+constexpr int kDefaultClientH = 740;
+constexpr int kMinClientW     = 920;
+constexpr int kMinClientH     = 700;
+
+bool AdjustWindowRectForDpiSafe(RECT* rc, DWORD style, BOOL hasMenu, DWORD exStyle, UINT dpi) noexcept {
+    using AdjustFn = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    static AdjustFn fn = []() -> AdjustFn {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        return u32 ? reinterpret_cast<AdjustFn>(GetProcAddress(u32, "AdjustWindowRectExForDpi")) : nullptr;
+    }();
+    if (fn && dpi >= 72) {
+        return fn(rc, style, hasMenu, exStyle, dpi) != FALSE;
+    }
+    return AdjustWindowRectEx(rc, style, hasMenu, exStyle) != FALSE;
+}
 
 constexpr UINT_PTR kRefreshTimerId = 1;
 constexpr UINT kRefreshIntervalMs  = 50; // ~20Hz UI sync
@@ -118,7 +139,11 @@ enum ControlId : int {
 
     // Tab 1: Visual Inventory Grid & Item/Affix Panel
     ID_EDIT_GOLD,
+    ID_EDIT_SILVER,
+    ID_EDIT_COPPER,
     ID_BTN_GOLD_SET,
+    ID_BTN_GOLD_ADD10G,
+    ID_BTN_GOLD_ADD100G,
     ID_EDIT_CRUCIBLE,
     ID_BTN_CRUCIBLE_SET,
     ID_EDIT_BAG_SEARCH,
@@ -155,6 +180,10 @@ enum ControlId : int {
     ID_EDIT_CATALOG_SEARCH,
     ID_COMBO_CATALOG_CAT,
     ID_LIST_CATALOG_ITEMS,
+    ID_EDIT_GIVE_COUNT,
+    ID_EDIT_GIVE_LEVEL,
+    ID_COMBO_GIVE_RARITY,
+    ID_BTN_GIVE_ITEM,
     ID_BTN_TRANSFORM_ITEM,
 
     // Right panel Mode 1: Affix Editor
@@ -183,8 +212,6 @@ enum ControlId : int {
     ID_BTN_LINK_ZHPATCH,
     ID_BTN_REFRESH_LOCAL,
 
-    ID_EDIT_WORKER_URL,
-    ID_BTN_SAVE_WORKER_URL,
     ID_EDIT_GAME_DIR,
     ID_BTN_SAVE_GAME_DIR,
 };
@@ -244,6 +271,10 @@ struct UiLayout {
     RECT invPanel{};
     RECT goldIconRc{};
     RECT goldEditFrame{};
+    RECT silverIconRc{};
+    RECT silverEditFrame{};
+    RECT copperIconRc{};
+    RECT copperEditFrame{};
     RECT crucibleIconRc{};
     RECT crucibleEditFrame{};
     RECT bagSearchIconRc{};
@@ -259,6 +290,8 @@ struct UiLayout {
     RECT rightDetailCard{};
     RECT catSearchFrame{};
     RECT catListFrame{};
+    RECT giveCountFrame{};
+    RECT giveLevelFrame{};
     RECT transformInfoRc{};
 
     RECT curAffixHeaderRc{};
@@ -279,7 +312,6 @@ struct UiLayout {
     RECT zhChangelogBox{};
 
     RECT configCard{};
-    RECT workerUrlEditFrame{};
     RECT gameDirEditFrame{};
 };
 
@@ -393,18 +425,6 @@ std::wstring FormatVitalPair(float cur, float maxVal, bool inWorld) {
     return buf;
 }
 
-std::wstring FormatBytesShort(uint64_t bytes) {
-    wchar_t buf[64]{};
-    if (bytes >= 1024ULL * 1024ULL) {
-        std::swprintf(buf, 64, L"%.2f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
-    } else if (bytes >= 1024ULL) {
-        std::swprintf(buf, 64, L"%.1f KB", static_cast<double>(bytes) / 1024.0);
-    } else {
-        std::swprintf(buf, 64, L"%llu B", static_cast<unsigned long long>(bytes));
-    }
-    return buf;
-}
-
 std::wstring CurrentTimePrefix() {
     SYSTEMTIME st{};
     GetLocalTime(&st);
@@ -433,15 +453,16 @@ bool ParseEditInt(HWND hEdit, int32_t& outVal) {
     return true;
 }
 
-const wchar_t* UpdateModeLabel(nrfw::UpdateMode mode, bool en) noexcept {
-    switch (mode) {
-        case nrfw::UpdateMode::Direct:
-            return Tr(en, L"Cloudflare 直链自动更新 (SHA-256)", L"Cloudflare Direct Auto-Update (SHA-256)");
-        case nrfw::UpdateMode::ExternalLink:
-            return Tr(en, L"国内夸克网盘 / 海外 GitHub Release", L"GitHub Releases (Global) / Quark (CN)");
-        default:
-            return Tr(en, L"内置双通道 (夸克网盘 / GitHub)", L"Dual Channel (GitHub / Quark)");
+bool ParseOptionalEditInt(HWND hEdit, int32_t& outVal, bool& outEmpty) {
+    wchar_t buf[32]{};
+    GetWindowTextW(hEdit, buf, 32);
+    if (buf[0] == L'\0') {
+        outVal = 0;
+        outEmpty = true;
+        return true;
     }
+    outEmpty = false;
+    return ParseEditInt(hEdit, outVal);
 }
 
 const wchar_t* UpdatePhaseBadge(const nrfw::ChannelUpdateStatus& st, bool en) noexcept {
@@ -449,22 +470,16 @@ const wchar_t* UpdatePhaseBadge(const nrfw::ChannelUpdateStatus& st, bool en) no
         case nrfw::UpdatePhase::Checking:        return Tr(en, L"检测中...",   L"Checking...");
         case nrfw::UpdatePhase::UpToDate:        return Tr(en, L"已是最新",    L"Up to Date");
         case nrfw::UpdatePhase::UpdateAvailable: return Tr(en, L"发现新版本",  L"Update Ready");
-        case nrfw::UpdatePhase::Downloading:     return Tr(en, L"正在下载...", L"Downloading...");
-        case nrfw::UpdatePhase::Verifying:       return Tr(en, L"校验中...",   L"Verifying...");
-        case nrfw::UpdatePhase::Installing:      return Tr(en, L"替换中...",   L"Installing...");
-        case nrfw::UpdatePhase::RestartRequired: return Tr(en, L"准备重启",    L"Restarting");
-        case nrfw::UpdatePhase::Installed:       return Tr(en, L"更新完成",    L"Installed");
-        case nrfw::UpdatePhase::Error:           return Tr(en, L"更新异常",    L"Error");
+        case nrfw::UpdatePhase::Error:           return st.githubReachable
+                                                     ? Tr(en, L"检测异常", L"Error")
+                                                     : Tr(en, L"GitHub 不可达", L"GitHub Offline");
         case nrfw::UpdatePhase::Idle:
         default:                                 return Tr(en, L"待检测",      L"Ready");
     }
 }
 
 bool IsChannelBusy(nrfw::UpdatePhase phase) noexcept {
-    return phase == nrfw::UpdatePhase::Checking ||
-           phase == nrfw::UpdatePhase::Downloading ||
-           phase == nrfw::UpdatePhase::Verifying ||
-           phase == nrfw::UpdatePhase::Installing;
+    return phase == nrfw::UpdatePhase::Checking;
 }
 
 constexpr wchar_t kPropOrigProc[] = L"NRFW_OrigProc";
@@ -595,19 +610,24 @@ public:
         GetMonitorInfoW(hMon, &mi);
 
         dpi_ = GetWindowDpiSafe(nullptr);
-        int desiredClientW = Scale(940, dpi_);
-        int desiredClientH = Scale(740, dpi_);
+        int desiredClientW = Scale(kDefaultClientW, dpi_);
+        int desiredClientH = Scale(kDefaultClientH, dpi_);
 
         DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
         RECT adj = { 0, 0, desiredClientW, desiredClientH };
-        AdjustWindowRectEx(&adj, style, FALSE, 0);
+        AdjustWindowRectForDpiSafe(&adj, style, FALSE, 0, dpi_);
         int winW = adj.right - adj.left;
         int winH = adj.bottom - adj.top;
 
+        RECT minAdj = { 0, 0, Scale(kMinClientW, dpi_), Scale(kMinClientH, dpi_) };
+        AdjustWindowRectForDpiSafe(&minAdj, style, FALSE, 0, dpi_);
+        int minWinW = minAdj.right - minAdj.left;
+        int minWinH = minAdj.bottom - minAdj.top;
+
         int workW = mi.rcWork.right - mi.rcWork.left;
         int workH = mi.rcWork.bottom - mi.rcWork.top;
-        if (winW > workW - 20) winW = std::max(Scale(760, dpi_), workW - 20);
-        if (winH > workH - 20) winH = std::max(Scale(600, dpi_), workH - 20);
+        if (winW > workW - 20) winW = std::max(minWinW, workW - 20);
+        if (winH > workH - 20) winH = std::max(minWinH, workH - 20);
 
         int posX = mi.rcWork.left + (workW - winW) / 2;
         int posY = mi.rcWork.top + (workH - winH) / 2;
@@ -625,6 +645,24 @@ public:
 
         MSG msg{};
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_TAB) {
+                HWND focused = GetFocus();
+                HWND root = focused ? GetAncestor(focused, GA_ROOT) : nullptr;
+                if (root == hwnd_) {
+                    bool prev = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                    HWND tabContainer = (focused && GetParent(focused) == hInvGrid_) ? hInvGrid_ : hwnd_;
+                    HWND startCtrl = (focused == tabContainer) ? nullptr : focused;
+                    HWND nextCtrl = GetNextDlgTabItem(tabContainer, startCtrl, prev ? TRUE : FALSE);
+                    if (nextCtrl) {
+                        SetFocus(nextCtrl);
+                        wchar_t cls[16]{};
+                        if (GetClassNameW(nextCtrl, cls, 16) > 0 && lstrcmpiW(cls, L"Edit") == 0) {
+                            SendMessageW(nextCtrl, EM_SETSEL, 0, -1);
+                        }
+                        continue;
+                    }
+                }
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -670,9 +708,7 @@ private:
     static bool IsBagItemStackable(const nrfw::BagItemSnapshot& item) noexcept {
         if (item.hasEnchantment || item.hasWeapon || item.hasStats) return false;
         if (const auto* cat = nrfw::FindCatalogItemByGuid(item.itemGuid)) {
-            if (nrfw::IsEnchantableCategory(cat->cat) || cat->cat == nrfw::ItemCat::Tool) {
-                return false;
-            }
+            return cat->maxStack > 1;
         }
         return true;
     }
@@ -886,6 +922,11 @@ private:
         for (uint8_t i = 0; i < 4; ++i) rarItems.emplace_back(RarityName(i, isEn_));
         refill(hComboItemRarity_, rarItems);
 
+        std::vector<std::wstring> giveRarItems;
+        giveRarItems.emplace_back(T(L"默认品质", L"Auto"));
+        for (uint8_t i = 0; i < 3; ++i) giveRarItems.emplace_back(RarityName(i, isEn_));
+        refill(hComboGiveRarity_, giveRarItems);
+
         std::vector<std::wstring> catItems;
         catItems.emplace_back(T(L"全部分类", L"All Types"));
         for (uint8_t c = 0; c <= static_cast<uint8_t>(nrfw::ItemCat::Other); ++c) {
@@ -952,9 +993,11 @@ private:
         setBtn(ID_BTN_UNLOCK_ALL,    hBtnUnlockAll_,    T(L"解锁全部职业发现",     L"Unlock All 24 Classes"));
 
         // Tab 1
-        setBtn(ID_BTN_GOLD_SET,     hBtnGoldSet_,     T(L"设",   L"Set"));
-        setBtn(ID_BTN_CRUCIBLE_SET, hBtnCrucibleSet_, T(L"设",   L"Set"));
-        setBtn(ID_BTN_BAG_REFRESH,  hBtnBagRefresh_,  T(L"刷新", L"Sync"));
+        setBtn(ID_BTN_GOLD_SET,     hBtnGoldSet_,     T(L"设金钱", L"Set"));
+        setBtn(ID_BTN_GOLD_ADD10G,  hBtnGoldAdd10G_,  T(L"+10金",  L"+10G"));
+        setBtn(ID_BTN_GOLD_ADD100G, hBtnGoldAdd100G_, T(L"+100金", L"+100G"));
+        setBtn(ID_BTN_CRUCIBLE_SET, hBtnCrucibleSet_, T(L"设",     L"Set"));
+        setBtn(ID_BTN_BAG_REFRESH,  hBtnBagRefresh_,  T(L"刷新",   L"Sync"));
 
         setBtn(ID_BAG_CAT_ALL,   hBagCatBtns_[0], T(L"全部", L"All"));
         setBtn(ID_BAG_CAT_GEAR,  hBagCatBtns_[1], T(L"装备", L"Gear"));
@@ -973,25 +1016,31 @@ private:
         nrfw::GetCatalogItems(totalCatItems);
         nrfw::GetCatalogAffixes(totalCatAffixes);
         setBtn(ID_RMODE_SPAWN, hBtnRModeSpawn_,
-               (isEn_ ? L"Item Spawner (" : L"刷装备 / 替换物品 (") + std::to_wstring(totalCatItems) + L")");
+               (isEn_ ? L"Item Spawner (" : L"刷装备 · 添加/替换 (") + std::to_wstring(totalCatItems) + L")");
         setBtn(ID_RMODE_AFFIX, hBtnRModeAffix_,
                (isEn_ ? L"Affix Editor (" : L"词条搜索与编辑 (") + std::to_wstring(totalCatAffixes) + L")");
 
+        setBtn(ID_BTN_GIVE_ITEM,      hBtnGiveItem_,      T(L"添加到背包",     L"Give Item"));
         setBtn(ID_BTN_TRANSFORM_ITEM, hBtnTransformItem_, T(L"替换选中槽位",   L"Replace Slot"));
         setBtn(ID_BTN_AFFIX_CLEAR,    hBtnAffixClear_,    T(L"清空",           L"Clear"));
         setBtn(ID_BTN_AFFIX_REMOVE,   hBtnAffixRemove_,   T(L"移除",           L"Del"));
         setBtn(ID_BTN_AFFIX_MAXALL,   hBtnAffixMaxAll_,   T(L"全满级升华",     L"Max All"));
         setBtn(ID_BTN_AFFIX_APPLY,    hBtnAffixApply_,    T(L"应用词条",       L"Apply"));
         setBtn(ID_BTN_AFFIX_ADD,      hBtnAffixAdd_,      T(L"添加选中词条",   L"Add Affix"));
-        setBtn(ID_BTN_AFFIX_REPLACE,  hBtnAffixReplace_,  T(L"替换左侧选中条", L"Replace Selected"));
+        setBtn(ID_BTN_AFFIX_REPLACE,  hBtnAffixReplace_,  T(L"替换上方选中条", L"Replace Selected"));
 
         // Tab 2
         setBtn(ID_BTN_ZH_HOTRELOAD,    hBtnZhHotReload_,  T(L"F9 热重载汉化", L"F9 Reload ZH"));
         setBtn(ID_BTN_REFRESH_LOCAL,   hBtnRefreshLocal_, T(L"刷新本地检测",  L"Refresh"));
-        setBtn(ID_BTN_SAVE_WORKER_URL, hBtnSaveUrl_,      T(L"保存源",        L"Save"));
         setBtn(ID_BTN_SAVE_GAME_DIR,   hBtnSaveGameDir_,  T(L"保存路径",      L"Save"));
 
+        if (hEditGiveLevel_) {
+            SendMessageW(hEditGiveLevel_, EM_SETCUEBANNER, TRUE,
+                         reinterpret_cast<LPARAM>(T(L"默认", L"Auto")));
+        }
+
         RepopulateLocalizedCombos();
+        UpdateSpawnerControlsForSelection();
         SyncUpdaterButtons();
 
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1064,8 +1113,12 @@ private:
         };
 
         // ---------------- Tab 1: Authentic Visual Inventory + Inspector/Spawner/Affix ----------------
-        hEditGold_      = CreateDarkEdit(hwnd_, ID_EDIT_GOLD, L"0", ID_BTN_GOLD_SET, true, 9);
-        hBtnGoldSet_    = CreateCustomButton(hwnd_, ID_BTN_GOLD_SET, L"设", ButtonStyle::Normal);
+        hEditGold_      = CreateDarkEdit(hwnd_, ID_EDIT_GOLD,   L"0", ID_BTN_GOLD_SET, true, 5);
+        hEditSilver_    = CreateDarkEdit(hwnd_, ID_EDIT_SILVER, L"0", ID_BTN_GOLD_SET, true, 2);
+        hEditCopper_    = CreateDarkEdit(hwnd_, ID_EDIT_COPPER, L"0", ID_BTN_GOLD_SET, true, 2);
+        hBtnGoldSet_    = CreateCustomButton(hwnd_, ID_BTN_GOLD_SET,     L"设金钱", ButtonStyle::PrimaryGold);
+        hBtnGoldAdd10G_ = CreateCustomButton(hwnd_, ID_BTN_GOLD_ADD10G,  L"+10金",  ButtonStyle::Normal);
+        hBtnGoldAdd100G_= CreateCustomButton(hwnd_, ID_BTN_GOLD_ADD100G, L"+100金", ButtonStyle::Normal);
         hEditCrucible_  = CreateDarkEdit(hwnd_, ID_EDIT_CRUCIBLE, L"0", ID_BTN_CRUCIBLE_SET, true, 9);
         hBtnCrucibleSet_= CreateCustomButton(hwnd_, ID_BTN_CRUCIBLE_SET, L"设", ButtonStyle::Normal);
         hEditBagSearch_ = CreateDarkEdit(hwnd_, ID_EDIT_BAG_SEARCH, L"", 0, false, 64);
@@ -1128,7 +1181,16 @@ private:
         }
         SendMessageW(hComboCatalogCat_, CB_SETCURSEL, 0, 0);
         hListCatalogItems_  = CreateVirtualListBox(ID_LIST_CATALOG_ITEMS);
-        hBtnTransformItem_  = CreateCustomButton(hwnd_, ID_BTN_TRANSFORM_ITEM, L"替换选中槽位", ButtonStyle::PrimaryGold);
+        hEditGiveCount_     = CreateDarkEdit(hwnd_, ID_EDIT_GIVE_COUNT, L"1", ID_BTN_GIVE_ITEM, true, 4);
+        hEditGiveLevel_     = CreateDarkEdit(hwnd_, ID_EDIT_GIVE_LEVEL, L"",  ID_BTN_GIVE_ITEM, true, 2);
+        hComboGiveRarity_   = CreateDarkComboBox(ID_COMBO_GIVE_RARITY);
+        SendMessageW(hComboGiveRarity_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"默认品质"));
+        for (uint8_t i = 0; i < 3; ++i) {
+            SendMessageW(hComboGiveRarity_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(RarityName(i, false)));
+        }
+        SendMessageW(hComboGiveRarity_, CB_SETCURSEL, 0, 0);
+        hBtnGiveItem_       = CreateCustomButton(hwnd_, ID_BTN_GIVE_ITEM,      L"添加到背包", ButtonStyle::PrimaryGold);
+        hBtnTransformItem_  = CreateCustomButton(hwnd_, ID_BTN_TRANSFORM_ITEM, L"替换选中槽位", ButtonStyle::Normal);
 
         // Right panel Mode 1: Affix Editor
         hListCurAffixes_     = CreateVirtualListBox(ID_LIST_CUR_AFFIXES);
@@ -1149,17 +1211,19 @@ private:
         SendMessageW(hComboAffixType_, CB_SETCURSEL, 0, 0);
         hListCatalogAffixes_ = CreateVirtualListBox(ID_LIST_CATALOG_AFFIXES);
         hBtnAffixAdd_        = CreateCustomButton(hwnd_, ID_BTN_AFFIX_ADD,     L"添加选中词条", ButtonStyle::PrimaryGold);
-        hBtnAffixReplace_    = CreateCustomButton(hwnd_, ID_BTN_AFFIX_REPLACE, L"替换左侧选中条",ButtonStyle::Normal);
+        hBtnAffixReplace_    = CreateCustomButton(hwnd_, ID_BTN_AFFIX_REPLACE, L"替换上方选中条",ButtonStyle::Normal);
 
         itemBaseControls_ = {
-            hEditGold_, hBtnGoldSet_, hEditCrucible_, hBtnCrucibleSet_, hEditBagSearch_, hBtnBagRefresh_,
+            hEditGold_, hEditSilver_, hEditCopper_, hBtnGoldSet_, hBtnGoldAdd10G_, hBtnGoldAdd100G_,
+            hEditCrucible_, hBtnCrucibleSet_, hEditBagSearch_, hBtnBagRefresh_,
             hBagCatBtns_[0], hBagCatBtns_[1], hBagCatBtns_[2], hBagCatBtns_[3], hBagCatBtns_[4], hBagCatBtns_[5],
             hInvGrid_,
             hEditItemLevel_, hComboItemRarity_, hEditItemCount_, hBtnItemStatsApply_, hBtnItemRepair_, hBtnItemGems3_,
             hBtnRModeSpawn_, hBtnRModeAffix_
         };
         itemSpawnControls_ = {
-            hEditCatalogSearch_, hComboCatalogCat_, hListCatalogItems_, hBtnTransformItem_
+            hEditCatalogSearch_, hComboCatalogCat_, hListCatalogItems_,
+            hEditGiveCount_, hEditGiveLevel_, hComboGiveRarity_, hBtnGiveItem_, hBtnTransformItem_
         };
         itemAffixControls_ = {
             hListCurAffixes_, hBtnAffixClear_, hEditAffixTier_, hEditAffixExalt_, hBtnAffixRemove_,
@@ -1170,26 +1234,24 @@ private:
         RebuildCatalogItemFilter();
         RebuildCatalogAffixFilter();
 
-        // ---------------- Tab 2: Auto-Updater ----------------
-        hBtnCheckTrainer_ = CreateCustomButton(hwnd_, ID_BTN_CHECK_TRAINER, L"探测修改器升级", ButtonStyle::PrimaryGold);
-        hBtnApplyTrainer_ = CreateCustomButton(hwnd_, ID_BTN_APPLY_TRAINER, L"夸克网盘(国内)", ButtonStyle::Normal);
-        hBtnLinkTrainer_  = CreateCustomButton(hwnd_, ID_BTN_LINK_TRAINER,  L"GitHub(海外)",   ButtonStyle::Normal);
+        // ---------------- Tab 2: Updates (GitHub Direct + Permanent Quark Links) ----------------
+        hBtnCheckTrainer_ = CreateCustomButton(hwnd_, ID_BTN_CHECK_TRAINER, L"检测更新",     ButtonStyle::Normal);
+        hBtnApplyTrainer_ = CreateCustomButton(hwnd_, ID_BTN_APPLY_TRAINER, L"夸克网盘下载", ButtonStyle::Normal);
+        hBtnLinkTrainer_  = CreateCustomButton(hwnd_, ID_BTN_LINK_TRAINER,  L"更新 (GitHub)", ButtonStyle::PrimaryGold);
 
-        hBtnCheckZh_      = CreateCustomButton(hwnd_, ID_BTN_CHECK_ZHPATCH, L"探测汉化包升级", ButtonStyle::PrimaryGold);
-        hBtnApplyZh_      = CreateCustomButton(hwnd_, ID_BTN_APPLY_ZHPATCH, L"夸克网盘(国内)", ButtonStyle::Normal);
-        hBtnZhHotReload_  = CreateCustomButton(hwnd_, ID_BTN_ZH_HOTRELOAD,  L"F9 热重载汉化",  ButtonStyle::Normal);
-        hBtnLinkZh_       = CreateCustomButton(hwnd_, ID_BTN_LINK_ZHPATCH,  L"GitHub(海外)",   ButtonStyle::Normal);
-        hBtnRefreshLocal_ = CreateCustomButton(hwnd_, ID_BTN_REFRESH_LOCAL, L"刷新本地检测",   ButtonStyle::Normal);
+        hBtnCheckZh_      = CreateCustomButton(hwnd_, ID_BTN_CHECK_ZHPATCH, L"检测更新",     ButtonStyle::Normal);
+        hBtnApplyZh_      = CreateCustomButton(hwnd_, ID_BTN_APPLY_ZHPATCH, L"夸克网盘下载", ButtonStyle::Normal);
+        hBtnZhHotReload_  = CreateCustomButton(hwnd_, ID_BTN_ZH_HOTRELOAD,  L"F9 热重载汉化", ButtonStyle::Normal);
+        hBtnLinkZh_       = CreateCustomButton(hwnd_, ID_BTN_LINK_ZHPATCH,  L"更新 (GitHub)", ButtonStyle::PrimaryGold);
+        hBtnRefreshLocal_ = CreateCustomButton(hwnd_, ID_BTN_REFRESH_LOCAL, L"刷新本地检测", ButtonStyle::Normal);
 
-        hEditWorkerUrl_   = CreateDarkEdit(hwnd_, ID_EDIT_WORKER_URL, L"", ID_BTN_SAVE_WORKER_URL, false, 512);
-        hBtnSaveUrl_      = CreateCustomButton(hwnd_, ID_BTN_SAVE_WORKER_URL, L"保存源",   ButtonStyle::Normal);
-        hEditGameDir_     = CreateDarkEdit(hwnd_, ID_EDIT_GAME_DIR,   L"", ID_BTN_SAVE_GAME_DIR,   false, 512);
+        hEditGameDir_     = CreateDarkEdit(hwnd_, ID_EDIT_GAME_DIR,   L"", ID_BTN_SAVE_GAME_DIR, false, 512);
         hBtnSaveGameDir_  = CreateCustomButton(hwnd_, ID_BTN_SAVE_GAME_DIR,   L"保存路径", ButtonStyle::Normal);
 
         updateControls_ = {
-            hBtnCheckTrainer_, hBtnApplyTrainer_, hBtnLinkTrainer_,
-            hBtnCheckZh_, hBtnApplyZh_, hBtnZhHotReload_, hBtnLinkZh_, hBtnRefreshLocal_,
-            hEditWorkerUrl_, hBtnSaveUrl_, hEditGameDir_, hBtnSaveGameDir_
+            hBtnCheckTrainer_, hBtnApplyTrainer_,
+            hBtnCheckZh_, hBtnApplyZh_, hBtnZhHotReload_, hBtnRefreshLocal_,
+            hEditGameDir_, hBtnSaveGameDir_
         };
 
         ApplyFontsToControls();
@@ -1200,7 +1262,6 @@ private:
 
         updater_.Initialize();
         updaterSnap_ = updater_.GetSnapshot();
-        SetWindowTextW(hEditWorkerUrl_, updaterSnap_.config.workerBaseUrl.c_str());
         SetWindowTextW(hEditGameDir_,
                        (!updaterSnap_.config.gameDirOverride.empty()
                             ? updaterSnap_.config.gameDirOverride
@@ -1214,6 +1275,7 @@ private:
             startEnglish = true;
         }
         ApplyLanguage(startEnglish, false);
+        updater_.CheckAllAsync();
 
         if (engine_.Start()) {
             if (!failedKeys.empty()) {
@@ -1254,11 +1316,17 @@ private:
         for (HWND h : itemSpawnControls_) if (h) ShowWindow(h, showSpawn);
         for (HWND h : itemAffixControls_) if (h) ShowWindow(h, showAffix);
         for (HWND h : updateControls_)    if (h) ShowWindow(h, showUpd);
+        if (tab != ActiveTab::Updates) {
+            if (hBtnLinkTrainer_) ShowWindow(hBtnLinkTrainer_, SW_HIDE);
+            if (hBtnLinkZh_)      ShowWindow(hBtnLinkZh_, SW_HIDE);
+        }
 
         if (tab == ActiveTab::Items) {
             engine_.RequestRefreshBag();
         } else if (tab == ActiveTab::Updates) {
             updater_.RefreshLocalState();
+            updaterSnap_ = updater_.GetSnapshot();
+            SyncUpdaterButtons();
         }
 
         InvalidateRect(hTabCore_, nullptr, FALSE);
@@ -1303,11 +1371,15 @@ private:
 
         SendMessageW(hEditBagSearch_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.small),    TRUE);
         SendMessageW(hEditGold_,          WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
+        SendMessageW(hEditSilver_,        WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
+        SendMessageW(hEditCopper_,        WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
         SendMessageW(hEditCrucible_,      WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
         SendMessageW(hPopEditQty_,        WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
         SendMessageW(hEditItemLevel_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
         SendMessageW(hEditItemCount_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
         SendMessageW(hEditCatalogSearch_, WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.body),     TRUE);
+        SendMessageW(hEditGiveCount_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
+        SendMessageW(hEditGiveLevel_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
         SendMessageW(hEditAffixTier_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
         SendMessageW(hEditAffixExalt_,    WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
         SendMessageW(hEditAffixSearch_,   WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.body),     TRUE);
@@ -1322,10 +1394,10 @@ private:
             SendMessageW(cb, CB_SETITEMHEIGHT, 0, S(22));
         };
         setupCombo(hComboItemRarity_);
+        setupCombo(hComboGiveRarity_);
         setupCombo(hComboCatalogCat_);
         setupCombo(hComboAffixType_);
 
-        SendMessageW(hEditWorkerUrl_, WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.mono), TRUE);
         SendMessageW(hEditGameDir_,   WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.body), TRUE);
     }
 
@@ -1450,7 +1522,7 @@ private:
             return;
         }
         if (!IsBagItemStackable(*bagItem)) {
-            SetToast(T(L"装备/工具类不可堆叠，数量固定为 1", L"Gear and tools cannot be stacked (count is fixed at 1)"), false);
+            SetToast(T(L"该物品不可堆叠，数量固定为 1", L"This item cannot be stacked (count is fixed at 1)"), false);
             HideQuantityPopover();
             return;
         }
@@ -1818,8 +1890,8 @@ private:
     void LayoutControls() {
         RECT cr{};
         GetClientRect(hwnd_, &cr);
-        const int cw = std::max(S(740), static_cast<int>(cr.right - cr.left));
-        const int ch = std::max(S(580), static_cast<int>(cr.bottom - cr.top));
+        const int cw = std::max(S(kMinClientW), static_cast<int>(cr.right - cr.left));
+        const int ch = std::max(S(kMinClientH), static_cast<int>(cr.bottom - cr.top));
         layout_.clientW = cw;
         layout_.clientH = ch;
 
@@ -1841,7 +1913,7 @@ private:
         MoveWindow(hBtnLang_, rightX - langBtnW, hdrMidY, langBtnW, topBtnH, TRUE);
         rightX -= langBtnW + S(6);
 
-        const int statusW = S(204);
+        const int statusW = S(224);
         layout_.statusPill = { rightX - statusW, hdrMidY, rightX, hdrMidY + topBtnH };
 
         // 3 Navigation Tabs centered cleanly between Logo and Status Pill
@@ -2010,37 +2082,58 @@ private:
                 const int r0 = contentTop + S(10);
                 const int rowH = S(26);
 
-                // Currency (left) + Bag Search (right)
+                // Row 0: Gold / Silver / Copper Money Editor + Quick Buttons
                 const int icoSz = S(20);
                 layout_.goldIconRc = { inL, r0 + S(3), inL + icoSz, r0 + S(3) + icoSz };
                 int cx = layout_.goldIconRc.right + S(4);
-                const int wGold = S(54);
-                layout_.goldEditFrame = { cx, r0, cx + wGold, r0 + rowH };
-                MoveWindow(hEditGold_, cx + S(2), r0 + S(5), wGold - S(4), rowH - S(8), TRUE);
-                cx += wGold + S(3);
-                const int wSetTiny = S(26);
-                MoveWindow(hBtnGoldSet_, cx, r0, wSetTiny, rowH, TRUE);
-                cx += wSetTiny + S(8);
+                const int wG = S(58);
+                layout_.goldEditFrame = { cx, r0, cx + wG, r0 + rowH };
+                MoveWindow(hEditGold_, cx + S(2), r0 + S(5), wG - S(4), rowH - S(8), TRUE);
+                cx += wG + S(6);
 
-                layout_.crucibleIconRc = { cx, r0 + S(3), cx + icoSz, r0 + S(3) + icoSz };
+                layout_.silverIconRc = { cx, r0 + S(3), cx + icoSz, r0 + S(3) + icoSz };
+                cx = layout_.silverIconRc.right + S(4);
+                const int wSC = S(32);
+                layout_.silverEditFrame = { cx, r0, cx + wSC, r0 + rowH };
+                MoveWindow(hEditSilver_, cx + S(2), r0 + S(5), wSC - S(4), rowH - S(8), TRUE);
+                cx += wSC + S(6);
+
+                layout_.copperIconRc = { cx, r0 + S(3), cx + icoSz, r0 + S(3) + icoSz };
+                cx = layout_.copperIconRc.right + S(4);
+                layout_.copperEditFrame = { cx, r0, cx + wSC, r0 + rowH };
+                MoveWindow(hEditCopper_, cx + S(2), r0 + S(5), wSC - S(4), rowH - S(8), TRUE);
+
+                const int wAdd100 = S(50);
+                const int wAdd10  = S(44);
+                const int wSetM   = S(54);
+                int mrx = inR;
+                MoveWindow(hBtnGoldAdd100G_, mrx - wAdd100, r0, wAdd100, rowH, TRUE); mrx -= wAdd100 + S(4);
+                MoveWindow(hBtnGoldAdd10G_,  mrx - wAdd10,  r0, wAdd10,  rowH, TRUE); mrx -= wAdd10 + S(4);
+                MoveWindow(hBtnGoldSet_,     mrx - wSetM,   r0, wSetM,   rowH, TRUE);
+
+                // Row 1: Crucible Currency + Bag Search + Refresh
+                const int r1 = r0 + rowH + S(6);
+                cx = inL;
+                layout_.crucibleIconRc = { cx, r1 + S(3), cx + icoSz, r1 + S(3) + icoSz };
                 cx = layout_.crucibleIconRc.right + S(4);
-                const int wCruc = S(46);
-                layout_.crucibleEditFrame = { cx, r0, cx + wCruc, r0 + rowH };
-                MoveWindow(hEditCrucible_, cx + S(2), r0 + S(5), wCruc - S(4), rowH - S(8), TRUE);
-                cx += wCruc + S(3);
-                MoveWindow(hBtnCrucibleSet_, cx, r0, wSetTiny, rowH, TRUE);
-                cx += wSetTiny + S(8);
+                const int wCruc = S(74);
+                layout_.crucibleEditFrame = { cx, r1, cx + wCruc, r1 + rowH };
+                MoveWindow(hEditCrucible_, cx + S(2), r1 + S(5), wCruc - S(4), rowH - S(8), TRUE);
+                cx += wCruc + S(4);
+                const int wSetTiny = S(28);
+                MoveWindow(hBtnCrucibleSet_, cx, r1, wSetTiny, rowH, TRUE);
+                cx += wSetTiny + S(10);
 
-                const int wRef = S(40);
-                MoveWindow(hBtnBagRefresh_, inR - wRef, r0, wRef, rowH, TRUE);
-                layout_.bagSearchIconRc = { cx, r0 + S(5), cx + S(16), r0 + S(21) };
-                layout_.bagSearchFrame  = { cx + S(18), r0, std::max<LONG>(cx + S(60), inR - wRef - S(4)), r0 + rowH };
+                const int wRef = S(46);
+                MoveWindow(hBtnBagRefresh_, inR - wRef, r1, wRef, rowH, TRUE);
+                layout_.bagSearchIconRc = { cx, r1 + S(5), cx + S(16), r1 + S(21) };
+                layout_.bagSearchFrame  = { cx + S(18), r1, std::max<LONG>(cx + S(60), inR - wRef - S(6)), r1 + rowH };
                 MoveWindow(hEditBagSearch_,
-                           layout_.bagSearchFrame.left + S(3), r0 + S(5),
+                           layout_.bagSearchFrame.left + S(3), r1 + S(5),
                            (layout_.bagSearchFrame.right - layout_.bagSearchFrame.left) - S(6), rowH - S(8), TRUE);
 
                 // Hand-Painted 6-Category Icon Bar
-                const int catY = r0 + rowH + S(8);
+                const int catY = r1 + rowH + S(8);
                 const int catH = S(58);
                 const int catGap = S(4);
                 const int catW = (inW - 5 * catGap) / 6;
@@ -2118,11 +2211,28 @@ private:
                                (layout_.catSearchFrame.right - layout_.catSearchFrame.left) - S(8), rowH - S(8), TRUE);
 
                     const int rBot = contentBottom - S(10) - rowH;
-                    const int wTrans = S(114);
+                    const int wTrans = S(108);
                     MoveWindow(hBtnTransformItem_, inR - wTrans, rBot, wTrans, rowH, TRUE);
                     layout_.transformInfoRc = { inL, rBot, inR - wTrans - S(8), rBot + rowH };
 
-                    layout_.catListFrame = { inL, r0 + rowH + S(8), inR, std::max<LONG>(r0 + rowH + S(80), rBot - S(8)) };
+                    const int rGive = rBot - S(6) - rowH;
+                    int gx = inL + S(34);
+                    const int wCnt = S(42);
+                    layout_.giveCountFrame = { gx, rGive, gx + wCnt, rGive + rowH };
+                    MoveWindow(hEditGiveCount_, gx + S(2), rGive + S(5), wCnt - S(4), rowH - S(8), TRUE);
+                    gx += wCnt + S(36);
+
+                    const int wLv = S(34);
+                    layout_.giveLevelFrame = { gx, rGive, gx + wLv, rGive + rowH };
+                    MoveWindow(hEditGiveLevel_, gx + S(2), rGive + S(5), wLv - S(4), rowH - S(8), TRUE);
+                    gx += wLv + S(36);
+
+                    const int wGiveBtn = S(108);
+                    const int wGiveRar = std::max(S(74), (inR - wGiveBtn - S(6)) - gx);
+                    MoveWindow(hComboGiveRarity_, gx, rGive, wGiveRar, S(140), TRUE);
+                    MoveWindow(hBtnGiveItem_, inR - wGiveBtn, rGive, wGiveBtn, rowH, TRUE);
+
+                    layout_.catListFrame = { inL, r0 + rowH + S(8), inR, std::max<LONG>(r0 + rowH + S(70), rGive - S(8)) };
                     MoveWindow(hListCatalogItems_,
                                layout_.catListFrame.left + 1, layout_.catListFrame.top + 1,
                                (layout_.catListFrame.right - layout_.catListFrame.left) - 2,
@@ -2185,7 +2295,7 @@ private:
             }
         }
 
-        // ==================== TAB 2: AUTO-UPDATER (2 TOP CARDS + BOTTOM CONFIG) ====================
+        // ==================== TAB 2: UPDATES (2 TOP CARDS + BOTTOM LINKS/CONFIG) ====================
         {
             const int colGap = S(12);
             const int halfW = (totalW - colGap) / 2;
@@ -2195,23 +2305,12 @@ private:
             const int padX = S(14);
             const int btnH = S(28);
 
-            // Left: Trainer Self-Update Card
+            // Left: Trainer Card
             layout_.trainerUpdCard = { lx, contentTop, lx + halfW, contentTop + topCardH };
             layout_.trainerProgTrack = { lx + padX, contentTop + S(96), lx + halfW - padX, contentTop + S(108) };
             layout_.trainerChangelogBox = { lx + padX, contentTop + S(118), lx + halfW - padX, contentTop + topCardH - S(52) };
-            {
-                const int rowY = layout_.trainerUpdCard.bottom - S(12) - btnH;
-                const int innerW = halfW - 2 * padX;
-                const int gap3 = S(6);
-                const int wCheck = (innerW - 2 * gap3) * 34 / 100;
-                const int wApply = (innerW - 2 * gap3) * 35 / 100;
-                const int wLink  = innerW - 2 * gap3 - wCheck - wApply;
-                MoveWindow(hBtnCheckTrainer_, lx + padX, rowY, wCheck, btnH, TRUE);
-                MoveWindow(hBtnApplyTrainer_, lx + padX + wCheck + gap3, rowY, wApply, btnH, TRUE);
-                MoveWindow(hBtnLinkTrainer_,  lx + padX + wCheck + gap3 + wApply + gap3, rowY, wLink, btnH, TRUE);
-            }
 
-            // Right: ZhPatch Update Card
+            // Right: ZhPatch Card
             layout_.zhUpdCard = { rx, contentTop, rx + (totalW - halfW - colGap), contentTop + topCardH };
             const int rW = layout_.zhUpdCard.right - layout_.zhUpdCard.left;
             layout_.zhProgTrack = { rx + padX, contentTop + S(96), layout_.zhUpdCard.right - padX, contentTop + S(108) };
@@ -2221,19 +2320,13 @@ private:
                 const int rowY1 = rowY2 - S(6) - btnH;
                 const int innerW = rW - 2 * padX;
                 const int halfB = (innerW - S(8)) / 2;
-                MoveWindow(hBtnCheckZh_,      rx + padX, rowY1, halfB, btnH, TRUE);
-                MoveWindow(hBtnApplyZh_,      rx + padX + halfB + S(8), rowY1, innerW - halfB - S(8), btnH, TRUE);
-
-                const int gap3 = S(6);
-                const int wHot  = (innerW - 2 * gap3) * 38 / 100;
-                const int wLink = (innerW - 2 * gap3) * 28 / 100;
-                const int wRef  = innerW - 2 * gap3 - wHot - wLink;
-                MoveWindow(hBtnZhHotReload_,  rx + padX, rowY2, wHot, btnH, TRUE);
-                MoveWindow(hBtnLinkZh_,       rx + padX + wHot + gap3, rowY2, wLink, btnH, TRUE);
-                MoveWindow(hBtnRefreshLocal_, rx + padX + wHot + gap3 + wLink + gap3, rowY2, wRef, btnH, TRUE);
+                MoveWindow(hBtnCheckZh_, rx + padX, rowY1, halfB, btnH, TRUE);
+                MoveWindow(hBtnApplyZh_, rx + padX + halfB + S(8), rowY1, innerW - halfB - S(8), btnH, TRUE);
             }
 
-            // Bottom: Cloudflare Worker & Game Directory Config Card
+            LayoutUpdaterActionButtons();
+
+            // Bottom: Game Directory & Permanent Quark Drive Links Card
             const int cfgTop = contentTop + topCardH + G;
             layout_.configCard = { M, cfgTop, cw - M, contentBottom };
             {
@@ -2242,22 +2335,68 @@ private:
                 const int lblW = S(92);
                 const int saveW = S(84);
                 const int editH = S(28);
-                const int r0 = cfgTop + S(46);
-                const int r1 = r0 + editH + S(12);
+                const int r0 = cfgTop + S(42);
 
-                layout_.workerUrlEditFrame = { inL + lblW, r0, inR - saveW - S(8), r0 + editH };
-                MoveWindow(hEditWorkerUrl_, layout_.workerUrlEditFrame.left + S(6), r0 + S(6),
-                           (layout_.workerUrlEditFrame.right - layout_.workerUrlEditFrame.left) - S(12), editH - S(10), TRUE);
-                MoveWindow(hBtnSaveUrl_, inR - saveW, r0, saveW, editH, TRUE);
-
-                layout_.gameDirEditFrame = { inL + lblW, r1, inR - saveW - S(8), r1 + editH };
-                MoveWindow(hEditGameDir_, layout_.gameDirEditFrame.left + S(6), r1 + S(6),
+                layout_.gameDirEditFrame = { inL + lblW, r0, inR - saveW - S(8), r0 + editH };
+                MoveWindow(hEditGameDir_, layout_.gameDirEditFrame.left + S(6), r0 + S(6),
                            (layout_.gameDirEditFrame.right - layout_.gameDirEditFrame.left) - S(12), editH - S(10), TRUE);
-                MoveWindow(hBtnSaveGameDir_, inR - saveW, r1, saveW, editH, TRUE);
+                MoveWindow(hBtnSaveGameDir_, inR - saveW, r0, saveW, editH, TRUE);
             }
         }
 
         InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+
+    void LayoutUpdaterActionButtons() {
+        const int padX = S(14);
+        const int btnH = S(28);
+        const int gap = S(6);
+
+        const int lW = layout_.trainerUpdCard.right - layout_.trainerUpdCard.left;
+        if (lW > 2 * padX) {
+            const int lx = layout_.trainerUpdCard.left;
+            const int rowY = layout_.trainerUpdCard.bottom - S(12) - btnH;
+            const int innerW = lW - 2 * padX;
+            const bool showGh = updaterSnap_.trainer.githubReachable;
+            if (showGh) {
+                const int wCheck = (innerW - 2 * gap) * 32 / 100;
+                const int wQuark = (innerW - 2 * gap) * 34 / 100;
+                const int wGh    = innerW - 2 * gap - wCheck - wQuark;
+                MoveWindow(hBtnCheckTrainer_, lx + padX, rowY, wCheck, btnH, TRUE);
+                MoveWindow(hBtnApplyTrainer_, lx + padX + wCheck + gap, rowY, wQuark, btnH, TRUE);
+                MoveWindow(hBtnLinkTrainer_,  lx + padX + wCheck + gap + wQuark + gap, rowY, wGh, btnH, TRUE);
+                ShowWindow(hBtnLinkTrainer_, (activeTab_ == ActiveTab::Updates) ? SW_SHOW : SW_HIDE);
+            } else {
+                const int wCheck = (innerW - gap) / 2;
+                const int wQuark = innerW - gap - wCheck;
+                MoveWindow(hBtnCheckTrainer_, lx + padX, rowY, wCheck, btnH, TRUE);
+                MoveWindow(hBtnApplyTrainer_, lx + padX + wCheck + gap, rowY, wQuark, btnH, TRUE);
+                ShowWindow(hBtnLinkTrainer_, SW_HIDE);
+            }
+        }
+
+        const int rW = layout_.zhUpdCard.right - layout_.zhUpdCard.left;
+        if (rW > 2 * padX) {
+            const int rx = layout_.zhUpdCard.left;
+            const int rowY2 = layout_.zhUpdCard.bottom - S(12) - btnH;
+            const int innerW = rW - 2 * padX;
+            const bool showGh = updaterSnap_.zhPatch.githubReachable;
+            if (showGh) {
+                const int wHot  = (innerW - 2 * gap) * 36 / 100;
+                const int wGh   = (innerW - 2 * gap) * 34 / 100;
+                const int wRef  = innerW - 2 * gap - wHot - wGh;
+                MoveWindow(hBtnZhHotReload_,  rx + padX, rowY2, wHot, btnH, TRUE);
+                MoveWindow(hBtnLinkZh_,       rx + padX + wHot + gap, rowY2, wGh, btnH, TRUE);
+                MoveWindow(hBtnRefreshLocal_, rx + padX + wHot + gap + wGh + gap, rowY2, wRef, btnH, TRUE);
+                ShowWindow(hBtnLinkZh_, (activeTab_ == ActiveTab::Updates) ? SW_SHOW : SW_HIDE);
+            } else {
+                const int wHot = (innerW - gap) / 2;
+                const int wRef = innerW - gap - wHot;
+                MoveWindow(hBtnZhHotReload_,  rx + padX, rowY2, wHot, btnH, TRUE);
+                MoveWindow(hBtnRefreshLocal_, rx + padX + wHot + gap, rowY2, wRef, btnH, TRUE);
+                ShowWindow(hBtnLinkZh_, SW_HIDE);
+            }
+        }
     }
 
     void SetToast(const std::wstring& msg, bool success) {
@@ -2390,10 +2529,10 @@ private:
             if (popoverVisible_) HideQuantityPopover();
             if (!filteredBagIndices_.empty()) {
                 selectedBagRef_ = snapshot_.bagItems[filteredBagIndices_[0]].itemRef;
-                LoadSelectedBagItemIntoEditors();
             } else {
                 selectedBagRef_ = {};
             }
+            LoadSelectedBagItemIntoEditors();
         } else if (popoverVisible_ && foundRow != popoverTileIndex_) {
             HideQuantityPopover();
         }
@@ -2402,6 +2541,41 @@ private:
         InvalidateRect(hInvGrid_, nullptr, FALSE);
         InvalidateRect(hwnd_, &layout_.heroCard, FALSE);
         InvalidateRect(hwnd_, &layout_.transformInfoRc, FALSE);
+    }
+
+    void UpdateSpawnerControlsForSelection() {
+        const auto* item = GetSelectedCatalogItem();
+        const bool canOverrideLevel = item &&
+            (nrfw::IsEnchantableCategory(item->cat) || item->cat == nrfw::ItemCat::Tool);
+        const bool canOverrideRarity = item &&
+            nrfw::IsEnchantableCategory(item->cat) && !item->isUnique;
+        const bool isStackable = item ? (item->maxStack > 1) : true;
+
+        if (hEditGiveLevel_) {
+            EnableWindow(hEditGiveLevel_, canOverrideLevel ? TRUE : FALSE);
+            InvalidateRect(hEditGiveLevel_, nullptr, FALSE);
+        }
+        if (hComboGiveRarity_) {
+            if (!canOverrideRarity) {
+                SendMessageW(hComboGiveRarity_, CB_SETCURSEL, 0, 0);
+            }
+            EnableWindow(hComboGiveRarity_, canOverrideRarity ? TRUE : FALSE);
+            InvalidateRect(hComboGiveRarity_, nullptr, FALSE);
+        }
+        if (hEditGiveCount_ && item) {
+            if (!isStackable && lastSpawnerItemStackable_) {
+                SetWindowTextW(hEditGiveCount_, L"1");
+            } else if (!isStackable) {
+                int32_t curCnt = 1;
+                if (ParseEditInt(hEditGiveCount_, curCnt) && curCnt > 50) {
+                    SetWindowTextW(hEditGiveCount_, L"1");
+                }
+            }
+            lastSpawnerItemStackable_ = isStackable;
+        }
+        if (hwnd_) {
+            InvalidateRect(hwnd_, &layout_.rightDetailCard, FALSE);
+        }
     }
 
     void RebuildCatalogItemFilter() {
@@ -2437,6 +2611,7 @@ private:
 
         SendMessageW(hListCatalogItems_, LB_SETCOUNT, static_cast<WPARAM>(filteredCatalogItems_.size()), 0);
         if (!filteredCatalogItems_.empty()) SendMessageW(hListCatalogItems_, LB_SETCURSEL, 0, 0);
+        UpdateSpawnerControlsForSelection();
         InvalidateRect(hListCatalogItems_, nullptr, FALSE);
         InvalidateRect(hwnd_, &layout_.rightDetailCard, FALSE);
     }
@@ -2519,39 +2694,33 @@ private:
             const auto& t = updaterSnap_.trainer;
             bool busy = IsChannelBusy(t.phase);
             SetButtonTitleAndEnabled(ID_BTN_CHECK_TRAINER, hBtnCheckTrainer_,
-                                     busy ? T(L"检测/处理中...", L"Checking...") : T(L"探测修改器升级", L"Check Update"), !busy);
-            std::wstring applyLbl = T(L"夸克网盘(国内)", L"Quark (CN)");
-            bool applyEnabled = !busy && !t.externalUrl.empty();
-            if (!busy && t.updateAvailable && t.mode == nrfw::UpdateMode::Direct) {
-                applyLbl = T(L"一键自动更新", L"Auto Update");
-                applyEnabled = true;
-            } else if (t.phase == nrfw::UpdatePhase::RestartRequired) {
-                applyLbl = T(L"正在重启替换...", L"Restarting...");
-                applyEnabled = false;
-            }
-            SetButtonTitleAndEnabled(ID_BTN_APPLY_TRAINER, hBtnApplyTrainer_, applyLbl, applyEnabled);
-            bool hasGh = !t.githubUrl.empty();
-            SetButtonTitleAndEnabled(ID_BTN_LINK_TRAINER, hBtnLinkTrainer_, T(L"GitHub(海外)", L"GitHub"), hasGh);
+                                     busy ? T(L"检测中...", L"Checking...") : T(L"检测更新", L"Check Update"), !busy);
+            SetButtonTitleAndEnabled(ID_BTN_APPLY_TRAINER, hBtnApplyTrainer_,
+                                     T(L"夸克网盘下载", L"Quark Drive (CN)"), !t.externalUrl.empty());
+
+            buttonMeta_[ID_BTN_LINK_TRAINER].style = t.updateAvailable ? ButtonStyle::PrimaryGold : ButtonStyle::Normal;
+            SetButtonTitleAndEnabled(
+                ID_BTN_LINK_TRAINER, hBtnLinkTrainer_,
+                t.updateAvailable ? T(L"更新 (GitHub)", L"Update (GitHub)") : T(L"GitHub Release", L"GitHub Release"),
+                t.githubReachable);
         }
 
         {
             const auto& z = updaterSnap_.zhPatch;
             bool busy = IsChannelBusy(z.phase);
             SetButtonTitleAndEnabled(ID_BTN_CHECK_ZHPATCH, hBtnCheckZh_,
-                                     busy ? T(L"检测/处理中...", L"Checking...") : T(L"探测汉化包升级", L"Check Update"), !busy);
-            std::wstring applyLbl = T(L"夸克网盘(国内)", L"Quark (CN)");
-            bool applyEnabled = !busy && !z.externalUrl.empty();
-            if (!busy && z.updateAvailable && z.mode == nrfw::UpdateMode::Direct) {
-                applyLbl = updaterSnap_.gameRunning ? T(L"热更词库 / 更新", L"Hot-Update") : T(L"一键更新汉化包", L"Auto Update");
-                applyEnabled = true;
-            } else if (!busy && z.phase == nrfw::UpdatePhase::Installed) {
-                applyLbl = T(L"汉化包已更新", L"Updated");
-                applyEnabled = false;
-            }
-            SetButtonTitleAndEnabled(ID_BTN_APPLY_ZHPATCH, hBtnApplyZh_, applyLbl, applyEnabled);
-            bool hasGh = !z.githubUrl.empty();
-            SetButtonTitleAndEnabled(ID_BTN_LINK_ZHPATCH, hBtnLinkZh_, T(L"GitHub(海外)", L"GitHub"), hasGh);
+                                     busy ? T(L"检测中...", L"Checking...") : T(L"检测更新", L"Check Update"), !busy);
+            SetButtonTitleAndEnabled(ID_BTN_APPLY_ZHPATCH, hBtnApplyZh_,
+                                     T(L"夸克网盘下载", L"Quark Drive (CN)"), !z.externalUrl.empty());
+
+            buttonMeta_[ID_BTN_LINK_ZHPATCH].style = z.updateAvailable ? ButtonStyle::PrimaryGold : ButtonStyle::Normal;
+            SetButtonTitleAndEnabled(
+                ID_BTN_LINK_ZHPATCH, hBtnLinkZh_,
+                z.updateAvailable ? T(L"更新 (GitHub)", L"Update (GitHub)") : T(L"GitHub Release", L"GitHub Release"),
+                z.githubReachable);
         }
+
+        LayoutUpdaterActionButtons();
     }
 
     bool HasClassListChanged(const nrfw::LiveSnapshot& a, const nrfw::LiveSnapshot& b) const noexcept {
@@ -2584,40 +2753,58 @@ private:
             SetToast(next.lastActionMessage, next.lastActionSuccess);
         }
 
-        if (next.inWorld && next.level >= nrfw::kMinLevel && next.level <= nrfw::kMaxLevel) {
-            if (!levelAutoSynced_ && GetFocus() != hEditLevel_) {
-                SetWindowTextW(hEditLevel_, std::to_wstring(next.level).c_str());
-                levelAutoSynced_ = true;
-            }
-            if (!activeClassAutoSelected_ && next.activeClassId > 0) {
-                if (FindPlayableClass(next.activeClassId)) {
-                    SelectClassInList(next.activeClassId);
-                    activeClassAutoSelected_ = true;
+        if (next.inWorld) {
+            if (next.level >= nrfw::kMinLevel && next.level <= nrfw::kMaxLevel) {
+                if (!levelAutoSynced_ && GetFocus() != hEditLevel_) {
+                    SetWindowTextW(hEditLevel_, std::to_wstring(next.level).c_str());
+                    levelAutoSynced_ = true;
+                }
+                if (!activeClassAutoSelected_ && next.activeClassId > 0) {
+                    if (FindPlayableClass(next.activeClassId)) {
+                        SelectClassInList(next.activeClassId);
+                        activeClassAutoSelected_ = true;
+                    }
                 }
             }
-            if (!currencyAutoSynced_ || next.gold != snapshot_.gold) {
-                if (GetFocus() != hEditGold_) SetWindowTextW(hEditGold_, std::to_wstring(next.gold).c_str());
+            HWND focused = GetFocus();
+            const int32_t safeGold = std::max<int32_t>(0, next.gold);
+            if (focused != hEditGold_ && focused != hEditSilver_ && focused != hEditCopper_) {
+                if (lastSyncedGold_ != safeGold) {
+                    const int32_t g = safeGold / 10000;
+                    const int32_t s = (safeGold % 10000) / 100;
+                    const int32_t c = safeGold % 100;
+                    SetWindowTextW(hEditGold_,   std::to_wstring(g).c_str());
+                    SetWindowTextW(hEditSilver_, std::to_wstring(s).c_str());
+                    SetWindowTextW(hEditCopper_, std::to_wstring(c).c_str());
+                    lastSyncedGold_ = safeGold;
+                }
             }
-            if (!currencyAutoSynced_ || next.crucibleCurrency != snapshot_.crucibleCurrency) {
-                if (GetFocus() != hEditCrucible_) SetWindowTextW(hEditCrucible_, std::to_wstring(next.crucibleCurrency).c_str());
+            const int32_t safeCrucible = std::max<int32_t>(0, next.crucibleCurrency);
+            if (focused != hEditCrucible_) {
+                if (lastSyncedCrucible_ != safeCrucible) {
+                    SetWindowTextW(hEditCrucible_, std::to_wstring(safeCrucible).c_str());
+                    lastSyncedCrucible_ = safeCrucible;
+                }
             }
-            currencyAutoSynced_ = true;
-        } else if (!next.inWorld) {
+        } else {
             levelAutoSynced_ = false;
             activeClassAutoSelected_ = false;
-            currencyAutoSynced_ = false;
+            lastSyncedGold_ = -1;
+            lastSyncedCrucible_ = -1;
         }
 
         SyncToggleButtonStates(next);
 
         // Strict per-region diffing so idle frames trigger ZERO repaints!
         auto q10 = [](float v) -> int { return static_cast<int>(std::lround(v * 10.0f)); };
+        const bool simBridgeChanged = (next.simBridgeReady != snapshot_.simBridgeReady);
         const bool statusChanged =
             (next.connected != snapshot_.connected) ||
             (next.inWorld != snapshot_.inWorld) ||
             (next.pid != snapshot_.pid) ||
             (next.hasVerifiedFrame != snapshot_.hasVerifiedFrame) ||
-            (next.hasPredictedFrame != snapshot_.hasPredictedFrame);
+            (next.hasPredictedFrame != snapshot_.hasPredictedFrame) ||
+            simBridgeChanged;
 
         const bool vitalsChanged =
             (next.inWorld != snapshot_.inWorld) ||
@@ -2650,8 +2837,9 @@ private:
         snapshot_ = std::move(next);
 
         if (bagChanged) {
+            const nrfw::ItemRefHandle prevSelected = selectedBagRef_;
             RebuildBagFilter();
-            if (!workingAffixesDirty_) {
+            if (selectedBagRef_ == prevSelected && !workingAffixesDirty_) {
                 LoadSelectedBagItemIntoEditors();
             }
         }
@@ -2670,23 +2858,17 @@ private:
 
         const bool updChanged =
             (nextUpd.trainer.statusSeq != updaterSnap_.trainer.statusSeq) ||
-            (nextUpd.trainer.progressPercent != updaterSnap_.trainer.progressPercent) ||
-            (nextUpd.trainer.downloadedBytes != updaterSnap_.trainer.downloadedBytes) ||
+            (nextUpd.trainer.phase != updaterSnap_.trainer.phase) ||
+            (nextUpd.trainer.githubReachable != updaterSnap_.trainer.githubReachable) ||
+            (nextUpd.trainer.updateAvailable != updaterSnap_.trainer.updateAvailable) ||
             (nextUpd.zhPatch.statusSeq != updaterSnap_.zhPatch.statusSeq) ||
-            (nextUpd.zhPatch.progressPercent != updaterSnap_.zhPatch.progressPercent) ||
-            (nextUpd.zhPatch.downloadedBytes != updaterSnap_.zhPatch.downloadedBytes) ||
+            (nextUpd.zhPatch.phase != updaterSnap_.zhPatch.phase) ||
+            (nextUpd.zhPatch.githubReachable != updaterSnap_.zhPatch.githubReachable) ||
+            (nextUpd.zhPatch.updateAvailable != updaterSnap_.zhPatch.updateAvailable) ||
             (nextUpd.gameRunning != updaterSnap_.gameRunning) ||
             (nextUpd.detectedGameDir != updaterSnap_.detectedGameDir);
         updaterSnap_ = std::move(nextUpd);
         SyncUpdaterButtons();
-
-        if (updaterSnap_.shouldExitForSelfUpdate && !selfUpdateExiting_) {
-            selfUpdateExiting_ = true;
-            SetToast(T(L"新版本修改器已就绪，正在退出并自动替换重启...",
-                       L"Trainer update ready — exiting to replace and relaunch..."), true);
-            PostMessageW(hwnd_, WM_CLOSE, 0, 0);
-            return;
-        }
 
         if (minimized) return;
 
@@ -2696,9 +2878,11 @@ private:
             if (levelChanged)        InvalidateRect(hwnd_, &layout_.levelCard, FALSE);
             if (activeBannerChanged) InvalidateRect(hwnd_, &layout_.activeBanner, FALSE);
             if (listChanged)         InvalidateRect(hListClasses_, nullptr, FALSE);
-        } else if (activeTab_ == ActiveTab::Items && bagChanged) {
-            InvalidateRect(hInvGrid_, nullptr, FALSE);
-            InvalidateRect(hwnd_, &layout_.heroCard, FALSE);
+        } else if (activeTab_ == ActiveTab::Items && (bagChanged || simBridgeChanged)) {
+            if (bagChanged) {
+                InvalidateRect(hInvGrid_, nullptr, FALSE);
+                InvalidateRect(hwnd_, &layout_.heroCard, FALSE);
+            }
             InvalidateRect(hwnd_, &layout_.rightDetailCard, FALSE);
         } else if (activeTab_ == ActiveTab::Updates && updChanged) {
             InvalidateRect(hwnd_, &layout_.trainerUpdCard, FALSE);
@@ -2787,6 +2971,7 @@ private:
                 return;
             }
             if (id == ID_LIST_CATALOG_ITEMS) {
+                UpdateSpawnerControlsForSelection();
                 InvalidateRect(hListCatalogItems_, nullptr, FALSE);
                 InvalidateRect(hwnd_, &layout_.transformInfoRc, FALSE);
                 return;
@@ -2983,15 +3168,50 @@ private:
                 break;
 
             case ID_BTN_GOLD_SET: {
-                if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再修改金币", L"Enter the game world first"), false); return; }
-                int32_t val = 0;
-                if (!ParseEditInt(hEditGold_, val) || val < 0 || val > nrfw::kMaxCurrency) {
-                    SetToast(T(L"请输入有效的金币数值 (0–999999999)", L"Enter valid Gold amount (0–999,999,999)"), false);
+                if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再修改金钱", L"Enter the game world first"), false); return; }
+                int32_t g = 0, s = 0, c = 0;
+                bool emptyG = false, emptyS = false, emptyC = false;
+                if (!ParseOptionalEditInt(hEditGold_, g, emptyG) ||
+                    !ParseOptionalEditInt(hEditSilver_, s, emptyS) ||
+                    !ParseOptionalEditInt(hEditCopper_, c, emptyC)) {
+                    SetToast(T(L"请输入有效的金/银/铜数值（银、铜 0–99）", L"Enter valid Gold / Silver(0-99) / Copper(0-99)"), false);
                     return;
                 }
-                engine_.RequestSetGold(val);
-                SetToast(isEn_ ? (L"Requested Gold -> " + FormatNumberWithCommas(val))
-                               : (L"已请求将金币设为 " + FormatNumberWithCommas(val)), true);
+                if (emptyG && emptyS && emptyC) {
+                    SetToast(T(L"请至少填写金、银、铜中的一项数值（如需清零请填 0）",
+                               L"Enter at least one value for Gold, Silver, or Copper (enter 0 to clear)"), false);
+                    return;
+                }
+                if (g < 0 || s < 0 || s > 99 || c < 0 || c > 99) {
+                    SetToast(T(L"请输入有效的金/银/铜数值（银、铜 0–99）", L"Enter valid Gold / Silver(0-99) / Copper(0-99)"), false);
+                    return;
+                }
+                const int64_t total64 = static_cast<int64_t>(g) * 10000LL + static_cast<int64_t>(s) * 100LL + static_cast<int64_t>(c);
+                if (total64 < 0 || total64 > nrfw::kMaxCurrency) {
+                    SetToast(T(L"总金钱超出上限（99,999 金 99 银 99 铜）", L"Total currency exceeds maximum (999,999,999 copper)"), false);
+                    return;
+                }
+                const int32_t total = static_cast<int32_t>(total64);
+                SetWindowTextW(hEditGold_,   std::to_wstring(g).c_str());
+                SetWindowTextW(hEditSilver_, std::to_wstring(s).c_str());
+                SetWindowTextW(hEditCopper_, std::to_wstring(c).c_str());
+                lastSyncedGold_ = total;
+                engine_.RequestSetGold(total);
+                SetToast(isEn_
+                    ? (L"Requested Money -> " + std::to_wstring(g) + L"g " + std::to_wstring(s) + L"s " + std::to_wstring(c) + L"c")
+                    : (L"已请求将金钱设为 " + std::to_wstring(g) + L"金 " + std::to_wstring(s) + L"银 " + std::to_wstring(c) + L"铜"), true);
+                break;
+            }
+            case ID_BTN_GOLD_ADD10G: {
+                if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再增加金钱", L"Enter the game world first"), false); return; }
+                engine_.RequestAddGold(100000);
+                SetToast(T(L"已请求增加 +10 金", L"Requested +10 Gold"), true);
+                break;
+            }
+            case ID_BTN_GOLD_ADD100G: {
+                if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再增加金钱", L"Enter the game world first"), false); return; }
+                engine_.RequestAddGold(1000000);
+                SetToast(T(L"已请求增加 +100 金", L"Requested +100 Gold"), true);
                 break;
             }
             case ID_BTN_CRUCIBLE_SET: {
@@ -3001,6 +3221,8 @@ private:
                     SetToast(T(L"请输入有效的坩埚货币数值 (0–999999999)", L"Enter valid Gloamseed amount (0–999,999,999)"), false);
                     return;
                 }
+                SetWindowTextW(hEditCrucible_, std::to_wstring(val).c_str());
+                lastSyncedCrucible_ = val;
                 engine_.RequestSetCrucibleCurrency(val);
                 SetToast(isEn_ ? (L"Requested Gloamseed -> " + FormatNumberWithCommas(val))
                                : (L"已请求将坩埚货币设为 " + FormatNumberWithCommas(val)), true);
@@ -3033,7 +3255,7 @@ private:
                 req.count = static_cast<uint16_t>(stackable ? cnt : 1);
                 engine_.RequestEditBagItemStats(req);
                 SetToast(stackable ? T(L"已请求修改选中物品等级/稀有度/数量", L"Requested level/rarity/quantity update")
-                                   : T(L"已请求修改选中装备等级与稀有度（装备不可堆叠）", L"Requested gear level/rarity update (non-stackable)"), true);
+                                   : T(L"已请求修改选中物品等级与稀有度（不可堆叠物品数量固定为 1）", L"Requested level/rarity update (non-stackable item)"), true);
                 break;
             }
             case ID_BTN_ITEM_REPAIR: {
@@ -3055,6 +3277,58 @@ private:
                 req.extraGemSlots = 3;
                 engine_.RequestEditBagItemStats(req);
                 SetToast(T(L"已请求解锁选中装备的 3 个额外宝石槽", L"Requested 3 extra gem sockets"), true);
+                break;
+            }
+            case ID_BTN_GIVE_ITEM: {
+                const auto* targetItem = GetSelectedCatalogItem();
+                if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再添加物品", L"Enter the game world first"), false); return; }
+                if (!targetItem) { SetToast(T(L"请在右侧物品库中选中要添加的物品", L"Select a target item from the catalog first"), false); return; }
+                int32_t cnt = 1;
+                if (!ParseEditInt(hEditGiveCount_, cnt) || cnt < 1) {
+                    SetToast(T(L"请输入有效的添加数量（至少 1）", L"Enter a valid quantity (>= 1)"), false);
+                    return;
+                }
+                const bool stackable = (targetItem->maxStack > 1);
+                const int32_t maxCnt = stackable ? 9999 : 50;
+                if (cnt > maxCnt) {
+                    cnt = maxCnt;
+                    SetWindowTextW(hEditGiveCount_, std::to_wstring(cnt).c_str());
+                }
+
+                nrfw::GiveItemRequest req{};
+                req.itemGuid = targetItem->guid;
+                req.category = targetItem->cat;
+                req.count = cnt;
+
+                const bool canOverrideLevel =
+                    nrfw::IsEnchantableCategory(targetItem->cat) || targetItem->cat == nrfw::ItemCat::Tool;
+                if (canOverrideLevel && IsWindowEnabled(hEditGiveLevel_)) {
+                    std::wstring lvTxt = GetEditText(hEditGiveLevel_);
+                    if (!lvTxt.empty()) {
+                        int32_t lv = 0;
+                        if (!ParseEditInt(hEditGiveLevel_, lv) || lv < nrfw::kMinItemLevel || lv > nrfw::kMaxItemLevel) {
+                            SetToast(T(L"指定等级需在 1–40 之间（留空为默认）", L"Level must be 1–40 (leave blank for default)"), false);
+                            return;
+                        }
+                        req.overrideLevel = true;
+                        req.level = static_cast<uint8_t>(lv);
+                    }
+                }
+
+                const bool canOverrideRarity =
+                    nrfw::IsEnchantableCategory(targetItem->cat) && !targetItem->isUnique;
+                if (canOverrideRarity && IsWindowEnabled(hComboGiveRarity_)) {
+                    LRESULT rarSel = SendMessageW(hComboGiveRarity_, CB_GETCURSEL, 0, 0);
+                    if (rarSel >= 1 && rarSel <= 3) {
+                        req.overrideRarity = true;
+                        req.rarity = static_cast<uint8_t>(rarSel - 1);
+                    }
+                }
+
+                engine_.RequestGiveItem(req);
+                SetToast(isEn_
+                    ? (std::wstring(L"Granting \"") + ItemDisplayName(targetItem) + L"\" x" + std::to_wstring(cnt) + L" (overflow drops to ground)...")
+                    : (std::wstring(L"正在添加 [") + ItemDisplayName(targetItem) + L"] ×" + std::to_wstring(cnt) + L"（超出背包将掉落地面）..."), true);
                 break;
             }
             case ID_BTN_TRANSFORM_ITEM: {
@@ -3092,7 +3366,7 @@ private:
                 if (!bagItem) { SetToast(T(L"请先在左侧物品栏选中一件装备", L"Select a gear slot on the left first"), false); return; }
                 if (!af) { SetToast(T(L"请在下方词条库选中要添加的属性词条", L"Select an affix from the catalog below"), false); return; }
                 if (workingAffixes_.size() >= nrfw::kMaxItemAffixes) {
-                    SetToast(T(L"装备最多拥有 6 条词条，请先移除或使用“替换左侧选中条”",
+                    SetToast(T(L"装备最多拥有 6 条词条，请先移除或使用“替换上方选中条”",
                                L"Max 6 affixes reached — remove one or use Replace Selected"), false);
                     return;
                 }
@@ -3211,66 +3485,40 @@ private:
 
             // ---------------- Tab 2 Commands ----------------
             case ID_BTN_CHECK_TRAINER: {
-                std::wstring url = GetEditText(hEditWorkerUrl_);
-                if (url != updaterSnap_.config.workerBaseUrl) updater_.SetWorkerBaseUrl(url);
                 if (!updater_.CheckForUpdateAsync(nrfw::UpdateChannel::Trainer)) {
                     SetToast(T(L"修改器更新检测正在进行中，请稍候", L"Trainer update check already in progress"), true);
                 }
                 break;
             }
             case ID_BTN_APPLY_TRAINER: {
-                const auto& t = updaterSnap_.trainer;
-                if (t.mode == nrfw::UpdateMode::Direct && t.updateAvailable) {
-                    if (!updater_.ApplyUpdateAsync(nrfw::UpdateChannel::Trainer)) {
-                        SetToast(T(L"当前无法执行修改器更新，请稍候重试", L"Cannot start trainer update right now"), false);
-                    }
-                } else if (updater_.OpenExternalDownloadLink(nrfw::UpdateChannel::Trainer)) {
-                    SetToast(T(L"已在默认浏览器打开修改器夸克网盘下载页（国内推荐）",
-                               L"Opened Trainer Quark Drive page (China mainland) in browser"), true);
+                if (updater_.OpenExternalDownloadLink(nrfw::UpdateChannel::Trainer)) {
+                    SetToast(T(L"已在默认浏览器打开修改器夸克网盘页面",
+                               L"Opened Trainer Quark Drive page in browser"), true);
                 } else {
-                    SetToast(T(L"未配置有效的修改器夸克网盘链接", L"No valid Quark Drive link configured"), false);
+                    SetToast(T(L"打开夸克网盘链接失败", L"Failed to open Quark Drive link"), false);
                 }
                 break;
             }
             case ID_BTN_LINK_TRAINER:
                 if (updater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::Trainer)) {
-                    SetToast(T(L"已在默认浏览器打开修改器 GitHub Releases 下载页（海外推荐）",
-                               L"Opened Trainer GitHub Releases in default browser"), true);
+                    SetToast(T(L"已在默认浏览器打开修改器最新 GitHub Release 页面",
+                               L"Opened latest Trainer GitHub Release in default browser"), true);
                 } else {
-                    SetToast(T(L"未配置有效的修改器 GitHub Release 链接", L"No valid GitHub Release URL configured"), false);
+                    SetToast(T(L"打开 GitHub Release 链接失败", L"Failed to open GitHub Release URL"), false);
                 }
                 break;
             case ID_BTN_CHECK_ZHPATCH: {
-                std::wstring url = GetEditText(hEditWorkerUrl_);
-                if (url != updaterSnap_.config.workerBaseUrl) updater_.SetWorkerBaseUrl(url);
                 if (!updater_.CheckForUpdateAsync(nrfw::UpdateChannel::ZhPatch)) {
                     SetToast(T(L"汉化包更新检测正在进行中，请稍候", L"ZH Patch update check already in progress"), true);
                 }
                 break;
             }
             case ID_BTN_APPLY_ZHPATCH: {
-                const auto& z = updaterSnap_.zhPatch;
-                if (z.mode == nrfw::UpdateMode::Direct && z.updateAvailable) {
-                    if (!z.zhPatchDetected) {
-                        int ans = MessageBoxW(
-                            hwnd_,
-                            T(L"检测到当前游戏目录尚未安装汉化补丁，是否确认下载并安装到游戏目录？",
-                              L"The Chinese patch (nrfw_zh) is not currently installed in the game folder. Download and install it now?"),
-                            T(L"安装汉化补丁确认", L"Install ZH Patch"),
-                            MB_YESNO | MB_ICONQUESTION);
-                        if (ans != IDYES) {
-                            SetToast(T(L"已取消汉化补丁安装", L"ZH Patch installation canceled"), true);
-                            break;
-                        }
-                    }
-                    if (!updater_.ApplyUpdateAsync(nrfw::UpdateChannel::ZhPatch)) {
-                        SetToast(T(L"当前无法执行汉化包更新，请稍候重试", L"Cannot start ZH Patch update right now"), false);
-                    }
-                } else if (updater_.OpenExternalDownloadLink(nrfw::UpdateChannel::ZhPatch)) {
-                    SetToast(T(L"已在默认浏览器打开汉化包夸克网盘下载页（国内推荐）",
-                               L"Opened ZH Patch Quark Drive page (China mainland) in browser"), true);
+                if (updater_.OpenExternalDownloadLink(nrfw::UpdateChannel::ZhPatch)) {
+                    SetToast(T(L"已在默认浏览器打开汉化包夸克网盘页面",
+                               L"Opened ZH Patch Quark Drive page in browser"), true);
                 } else {
-                    SetToast(T(L"未配置有效的汉化包夸克网盘链接", L"No valid ZH Patch Quark Drive link configured"), false);
+                    SetToast(T(L"打开夸克网盘链接失败", L"Failed to open Quark Drive link"), false);
                 }
                 break;
             }
@@ -3286,10 +3534,10 @@ private:
             }
             case ID_BTN_LINK_ZHPATCH:
                 if (updater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::ZhPatch)) {
-                    SetToast(T(L"已在默认浏览器打开汉化包 GitHub Releases 下载页（海外推荐）",
-                               L"Opened ZH Patch GitHub Releases in default browser"), true);
+                    SetToast(T(L"已在默认浏览器打开汉化包最新 GitHub Release 页面",
+                               L"Opened latest ZH Patch GitHub Release in default browser"), true);
                 } else {
-                    SetToast(T(L"未配置有效的汉化包 GitHub Release 链接", L"No valid ZH Patch GitHub URL configured"), false);
+                    SetToast(T(L"打开 GitHub Release 链接失败", L"Failed to open GitHub Release URL"), false);
                 }
                 break;
             case ID_BTN_REFRESH_LOCAL:
@@ -3306,14 +3554,6 @@ private:
                 InvalidateRect(hwnd_, &layout_.configCard, FALSE);
                 SetToast(T(L"已刷新本地游戏目录与汉化包状态", L"Refreshed local game folder and ZH patch state"), true);
                 break;
-            case ID_BTN_SAVE_WORKER_URL: {
-                std::wstring url = GetEditText(hEditWorkerUrl_);
-                bool ok = updater_.SetWorkerBaseUrl(url);
-                SetToast(ok ? T(L"已保存自定义更新源配置至用户配置目录", L"Saved custom Worker URL to user config")
-                            : T(L"保存更新源失败，请检查写入权限或 URL 格式", L"Failed to save Worker URL — check permissions or URL"),
-                         ok);
-                break;
-            }
             case ID_BTN_SAVE_GAME_DIR: {
                 std::wstring dir = GetEditText(hEditGameDir_);
                 if (updater_.SetGameDirOverride(dir)) {
@@ -3419,8 +3659,13 @@ private:
         std::wstring statusStr = badgeText;
         if (snapshot_.pid > 0) {
             statusStr += L" · PID " + std::to_wstring(snapshot_.pid);
-            if (snapshot_.inWorld && snapshot_.hasVerifiedFrame && snapshot_.hasPredictedFrame) {
-                statusStr += L" · V+P";
+            if (snapshot_.inWorld) {
+                if (snapshot_.hasVerifiedFrame && snapshot_.hasPredictedFrame) {
+                    statusStr += L" · V+P";
+                }
+                statusStr += snapshot_.simBridgeReady
+                    ? T(L" · 原生桥", L" · Sim")
+                    : T(L" · 桥未就绪", L" · Sim N/A");
             }
         }
         RECT stRc = { sp.left + S(21), sp.top, sp.right - S(6), sp.bottom };
@@ -3593,10 +3838,14 @@ private:
             DrawRoundRect(hdc, rc, S(8), kBgCard, kBorderGold, 1);
 
             DrawUiSprite(hdc, nrfw::UiSprite::CurrencyGold,     layout_.goldIconRc,     255, true);
+            DrawUiSprite(hdc, nrfw::UiSprite::CurrencySilver,   layout_.silverIconRc,   255, true);
+            DrawUiSprite(hdc, nrfw::UiSprite::CurrencyBronze,   layout_.copperIconRc,   255, true);
             DrawUiSprite(hdc, nrfw::UiSprite::CurrencyCrucible, layout_.crucibleIconRc, 255, true);
             DrawUiSprite(hdc, nrfw::UiSprite::IconSearch,       layout_.bagSearchIconRc,220, true);
 
             DrawRoundRect(hdc, layout_.goldEditFrame,     S(4), kBgInput, (GetFocus() == hEditGold_)      ? kAccentGold : kBorderSubtle, 1);
+            DrawRoundRect(hdc, layout_.silverEditFrame,   S(4), kBgInput, (GetFocus() == hEditSilver_)    ? kAccentGold : kBorderSubtle, 1);
+            DrawRoundRect(hdc, layout_.copperEditFrame,   S(4), kBgInput, (GetFocus() == hEditCopper_)    ? kAccentGold : kBorderSubtle, 1);
             DrawRoundRect(hdc, layout_.crucibleEditFrame, S(4), kBgInput, (GetFocus() == hEditCrucible_)  ? kAccentGold : kBorderSubtle, 1);
             DrawRoundRect(hdc, layout_.bagSearchFrame,    S(4), kBgInput, (GetFocus() == hEditBagSearch_) ? kAccentGold : kBorderSubtle, 1);
 
@@ -3619,7 +3868,7 @@ private:
                     : (L"背包共 " + std::to_wstring(snapshot_.bagItems.size()) + L" 件 · 点击左侧格子可直接改数量"))
                 : T(L"进入游戏世界后实时同步", L"Syncs live once in world");
             RECT subRc = { rc.left + S(120), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-            DrawTextStyled(hdc, sub.c_str(), subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, sub.c_str(), subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             const auto* bagItem = GetSelectedBagItem();
             const RECT& tile = layout_.heroTileRc;
@@ -3695,10 +3944,21 @@ private:
         // Right Bottom Card: Mode 0 (Item Spawner) or Mode 1 (Affix Editor)
         const RECT& dc = layout_.rightDetailCard;
         if (rightMode_ == RightItemsMode::Spawn) {
-            DrawCardPanel(hdc, dc, T(L"刷装备 / 物品替换", L"Item Spawner / Transform"), fonts_, dpi_);
-            RECT subRc = { dc.left + S(160), dc.top + S(9), dc.right - S(14), dc.top + S(28) };
-            DrawTextStyled(hdc, T(L"搜索名称/类型/套装 · 替换左侧选中槽位", L"Search name/type/set to transform slot"),
-                           subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawCardPanel(hdc, dc, T(L"刷装备 / 添加物品", L"Item Spawner"), fonts_, dpi_);
+            RECT subRc = { dc.left + S(148), dc.top + S(9), dc.right - S(14), dc.top + S(28) };
+            const wchar_t* spawnerSub = T(L"满格自动掉地 · 支持替换", L"Overflow drops · or replace");
+            COLORREF spawnerSubCol = kTextSecondary;
+            if (snapshot_.inWorld) {
+                if (snapshot_.simBridgeReady) {
+                    spawnerSub = T(L"原生桥就绪 · 满格自动掉地", L"Sim Ready · Overflow drops");
+                    spawnerSubCol = kStatusConnected;
+                } else {
+                    spawnerSub = T(L"原生桥未就绪 · 仅支持替换", L"Sim N/A · Replace slot only");
+                    spawnerSubCol = kStatusWaiting;
+                }
+            }
+            DrawTextStyled(hdc, spawnerSub,
+                           subRc, fonts_.small, spawnerSubCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             DrawTextStyled(hdc, T(L"搜物品:", L"Find:"), { dc.left + S(14), layout_.catSearchFrame.top, layout_.catSearchFrame.left - S(2), layout_.catSearchFrame.bottom },
                            fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -3711,25 +3971,53 @@ private:
                            fonts_.mono, kAccentGold, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.catListFrame, S(4), kBgInput, kBorderSubtle, 1);
 
+            DrawTextStyled(hdc, T(L"数量:", L"Qty:"), { dc.left + S(14), layout_.giveCountFrame.top, layout_.giveCountFrame.left - S(2), layout_.giveCountFrame.bottom },
+                           fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawRoundRect(hdc, layout_.giveCountFrame, S(4), kBgInput, (GetFocus() == hEditGiveCount_) ? kAccentGold : kBorderSubtle, 1);
+
+            const bool giveLvEnabled = hEditGiveLevel_ && IsWindowEnabled(hEditGiveLevel_);
+            const bool giveRarEnabled = hComboGiveRarity_ && IsWindowEnabled(hComboGiveRarity_);
+            DrawTextStyled(hdc, T(L"等级:", L"Lv:"), { layout_.giveLevelFrame.left - S(34), layout_.giveLevelFrame.top, layout_.giveLevelFrame.left - S(2), layout_.giveLevelFrame.bottom },
+                           fonts_.small, giveLvEnabled ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawRoundRect(hdc, layout_.giveLevelFrame, S(4), kBgInput, (giveLvEnabled && GetFocus() == hEditGiveLevel_) ? kAccentGold : kBorderSubtle, 1);
+
+            DrawTextStyled(hdc, T(L"品质:", L"Rar:"), { layout_.giveLevelFrame.right + S(4), layout_.giveLevelFrame.top, layout_.giveLevelFrame.right + S(34), layout_.giveLevelFrame.bottom },
+                           fonts_.small, giveRarEnabled ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
             std::wstring infoText;
             COLORREF infoCol = kTextSecondary;
             const auto* bagItem = GetSelectedBagItem();
             const auto* targetItem = GetSelectedCatalogItem();
-            if (bagItem && targetItem) {
-                const auto* curCat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
-                nrfw::ItemCat cCat = curCat ? curCat->cat : nrfw::ItemCat::Other;
-                if (bagItem->equipped && cCat != targetItem->cat) {
-                    infoText = T(L"⚠ 已装备禁止跨类替换，请先卸下或改选背包槽",
-                                 L"⚠ Unequip slot or pick a bag item to change type");
+            if (targetItem) {
+                bool blockedReplace = false;
+                if (bagItem) {
+                    const auto* curCat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
+                    nrfw::ItemCat cCat = curCat ? curCat->cat : nrfw::ItemCat::Other;
+                    if (bagItem->equipped && cCat != targetItem->cat) {
+                        blockedReplace = true;
+                    }
+                }
+                if (blockedReplace) {
+                    infoText = T(L"⚠ 替换拦截：已装备禁跨类替换（“添加到背包”仍可用）",
+                                 L"⚠ Replace blocked on equipped slot (Give Item still works)");
                     infoCol = RGB(0xE8, 0x7A, 0x7A);
+                } else if (targetItem->isUnique) {
+                    infoText = T(L"★ 独特物品：保留原生品质与独特属性（无需指定品质）",
+                                 L"★ Unique item: keeps native rarity & unique affixes");
+                    infoCol = RarityColor(3);
+                } else if (bagItem) {
+                    infoText = T(L"提示：“添加到背包”自动堆叠/建格，超重满格掉在地上",
+                                 L"Tip: Give Item stacks/allocates; overflow drops at feet");
+                    infoCol = kAccentGold;
                 } else {
-                    std::wstring srcName = curCat ? ItemDisplayName(curCat) : T(L"当前槽位", L"Slot");
-                    infoText = L"[" + srcName + L"] → [" + ItemDisplayName(targetItem) + L"]";
+                    infoText = isEn_
+                        ? (std::wstring(L"Click Give Item to grant [") + ItemDisplayName(targetItem) + L"]")
+                        : (std::wstring(L"直接点“添加到背包”即可获得 [") + ItemDisplayName(targetItem) + L"]");
                     infoCol = kAccentGold;
                 }
             } else {
-                infoText = T(L"提示：支持多关键词空格搜索；替换后重开背包刷新图标",
-                             L"Tip: Space-separated search; reopen bag to refresh icon");
+                infoText = T(L"提示：支持多关键词搜索；“添加到背包”无需先选左侧槽位",
+                             L"Tip: Give Item works without selecting a bag slot first");
             }
             DrawTextStyled(hdc, infoText.c_str(), layout_.transformInfoRc, fonts_.small, infoCol,
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -3773,7 +4061,7 @@ private:
 
         COLORREF badgeCol = kTextSecondary;
         if (st.phase == nrfw::UpdatePhase::UpdateAvailable) badgeCol = kAccentGold;
-        else if (st.phase == nrfw::UpdatePhase::UpToDate || st.phase == nrfw::UpdatePhase::Installed) badgeCol = kStatusConnected;
+        else if (st.phase == nrfw::UpdatePhase::UpToDate) badgeCol = kStatusConnected;
         else if (st.phase == nrfw::UpdatePhase::Error) badgeCol = kStatusOffline;
 
         RECT badgeRc = { cardRc.left + S(150), cardRc.top + S(9), cardRc.right - S(14), cardRc.top + S(28) };
@@ -3784,14 +4072,22 @@ private:
         const int inR = cardRc.right - padX;
 
         std::wstring localV = st.localVersion.empty() ? L"—" : st.localVersion;
-        std::wstring remoteV = st.remoteVersion.empty() ? T(L"未检测", L"Unchecked") : st.remoteVersion;
+        std::wstring remoteV = st.githubReachable && !st.remoteVersion.empty()
+                                   ? st.remoteVersion
+                                   : (st.phase == nrfw::UpdatePhase::Checking
+                                          ? T(L"检测中...", L"Checking...")
+                                          : T(L"GitHub 未连通", L"GitHub Offline"));
         std::wstring verLine = std::wstring(T(L"本地版本: ", L"Local: ")) + localV +
-                               T(L"   ·   远程版本: ", L"   ·   Remote: ") + remoteV;
-        if (!st.publishedAt.empty()) verLine += L" (" + st.publishedAt + L")";
+                               T(L"   ·   GitHub 最新: ", L"   ·   GitHub Latest: ") + remoteV;
+        if (st.githubReachable && !st.publishedAt.empty()) verLine += L" (" + st.publishedAt + L")";
         DrawTextStyled(hdc, verLine.c_str(), { inL, cardRc.top + S(42), inR, cardRc.top + S(60) },
                        fonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        std::wstring modeLine = std::wstring(T(L"更新通道: ", L"Channel: ")) + UpdateModeLabel(st.mode, isEn_);
+        std::wstring modeLine = st.githubReachable
+            ? std::wstring(T(L"更新通道: GitHub Releases (已连通 · 点击更新打开最新 Release) · 夸克网盘",
+                             L"Channel: GitHub Releases (Connected · Click Update for latest release) · Quark"))
+            : std::wstring(T(L"更新通道: 夸克网盘永久链接（GitHub 连通时自动显示更新按钮）",
+                             L"Channel: Quark Drive Link (GitHub Update button appears when reachable)"));
         DrawTextStyled(hdc, modeLine.c_str(), { inL, cardRc.top + S(60), inR, cardRc.top + S(76) },
                        fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -3802,13 +4098,11 @@ private:
 
         float ratio = 0.0f;
         COLORREF barMain = kAccentGold, barTop = kAccentGoldHover;
-        if (st.phase == nrfw::UpdatePhase::Downloading ||
-            st.phase == nrfw::UpdatePhase::Verifying ||
-            st.phase == nrfw::UpdatePhase::Installing) {
-            ratio = std::clamp(static_cast<float>(st.progressPercent) / 100.0f, 0.05f, 1.0f);
-        } else if (st.phase == nrfw::UpdatePhase::Installed ||
-                   st.phase == nrfw::UpdatePhase::RestartRequired ||
-                   st.phase == nrfw::UpdatePhase::UpToDate) {
+        if (st.phase == nrfw::UpdatePhase::Checking) {
+            ratio = 0.45f;
+        } else if (st.phase == nrfw::UpdatePhase::UpdateAvailable) {
+            ratio = 1.0f;
+        } else if (st.phase == nrfw::UpdatePhase::UpToDate) {
             ratio = 1.0f; barMain = kStatusConnected; barTop = kStaminaHighlight;
         } else if (st.phase == nrfw::UpdatePhase::Error) {
             ratio = 1.0f; barMain = kStatusOffline; barTop = kHpHighlight;
@@ -3817,16 +4111,13 @@ private:
 
         DrawRoundRect(hdc, logRc, S(5), kBgInput, kBorderSubtle, 1);
         std::wstring bodyText;
-        if (st.phase == nrfw::UpdatePhase::Downloading && st.totalBytes > 0) {
-            bodyText = std::wstring(T(L"正在下载: ", L"Downloading: ")) + FormatBytesShort(st.downloadedBytes) + L" / " +
-                       FormatBytesShort(st.totalBytes) + L" (" + std::to_wstring(st.progressPercent) + L"%)";
-        } else if (!st.changelog.empty()) {
-            bodyText = std::wstring(T(L"更新说明：\r\n", L"Release Notes:\r\n")) + st.changelog;
+        if (!st.changelog.empty()) {
+            bodyText = std::wstring(T(L"GitHub Release 说明：\r\n", L"GitHub Release Notes:\r\n")) + st.changelog;
         } else if (!st.statusMessage.empty()) {
             bodyText = st.statusMessage;
         } else {
-            bodyText = T(L"点击下方“探测升级”从 Cloudflare Worker 拉取最新版本（不可达时自动回退 GitHub Releases）；支持国内夸克网盘与海外 GitHub 双通道下载。",
-                         L"Click 'Check Update' to query Cloudflare Worker (auto-falls back to GitHub Releases). Both GitHub (Global) and Quark Drive (CN) download links are ready.");
+            bodyText = T(L"点击「检测更新」直连 GitHub Releases 检查版本；连通时自动显示 GitHub 更新按钮，点击直达最新 Release。任何网络环境下均可点击「夸克网盘下载」。",
+                         L"Click 'Check Update' to query GitHub Releases directly. When GitHub is reachable, the Update button appears and opens the latest release.");
         }
         RECT logTxt = { logRc.left + S(10), logRc.top + S(8), logRc.right - S(10), logRc.bottom - S(8) };
         DrawTextStyled(hdc, bodyText.c_str(), logTxt, fonts_.small,
@@ -3835,19 +4126,22 @@ private:
     }
 
     void PaintUpdatesTab(HDC hdc) {
+        std::wstring trainerQuarkLine = std::wstring(T(L"夸克永久地址: ", L"Quark Link: ")) +
+                                        (!updaterSnap_.trainer.externalUrl.empty()
+                                             ? updaterSnap_.trainer.externalUrl
+                                             : L"https://pan.quark.cn/s/1815c6081126");
         PaintUpdateChannelCard(hdc, layout_.trainerUpdCard, layout_.trainerProgTrack, layout_.trainerChangelogBox,
-                               T(L"修改器升级 · NRFW_OpenBeta_Trainer.exe", L"Trainer · NRFW_OpenBeta_Trainer.exe"),
+                               T(L"修改器版本 · NRFW_OpenBeta_Trainer.exe", L"Trainer · NRFW_OpenBeta_Trainer.exe"),
                                updaterSnap_.trainer,
-                               T(L"支持 SHA-256 校验后自动退出、替换并重启新版本",
-                                 L"Supports SHA-256 self-update or GitHub / Quark download"));
+                               trainerQuarkLine);
 
         std::wstring zhExtra;
         if (updaterSnap_.gameRunning) {
-            zhExtra = T(L"词库 JSON 支持游戏中 F9 实时热更新 · 仅更新 version.dll 需先关游戏",
+            zhExtra = T(L"词库 JSON 支持游戏中 F9 实时热重载 · 更换 version.dll 需先关游戏",
                         L"JSON supports live F9 hot-reload · Close game to update version.dll");
         } else if (updaterSnap_.zhPatch.zhPatchDetected) {
-            zhExtra = T(L"✓ 已检测到本地汉化包，可直接安全备份并更新",
-                        L"✓ Local ZH patch detected — ready for safe backup & update");
+            zhExtra = T(L"✓ 已检测到本地汉化包 (version.dll + runtime_patch_delta.json)",
+                        L"✓ Local ZH patch detected in game folder");
         } else if (!updaterSnap_.detectedGameDir.empty()) {
             zhExtra = T(L"✓ 已定位游戏目录（尚未安装汉化包）",
                         L"✓ Game folder detected (ZH patch not installed)");
@@ -3856,28 +4150,42 @@ private:
                         L"Game folder not auto-detected — set it manually below");
         }
         PaintUpdateChannelCard(hdc, layout_.zhUpdCard, layout_.zhProgTrack, layout_.zhChangelogBox,
-                               T(L"汉化包升级 · version.dll + runtime_patch_delta.json", L"ZH Patch · nrfw_zh (version.dll)"),
+                               T(L"汉化包版本 · version.dll + runtime_patch_delta.json", L"ZH Patch · nrfw_zh (version.dll)"),
                                updaterSnap_.zhPatch, zhExtra);
 
         const RECT& cfg = layout_.configCard;
-        DrawCardPanel(hdc, cfg, T(L"更新源与游戏目录配置", L"Update Source & Game Folder"), fonts_, dpi_);
-        RECT subRc = { cfg.left + S(180), cfg.top + S(9), cfg.right - S(14), cfg.top + S(28) };
-        DrawTextStyled(hdc, T(L"国内推荐夸克网盘 · 海外支持 GitHub Release",
-                              L"GitHub Releases (Global) · Quark Drive (CN)"),
+        DrawCardPanel(hdc, cfg, T(L"游戏目录与夸克永久更新地址", L"Game Folder & Permanent Quark Drive Links"), fonts_, dpi_);
+        RECT subRc = { cfg.left + S(210), cfg.top + S(9), cfg.right - S(14), cfg.top + S(28) };
+        DrawTextStyled(hdc, T(L"纯单文件直连 GitHub 检测 · 国内始终保留夸克永久链接",
+                              L"Direct GitHub check · Permanent Quark Drive links always ready"),
                        subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         const int padX = S(14);
-        DrawTextStyled(hdc, T(L"Worker 地址:", L"Worker URL:"), { cfg.left + padX, layout_.workerUrlEditFrame.top, layout_.workerUrlEditFrame.left - S(4), layout_.workerUrlEditFrame.bottom },
-                       fonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawRoundRect(hdc, layout_.workerUrlEditFrame, S(5), kBgInput, (GetFocus() == hEditWorkerUrl_) ? kAccentGold : kBorderSubtle, 1);
-
         DrawTextStyled(hdc, T(L"游戏根目录:", L"Game Folder:"), { cfg.left + padX, layout_.gameDirEditFrame.top, layout_.gameDirEditFrame.left - S(4), layout_.gameDirEditFrame.bottom },
                        fonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         DrawRoundRect(hdc, layout_.gameDirEditFrame, S(5), kBgInput, (GetFocus() == hEditGameDir_) ? kAccentGold : kBorderSubtle, 1);
 
-        RECT hintRc = { cfg.left + padX, layout_.gameDirEditFrame.bottom + S(12), cfg.right - padX, cfg.bottom - S(10) };
-        DrawTextStyled(hdc, T(L"默认更新源已内置于单文件 .exe；国内推荐夸克网盘下载，海外支持 GitHub Release（Worker 不可达时自动回退 GitHub Releases 探测，自定义配置保存至 %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json）。",
-                              L"Default update endpoint is built into the single .exe (auto-falls back to GitHub Releases if unreachable). Custom URL, folder, and language preferences save to %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json."),
+        const int linkTop = layout_.gameDirEditFrame.bottom + S(10);
+        const std::wstring trQuark = !updaterSnap_.trainer.externalUrl.empty()
+                                         ? updaterSnap_.trainer.externalUrl
+                                         : L"https://pan.quark.cn/s/1815c6081126";
+        const std::wstring zhQuark = !updaterSnap_.zhPatch.externalUrl.empty()
+                                         ? updaterSnap_.zhPatch.externalUrl
+                                         : L"https://pan.quark.cn/s/41f4b68413eb";
+
+        std::wstring line1 = std::wstring(T(L"修改器夸克更新地址（免提取码·覆盖最新）: ",
+                                            L"Trainer Quark Drive (Permanent): ")) + trQuark;
+        std::wstring line2 = std::wstring(T(L"汉化包夸克更新地址（免提取码·覆盖最新）: ",
+                                            L"ZH Patch Quark Drive (Permanent): ")) + zhQuark;
+
+        DrawTextStyled(hdc, line1.c_str(), { cfg.left + padX, linkTop, cfg.right - padX, linkTop + S(20) },
+                       fonts_.mono, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextStyled(hdc, line2.c_str(), { cfg.left + padX, linkTop + S(22), cfg.right - padX, linkTop + S(42) },
+                       fonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        RECT hintRc = { cfg.left + padX, linkTop + S(46), cfg.right - padX, cfg.bottom - S(8) };
+        DrawTextStyled(hdc, T(L"说明：启动时自动检测 GitHub，仅当 GitHub 可连通时显示「更新 (GitHub)」按钮并打开最新 Release；游戏目录与语言偏好保存在 %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json。",
+                              L"Note: GitHub is checked automatically; the Update (GitHub) button is shown only when GitHub is reachable and opens the latest release. Folder & language preferences save to %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json."),
                        hintRc, fonts_.small, kTextMuted, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
     }
 
@@ -3905,6 +4213,7 @@ private:
             case ID_LIST_CUR_AFFIXES:     DrawCurAffixListItem(dis);     return;
             case ID_LIST_CATALOG_AFFIXES: DrawCatalogAffixListItem(dis); return;
             case ID_COMBO_ITEM_RARITY:
+            case ID_COMBO_GIVE_RARITY:
             case ID_COMBO_CATALOG_CAT:
             case ID_COMBO_AFFIX_TYPE:     DrawDarkComboItem(dis);        return;
             default:                      DrawCustomButton(dis);         return;
@@ -3917,14 +4226,20 @@ private:
 
         bool selected = (dis->itemState & ODS_SELECTED) != 0;
         bool comboEdit = (dis->itemState & ODS_COMBOBOXEDIT) != 0;
-        FillSolidRect(dis->hDC, rc, comboEdit ? kBgInput : (selected ? kBgRowSelected : kBgCard));
+        bool disabled = (dis->itemState & ODS_DISABLED) != 0 || !IsWindowEnabled(dis->hwndItem);
+        COLORREF bg = disabled ? kBgCard : (comboEdit ? kBgInput : (selected ? kBgRowSelected : kBgCard));
+        FillSolidRect(dis->hDC, rc, bg);
 
         if (dis->itemID != static_cast<UINT>(-1)) {
             wchar_t text[128]{};
             SendMessageW(dis->hwndItem, CB_GETLBTEXT, dis->itemID, reinterpret_cast<LPARAM>(text));
             COLORREF col = kTextPrimary;
-            if (dis->CtlID == ID_COMBO_ITEM_RARITY && dis->itemID < 4) {
+            if (disabled) {
+                col = kTextMuted;
+            } else if (dis->CtlID == ID_COMBO_ITEM_RARITY && dis->itemID < 4) {
                 col = RarityColor(static_cast<uint8_t>(dis->itemID));
+            } else if (dis->CtlID == ID_COMBO_GIVE_RARITY && dis->itemID >= 1 && dis->itemID <= 3) {
+                col = RarityColor(static_cast<uint8_t>(dis->itemID - 1));
             } else if (selected && !comboEdit) {
                 col = kAccentGold;
             }
@@ -4014,10 +4329,11 @@ private:
             COLORREF fill = meta.active ? kToggleOnBg : (meta.hovered ? kBtnHover : kBgCard);
             COLORREF border = meta.active ? kAccentGold : (meta.hovered ? kBorderHover : kBorderSubtle);
             DrawRoundRect(hdc, local, S(6), fill, border, 1);
-            DrawTextStyled(hdc, meta.title.c_str(), local,
+            RECT subTxtRc = { S(6), 0, w - S(6), h };
+            DrawTextStyled(hdc, meta.title.c_str(), subTxtRc,
                            meta.active ? fonts_.smallBold : fonts_.small,
                            meta.active ? kAccentGold : kTextSecondary,
-                           DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else if (meta.style == ButtonStyle::ToggleTile) {
             COLORREF fill = meta.active ? (meta.hovered ? kToggleOnHover : kToggleOnBg)
                                         : (meta.hovered ? kToggleOffHover : kToggleOffBg);
@@ -4190,7 +4506,7 @@ private:
             ? std::wstring(ItemDisplayName(&it))
             : (std::wstring(it.nameZh) + L"  " + it.nameEn);
         DrawTextStyled(hdc, title.c_str(), { xName, 0, xLv - S(4), h },
-                       selected ? fonts_.bodyBold : fonts_.body, kTextPrimary,
+                       selected ? fonts_.bodyBold : fonts_.body, it.isUnique ? RarityColor(3) : kTextPrimary,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         std::wstring lvStr = (it.dropLevel > 0) ? (L"Lv." + std::to_wstring(it.dropLevel)) : L"—";
@@ -4287,8 +4603,15 @@ private:
 
             case WM_GETMINMAXINFO: {
                 auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-                mmi->ptMinTrackSize.x = S(760);
-                mmi->ptMinTrackSize.y = S(600);
+                const UINT curDpi = hwnd ? GetWindowDpiSafe(hwnd) : dpi_;
+                RECT minAdj = { 0, 0, Scale(kMinClientW, curDpi), Scale(kMinClientH, curDpi) };
+                DWORD style = hwnd ? static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE))
+                                   : (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN);
+                if (style == 0) style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+                DWORD exStyle = hwnd ? static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)) : 0;
+                AdjustWindowRectForDpiSafe(&minAdj, style, FALSE, exStyle, curDpi);
+                mmi->ptMinTrackSize.x = minAdj.right - minAdj.left;
+                mmi->ptMinTrackSize.y = minAdj.bottom - minAdj.top;
                 return 0;
             }
 
@@ -4346,6 +4669,7 @@ private:
                         case ID_LIST_CUR_AFFIXES:
                         case ID_LIST_CATALOG_AFFIXES: mis->itemHeight = static_cast<UINT>(S(24)); return TRUE;
                         case ID_COMBO_ITEM_RARITY:
+                        case ID_COMBO_GIVE_RARITY:
                         case ID_COMBO_CATALOG_CAT:
                         case ID_COMBO_AFFIX_TYPE:     mis->itemHeight = static_cast<UINT>(S(22)); return TRUE;
                         default: break;
@@ -4406,8 +4730,9 @@ private:
     bool shutdownDone_ = false;
     bool levelAutoSynced_ = false;
     bool activeClassAutoSelected_ = false;
-    bool currencyAutoSynced_ = false;
-    bool selfUpdateExiting_ = false;
+    int32_t lastSyncedGold_ = -1;
+    int32_t lastSyncedCrucible_ = -1;
+    bool lastSpawnerItemStackable_ = true;
 
     FontSet fonts_{};
     BrushSet brushes_{};
@@ -4510,7 +4835,11 @@ private:
 
     // Tab 1 controls
     HWND hEditGold_      = nullptr;
+    HWND hEditSilver_    = nullptr;
+    HWND hEditCopper_    = nullptr;
     HWND hBtnGoldSet_    = nullptr;
+    HWND hBtnGoldAdd10G_ = nullptr;
+    HWND hBtnGoldAdd100G_= nullptr;
     HWND hEditCrucible_  = nullptr;
     HWND hBtnCrucibleSet_= nullptr;
     HWND hEditBagSearch_ = nullptr;
@@ -4538,6 +4867,10 @@ private:
     HWND hEditCatalogSearch_ = nullptr;
     HWND hComboCatalogCat_   = nullptr;
     HWND hListCatalogItems_  = nullptr;
+    HWND hEditGiveCount_     = nullptr;
+    HWND hEditGiveLevel_     = nullptr;
+    HWND hComboGiveRarity_   = nullptr;
+    HWND hBtnGiveItem_       = nullptr;
     HWND hBtnTransformItem_  = nullptr;
 
     HWND hListCurAffixes_     = nullptr;
@@ -4565,8 +4898,6 @@ private:
     HWND hBtnLinkZh_       = nullptr;
     HWND hBtnRefreshLocal_ = nullptr;
 
-    HWND hEditWorkerUrl_  = nullptr;
-    HWND hBtnSaveUrl_     = nullptr;
     HWND hEditGameDir_    = nullptr;
     HWND hBtnSaveGameDir_ = nullptr;
 };

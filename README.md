@@ -1,4 +1,4 @@
-# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.2.3`)
+# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.0`)
 
 A standalone, zero-dependency, pure-external Windows desktop trainer for **No Rest for the Wicked — Open Beta** (Unity 6 / IL2CPP / Photon Quantum), with automatic **Chinese / English** OS language detection and instant 1-click live UI switching.
 
@@ -8,17 +8,18 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ## Quick Overview (English)
 
-- **True Single-File `.exe` (Zero Dependencies)**: All 2,232 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, and default update endpoints live inside a single standalone `NRFW_OpenBeta_Trainer.exe` (only standard Windows system DLLs — no DLL injection, no game-folder modifications).
+- **True Single-File `.exe` (Zero Dependencies)**: All 2,232 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge cleanly restored on exit; zero DLL injection, zero remote threads, and zero game-folder modifications).
 - **Bilingual Auto-Detect & Live Switch (`中文 / EN`)**: Automatically opens in Chinese on Chinese Windows and **English** on non-Chinese Windows, with a 1-click **`EN` / `中文`** toggle button in the top bar (preference persisted to `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`).
 - **Tab 1 — Core & Classes**:
   - Real-time 20Hz painterly **HP / Stamina / Focus** bars.
   - Global hotkeys (**F1–F5**, avoiding F8/F9): **Lock HP**, **Lock Stamina**, **Infinite Focus**, **Invincible / Prevent Death**, **Invisibility** — all cleanly restored on toggle-off or exit.
   - **Level Editor (1–60)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
 - **Tab 2 — Visual Inventory & Affixes**:
-  - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and **Gold / Gloamseed** currency editing.
-  - **2,244-Item In-Place Spawner / Transformer** (search by English/Chinese name, category, weapon type, or set; equipped cross-category safety guard) + **1,010-Affix Search & Editor** (up to 6 affixes, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
+  - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
+  - **2,244-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and **automatically drops overflow onto the ground at your feet** when the bag is full), or transform an existing slot in place + **1,010-Affix Search & Editor** (up to 6 affixes, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
 - **Tab 3 — Updates**:
-  - Dual-channel updates (**GitHub Releases** worldwide + **Quark Drive** for China mainland, with automatic GitHub Releases API fallback) and **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
+  - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
+  - Always displays & provides 1-click access to the permanent **Quark Drive** links (`https://pan.quark.cn/s/1815c6081126` & `https://pan.quark.cn/s/41f4b68413eb`) plus **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
 
 ### Download Links
 
@@ -33,9 +34,10 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ### 核心特点
 
-- **真正单文件 `.exe` · 开箱即用**：所有图标资源与默认更新源配置均内置于单个 `NRFW_OpenBeta_Trainer.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
+- **真正单文件 `.exe` · 开箱即用**：所有图标资源与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
+- **适配最新 Open Beta Build `27503322` (36823)**：兼容新版 `GameAssembly.dll` 的 `il2cpp_image_get_class` 指令序列并动态解析全部 Quantum 偏移。
 - **自动识别系统语言 + 一键切换中/英文 (`中文 / EN`)**：中文系统默认中文，非中文系统自动显示全英文界面；点击顶栏 `EN` / `中文` 按钮可零重启实时切换并自动记住偏好。
-- **纯外部进程内存安全架构**：仅使用标准 Windows API（`OpenProcess` / `ReadProcessMemory` / `WriteProcessMemory`），**不注入 DLL、不创建远程线程、不篡改游戏安装目录**。
+- **纯外部进程内存安全架构（W^X 模拟桥）**：基于标准 Windows API（`OpenProcess` / `ReadProcessMemory` / `WriteProcessMemory`，以及为原生刷装备与金钱调用分配的 W^X 远程模拟桥 `VirtualAllocEx` / `VirtualProtectEx`，严格分离 `PAGE_EXECUTE_READ` 代码页与 `PAGE_READWRITE` 通信页并在退出时自动卸载还原），**不注入 DLL、不创建远程线程（无 `CreateRemoteThread`）、不篡改游戏安装目录**。
 - **零外部运行库依赖**：Zig C++20 静态编译，仅依赖 Windows 系统 DLL，无 `libstdc++` / `libgcc` / `winpthread` / `vcruntime` 外部依赖。
 - **游戏原版暗黑手绘视觉风格**：内置官方 Open Beta UI 套件、**2,232 个物品实景图标**与 **25 个职业徽章**（通过 Windows 原生 WIC + `AlphaBlend` + 256 项有界 LRU 缓存渲染），高 DPI 自适应（支持 100%–250% 缩放），闲置 CPU 占用 `< 1%`。
 - **双帧同步与安全还原**：后台自适应内存引擎同时同步 Quantum **Verified + Predicted** 帧；关闭保护开关或退出修改器时自动恢复游戏原始标记。
@@ -55,16 +57,16 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 #### 2. 物品栏与词条页签 (`Inventory & Affixes`)
 | 模块 | 功能 | 说明 |
 | --- | --- | --- |
-| 原版风格可视化物品栏 | 6 大手绘分类标签 + 5 列实景图标网格 | 顶部手绘分类图标配金色光环选中效果；每格显示真实物品图标、稀有度手绘底纹、已装备角标与数量；支持按名称或词条搜索背包并修改 **金币 / 坩埚货币** |
+| 原版风格可视化物品栏 | 6 大手绘分类标签 + 5 列实景图标网格 | 顶部手绘分类图标配金色光环选中效果；每格显示真实物品图标、稀有度手绘底纹、已装备角标与数量；支持按名称或词条搜索背包，并通过原生游戏逻辑修改 **金/银/铜金钱（含 `+10金` / `+100金` 快捷按钮）与坩埚货币** |
 | | **点击格子快捷改数量浮层** | 点击任意可堆叠物品格子即弹出内联浮动数量条，输入数字回车（或点 `×10` / `×99`）即时生效；装备/工具类自动防误堆叠 |
 | 物品详情与快捷属性 | 大图预览 + 一键属性编辑 | 右上角显示选中物品大图预览与详情，支持一键修改等级（1–40）、稀有度（白/蓝/紫/金）、数量、满耐久、解锁 3 个额外宝石槽 |
-| 刷装备 / 物品替换 | 内置 **2,244** 项 Open Beta 全量物品库 | 带实景缩略图，按中/英文名、武器类型、职业或套装关键词及分类筛选，原地安全替换选中背包槽位并触发即时属性重算（已装备槽位自动拦截跨类型替换） |
+| 刷装备 · 凭空添加 / 原地替换 | 内置 **2,244** 项 Open Beta 全量物品库 | 支持**直接凭空添加到背包**（调用游戏原生 `InventoryAPI::CreateInto` 逻辑，自动堆叠/开新格/触发拾取提示，**背包装不下超出部分自动掉落在脚下地面**）；亦支持原地安全替换选中槽位并触发即时属性重算 |
 | 装备词条搜索与编辑 | 内置 **1,010** 条词条库 + 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（中英文均已去重标注版本/来源），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并立即写入重算 |
 
 #### 3. 检测升级页签 (`Updates`)
-- **单文件内置默认更新源**：已内置 `https://nrfw-openbeta-update.venompool.fun`（无需外部配置文件）；若主更新源不可达，自动回退至 **GitHub Releases API** 探测最新版本；自定义配置自动保存至 `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`。
-- **双通道下载**：修改器与汉化包均提供 **夸克网盘(国内)** 与 **GitHub(海外)** 一键跳转（直链模式支持 SHA-256 校验与自动替换）。
-- **F9 零重启热重载汉化**：不抢占游戏焦点直接向运行中的游戏发送 `F9` 热重载指令并验证 `nrfw_zh_patch.log` 刷新结果；直链模式下词库 `runtime_patch_delta.json` 支持游戏运行中实时热更新。
+- **直连 GitHub Releases 检测 + 条件显示更新按钮**：启动时自动探测 GitHub Releases API，**仅当 GitHub 可连通时显示「更新 (GitHub)」按钮**，点击直接在浏览器打开最新 Release 页面；无多余中转服务器依赖。
+- **永久保留夸克网盘更新地址**：界面固定展示并可一键打开修改器（`https://pan.quark.cn/s/1815c6081126`）与汉化包（`https://pan.quark.cn/s/41f4b68413eb`）永久免提取码夸克网盘地址，任何网络环境均能获取最新版本。
+- **F9 零重启热重载汉化**：不抢占游戏焦点直接向运行中的游戏发送 `F9` 热重载指令并验证 `nrfw_zh_patch.log` 刷新结果；游戏目录与语言偏好保存在 `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`。
 
 ## Build From Source / 从源码构建
 
@@ -75,10 +77,6 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 Outputs `dist\NRFW_OpenBeta_Trainer.exe` and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
-
-## Self-Hosted Update Backend (Cloudflare Worker)
-
-`cloudflare-worker/` (packaged in `dist/nrfw-update-worker.zip`) provides the ready-to-deploy Cloudflare Worker source, R2/KV/Quark+GitHub manifest templates, `scripts/publish-release.ps1`, and deployment guide [cloudflare-worker/README-部署说明.md](cloudflare-worker/README-部署说明.md).
 
 ## Safety Notes / 免责与提示
 

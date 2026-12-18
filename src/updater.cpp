@@ -29,16 +29,15 @@ constexpr const wchar_t* kZhDllFileName        = L"version.dll";
 constexpr const wchar_t* kZhJsonFileName       = L"runtime_patch_delta.json";
 constexpr const wchar_t* kZhLogFileName        = L"nrfw_zh_patch.log";
 constexpr const wchar_t* kAppDataSubDir        = L"NRFWOpenBetaTrainer";
-constexpr const wchar_t* kHttpUserAgent           = L"NRFW-OpenBeta-Trainer-Updater/0.2.3";
-constexpr const wchar_t* kDefaultWorkerBaseUrl    = L"https://nrfw-openbeta-update.venompool.fun";
-constexpr const wchar_t* kDefaultTrainerQuarkUrl  = L"https://pan.quark.cn/s/1815c6081126";
-constexpr const wchar_t* kDefaultZhPatchQuarkUrl  = L"https://pan.quark.cn/s/41f4b68413eb";
-constexpr const wchar_t* kDefaultTrainerGitHubUrl = L"https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest";
-constexpr const wchar_t* kDefaultZhPatchGitHubUrl = L"https://github.com/Venompool888/nrfw-zh/releases/latest";
-constexpr const wchar_t* kTrainerGitHubApiUrl     = L"https://api.github.com/repos/Venompool888/nrfw-openbeta-trainer/releases/latest";
-constexpr const wchar_t* kZhPatchGitHubApiUrl     = L"https://api.github.com/repos/Venompool888/nrfw-zh/releases/latest";
-constexpr const wchar_t* kDefaultDomesticLabelZh  = L"夸克网盘(国内)";
-constexpr const wchar_t* kDefaultDomesticLabelEn  = L"Quark (CN)";
+constexpr const wchar_t* kHttpUserAgent            = L"NRFW-OpenBeta-Trainer-Updater/0.3.0";
+constexpr const wchar_t* kDefaultTrainerQuarkUrl   = L"https://pan.quark.cn/s/1815c6081126";
+constexpr const wchar_t* kDefaultZhPatchQuarkUrl   = L"https://pan.quark.cn/s/41f4b68413eb";
+constexpr const wchar_t* kDefaultTrainerGitHubUrl  = L"https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest";
+constexpr const wchar_t* kDefaultZhPatchGitHubUrl  = L"https://github.com/Venompool888/nrfw-zh/releases/latest";
+constexpr const wchar_t* kTrainerGitHubApiUrl      = L"https://api.github.com/repos/Venompool888/nrfw-openbeta-trainer/releases/latest";
+constexpr const wchar_t* kZhPatchGitHubApiUrl      = L"https://api.github.com/repos/Venompool888/nrfw-zh/releases/latest";
+constexpr const wchar_t* kDefaultDomesticLabelZh   = L"夸克网盘下载";
+constexpr const wchar_t* kDefaultDomesticLabelEn   = L"Quark Drive (CN)";
 
 inline const wchar_t* LText(bool en, const wchar_t* zh, const wchar_t* enStr) noexcept {
     return en ? enStr : zh;
@@ -62,11 +61,8 @@ const wchar_t* GitHubApiUrlFor(UpdateChannel ch) noexcept {
 
 // Built-in default updater configuration embedded directly into the single-file .exe
 constexpr const char* kBuiltinDefaultConfigJson = R"json({
-  "workerBaseUrl": "https://nrfw-openbeta-update.venompool.fun",
-  "manifestPath": "/manifest.json",
   "gameDirOverride": "",
-  "language": "",
-  "autoCheckOnStartup": false
+  "language": ""
 })json";
 
 // Known v0.2.5 standalone patch hashes (auto-recognized when nrfw_zh_version.json is absent)
@@ -75,9 +71,7 @@ constexpr const wchar_t* kKnownV025VersionDllSha256 =
 constexpr const wchar_t* kKnownV025DeltaJsonSha256 =
     L"197d8cd208508f158228e62ca38da40546008c81056d22c07b3eaa9c07e648c5";
 
-constexpr size_t kMaxManifestBytes   = 2u * 1024u * 1024u;   // 2 MiB
-constexpr uint64_t kMaxDownloadBytes = 128ull * 1024ull * 1024ull; // 128 MiB
-constexpr uint64_t kMinExeBytes      = 64ull * 1024ull;      // 64 KiB sanity minimum for trainer .exe
+constexpr size_t kMaxManifestBytes = 2u * 1024u * 1024u; // 2 MiB
 
 // ============================================================================
 // RAII Win32 Helpers (zero winpthread / zero leaks)
@@ -229,25 +223,6 @@ bool IsHttpOrHttpsUrl(std::wstring_view url) noexcept {
     return StartsWithIgnoreCase(url, L"https://") || StartsWithIgnoreCase(url, L"http://");
 }
 
-bool IsPlaceholderBaseUrl(const std::wstring& url) {
-    const std::wstring trimmed = ToLowerWide(TrimWide(url));
-    if (trimmed.empty()) {
-        return true;
-    }
-    if (trimmed.find(L"your-update-domain") != std::wstring::npos ||
-        trimmed.find(L"your-domain.com") != std::wstring::npos ||
-        trimmed.find(L"example.com") != std::wstring::npos ||
-        trimmed.find(L"example.org") != std::wstring::npos) {
-        return true;
-    }
-    return false;
-}
-
-bool IsLegacyDeprecatedShareUrl(const std::wstring& url) {
-    const std::wstring lower = ToLowerWide(TrimWide(url));
-    return lower.find(L"qfile.") != std::wstring::npos;
-}
-
 std::wstring StripTrailingSlashes(std::wstring s) {
     while (!s.empty() && (s.back() == L'/' || s.back() == L'\\')) {
         s.pop_back();
@@ -330,25 +305,6 @@ std::wstring GetAppDataDir() {
     return JoinPath(std::wstring(buf, len), kAppDataSubDir);
 }
 
-std::wstring GetTempDir() {
-    std::wstring buf(MAX_PATH, L'\0');
-    DWORD len = GetTempPathW(static_cast<DWORD>(buf.size()), buf.data());
-    if (len >= buf.size()) {
-        buf.resize(len + 1, L'\0');
-        len = GetTempPathW(static_cast<DWORD>(buf.size()), buf.data());
-    }
-    if (len > 0 && len < buf.size()) {
-        buf.resize(len);
-        return StripTrailingSlashes(buf);
-    }
-    const std::wstring appDir = GetAppDataDir();
-    if (!appDir.empty()) {
-        EnsureDirectoryExists(appDir);
-        return appDir;
-    }
-    return DirectoryOfPath(GetCurrentExePath());
-}
-
 bool ReadFileToUtf8String(const std::wstring& path, size_t maxBytes, std::string& out) {
     out.clear();
     ScopedHandle file(CreateFileW(
@@ -416,43 +372,6 @@ bool WriteUtf8FileAtomic(const std::wstring& path, std::string_view content) {
         return false;
     }
     return true;
-}
-
-bool IsSafeFileBaseName(const std::wstring& name) {
-    if (name.empty() || name == L"." || name == L".." || name.size() > 128) {
-        return false;
-    }
-    for (wchar_t ch : name) {
-        if (ch == L'/' || ch == L'\\' || ch == L':' || ch == L'*' || ch == L'?' ||
-            ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|' || ch < 0x20) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool IsValidSha256Hex(const std::wstring& s) {
-    if (s.size() != 64) {
-        return false;
-    }
-    for (wchar_t ch : s) {
-        const bool isHex = (ch >= L'0' && ch <= L'9') ||
-                           (ch >= L'a' && ch <= L'f') ||
-                           (ch >= L'A' && ch <= L'F');
-        if (!isHex) {
-            return false;
-        }
-    }
-    return true;
-}
-
-std::wstring FormatIsoUtcNow() {
-    SYSTEMTIME st{};
-    GetSystemTime(&st);
-    wchar_t buf[32] = {};
-    swprintf(buf, 32, L"%04u-%02u-%02uT%02u:%02u:%02uZ",
-             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    return buf;
 }
 
 // ============================================================================
@@ -1086,36 +1005,6 @@ bool ParseHttpUrl(const std::wstring& url, ParsedUrl& out) {
     return true;
 }
 
-std::wstring ResolveManifestUrl(const std::wstring& baseUrl, const std::wstring& maybeRelative) {
-    const std::wstring trimmed = TrimWide(maybeRelative);
-    if (trimmed.empty()) {
-        return {};
-    }
-    if (IsHttpOrHttpsUrl(trimmed)) {
-        return trimmed;
-    }
-    const std::wstring base = StripTrailingSlashes(TrimWide(baseUrl));
-    if (base.empty()) {
-        return {};
-    }
-    if (trimmed.front() == L'/') {
-        ParsedUrl parsed{};
-        if (ParseHttpUrl(base, parsed)) {
-            std::wstring origin = parsed.isHttps ? L"https://" : L"http://";
-            origin += parsed.host;
-            const bool isDefaultPort =
-                (parsed.isHttps && parsed.port == INTERNET_DEFAULT_HTTPS_PORT) ||
-                (!parsed.isHttps && parsed.port == INTERNET_DEFAULT_HTTP_PORT);
-            if (!isDefaultPort) {
-                origin += L":" + std::to_wstring(parsed.port);
-            }
-            return origin + trimmed;
-        }
-        return base + trimmed;
-    }
-    return base + L"/" + trimmed;
-}
-
 // Thread-safe cancellable HINTERNET request tracker.
 // Ensures Shutdown() immediately aborts any blocking WinHTTP call without double-close races.
 class CancellableHttpSlot {
@@ -1204,8 +1093,8 @@ ScopedHInternet OpenWinHttpSession() {
             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     }
     if (h) {
-        // Crisp timeouts: resolve 5s, connect 8s, send 10s, receive 15s (prevents UI/shutdown hangs)
-        WinHttpSetTimeouts(h, 5000, 8000, 10000, 15000);
+        // Crisp timeouts: resolve 4s, connect 5s, send 5s, receive 7s (fail fast if GitHub is unreachable)
+        WinHttpSetTimeouts(h, 4000, 5000, 5000, 7000);
         // Enable TLS 1.2 + TLS 1.3 where supported; fall back to TLS 1.2 only
         DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | 0x00002000u;
         if (!WinHttpSetOption(h, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols))) {
@@ -1219,11 +1108,11 @@ ScopedHInternet OpenWinHttpSession() {
 std::wstring FormatWinHttpError(DWORD err) {
     switch (err) {
         case ERROR_WINHTTP_NAME_NOT_RESOLVED:
-            return L"无法解析更新服务器域名（请检查网络、系统代理或自定义域名 DNS 配置）";
+            return L"无法解析 GitHub 域名（请检查网络或代理设置）";
         case ERROR_WINHTTP_CANNOT_CONNECT:
-            return L"无法连接到更新服务器（请检查网络、系统代理或 Cloudflare 自定义域名）";
+            return L"无法连接到 GitHub（请检查网络或代理设置）";
         case ERROR_WINHTTP_TIMEOUT:
-            return L"连接更新服务器超时，请稍后重试";
+            return L"连接 GitHub 超时";
         case ERROR_WINHTTP_SECURE_FAILURE:
             return L"HTTPS/TLS 安全证书校验失败";
         case ERROR_WINHTTP_OPERATION_CANCELLED:
@@ -1337,154 +1226,6 @@ bool HttpGetToString(const std::wstring& url, size_t maxBytes,
         static_cast<unsigned char>(outBody[2]) == 0xBF) {
         outBody.erase(0, 3);
     }
-    return true;
-}
-
-template <typename ProgressFn>
-bool HttpDownloadToFile(const std::wstring& url,
-                        const std::wstring& destPath,
-                        uint64_t expectedSizeHint,
-                        const std::atomic<bool>& cancelFlag,
-                        CancellableHttpSlot& cancelSlot,
-                        ProgressFn&& onProgress,
-                        uint64_t& outBytesDownloaded,
-                        std::wstring& outError) {
-    outBytesDownloaded = 0;
-    if (cancelFlag.load(std::memory_order_acquire) || cancelSlot.IsAborted()) {
-        outError = L"下载已取消";
-        return false;
-    }
-
-    ParsedUrl parsed{};
-    if (!ParseHttpUrl(url, parsed)) {
-        outError = L"下载地址无效：" + url;
-        return false;
-    }
-
-    ScopedHInternet session = OpenWinHttpSession();
-    if (!session.Valid()) {
-        outError = L"初始化 WinHTTP 下载引擎失败";
-        return false;
-    }
-
-    ScopedHInternet connect(WinHttpConnect(session.h, parsed.host.c_str(), parsed.port, 0));
-    if (!connect.Valid()) {
-        outError = FormatWinHttpError(GetLastError());
-        return false;
-    }
-
-    const DWORD flags = parsed.isHttps ? WINHTTP_FLAG_SECURE : 0u;
-    ScopedTrackedRequest request(
-        cancelSlot,
-        WinHttpOpenRequest(connect.h, L"GET", parsed.pathAndQuery.c_str(), nullptr,
-                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-    if (!request.Valid()) {
-        outError = cancelSlot.IsAborted() ? L"下载已取消" : FormatWinHttpError(GetLastError());
-        return false;
-    }
-
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
-
-    if (!WinHttpSendRequest(request.h, L"Cache-Control: no-cache\r\n", static_cast<DWORD>(-1L),
-                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(request.h, nullptr)) {
-        outError = (cancelFlag.load(std::memory_order_acquire) || cancelSlot.IsAborted())
-                       ? L"下载已取消"
-                       : FormatWinHttpError(GetLastError());
-        return false;
-    }
-
-    DWORD statusCode = 0;
-    DWORD statusSize = sizeof(statusCode);
-    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize,
-                             WINHTTP_NO_HEADER_INDEX)) {
-        outError = L"无法读取下载响应状态码";
-        return false;
-    }
-    if (statusCode != 200) {
-        outError = L"下载文件失败，服务器返回 HTTP " + std::to_wstring(statusCode);
-        return false;
-    }
-
-    uint64_t contentLength = expectedSizeHint;
-    wchar_t lenBuf[32] = {};
-    DWORD lenBufBytes = sizeof(lenBuf);
-    if (WinHttpQueryHeaders(request.h, WINHTTP_QUERY_CONTENT_LENGTH,
-                            WINHTTP_HEADER_NAME_BY_INDEX, lenBuf, &lenBufBytes,
-                            WINHTTP_NO_HEADER_INDEX)) {
-        const uint64_t parsedLen = std::wcstoull(lenBuf, nullptr, 10);
-        if (parsedLen > 0) {
-            contentLength = parsedLen;
-        }
-    }
-    if (contentLength > kMaxDownloadBytes) {
-        outError = L"下载文件体积超过安全上限（128 MB）";
-        return false;
-    }
-
-    const std::wstring parent = DirectoryOfPath(destPath);
-    if (!parent.empty()) {
-        EnsureDirectoryExists(parent);
-    }
-
-    ScopedHandle file(CreateFileW(
-        destPath.c_str(), GENERIC_WRITE, 0, nullptr,
-        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!file.Valid()) {
-        const DWORD lastErr = GetLastError();
-        if (lastErr == ERROR_ACCESS_DENIED) {
-            outError = L"目标目录无写入权限（请尝试“以管理员身份运行”或移至非系统保护目录）：" + destPath;
-        } else {
-            outError = L"无法创建临时下载文件（错误码 " + std::to_wstring(lastErr) + L"）：" + destPath;
-        }
-        return false;
-    }
-
-    std::vector<char> buf(65536);
-    uint64_t downloaded = 0;
-    for (;;) {
-        if (cancelFlag.load(std::memory_order_acquire) || cancelSlot.IsAborted()) {
-            outError = L"下载已取消";
-            return false;
-        }
-        DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(request.h, &avail)) {
-            outError = cancelSlot.IsAborted() ? L"下载已取消" : FormatWinHttpError(GetLastError());
-            return false;
-        }
-        if (avail == 0) {
-            break;
-        }
-        const DWORD toRead = static_cast<DWORD>(std::min<size_t>(avail, buf.size()));
-        DWORD readNow = 0;
-        if (!WinHttpReadData(request.h, buf.data(), toRead, &readNow)) {
-            outError = cancelSlot.IsAborted() ? L"下载已取消" : FormatWinHttpError(GetLastError());
-            return false;
-        }
-        if (readNow == 0) {
-            break;
-        }
-        if (downloaded + readNow > kMaxDownloadBytes) {
-            outError = L"下载流超过安全体积上限（128 MB）";
-            return false;
-        }
-        DWORD written = 0;
-        if (!WriteFile(file.h, buf.data(), readNow, &written, nullptr) || written != readNow) {
-            outError = L"写入下载文件失败（磁盘空间不足或无权限）";
-            return false;
-        }
-        downloaded += readNow;
-        onProgress(downloaded, contentLength);
-    }
-
-    FlushFileBuffers(file.h);
-    if (downloaded == 0) {
-        outError = L"下载到的文件为空（0 字节）";
-        return false;
-    }
-    outBytesDownloaded = downloaded;
     return true;
 }
 
@@ -1686,198 +1427,23 @@ std::vector<std::wstring> ParseSteamLibraryFoldersVdf(const std::wstring& vdfPat
 }
 
 // ============================================================================
-// Self-Update Batch Script Helper
-// ============================================================================
-
-std::wstring EscapeBatchPercent(const std::wstring& s) {
-    std::wstring out;
-    out.reserve(s.size() + 4);
-    for (wchar_t ch : s) {
-        if (ch == L'%') {
-            out += L"%%";
-        } else {
-            out.push_back(ch);
-        }
-    }
-    return out;
-}
-
-bool VerifyPeExecutableFile(const std::wstring& path, std::wstring& outError) {
-    ScopedHandle file(CreateFileW(
-        path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!file.Valid()) {
-        outError = L"无法打开新版本程序文件进行校验";
-        return false;
-    }
-    LARGE_INTEGER sizeLi{};
-    if (!GetFileSizeEx(file.h, &sizeLi) || static_cast<uint64_t>(sizeLi.QuadPart) < kMinExeBytes) {
-        outError = L"下载的程序体积异常过小，已中止替换";
-        return false;
-    }
-    char magic[2] = {};
-    DWORD readNow = 0;
-    if (!ReadFile(file.h, magic, 2, &readNow, nullptr) || readNow != 2 ||
-        magic[0] != 'M' || magic[1] != 'Z') {
-        outError = L"下载的文件不是有效的 Windows 可执行程序（缺少 MZ 头），已中止替换";
-        return false;
-    }
-    return true;
-}
-
-bool LaunchSelfReplaceHelper(const std::wstring& currentExe,
-                             const std::wstring& newExe,
-                             std::wstring& outError) {
-    const DWORD pid = GetCurrentProcessId();
-    const std::wstring scriptPath = JoinPath(
-        GetTempDir(), L"nrfw_trainer_update_" + std::to_wstring(pid) + L".cmd");
-
-    const std::wstring targetDir = DirectoryOfPath(currentExe);
-    const std::wstring bakExe = currentExe + L".old";
-    std::wstring scriptW;
-    scriptW += L"@echo off\r\n";
-    scriptW += L"chcp 65001 >nul\r\n";
-    scriptW += L"set \"PID=" + std::to_wstring(pid) + L"\"\r\n";
-    scriptW += L"set \"TARGET=" + EscapeBatchPercent(currentExe) + L"\"\r\n";
-    scriptW += L"set \"TARGETDIR=" + EscapeBatchPercent(targetDir) + L"\"\r\n";
-    scriptW += L"set \"NEWFILE=" + EscapeBatchPercent(newExe) + L"\"\r\n";
-    scriptW += L"set \"BAKFILE=" + EscapeBatchPercent(bakExe) + L"\"\r\n";
-    scriptW += L"for /L %%i in (1,1,40) do (\r\n";
-    scriptW += L"  tasklist /FI \"PID eq %PID%\" /FO CSV /NH 2>nul | findstr /C:\",\\\"%PID%\\\",\" >nul\r\n";
-    scriptW += L"  if errorlevel 1 goto :replace\r\n";
-    scriptW += L"  ping -n 2 127.0.0.1 >nul\r\n";
-    scriptW += L")\r\n";
-    scriptW += L":replace\r\n";
-    scriptW += L"for /L %%r in (1,1,15) do (\r\n";
-    scriptW += L"  if exist \"%BAKFILE%\" del /f /q \"%BAKFILE%\" >nul 2>&1\r\n";
-    scriptW += L"  move /y \"%TARGET%\" \"%BAKFILE%\" >nul 2>&1\r\n";
-    scriptW += L"  move /y \"%NEWFILE%\" \"%TARGET%\" >nul 2>&1\r\n";
-    scriptW += L"  if exist \"%TARGET%\" if not exist \"%NEWFILE%\" goto :launch\r\n";
-    scriptW += L"  ping -n 2 127.0.0.1 >nul\r\n";
-    scriptW += L")\r\n";
-    scriptW += L"if exist \"%BAKFILE%\" if not exist \"%TARGET%\" move /y \"%BAKFILE%\" \"%TARGET%\" >nul 2>&1\r\n";
-    scriptW += L"goto :cleanup\r\n";
-    scriptW += L":launch\r\n";
-    scriptW += L"if exist \"%BAKFILE%\" del /f /q \"%BAKFILE%\" >nul 2>&1\r\n";
-    scriptW += L"start \"\" /D \"%TARGETDIR%\" \"%TARGET%\"\r\n";
-    scriptW += L":cleanup\r\n";
-    scriptW += L"(goto) 2>nul & del /f /q \"%~f0\"\r\n";
-
-    if (!WriteUtf8FileAtomic(scriptPath, WideToUtf8(scriptW))) {
-        outError = L"无法创建自动替换辅助脚本：" + scriptPath;
-        return false;
-    }
-
-    // Outer quotes around command string ensure cmd.exe handles spaces/Chinese/parentheses safely
-    std::wstring cmdLine = L"cmd.exe /d /c \"\"" + scriptPath + L"\"\"";
-    std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
-    cmdBuf.push_back(L'\0');
-
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi{};
-
-    const wchar_t* cwdPtr = targetDir.empty() ? nullptr : targetDir.c_str();
-    const BOOL ok = CreateProcessW(
-        nullptr, cmdBuf.data(), nullptr, nullptr, FALSE,
-        CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, cwdPtr, &si, &pi);
-    if (!ok) {
-        DeleteFileW(scriptPath.c_str());
-        outError = L"启动自动替换进程失败（错误码 " + std::to_wstring(GetLastError()) + L"）";
-        return false;
-    }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return true;
-}
-
-// ============================================================================
-// Manifest, GitHub Releases Fallback & Metadata Parsing
+// GitHub Releases API & Local Metadata Parsing
 // ============================================================================
 
 struct ParsedChannelManifest {
     std::wstring version;
     std::wstring publishedAt;
-    UpdateMode mode = UpdateMode::Unknown;
     std::wstring changelog;
     std::wstring externalUrl;
     std::wstring externalLabel;
     std::wstring githubUrl;
-    std::vector<UpdateFileInfo> files;
 };
 
-bool ParseChannelManifestObj(const JsonValue& obj,
-                             UpdateChannel ch,
-                             const std::wstring& workerBaseUrl,
-                             ParsedChannelManifest& out) {
-    if (obj.type != JsonValue::Type::Object) {
-        return false;
-    }
-    out = {};
-    out.version = TrimWide(obj.GetWString("version"));
-    out.publishedAt = TrimWide(obj.GetWString("publishedAt"));
-    out.changelog = obj.GetWString("changelog");
-    out.externalUrl = TrimWide(obj.GetWString("externalUrl"));
-    out.externalLabel = TrimWide(obj.GetWString("externalLabel", kDefaultDomesticLabelZh));
-    out.githubUrl = TrimWide(obj.GetWString("githubUrl"));
-
-    // Substitute permanent Quark Drive URL if externalUrl is absent or points to a legacy host
-    if (out.externalUrl.empty() || IsLegacyDeprecatedShareUrl(out.externalUrl)) {
-        out.externalUrl = DefaultQuarkUrlFor(ch);
-        out.externalLabel = kDefaultDomesticLabelZh;
-    }
-    if (out.externalLabel.empty() ||
-        ToLowerWide(out.externalLabel).find(L"qq") != std::wstring::npos) {
-        out.externalLabel = kDefaultDomesticLabelZh;
-    }
-    if (out.githubUrl.empty() || !IsHttpOrHttpsUrl(out.githubUrl)) {
-        out.githubUrl = DefaultGitHubUrlFor(ch);
-    }
-
-    const std::wstring modeStr = ToLowerWide(TrimWide(obj.GetWString("mode")));
-    if (modeStr == L"direct") {
-        out.mode = UpdateMode::Direct;
-    } else if (modeStr == L"external_link" || modeStr == L"external" || modeStr == L"link") {
-        out.mode = UpdateMode::ExternalLink;
-    } else {
-        out.mode = UpdateMode::Unknown;
-    }
-
-    const JsonValue* filesVal = obj.Get("files");
-    if (filesVal && filesVal->type == JsonValue::Type::Array) {
-        for (const JsonValue& item : filesVal->arrVal) {
-            if (item.type != JsonValue::Type::Object) {
-                continue;
-            }
-            UpdateFileInfo fi;
-            fi.name = TrimWide(item.GetWString("name"));
-            fi.url = ResolveManifestUrl(workerBaseUrl, item.GetWString("url"));
-            fi.sha256 = ToLowerWide(TrimWide(item.GetWString("sha256")));
-            fi.sizeBytes = item.GetUInt64("size", item.GetUInt64("sizeBytes", 0));
-            if (!fi.name.empty()) {
-                out.files.push_back(std::move(fi));
-            }
-        }
-    }
-
-    // Fallback: infer mode if omitted
-    if (out.mode == UpdateMode::Unknown) {
-        if (!out.files.empty()) {
-            out.mode = UpdateMode::Direct;
-        } else {
-            out.mode = UpdateMode::ExternalLink;
-        }
-    }
-    return !out.version.empty();
-}
-
-bool FetchGitHubReleaseFallback(UpdateChannel ch,
-                                const std::atomic<bool>& cancelFlag,
-                                CancellableHttpSlot& cancelSlot,
-                                ParsedChannelManifest& out,
-                                std::wstring& outError) {
+bool FetchGitHubRelease(UpdateChannel ch,
+                        const std::atomic<bool>& cancelFlag,
+                        CancellableHttpSlot& cancelSlot,
+                        ParsedChannelManifest& out,
+                        std::wstring& outError) {
     out = {};
     const std::wstring apiUrl = GitHubApiUrlFor(ch);
     const wchar_t* ghHeaders =
@@ -1924,7 +1490,6 @@ bool FetchGitHubReleaseFallback(UpdateChannel ch,
 
     out.version = std::move(tag);
     out.publishedAt = std::move(pub);
-    out.mode = UpdateMode::ExternalLink;
     out.changelog = std::move(notes);
     out.externalUrl = DefaultQuarkUrlFor(ch);
     out.externalLabel = kDefaultDomesticLabelZh;
@@ -1962,33 +1527,6 @@ std::wstring ReadLocalZhMetaVersion(const std::wstring& gameDir) {
     return {};
 }
 
-void SaveLocalZhMeta(const std::wstring& gameDir,
-                     const std::wstring& version,
-                     const std::vector<UpdateFileInfo>& files) {
-    std::string json = "{\n";
-    json += "  \"version\": " + JsonQuoteWide(version) + ",\n";
-    json += "  \"updatedAt\": " + JsonQuoteWide(FormatIsoUtcNow()) + ",\n";
-    json += "  \"gameDir\": " + JsonQuoteWide(gameDir) + ",\n";
-    json += "  \"files\": {\n";
-    for (size_t i = 0; i < files.size(); ++i) {
-        json += "    " + JsonQuoteWide(files[i].name) + ": " + JsonQuoteWide(files[i].sha256);
-        if (i + 1 < files.size()) {
-            json += ",";
-        }
-        json += "\n";
-    }
-    json += "  }\n";
-    json += "}\n";
-
-    if (!gameDir.empty()) {
-        WriteUtf8FileAtomic(JoinPath(gameDir, kZhVersionMetaFileName), json);
-    }
-    const std::wstring appDir = GetAppDataDir();
-    if (!appDir.empty()) {
-        WriteUtf8FileAtomic(JoinPath(appDir, kZhVersionMetaFileName), json);
-    }
-}
-
 } // namespace
 
 // ============================================================================
@@ -2012,7 +1550,6 @@ struct UpdateManager::Impl {
     struct ThreadTask {
         Impl* self = nullptr;
         UpdateChannel channel = UpdateChannel::Trainer;
-        bool isApply = false;
     };
 
     CancellableHttpSlot& HttpSlotRef(UpdateChannel ch) noexcept {
@@ -2058,23 +1595,10 @@ struct UpdateManager::Impl {
         configFilePath = chosenPath;
 
         UpdaterConfig cfg{};
-        cfg.workerBaseUrl = kDefaultWorkerBaseUrl;
-        cfg.manifestPath = L"/manifest.json";
         if (!raw.empty()) {
             JsonValue root;
             JsonParser parser(raw);
             if (parser.Parse(root) && root.type == JsonValue::Type::Object) {
-                const std::wstring loadedUrl = StripTrailingSlashes(TrimWide(root.GetWString("workerBaseUrl")));
-                if (!loadedUrl.empty() && !IsPlaceholderBaseUrl(loadedUrl)) {
-                    cfg.workerBaseUrl = loadedUrl;
-                }
-                std::wstring mp = TrimWide(root.GetWString("manifestPath", L"/manifest.json"));
-                if (!mp.empty()) {
-                    if (mp.front() != L'/') {
-                        mp.insert(mp.begin(), L'/');
-                    }
-                    cfg.manifestPath = mp;
-                }
                 cfg.gameDirOverride = StripTrailingSlashes(TrimWide(root.GetWString("gameDirOverride")));
                 const std::wstring langNorm = ToLowerWide(TrimWide(root.GetWString("language")));
                 if (langNorm == L"zh" || langNorm == L"en") {
@@ -2082,7 +1606,6 @@ struct UpdateManager::Impl {
                 } else {
                     cfg.language.clear();
                 }
-                cfg.autoCheckOnStartup = root.GetBool("autoCheckOnStartup", false);
             }
         }
         snapshot.config = std::move(cfg);
@@ -2090,13 +1613,9 @@ struct UpdateManager::Impl {
 
     bool SaveConfigLocked() {
         std::string json = "{\n";
-        json += "  \"workerBaseUrl\": " + JsonQuoteWide(snapshot.config.workerBaseUrl) + ",\n";
-        json += "  \"manifestPath\": " + JsonQuoteWide(snapshot.config.manifestPath) + ",\n";
         json += "  \"gameDirOverride\": " + JsonQuoteWide(snapshot.config.gameDirOverride) + ",\n";
-        json += "  \"language\": " + JsonQuoteWide(snapshot.config.language) + ",\n";
-        json += "  \"autoCheckOnStartup\": ";
-        json += (snapshot.config.autoCheckOnStartup ? "true" : "false");
-        json += "\n}\n";
+        json += "  \"language\": " + JsonQuoteWide(snapshot.config.language) + "\n";
+        json += "}\n";
 
         // Keep the .exe directory 100% single-file clean: only write beside .exe if a user
         // already manually placed updater_config.json there; otherwise always save to %LOCALAPPDATA%.
@@ -2199,125 +1718,49 @@ struct UpdateManager::Impl {
         RefreshLocalStateInternal();
         const bool en = englishUi.load(std::memory_order_acquire);
 
-        UpdaterConfig cfg;
         std::wstring localVer;
-        std::wstring gameDir;
         bool zhDetected = false;
         {
             SrwExclusiveLock guard(lock);
-            cfg = snapshot.config;
-            gameDir = snapshot.detectedGameDir;
             auto& st = ChannelRefLocked(ch);
             localVer = st.localVersion;
             zhDetected = st.zhPatchDetected;
             st.phase = UpdatePhase::Checking;
-            st.progressPercent = 0;
-            st.downloadedBytes = 0;
-            st.totalBytes = 0;
             st.lastSuccess = true;
             st.statusMessage = (ch == UpdateChannel::Trainer)
-                                   ? LText(en, L"正在探测修改器新版本...", L"Checking for trainer updates...")
-                                   : LText(en, L"正在探测汉化包新版本...", L"Checking for ZH patch updates...");
+                                   ? LText(en, L"正在连接 GitHub 检测修改器版本...", L"Checking GitHub Releases for trainer...")
+                                   : LText(en, L"正在连接 GitHub 检测汉化包版本...", L"Checking GitHub Releases for ZH patch...");
             st.statusSeq++;
         }
 
-        if (IsPlaceholderBaseUrl(cfg.workerBaseUrl)) {
-            SetChannelError(
-                ch, LText(en,
-                          L"尚未配置更新服务器域名：请填入 Cloudflare Worker 自定义域名",
-                          L"Update server URL not configured: please enter a Cloudflare Worker domain"));
-            return;
-        }
-
-        // Primary: fetch Cloudflare Worker manifest; automatic fallback to GitHub Releases API on failure
         ParsedChannelManifest parsed{};
-        bool loadedOk = false;
-        bool usedGitHubFallback = false;
-        std::wstring primaryErr;
-
-        const std::wstring manifestUrl = ResolveManifestUrl(cfg.workerBaseUrl, cfg.manifestPath);
-        std::string body;
-        if (HttpGetToString(manifestUrl, kMaxManifestBytes, cancelRequested, HttpSlotRef(ch), body, primaryErr)) {
-            JsonValue root;
-            JsonParser parser(body);
-            if (parser.Parse(root) && root.type == JsonValue::Type::Object) {
-                const char* channelKey = (ch == UpdateChannel::Trainer) ? "trainer" : "zh_patch";
-                const JsonValue* channelsObj = root.Get("channels");
-                const JsonValue* chVal = nullptr;
-                if (channelsObj && channelsObj->type == JsonValue::Type::Object) {
-                    chVal = channelsObj->Get(channelKey);
-                }
-                if (!chVal) {
-                    chVal = root.Get(channelKey);
-                }
-                if (chVal && ParseChannelManifestObj(*chVal, ch, cfg.workerBaseUrl, parsed)) {
-                    loadedOk = true;
-                } else {
-                    primaryErr = LText(en, L"更新清单缺少有效通道或版本号", L"Manifest missing valid channel or version");
-                }
+        std::wstring ghErr;
+        if (!FetchGitHubRelease(ch, cancelRequested, HttpSlotRef(ch), parsed, ghErr)) {
+            const bool enNow = englishUi.load(std::memory_order_acquire);
+            SrwExclusiveLock guard(lock);
+            auto& st = ChannelRefLocked(ch);
+            st.githubReachable = false;
+            st.updateAvailable = false;
+            st.phase = UpdatePhase::Error;
+            st.lastSuccess = false;
+            if (cancelRequested.load(std::memory_order_acquire)) {
+                st.statusMessage = LText(enNow, L"检测更新已取消", L"Update check canceled");
             } else {
-                primaryErr = LText(en, L"更新清单 JSON 格式无效", L"Invalid manifest JSON format");
+                st.statusMessage = LStr(enNow,
+                                        L"GitHub 暂不可达，请直接使用夸克网盘链接获取最新版本",
+                                        L"GitHub unreachable — use the Quark Drive link or check your network");
             }
-        }
-
-        if (!loadedOk && !cancelRequested.load(std::memory_order_acquire)) {
-            {
-                SrwExclusiveLock guard(lock);
-                auto& st = ChannelRefLocked(ch);
-                st.statusMessage = LText(en,
-                                         L"主更新源不可达，正在自动回退 GitHub Releases 探测...",
-                                         L"Primary source unreachable, falling back to GitHub Releases...");
-                st.statusSeq++;
-            }
-            std::wstring ghErr;
-            if (FetchGitHubReleaseFallback(ch, cancelRequested, HttpSlotRef(ch), parsed, ghErr)) {
-                loadedOk = true;
-                usedGitHubFallback = true;
-            } else {
-                SetChannelError(
-                    ch,
-                    LStr(en,
-                         L"探测更新失败（主源：" + primaryErr + L"；GitHub 回退：" + ghErr + L"）",
-                         L"Update check failed (Primary & GitHub fallback unreachable)"));
-                return;
-            }
-        }
-
-        if (!loadedOk) {
-            SetChannelError(ch, LText(en, L"探测更新已取消", L"Update check canceled"));
+            st.statusSeq++;
             return;
         }
 
         bool hasUpdate = false;
-        std::wstring effectiveLocalVer = localVer;
-
         if (ch == UpdateChannel::Trainer) {
             hasUpdate = (UpdateManager::CompareSemVer(kTrainerVersion, parsed.version) < 0);
         } else {
-            // Check if local zh_patch files already exactly match remote manifest SHA-256s
-            bool allHashesMatch = false;
-            if (zhDetected && !gameDir.empty() && !parsed.files.empty()) {
-                allHashesMatch = true;
-                for (const auto& fi : parsed.files) {
-                    if (!IsSafeFileBaseName(fi.name) || !IsValidSha256Hex(fi.sha256)) {
-                        allHashesMatch = false;
-                        break;
-                    }
-                    std::wstring actualHash, hashErr;
-                    if (!ComputeFileSha256(JoinPath(gameDir, fi.name), actualHash, hashErr) ||
-                        actualHash != fi.sha256) {
-                        allHashesMatch = false;
-                        break;
-                    }
-                }
-            }
-
-            if (allHashesMatch) {
-                hasUpdate = false;
-                effectiveLocalVer = parsed.version;
-            } else if (!zhDetected) {
-                hasUpdate = true;
-            } else if (localVer == L"已安装(版本未知)" || localVer == L"Installed (Unknown)") {
+            if (!zhDetected ||
+                localVer == L"已安装(版本未知)" || localVer == L"Installed (Unknown)" ||
+                localVer == L"文件不完整" || localVer == L"Incomplete") {
                 hasUpdate = true;
             } else {
                 hasUpdate = (UpdateManager::CompareSemVer(localVer, parsed.version) < 0);
@@ -2327,569 +1770,41 @@ struct UpdateManager::Impl {
         const bool enNow = englishUi.load(std::memory_order_acquire);
         SrwExclusiveLock guard(lock);
         auto& st = ChannelRefLocked(ch);
-        st.localVersion = effectiveLocalVer;
+        st.localVersion = localVer;
         st.remoteVersion = parsed.version;
         st.publishedAt = parsed.publishedAt;
-        st.mode = parsed.mode;
         st.changelog = parsed.changelog;
-        st.externalUrl = parsed.externalUrl;
-        st.externalLabel = enNow ? kDefaultDomesticLabelEn : parsed.externalLabel;
+        st.externalUrl = DefaultQuarkUrlFor(ch);
+        st.externalLabel = enNow ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
         st.githubUrl = parsed.githubUrl;
-        st.files = parsed.files;
+        st.githubReachable = true;
         st.updateAvailable = hasUpdate;
         st.lastSuccess = true;
-        st.progressPercent = 0;
 
-        const std::wstring fallbackTag = usedGitHubFallback
-                                             ? LText(enNow, L" · GitHub 回退", L" · GitHub Fallback")
-                                             : L"";
         if (!hasUpdate) {
             st.phase = UpdatePhase::UpToDate;
             st.statusMessage = (ch == UpdateChannel::Trainer)
                                    ? LStr(enNow,
-                                          L"修改器已是最新版本 (v" + st.localVersion + L")" + fallbackTag,
-                                          L"Trainer is up to date (v" + st.localVersion + L")" + fallbackTag)
+                                          L"修改器已是最新版本 (v" + st.localVersion + L")",
+                                          L"Trainer is up to date (v" + st.localVersion + L")")
                                    : LStr(enNow,
-                                          L"汉化包已是最新版本 (v" + st.localVersion + L")" + fallbackTag,
-                                          L"ZH patch is up to date (v" + st.localVersion + L")" + fallbackTag);
+                                          L"汉化包已是最新版本 (v" + st.localVersion + L")",
+                                          L"ZH patch is up to date (v" + st.localVersion + L")");
         } else {
             st.phase = UpdatePhase::UpdateAvailable;
-            const std::wstring modeHint = (parsed.mode == UpdateMode::ExternalLink)
-                                              ? LText(enNow, L"（国内夸克 / 海外 GitHub 下载）", L" (Quark CN / GitHub)")
-                                              : LText(enNow, L"（支持一键自动升级）", L" (One-Click Auto-Update)");
             if (ch == UpdateChannel::Trainer) {
                 st.statusMessage = LStr(enNow,
-                                        L"发现修改器新版本 v" + parsed.version + modeHint + fallbackTag,
-                                        L"Trainer update v" + parsed.version + L" available" + modeHint + fallbackTag);
+                                        L"发现修改器新版本 v" + parsed.version + L"（点击“更新”打开最新 Release，或前往夸克网盘下载）",
+                                        L"Trainer v" + parsed.version + L" available (click Update to open GitHub Release)");
             } else if (!zhDetected) {
                 st.statusMessage = LStr(enNow,
-                                        L"发现汉化包 v" + parsed.version + L"（当前未安装）" + fallbackTag,
-                                        L"ZH patch v" + parsed.version + L" available (Not Installed)" + fallbackTag);
+                                        L"GitHub 最新汉化包 v" + parsed.version + L"（当前未安装，可点击“更新”或夸克网盘下载）",
+                                        L"ZH patch v" + parsed.version + L" available (Not Installed)");
             } else {
                 st.statusMessage = LStr(enNow,
-                                        L"发现汉化包新版本 v" + parsed.version + modeHint + fallbackTag,
-                                        L"ZH patch update v" + parsed.version + L" available" + modeHint + fallbackTag);
+                                        L"发现汉化包新版本 v" + parsed.version + L"（点击“更新”打开最新 Release，或前往夸克网盘下载）",
+                                        L"ZH patch v" + parsed.version + L" available (click Update to open GitHub Release)");
             }
-        }
-        st.statusSeq++;
-    }
-
-    void RunApplyTrainer() {
-        const bool en = englishUi.load(std::memory_order_acquire);
-        ChannelUpdateStatus snapSt;
-        {
-            SrwSharedLock guard(lock);
-            snapSt = snapshot.trainer;
-        }
-
-        if (snapSt.mode == UpdateMode::ExternalLink) {
-            if (!IsHttpOrHttpsUrl(snapSt.externalUrl)) {
-                SetChannelError(UpdateChannel::Trainer,
-                                LText(en, L"外链下载地址无效（仅支持 http/https）", L"Invalid download URL (http/https only)"));
-                return;
-            }
-            const HINSTANCE res = ShellExecuteW(
-                nullptr, L"open", snapSt.externalUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            if (reinterpret_cast<INT_PTR>(res) <= 32) {
-                SetChannelError(UpdateChannel::Trainer,
-                                LText(en, L"无法打开浏览器下载链接", L"Failed to open browser link"));
-                return;
-            }
-            SrwExclusiveLock guard(lock);
-            auto& st = snapshot.trainer;
-            st.lastSuccess = true;
-            st.statusMessage = LText(en,
-                                     L"已在默认浏览器打开下载页面，请下载后替换当前程序",
-                                     L"Opened download page in browser; replace current .exe after downloading");
-            st.statusSeq++;
-            return;
-        }
-
-        if (snapSt.files.empty()) {
-            SetChannelError(UpdateChannel::Trainer,
-                            LText(en, L"更新清单中未包含修改器下载文件信息", L"Manifest contains no trainer file entries"));
-            return;
-        }
-
-        const UpdateFileInfo& fi = snapSt.files.front();
-        if (!IsHttpOrHttpsUrl(fi.url)) {
-            SetChannelError(UpdateChannel::Trainer, LText(en, L"修改器下载地址无效", L"Invalid trainer download URL"));
-            return;
-        }
-        if (!IsValidSha256Hex(fi.sha256)) {
-            SetChannelError(UpdateChannel::Trainer,
-                            LText(en, L"更新清单缺少有效的 SHA-256 校验值，已拒绝自动替换",
-                                  L"Missing valid SHA-256 checksum in manifest; update aborted"));
-            return;
-        }
-
-        const std::wstring currentExe = GetCurrentExePath();
-        if (currentExe.empty()) {
-            SetChannelError(UpdateChannel::Trainer, LText(en, L"无法获取当前程序路径", L"Failed to resolve current .exe path"));
-            return;
-        }
-        const std::wstring newExePath = currentExe + L".new";
-
-        {
-            SrwExclusiveLock guard(lock);
-            auto& st = snapshot.trainer;
-            st.phase = UpdatePhase::Downloading;
-            st.progressPercent = 0;
-            st.downloadedBytes = 0;
-            st.totalBytes = fi.sizeBytes;
-            st.statusMessage = LStr(en,
-                                    L"正在下载修改器 v" + snapSt.remoteVersion + L"...",
-                                    L"Downloading trainer v" + snapSt.remoteVersion + L"...");
-            st.statusSeq++;
-        }
-
-        std::wstring err;
-        uint64_t bytesDownloaded = 0;
-        const bool dlOk = HttpDownloadToFile(
-            fi.url, newExePath, fi.sizeBytes, cancelRequested, trainerHttpSlot,
-            [this](uint64_t done, uint64_t total) {
-                SrwExclusiveLock guard(lock);
-                auto& st = snapshot.trainer;
-                st.downloadedBytes = done;
-                st.totalBytes = total;
-                if (total > 0) {
-                    st.progressPercent = static_cast<int32_t>(std::min<uint64_t>(99, (done * 100) / total));
-                }
-            },
-            bytesDownloaded,
-            err);
-        if (!dlOk) {
-            DeleteFileW(newExePath.c_str());
-            SetChannelError(UpdateChannel::Trainer, LStr(en, L"下载失败：" + err, L"Download failed"));
-            return;
-        }
-
-        {
-            SrwExclusiveLock guard(lock);
-            auto& st = snapshot.trainer;
-            st.phase = UpdatePhase::Verifying;
-            st.progressPercent = 99;
-            st.statusMessage = LText(en, L"正在校验 SHA-256 完整性...", L"Verifying SHA-256 checksum...");
-            st.statusSeq++;
-        }
-
-        std::wstring actualHash;
-        if (!ComputeFileSha256(newExePath, actualHash, err)) {
-            DeleteFileW(newExePath.c_str());
-            SetChannelError(UpdateChannel::Trainer, LStr(en, err, L"SHA-256 verification error"));
-            return;
-        }
-        if (actualHash != fi.sha256) {
-            DeleteFileW(newExePath.c_str());
-            SetChannelError(UpdateChannel::Trainer,
-                            LText(en, L"SHA-256 校验失败（文件可能损坏或被篡改），已取消升级",
-                                  L"SHA-256 mismatch (file corrupted); update aborted"));
-            return;
-        }
-        if (!VerifyPeExecutableFile(newExePath, err)) {
-            DeleteFileW(newExePath.c_str());
-            SetChannelError(UpdateChannel::Trainer, LStr(en, err, L"Downloaded file is not a valid Windows executable"));
-            return;
-        }
-
-        {
-            SrwExclusiveLock guard(lock);
-            auto& st = snapshot.trainer;
-            st.phase = UpdatePhase::Installing;
-            st.progressPercent = 100;
-            st.statusMessage = LText(en, L"校验通过，正在准备自动替换并重启...", L"Verified; preparing self-replace & restart...");
-            st.statusSeq++;
-        }
-
-        if (!LaunchSelfReplaceHelper(currentExe, newExePath, err)) {
-            DeleteFileW(newExePath.c_str());
-            SetChannelError(UpdateChannel::Trainer, LStr(en, err, L"Failed to launch self-replace helper"));
-            return;
-        }
-
-        SrwExclusiveLock guard(lock);
-        snapshot.shouldExitForSelfUpdate = true;
-        auto& st = snapshot.trainer;
-        st.phase = UpdatePhase::RestartRequired;
-        st.lastSuccess = true;
-        st.progressPercent = 100;
-        st.statusMessage = LStr(en,
-                                L"新版本已就绪，正在退出并自动启动 v" + snapSt.remoteVersion + L"...",
-                                L"Update ready; exiting to relaunch v" + snapSt.remoteVersion + L"...");
-        st.statusSeq++;
-    }
-
-    void RunApplyZhPatch() {
-        RefreshLocalStateInternal();
-        const bool en = englishUi.load(std::memory_order_acquire);
-
-        ChannelUpdateStatus snapSt;
-        std::wstring gameDir;
-        bool running = false;
-        {
-            SrwSharedLock guard(lock);
-            snapSt = snapshot.zhPatch;
-            gameDir = snapshot.detectedGameDir;
-            running = snapshot.gameRunning;
-        }
-
-        if (snapSt.mode == UpdateMode::ExternalLink) {
-            if (!IsHttpOrHttpsUrl(snapSt.externalUrl)) {
-                SetChannelError(UpdateChannel::ZhPatch,
-                                LText(en, L"外链下载地址无效（仅支持 http/https）", L"Invalid download URL (http/https only)"));
-                return;
-            }
-            const HINSTANCE res = ShellExecuteW(
-                nullptr, L"open", snapSt.externalUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            if (reinterpret_cast<INT_PTR>(res) <= 32) {
-                SetChannelError(UpdateChannel::ZhPatch,
-                                LText(en, L"无法打开浏览器下载链接", L"Failed to open browser link"));
-                return;
-            }
-            SrwExclusiveLock guard(lock);
-            auto& st = snapshot.zhPatch;
-            st.lastSuccess = true;
-            st.statusMessage = LText(en,
-                                     L"已在默认浏览器打开汉化包下载页面，请关闭游戏后解压覆盖至游戏根目录",
-                                     L"Opened ZH patch download page in browser");
-            st.statusSeq++;
-            return;
-        }
-
-        if (gameDir.empty() || !IsValidGameDirectory(gameDir)) {
-            SetChannelError(
-                UpdateChannel::ZhPatch,
-                LText(en,
-                      L"未自动检测到《恶意不息》游戏目录，请在设置中手动指定游戏根目录",
-                      L"Game folder not detected; please set the Game Folder path in Settings"));
-            return;
-        }
-
-        if (snapSt.files.empty()) {
-            SetChannelError(UpdateChannel::ZhPatch,
-                            LText(en, L"更新清单中未包含汉化包文件列表", L"Manifest contains no ZH patch files"));
-            return;
-        }
-
-        for (const auto& fi : snapSt.files) {
-            if (!IsSafeFileBaseName(fi.name)) {
-                SetChannelError(UpdateChannel::ZhPatch,
-                                LStr(en, L"更新清单包含不安全的文件名：" + fi.name, L"Unsafe filename in manifest: " + fi.name));
-                return;
-            }
-            if (!IsHttpOrHttpsUrl(fi.url)) {
-                SetChannelError(UpdateChannel::ZhPatch,
-                                LStr(en, L"汉化包文件下载地址无效：" + fi.name, L"Invalid download URL: " + fi.name));
-                return;
-            }
-            if (!IsValidSha256Hex(fi.sha256)) {
-                SetChannelError(UpdateChannel::ZhPatch,
-                                LStr(en, L"文件缺少有效的 SHA-256 校验值：" + fi.name, L"Missing valid SHA-256: " + fi.name));
-                return;
-            }
-        }
-
-        // Compare local SHA-256 against manifest so unchanged files (especially version.dll) are skipped!
-        std::vector<UpdateFileInfo> changedFiles;
-        bool needsDllUpdate = false;
-        for (const auto& fi : snapSt.files) {
-            std::wstring localHash, hashErr;
-            const std::wstring targetPath = JoinPath(gameDir, fi.name);
-            if (FileExists(targetPath) &&
-                ComputeFileSha256(targetPath, localHash, hashErr) &&
-                localHash == fi.sha256) {
-                continue; // Already identical byte-for-byte
-            }
-            if (_wcsicmp(fi.name.c_str(), kZhDllFileName) == 0) {
-                needsDllUpdate = true;
-            }
-            changedFiles.push_back(fi);
-        }
-
-        if (changedFiles.empty()) {
-            SaveLocalZhMeta(gameDir, snapSt.remoteVersion, snapSt.files);
-            SrwExclusiveLock guard(lock);
-            auto& st = snapshot.zhPatch;
-            st.phase = UpdatePhase::Installed;
-            st.zhPatchDetected = true;
-            st.localVersion = snapSt.remoteVersion;
-            st.updateAvailable = false;
-            st.progressPercent = 100;
-            st.lastSuccess = true;
-            st.statusMessage = LStr(en,
-                                    L"本地汉化文件已是最新版本 (v" + snapSt.remoteVersion + L")，无需重复更新",
-                                    L"Local ZH patch files already match v" + snapSt.remoteVersion);
-            st.statusSeq++;
-            return;
-        }
-
-        const bool gameIsRunning = running || UpdateManager::IsGameProcessRunning();
-
-        // Safety fix: if zh_patch is NOT installed yet and the game is running, never half-write
-        // runtime_patch_delta.json without version.dll — cleanly require closing the game first.
-        if (!snapSt.zhPatchDetected && gameIsRunning) {
-            SetChannelError(
-                UpdateChannel::ZhPatch,
-                LText(en,
-                      L"当前未安装汉化补丁且游戏正在运行，请先关闭游戏后再安装",
-                      L"ZH patch is not installed and game is running; please close the game first"));
-            return;
-        }
-
-        std::vector<UpdateFileInfo> filesToApply;
-        bool deferredDllBecauseRunning = false;
-
-        if (!gameIsRunning) {
-            filesToApply = changedFiles;
-        } else if (!needsDllUpdate) {
-            filesToApply = changedFiles;
-        } else {
-            for (const auto& fi : changedFiles) {
-                if (_wcsicmp(fi.name.c_str(), kZhDllFileName) != 0) {
-                    filesToApply.push_back(fi);
-                }
-            }
-            if (filesToApply.empty()) {
-                SetChannelError(
-                    UpdateChannel::ZhPatch,
-                    LText(en,
-                          L"检测到游戏正在运行（NoRestForTheWicked.exe），version.dll 正被占用无法替换，请先关闭游戏再点击升级！",
-                          L"Game is running; version.dll is locked. Please close the game before updating."));
-                return;
-            }
-            deferredDllBecauseRunning = true;
-        }
-
-        uint64_t totalExpected = 0;
-        for (const auto& fi : filesToApply) {
-            totalExpected += fi.sizeBytes;
-        }
-
-        std::wstring stageDir = JoinPath(
-            gameDir, L".nrfw_zh_stage_" + std::to_wstring(GetCurrentProcessId()));
-        if (!EnsureDirectoryExists(stageDir)) {
-            stageDir = JoinPath(
-                GetTempDir(), L"nrfw_zh_stage_" + std::to_wstring(GetCurrentProcessId()));
-            EnsureDirectoryExists(stageDir);
-        }
-
-        auto cleanupStage = [&]() {
-            for (const auto& fi : filesToApply) {
-                DeleteFileW(JoinPath(stageDir, fi.name + L".part").c_str());
-            }
-            RemoveDirectoryW(stageDir.c_str());
-        };
-
-        // 1. Download files to staging directory
-        uint64_t cumulativeDone = 0;
-        for (size_t i = 0; i < filesToApply.size(); ++i) {
-            const auto& fi = filesToApply[i];
-            {
-                SrwExclusiveLock guard(lock);
-                auto& st = snapshot.zhPatch;
-                st.phase = UpdatePhase::Downloading;
-                st.totalBytes = totalExpected;
-                st.statusMessage = LStr(en,
-                                        L"正在下载汉化文件 (" + std::to_wstring(i + 1) + L"/" +
-                                            std::to_wstring(filesToApply.size()) + L")：" + fi.name,
-                                        L"Downloading (" + std::to_wstring(i + 1) + L"/" +
-                                            std::to_wstring(filesToApply.size()) + L"): " + fi.name);
-                st.statusSeq++;
-            }
-
-            const std::wstring partPath = JoinPath(stageDir, fi.name + L".part");
-            std::wstring err;
-            uint64_t fileDownloaded = 0;
-            const bool ok = HttpDownloadToFile(
-                fi.url, partPath, fi.sizeBytes, cancelRequested, zhPatchHttpSlot,
-                [this, cumulativeDone, totalExpected, i, count = filesToApply.size()](uint64_t done, uint64_t fileTotal) {
-                    SrwExclusiveLock guard(lock);
-                    auto& st = snapshot.zhPatch;
-                    st.downloadedBytes = cumulativeDone + done;
-                    if (totalExpected > 0) {
-                        st.progressPercent = static_cast<int32_t>(
-                            std::min<uint64_t>(90, ((cumulativeDone + done) * 90) / totalExpected));
-                    } else if (fileTotal > 0) {
-                        const uint64_t basePct = (i * 90) / count;
-                        const uint64_t slicePct = (done * (90 / count)) / fileTotal;
-                        st.progressPercent = static_cast<int32_t>(std::min<uint64_t>(90, basePct + slicePct));
-                    }
-                },
-                fileDownloaded,
-                err);
-            if (!ok) {
-                cleanupStage();
-                SetChannelError(UpdateChannel::ZhPatch,
-                                LStr(en, L"下载 " + fi.name + L" 失败：" + err, L"Failed to download " + fi.name));
-                return;
-            }
-            cumulativeDone += fileDownloaded;
-        }
-
-        // 2. Verify SHA-256 (and PE header/version for version.dll) BEFORE touching any live game file
-        {
-            SrwExclusiveLock guard(lock);
-            auto& st = snapshot.zhPatch;
-            st.phase = UpdatePhase::Verifying;
-            st.progressPercent = 92;
-            st.statusMessage = LText(en, L"正在校验汉化文件 SHA-256...", L"Verifying SHA-256 checksums...");
-            st.statusSeq++;
-        }
-
-        std::wstring downloadedDllPeVer;
-        bool applyingDllNow = false;
-        for (const auto& fi : filesToApply) {
-            const std::wstring partPath = JoinPath(stageDir, fi.name + L".part");
-            std::wstring actualHash, err;
-            if (!ComputeFileSha256(partPath, actualHash, err)) {
-                cleanupStage();
-                SetChannelError(UpdateChannel::ZhPatch, LStr(en, err, L"SHA-256 computation failed: " + fi.name));
-                return;
-            }
-            if (actualHash != fi.sha256) {
-                cleanupStage();
-                SetChannelError(UpdateChannel::ZhPatch,
-                                LStr(en,
-                                     L"文件 " + fi.name + L" SHA-256 校验失败，已安全中止（未修改游戏目录）",
-                                     L"SHA-256 mismatch for " + fi.name + L"; aborted safely"));
-                return;
-            }
-            if (_wcsicmp(fi.name.c_str(), kZhDllFileName) == 0) {
-                applyingDllNow = true;
-                if (!VerifyPeExecutableFile(partPath, err)) {
-                    cleanupStage();
-                    SetChannelError(UpdateChannel::ZhPatch,
-                                    LStr(en, L"下载的 version.dll 非有效 PE 文件：" + err, L"Downloaded version.dll is not a valid PE file"));
-                    return;
-                }
-                downloadedDllPeVer = ReadPeFileVersion(partPath);
-            }
-        }
-
-        // 3. Re-check running game right before atomic replacement ONLY if replacing version.dll
-        if (applyingDllNow && UpdateManager::IsGameProcessRunning()) {
-            cleanupStage();
-            SetChannelError(
-                UpdateChannel::ZhPatch,
-                LText(en,
-                      L"检测到游戏刚刚启动（NoRestForTheWicked.exe），已中止替换 version.dll，请关闭游戏后重试！",
-                      L"Game started during download; aborted version.dll replacement. Close the game and retry."));
-            return;
-        }
-
-        {
-            SrwExclusiveLock guard(lock);
-            auto& st = snapshot.zhPatch;
-            st.phase = UpdatePhase::Installing;
-            st.progressPercent = 96;
-            st.statusMessage = LText(en, L"正在备份旧文件(.bak)并原子替换汉化文件...", L"Backing up (.bak) and applying files...");
-            st.statusSeq++;
-        }
-
-        // 4. Backup existing files to .bak and atomically replace, with rollback on failure
-        struct SwapRecord {
-            std::wstring target;
-            std::wstring backup;
-            bool hadOriginal = false;
-            bool swapped = false;
-        };
-        std::vector<SwapRecord> records;
-        records.reserve(filesToApply.size());
-
-        bool swapFailed = false;
-        std::wstring swapErr;
-
-        for (const auto& fi : filesToApply) {
-            SwapRecord rec;
-            rec.target = JoinPath(gameDir, fi.name);
-            rec.backup = rec.target + L".bak";
-            rec.hadOriginal = FileExists(rec.target);
-
-            if (rec.hadOriginal) {
-                if (!CopyFileW(rec.target.c_str(), rec.backup.c_str(), FALSE)) {
-                    swapFailed = true;
-                    swapErr = LStr(en,
-                                   L"无法备份旧文件 " + fi.name + L"（请检查目录写入权限或关闭杀毒软件拦截）",
-                                   L"Failed to back up " + fi.name + L" (check folder permissions)");
-                    break;
-                }
-            }
-
-            const std::wstring partPath = JoinPath(stageDir, fi.name + L".part");
-            if (!MoveFileExW(partPath.c_str(), rec.target.c_str(),
-                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
-                swapFailed = true;
-                swapErr = LStr(en,
-                               L"无法替换 " + fi.name + L"（文件可能被游戏占用或权限不足，错误码 " +
-                                   std::to_wstring(GetLastError()) + L"）",
-                               L"Failed to replace " + fi.name + L" (error " + std::to_wstring(GetLastError()) + L")");
-                records.push_back(std::move(rec));
-                break;
-            }
-            rec.swapped = true;
-            records.push_back(std::move(rec));
-        }
-
-        if (swapFailed) {
-            for (const auto& rec : records) {
-                if (rec.hadOriginal && FileExists(rec.backup)) {
-                    CopyFileW(rec.backup.c_str(), rec.target.c_str(), FALSE);
-                } else if (rec.swapped && !rec.hadOriginal) {
-                    DeleteFileW(rec.target.c_str());
-                }
-            }
-            cleanupStage();
-            SetChannelError(UpdateChannel::ZhPatch, swapErr);
-            return;
-        }
-
-        cleanupStage();
-
-        // 5. If game is running, trigger F9 hot-reload immediately so new JSON takes effect live!
-        std::wstring hotReloadNote;
-        if (UpdateManager::IsGameProcessRunning()) {
-            UpdateManager::SendF9HotReloadToGame(&hotReloadNote, gameDir, en);
-        }
-
-        if (deferredDllBecauseRunning) {
-            SrwExclusiveLock guard(lock);
-            auto& st = snapshot.zhPatch;
-            st.phase = UpdatePhase::UpdateAvailable;
-            st.zhPatchDetected = true;
-            st.updateAvailable = true;
-            st.progressPercent = 100;
-            st.lastSuccess = true;
-            st.statusMessage = LText(
-                en,
-                L"词库 JSON 已在线热更新并发送 F9 实时生效！但 version.dll 正被游戏占用，请关闭游戏后再次点击升级完成 DLL 替换",
-                L"JSON hot-updated & F9 reloaded live! Close the game and click Update again to replace version.dll.");
-            st.statusSeq++;
-            return;
-        }
-
-        const std::wstring installedVer = !downloadedDllPeVer.empty() ? downloadedDllPeVer : snapSt.remoteVersion;
-        SaveLocalZhMeta(gameDir, installedVer, snapSt.files);
-
-        SrwExclusiveLock guard(lock);
-        auto& st = snapshot.zhPatch;
-        st.phase = UpdatePhase::Installed;
-        st.zhPatchDetected = true;
-        st.localVersion = installedVer;
-        st.updateAvailable = false;
-        st.progressPercent = 100;
-        st.lastSuccess = true;
-        if (!hotReloadNote.empty()) {
-            st.statusMessage = LStr(en,
-                                    L"汉化词库已在线热更新至 v" + installedVer + L"！" + hotReloadNote,
-                                    L"ZH JSON hot-updated to v" + installedVer + L"! " + hotReloadNote);
-        } else if (!downloadedDllPeVer.empty()) {
-            st.statusMessage = LStr(en,
-                                    L"汉化包已成功升级至 v" + installedVer + L"（PE 版本校验通过，旧文件已备份为 .bak）",
-                                    L"ZH patch updated to v" + installedVer + L" (PE verified; backups saved as .bak)");
-        } else {
-            st.statusMessage = LStr(en,
-                                    L"汉化包已成功升级至 v" + installedVer + L"（旧文件已备份为 .bak）",
-                                    L"ZH patch updated to v" + installedVer + L" (backups saved as .bak)");
         }
         st.statusSeq++;
     }
@@ -2898,20 +1813,12 @@ struct UpdateManager::Impl {
         std::unique_ptr<ThreadTask> task(static_cast<ThreadTask*>(param));
         Impl* self = task->self;
         const UpdateChannel ch = task->channel;
-        if (task->isApply) {
-            if (ch == UpdateChannel::Trainer) {
-                self->RunApplyTrainer();
-            } else {
-                self->RunApplyZhPatch();
-            }
-        } else {
-            self->RunCheck(ch);
-        }
+        self->RunCheck(ch);
         self->BusyFlag(ch).store(false, std::memory_order_release);
         return 0;
     }
 
-    bool LaunchChannelTask(UpdateChannel ch, bool isApply) {
+    bool LaunchChannelTask(UpdateChannel ch) {
         bool expected = false;
         if (!BusyFlag(ch).compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
             return false;
@@ -2923,39 +1830,24 @@ struct UpdateManager::Impl {
             hRef = nullptr;
         }
 
-        // Transition phase synchronously before spawning thread so callers see in-flight state immediately
         const bool en = englishUi.load(std::memory_order_acquire);
         {
             SrwExclusiveLock guard(lock);
             auto& st = ChannelRefLocked(ch);
-            if (!isApply) {
-                st.phase = UpdatePhase::Checking;
-                st.progressPercent = 0;
-                st.downloadedBytes = 0;
-                st.totalBytes = 0;
-                st.lastSuccess = true;
-                st.statusMessage = (ch == UpdateChannel::Trainer)
-                                       ? LText(en, L"正在探测修改器新版本...", L"Checking for trainer updates...")
-                                       : LText(en, L"正在探测汉化包新版本...", L"Checking for ZH patch updates...");
-                st.statusSeq++;
-            } else if (st.mode != UpdateMode::ExternalLink) {
-                st.phase = UpdatePhase::Downloading;
-                st.progressPercent = 0;
-                st.downloadedBytes = 0;
-                st.lastSuccess = true;
-                st.statusMessage = (ch == UpdateChannel::Trainer)
-                                       ? LText(en, L"正在准备下载修改器更新...", L"Preparing trainer download...")
-                                       : LText(en, L"正在准备下载汉化包更新...", L"Preparing ZH patch download...");
-                st.statusSeq++;
-            }
+            st.phase = UpdatePhase::Checking;
+            st.lastSuccess = true;
+            st.statusMessage = (ch == UpdateChannel::Trainer)
+                                   ? LText(en, L"正在连接 GitHub 检测修改器版本...", L"Checking GitHub Releases for trainer...")
+                                   : LText(en, L"正在连接 GitHub 检测汉化包版本...", L"Checking GitHub Releases for ZH patch...");
+            st.statusSeq++;
         }
 
-        auto* task = new ThreadTask{this, ch, isApply};
+        auto* task = new ThreadTask{this, ch};
         HANDLE h = CreateThread(nullptr, 0, &Impl::WorkerThreadProc, task, 0, nullptr);
         if (!h) {
             delete task;
             BusyFlag(ch).store(false, std::memory_order_release);
-            SetChannelError(ch, LText(en, L"启动后台更新线程失败", L"Failed to start background update thread"));
+            SetChannelError(ch, LText(en, L"启动后台检测线程失败", L"Failed to start background check thread"));
             return false;
         }
         hRef = h;
@@ -2982,20 +1874,22 @@ bool UpdateManager::Initialize() {
         impl_->zhPatchHttpSlot.Reset();
         impl_->snapshot = {};
         impl_->snapshot.trainer.channel = UpdateChannel::Trainer;
-        impl_->snapshot.trainer.mode = UpdateMode::ExternalLink;
         impl_->snapshot.trainer.localVersion = kTrainerVersion;
         impl_->snapshot.trainer.externalUrl = kDefaultTrainerQuarkUrl;
         impl_->snapshot.trainer.externalLabel = en ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
         impl_->snapshot.trainer.githubUrl = kDefaultTrainerGitHubUrl;
+        impl_->snapshot.trainer.githubReachable = false;
         impl_->snapshot.trainer.statusMessage = LText(
-            en, L"点击“探测修改器升级”检查最新版本", L"Click \"Check Update\" to check for trainer updates");
+            en, L"正在检测 GitHub 最新版本（下方可直接前往夸克网盘下载）",
+            L"Checking GitHub Releases (Quark Drive link always available below)");
         impl_->snapshot.zhPatch.channel = UpdateChannel::ZhPatch;
-        impl_->snapshot.zhPatch.mode = UpdateMode::ExternalLink;
         impl_->snapshot.zhPatch.externalUrl = kDefaultZhPatchQuarkUrl;
         impl_->snapshot.zhPatch.externalLabel = en ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
         impl_->snapshot.zhPatch.githubUrl = kDefaultZhPatchGitHubUrl;
+        impl_->snapshot.zhPatch.githubReachable = false;
         impl_->snapshot.zhPatch.statusMessage = LText(
-            en, L"点击“探测汉化包升级”检查最新版本", L"Click \"Check Update\" to check for ZH patch updates");
+            en, L"正在检测 GitHub 最新版本（下方可直接前往夸克网盘下载）",
+            L"Checking GitHub Releases (Quark Drive link always available below)");
         impl_->LoadConfigLocked();
     }
     impl_->RefreshLocalStateInternal();
@@ -3041,19 +1935,6 @@ void UpdateManager::RefreshLocalState() {
     impl_->RefreshLocalStateInternal();
 }
 
-bool UpdateManager::SetWorkerBaseUrl(const std::wstring& url) {
-    std::wstring cleaned = StripTrailingSlashes(TrimWide(url));
-    // Auto-prepend https:// if user entered a bare custom domain (e.g. "update.mydomain.com")
-    if (!cleaned.empty() && !IsHttpOrHttpsUrl(cleaned) &&
-        cleaned.find(L"://") == std::wstring::npos &&
-        cleaned.find(L'.') != std::wstring::npos) {
-        cleaned = L"https://" + cleaned;
-    }
-    SrwExclusiveLock guard(impl_->lock);
-    impl_->snapshot.config.workerBaseUrl = std::move(cleaned);
-    return impl_->SaveConfigLocked();
-}
-
 bool UpdateManager::SetGameDirOverride(const std::wstring& gameDir) {
     bool saved = false;
     {
@@ -3093,8 +1974,8 @@ void UpdateManager::SetEnglishUi(bool english) {
             st.externalLabel = english ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
             if (st.phase == UpdatePhase::Idle) {
                 st.statusMessage = isTrainer
-                    ? LText(english, L"点击“探测修改器升级”检查最新版本", L"Click \"Check Update\" to check for trainer updates")
-                    : LText(english, L"点击“探测汉化包升级”检查最新版本", L"Click \"Check Update\" to check for ZH patch updates");
+                    ? LText(english, L"点击“检测更新”连接 GitHub 检查最新版本", L"Click \"Check Update\" to check GitHub Releases")
+                    : LText(english, L"点击“检测更新”连接 GitHub 检查汉化包版本", L"Click \"Check Update\" to check GitHub Releases");
                 st.statusSeq++;
             } else if (st.phase == UpdatePhase::UpToDate && !st.localVersion.empty()) {
                 st.statusMessage = isTrainer
@@ -3103,8 +1984,13 @@ void UpdateManager::SetEnglishUi(bool english) {
                 st.statusSeq++;
             } else if (st.phase == UpdatePhase::UpdateAvailable && !st.remoteVersion.empty()) {
                 st.statusMessage = isTrainer
-                    ? LStr(english, L"发现修改器新版本 v" + st.remoteVersion, L"Trainer update v" + st.remoteVersion + L" available")
-                    : LStr(english, L"发现汉化包新版本 v" + st.remoteVersion, L"ZH patch update v" + st.remoteVersion + L" available");
+                    ? LStr(english, L"发现修改器新版本 v" + st.remoteVersion, L"Trainer v" + st.remoteVersion + L" available")
+                    : LStr(english, L"发现汉化包新版本 v" + st.remoteVersion, L"ZH patch v" + st.remoteVersion + L" available");
+                st.statusSeq++;
+            } else if (st.phase == UpdatePhase::Error && !st.githubReachable) {
+                st.statusMessage = LText(english,
+                                         L"GitHub 暂不可达，请直接使用夸克网盘链接获取最新版本",
+                                         L"GitHub unreachable — use the Quark Drive link or check your network");
                 st.statusSeq++;
             }
         };
@@ -3129,17 +2015,13 @@ std::wstring UpdateManager::GetConfigFilePath() const {
 }
 
 bool UpdateManager::CheckForUpdateAsync(UpdateChannel channel) {
-    return impl_->LaunchChannelTask(channel, false);
+    return impl_->LaunchChannelTask(channel);
 }
 
 bool UpdateManager::CheckAllAsync() {
     const bool a = CheckForUpdateAsync(UpdateChannel::Trainer);
     const bool b = CheckForUpdateAsync(UpdateChannel::ZhPatch);
     return a || b;
-}
-
-bool UpdateManager::ApplyUpdateAsync(UpdateChannel channel) {
-    return impl_->LaunchChannelTask(channel, true);
 }
 
 bool UpdateManager::OpenExternalDownloadLink(UpdateChannel channel) {
@@ -3149,7 +2031,7 @@ bool UpdateManager::OpenExternalDownloadLink(UpdateChannel channel) {
         SrwSharedLock guard(impl_->lock);
         url = impl_->ChannelRefLocked(channel).externalUrl;
     }
-    if (!IsHttpOrHttpsUrl(url) || IsLegacyDeprecatedShareUrl(url)) {
+    if (!IsHttpOrHttpsUrl(url)) {
         url = DefaultQuarkUrlFor(channel);
     }
     const HINSTANCE res = ShellExecuteW(

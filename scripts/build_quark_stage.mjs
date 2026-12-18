@@ -1,0 +1,1040 @@
+#!/usr/bin/env node
+// Builds the player-friendly Quark Drive distribution folder:
+//   mods/OpenBetaTrainer/dist/quark_stage_v<version>/
+// including:
+//   - 【必看】当前最新_v<version>_使用与更新说明.txt
+//   - NRFW_OpenBeta_Trainer.exe
+//   - 01_使用图文指南与说明书/
+//       ├── 01_一图看懂使用_高清功能图解.png   (2560x1440 dark-gold visual guide)
+//       ├── 02_详细使用说明与常见问题FAQ.txt
+//       └── 03_更新日志_v<version>.txt
+
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const trainerRoot = path.resolve(__dirname, '..');
+const parentTwoUp = path.resolve(trainerRoot, '..', '..');
+const openBetaRoot = fs.existsSync(path.join(parentTwoUp, 'ui-kit', 'NRFW-Open-Beta-UI'))
+  ? parentTwoUp
+  : path.join(parentTwoUp, 'open beta');
+const repoRoot = fs.existsSync(path.join(parentTwoUp, 'node_modules'))
+  ? parentTwoUp
+  : path.resolve(openBetaRoot, '..');
+
+const require = createRequire(import.meta.url);
+const sharp = require(path.join(repoRoot, 'node_modules', 'sharp'));
+
+const uiKitRoot = path.join(openBetaRoot, 'ui-kit', 'NRFW-Open-Beta-UI');
+
+const LINKS = {
+  trainerQuark: 'https://pan.quark.cn/s/1815c6081126',
+  trainerGithub: 'https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest',
+  zhQuark: 'https://pan.quark.cn/s/41f4b68413eb',
+  zhGithub: 'https://github.com/Venompool888/nrfw-zh/releases/latest',
+};
+
+function parseArgs(argv) {
+  const opts = {
+    version: '0.3.0',
+    exe: path.join(trainerRoot, 'dist', 'NRFW_OpenBeta_Trainer.exe'),
+    out: null,
+    tab0: null,
+    tab1: null,
+    tab2: null,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    const v = argv[i + 1];
+    if (k === '--version' && v) { opts.version = v; i++; }
+    else if (k === '--exe' && v) { opts.exe = path.resolve(v); i++; }
+    else if (k === '--out' && v) { opts.out = path.resolve(v); i++; }
+    else if (k === '--tab0' && v) { opts.tab0 = path.resolve(v); i++; }
+    else if (k === '--tab1' && v) { opts.tab1 = path.resolve(v); i++; }
+    else if (k === '--tab2' && v) { opts.tab2 = path.resolve(v); i++; }
+  }
+  if (!opts.out) {
+    opts.out = path.join(trainerRoot, 'dist', `quark_stage_v${opts.version}`);
+  }
+  return opts;
+}
+
+function findBrowserExe() {
+  const candidates = [
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error('Could not find msedge.exe or chrome.exe for high-DPI HTML visual guide rendering.');
+}
+
+function fileToDataUrl(filePath, mime) {
+  const buf = fs.readFileSync(filePath);
+  return `data:${mime};base64,${buf.toString('base64')}`;
+}
+
+function sha256HexUpper(filePath) {
+  const buf = fs.readFileSync(filePath);
+  return crypto.createHash('sha256').update(buf).digest('hex').toUpperCase();
+}
+
+function writeTextCrlf(filePath, text) {
+  const normalized = text.replace(/\r?\n/g, '\r\n');
+  fs.writeFileSync(filePath, normalized, 'utf8');
+}
+
+async function prepareCleanBackdropDataUrl() {
+  // Crop out the right-hand white fog strip of loadingScreenBgWide__8.png so the
+  // dark hand-inked Sacrament architecture fills 2560x1440 cleanly.
+  const src = path.join(uiKitRoot, '02-backgrounds-loading-realms', '加载画面', 'loadingScreenBgWide__8.png');
+  const meta = await sharp(src).metadata();
+  const cropW = Math.round(meta.width * 0.78);
+  const buf = await sharp(src)
+    .extract({ left: 0, top: 0, width: cropW, height: meta.height })
+    .resize(2560, 1440, { fit: 'cover', position: 'center', kernel: sharp.kernel.lanczos3 })
+    .modulate({ brightness: 0.72, saturation: 0.9 })
+    .jpeg({ quality: 90 })
+    .toBuffer();
+  return `data:image/jpeg;base64,${buf.toString('base64')}`;
+}
+
+async function buildVisualGuidePng(opts, outPngPath) {
+  for (const [label, p] of [['tab0', opts.tab0], ['tab1', opts.tab1], ['tab2', opts.tab2]]) {
+    if (!p || !fs.existsSync(p)) {
+      throw new Error(`Missing screenshot for --${label}: ${p || '(not provided)'}`);
+    }
+  }
+
+  const fontBoldUrl = pathToFileURL(
+    path.join(uiKitRoot, '11-ui-fonts', '中日韩', 'NotoSerifSC-Bold.otf')
+  ).href;
+  const fontRegUrl = pathToFileURL(
+    path.join(uiKitRoot, '11-ui-fonts', '中日韩', 'NotoSerifSC-Regular.otf')
+  ).href;
+
+  const backdropDataUrl = await prepareCleanBackdropDataUrl();
+  const logoDataUrl = fileToDataUrl(
+    path.join(uiKitRoot, '10-official-media-kit', '标志', 'nrftw-logo-horizontal.png'),
+    'image/png'
+  );
+  const dividerDataUrl = fileToDataUrl(
+    path.join(uiKitRoot, '01-ui-frames-panels', '花纹与分隔线', 'uiWickedDivider.png'),
+    'image/png'
+  );
+  const goldCoinDataUrl = fileToDataUrl(
+    path.join(uiKitRoot, '07-icons-hud-input-glyphs', '货币', 'uiHudMoneyGoldIcon.png'),
+    'image/png'
+  );
+  const gloamseedDataUrl = fileToDataUrl(
+    path.join(uiKitRoot, '05-icons-items-equipment', '道具与材料', 'gloamseed.png'),
+    'image/png'
+  );
+
+  const tab0DataUrl = fileToDataUrl(opts.tab0, 'image/png');
+  const tab1DataUrl = fileToDataUrl(opts.tab1, 'image/png');
+  const tab2DataUrl = fileToDataUrl(opts.tab2, 'image/png');
+
+  const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face {
+    font-family: 'NrfwSerif';
+    src: url('${fontRegUrl}') format('opentype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'NrfwSerif';
+    src: url('${fontBoldUrl}') format('opentype');
+    font-weight: 700;
+    font-style: normal;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 2560px;
+    height: 1440px;
+    overflow: hidden;
+    background: #0b0a0d;
+    color: #efe5cf;
+    font-family: 'NrfwSerif', 'Microsoft YaHei', sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .canvas {
+    position: relative;
+    width: 2560px;
+    height: 1440px;
+    padding: 36px 48px 34px 48px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    background:
+      radial-gradient(ellipse 70% 50% at 18% 8%, rgba(212, 160, 74, 0.16), transparent 65%),
+      radial-gradient(ellipse 55% 45% at 85% 92%, rgba(164, 108, 42, 0.14), transparent 65%),
+      linear-gradient(180deg, rgba(10, 9, 13, 0.78) 0%, rgba(11, 10, 14, 0.86) 52%, rgba(8, 7, 10, 0.94) 100%),
+      url('${backdropDataUrl}') center/cover no-repeat;
+  }
+
+  /* Subtle outer gold hairline frame */
+  .canvas::before {
+    content: '';
+    position: absolute;
+    inset: 14px;
+    border: 1px solid rgba(216, 178, 106, 0.28);
+    pointer-events: none;
+  }
+
+  /* HEADER */
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 28px;
+  }
+
+  .brand-left {
+    display: flex;
+    align-items: center;
+    gap: 26px;
+  }
+
+  .logo-img {
+    height: 82px;
+    width: auto;
+    filter: drop-shadow(0 4px 16px rgba(0, 0, 0, 0.85));
+  }
+
+  .title-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .title-row {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .main-title {
+    font-size: 46px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    color: #f6ead0;
+    text-shadow: 0 3px 14px rgba(0, 0, 0, 0.9);
+    line-height: 1.1;
+  }
+
+  .ver-pill {
+    font-family: 'Microsoft YaHei', sans-serif;
+    font-size: 20px;
+    font-weight: 700;
+    color: #16110a;
+    background: linear-gradient(180deg, #f3d285 0%, #c8943c 100%);
+    padding: 5px 16px;
+    border-radius: 6px;
+    letter-spacing: 0.5px;
+    box-shadow: 0 2px 10px rgba(212, 160, 74, 0.35);
+  }
+
+  .subtitle {
+    font-family: 'Microsoft YaHei', sans-serif;
+    font-size: 20px;
+    color: #c9bca2;
+    letter-spacing: 0.6px;
+  }
+  .subtitle b { color: #ebd094; font-weight: 700; }
+
+  /* HOTKEY BAR */
+  .hotkey-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 20px;
+    background: linear-gradient(180deg, rgba(28, 23, 21, 0.92), rgba(16, 13, 14, 0.94));
+    border: 1px solid rgba(212, 170, 96, 0.42);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  }
+
+  .hotkey-label {
+    font-size: 20px;
+    font-weight: 700;
+    color: #e6c278;
+    margin-right: 4px;
+    white-space: nowrap;
+  }
+
+  .hk-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 10px;
+    background: rgba(255, 235, 195, 0.04);
+    border: 1px solid rgba(212, 170, 96, 0.22);
+    border-radius: 6px;
+    font-family: 'Microsoft YaHei', sans-serif;
+    font-size: 17px;
+    color: #e6dcc8;
+    white-space: nowrap;
+  }
+
+  .hk-key {
+    display: inline-block;
+    min-width: 34px;
+    text-align: center;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-weight: 700;
+    font-size: 16px;
+    color: #f8dfa4;
+    background: linear-gradient(180deg, #352b22, #1e1813);
+    border: 1px solid rgba(230, 190, 114, 0.55);
+    box-shadow: inset 0 1px 0 rgba(255, 240, 200, 0.2);
+  }
+  .hk-key.f9 {
+    color: #9be8d8;
+    border-color: rgba(110, 210, 190, 0.55);
+    background: linear-gradient(180deg, #1b312f, #111e1d);
+  }
+
+  /* DIVIDER */
+  .divider-wrap {
+    width: 100%;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 4px 0 6px 0;
+  }
+  .divider-wrap img {
+    width: 100%;
+    height: 16px;
+    object-fit: fill;
+    opacity: 0.92;
+    filter: brightness(1.35) sepia(0.45) saturate(1.4);
+  }
+
+  /* 3-COLUMN SCREENSHOT CARDS */
+  .cards-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 26px;
+    flex: 1;
+    min-height: 0;
+    margin-bottom: 18px;
+  }
+
+  .card {
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(180deg, rgba(24, 21, 24, 0.92) 0%, rgba(14, 13, 16, 0.96) 100%);
+    border: 1px solid rgba(212, 170, 96, 0.36);
+    border-radius: 12px;
+    padding: 16px 18px 16px 18px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 232, 185, 0.12);
+    min-height: 0;
+  }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    margin-bottom: 12px;
+  }
+
+  .step-circle {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 22px;
+    font-weight: 700;
+    color: #f6dfa5;
+    background: radial-gradient(circle at 35% 30%, #3d301d, #19140d);
+    border: 2px solid #d7aa58;
+    box-shadow: 0 0 12px rgba(215, 170, 88, 0.35);
+  }
+
+  .card-title-group {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .card-title {
+    font-size: 26px;
+    font-weight: 700;
+    color: #f4e3bc;
+    letter-spacing: 0.8px;
+    line-height: 1.15;
+  }
+
+  .card-sub {
+    font-family: 'Microsoft YaHei', sans-serif;
+    font-size: 15px;
+    color: #b4a58a;
+  }
+
+  .shot-frame {
+    position: relative;
+    height: 622px;
+    flex: 0 0 622px;
+    background: #121014;
+    border: 1px solid rgba(226, 188, 118, 0.45);
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.7);
+  }
+
+  .shot-frame img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+
+  .callouts {
+    margin-top: 12px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 7px;
+    font-family: 'Microsoft YaHei', sans-serif;
+    font-size: 17px;
+    line-height: 1.38;
+    color: #dfd5c2;
+  }
+
+  .callout-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+  }
+
+  .diamond {
+    color: #dfa951;
+    font-size: 13px;
+    margin-top: 4px;
+    flex-shrink: 0;
+  }
+
+  .hl { color: #f6d58e; font-weight: 700; }
+  .hl-teal { color: #8ae4d4; font-weight: 700; }
+
+  /* BOTTOM BAR: QUICKSTART + PERMANENT LINKS */
+  .bottom-grid {
+    display: grid;
+    grid-template-columns: 1.62fr 1fr;
+    gap: 24px;
+    height: 238px;
+  }
+
+  .panel-box {
+    background: linear-gradient(180deg, rgba(24, 20, 22, 0.94) 0%, rgba(14, 12, 15, 0.97) 100%);
+    border: 1px solid rgba(212, 170, 96, 0.38);
+    border-radius: 12px;
+    padding: 16px 22px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .panel-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+
+  .panel-heading-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .panel-heading h2 {
+    font-size: 25px;
+    font-weight: 700;
+    color: #f2da9e;
+    letter-spacing: 1px;
+  }
+
+  .panel-tag {
+    font-family: 'Microsoft YaHei', sans-serif;
+    font-size: 15px;
+    color: #d6c5a3;
+    background: rgba(215, 170, 88, 0.14);
+    border: 1px solid rgba(215, 170, 88, 0.32);
+    padding: 3px 12px;
+    border-radius: 99px;
+  }
+
+  .steps-4 {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+    flex: 1;
+  }
+
+  .mini-step {
+    background: rgba(255, 238, 204, 0.035);
+    border: 1px solid rgba(212, 170, 96, 0.2);
+    border-radius: 8px;
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .mini-step-top {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .mini-badge {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    font-weight: 700;
+    color: #16110a;
+    background: linear-gradient(180deg, #f3d285, #c8943c);
+  }
+
+  .mini-step-title {
+    font-size: 19px;
+    font-weight: 700;
+    color: #f4e3bc;
+  }
+
+  .mini-step-desc {
+    font-family: 'Microsoft YaHei', sans-serif;
+    font-size: 15.5px;
+    line-height: 1.42;
+    color: #cfc4b0;
+  }
+
+  /* LINKS PANEL */
+  .links-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex: 1;
+    justify-content: center;
+  }
+
+  .link-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 13px;
+    background: rgba(255, 236, 196, 0.04);
+    border: 1px solid rgba(212, 170, 96, 0.22);
+    border-radius: 8px;
+    font-family: 'Microsoft YaHei', sans-serif;
+  }
+
+  .link-icon {
+    width: 30px;
+    height: 30px;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+
+  .link-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .link-name {
+    font-size: 15px;
+    color: #d6c5a3;
+    font-weight: 700;
+  }
+
+  .link-url {
+    font-size: 16.5px;
+    color: #9be8d8;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    white-space: nowrap;
+  }
+
+  .link-url.gold { color: #f6d58e; }
+
+  .footer-note {
+    font-family: 'Microsoft YaHei', sans-serif;
+    font-size: 14px;
+    color: #9a8f7c;
+    margin-top: 6px;
+    display: flex;
+    justify-content: space-between;
+  }
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <!-- HEADER -->
+    <div class="header">
+      <div class="brand-left">
+        <img class="logo-img" src="${logoDataUrl}" alt="No Rest for the Wicked" />
+        <div class="title-block">
+          <div class="title-row">
+            <div class="main-title">职业公测 · 外部修改器功能图解</div>
+            <div class="ver-pill">v${opts.version} · 单文件独立版</div>
+          </div>
+          <div class="subtitle">
+            <b>纯外部内存安全读写</b> · 免放游戏目录 · 零外部 DLL · 自动还原标记 · 完美兼容汉化优化补丁 (<b>nrfw_zh</b>)
+          </div>
+        </div>
+      </div>
+
+      <div class="hotkey-bar">
+        <span class="hotkey-label">全局热键</span>
+        <div class="hk-item"><span class="hk-key">F1</span>锁血</div>
+        <div class="hk-item"><span class="hk-key">F2</span>锁体力</div>
+        <div class="hk-item"><span class="hk-key">F3</span>无限专注</div>
+        <div class="hk-item"><span class="hk-key">F4</span>无敌防死</div>
+        <div class="hk-item"><span class="hk-key">F5</span>隐身</div>
+        <div class="hk-item"><span class="hk-key f9">F9</span>汉化热重载</div>
+      </div>
+    </div>
+
+    <div class="divider-wrap">
+      <img src="${dividerDataUrl}" alt="" />
+    </div>
+
+    <!-- 3 REAL SCREENSHOTS -->
+    <div class="cards-grid">
+      <!-- TAB 0 -->
+      <div class="card">
+        <div class="card-head">
+          <div class="step-circle">2</div>
+          <div class="card-title-group">
+            <div class="card-title">基础属性与 24 职业洞察</div>
+            <div class="card-sub">页签一 · 实时状态 / F1–F5 开关 / 等级 1–60 / 全职业洞察</div>
+          </div>
+        </div>
+        <div class="shot-frame">
+          <img src="${tab0DataUrl}" alt="Tab 0 基础与职业" />
+        </div>
+        <div class="callouts">
+          <div class="callout-row"><span class="diamond">◆</span><span>20Hz 实时刷新原版手绘生命 / 体力 / 专注条，<span class="hl">F1–F5</span> 随时开关，退出自动还原。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>角色等级 <span class="hl">1–60</span> 精准修改（支持 -1/+1/+5/设为 60），自动重算基础属性上限。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>完整覆盖公测 <span class="hl">6 阵营 24 职业</span>实景徽章，支持单项改洞察（上限 60000）与全部解锁。</span></div>
+        </div>
+      </div>
+
+      <!-- TAB 1 -->
+      <div class="card">
+        <div class="card-head">
+          <div class="step-circle">3</div>
+          <div class="card-title-group">
+            <div class="card-title">游戏同款物品栏与词条编辑</div>
+            <div class="card-sub">页签二 · 5 列实景图标网格 / 点击改数量 / 2244 物品 + 1010 词条</div>
+          </div>
+        </div>
+        <div class="shot-frame">
+          <img src="${tab1DataUrl}" alt="Tab 1 物品栏与词条" />
+        </div>
+        <div class="callouts">
+          <div class="callout-row"><span class="diamond">◆</span><span><span class="hl">点击可堆叠物品格子</span>即弹出浮动数量框，输入数字回车或点 <span class="hl">×10 / ×99</span> 立即生效（装备自动防误堆叠）。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>支持直接改 <span class="hl">金币 / 坩埚货币</span>、物品等级、稀有度（白/蓝/紫/金）、满耐久与解锁 3 宝石槽。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>内置 <span class="hl">2,244 物品库</span>原地安全替换（已装备防跨类误换）与 <span class="hl">1,010 词条库</span>搜索 + 一键全满级升华。</span></div>
+        </div>
+      </div>
+
+      <!-- TAB 2 -->
+      <div class="card">
+        <div class="card-head">
+          <div class="step-circle">4</div>
+          <div class="card-title-group">
+            <div class="card-title">GitHub 检测更新 · 夸克永久链接 · F9 热重载</div>
+            <div class="card-sub">页签三 · 连通 GitHub 时自动显示更新按钮 / 夸克网盘永久免密</div>
+          </div>
+        </div>
+        <div class="shot-frame">
+          <img src="${tab2DataUrl}" alt="Tab 2 检测升级" />
+        </div>
+        <div class="callouts">
+          <div class="callout-row"><span class="diamond">◆</span><span>启动自动直连 <span class="hl-teal">GitHub Releases</span> 检测版本，仅连通时显示更新按钮，点击直达最新 Release。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>始终保留修改器与汉化包 <span class="hl">国内夸克网盘（永久免提取码）</span> 链接，任何网络皆可下载。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>支持本地汉化版本自动识别与一键 <span class="hl-teal">F9 零重启热重载汉化</span>，无需切出游戏。</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- BOTTOM QUICKSTART + PERMANENT LINKS -->
+    <div class="bottom-grid">
+      <div class="panel-box">
+        <div class="panel-heading">
+          <div class="panel-heading-left">
+            <div class="step-circle" style="width:34px;height:34px;font-size:19px;">1</div>
+            <h2>单文件双击即用 · 10 秒上手指南</h2>
+          </div>
+          <span class="panel-tag">64 位 Windows 10 / 11 · Steam Open Beta</span>
+        </div>
+
+        <div class="steps-4">
+          <div class="mini-step">
+            <div class="mini-step-top">
+              <div class="mini-badge">①</div>
+              <div class="mini-step-title">放任意目录</div>
+            </div>
+            <div class="mini-step-desc">下载单个 <span class="hl">NRFW_OpenBeta_Trainer.exe</span> 到桌面即可，<span class="hl">无需放入游戏目录</span>。</div>
+          </div>
+
+          <div class="mini-step">
+            <div class="mini-step-top">
+              <div class="mini-badge">②</div>
+              <div class="mini-step-title">启动并连接</div>
+            </div>
+            <div class="mini-step-desc">进游戏后双击运行，顶栏亮绿显示 <span class="hl-teal">已连接 · PID · V+P</span>（连不上请右键管理员运行）。</div>
+          </div>
+
+          <div class="mini-step">
+            <div class="mini-step-top">
+              <div class="mini-badge">③</div>
+              <div class="mini-step-title">实时改属性</div>
+            </div>
+            <div class="mini-step-desc">按 <span class="hl">F1–F5</span> 开保护，或在物品栏点击改数量、刷装备、搜词条（重开背包即刷新图标）。</div>
+          </div>
+
+          <div class="mini-step">
+            <div class="mini-step-top">
+              <div class="mini-badge">④</div>
+              <div class="mini-step-title">安全退出</div>
+            </div>
+            <div class="mini-step-desc">关闭开关或退出修改器<span class="hl">自动还原原始标记</span>；大幅修改装备/等级前建议备份存档。</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-box">
+        <div class="panel-heading">
+          <div class="panel-heading-left">
+            <h2>永久下载渠道（建议收藏）</h2>
+          </div>
+          <span class="panel-tag">旧版自动清理 · 永不换链</span>
+        </div>
+
+        <div class="links-list">
+          <div class="link-row">
+            <img class="link-icon" src="${goldCoinDataUrl}" alt="" />
+            <div class="link-meta">
+              <div class="link-name">修改器 · 国内夸克网盘（永久免提取码）</div>
+              <div class="link-url gold">https://pan.quark.cn/s/1815c6081126</div>
+            </div>
+          </div>
+
+          <div class="link-row">
+            <img class="link-icon" src="${gloamseedDataUrl}" alt="" />
+            <div class="link-meta">
+              <div class="link-name">配套汉化优化补丁 (nrfw_zh) · 国内夸克网盘（免提取码）</div>
+              <div class="link-url">${LINKS.zhQuark}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="footer-note">
+          <span>海外 GitHub：github.com/Venompool888/nrfw-openbeta-trainer</span>
+          <span>仅限单人体验测试 · v${opts.version}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nrfw-guide-'));
+  const htmlPath = path.join(tmpDir, 'guide.html');
+  const rawPngPath = path.join(tmpDir, 'guide_raw.png');
+  fs.writeFileSync(htmlPath, html, 'utf8');
+
+  const browser = findBrowserExe();
+  try {
+    execFileSync(
+      browser,
+      [
+        '--headless=new',
+        '--disable-gpu',
+        '--no-sandbox',
+        '--hide-scrollbars',
+        '--force-device-scale-factor=1',
+        '--window-size=2560,1440',
+        `--screenshot=${rawPngPath}`,
+        pathToFileURL(htmlPath).href,
+      ],
+      { stdio: 'pipe', timeout: 30000 }
+    );
+
+    if (!fs.existsSync(rawPngPath)) {
+      throw new Error('Headless browser did not produce screenshot output.');
+    }
+
+    // Re-encode with sharp compressionLevel 9 to keep crisp lossless PNG compact
+    const info = await sharp(rawPngPath)
+      .png({ compressionLevel: 9, adaptiveFiltering: true })
+      .toFile(outPngPath);
+
+    const bytes = fs.statSync(outPngPath).size;
+    console.log(
+      `[build_quark_stage] Rendered visual guide: ${outPngPath} (${info.width}x${info.height}, ${(bytes / 1024 / 1024).toFixed(2)} MB)`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function buildPinnedMustReadTxt(version, exeSize, exeSha256) {
+  return `====================================================================
+《恶意不息 (No Rest for the Wicked)》职业公测（Open Beta）外部修改器
+====================================================================
+
+■ 当前最新版本：v${version}
+■ 适用客户端：Steam《恶意不息》职业公测版（Open Beta · Unity 6 / IL2CPP）
+■ 工具特点：真正单文件 .exe · 免放游戏目录 · 零外部运行库 · 纯外部不注入 · 退出自动还原
+■ 永久链接说明：本夸克分享链接【永久有效、免提取码】！
+  每次更新都会自动清理旧版、只保留最新版本，收藏这一个链接即可，永远不用再找新链接：
+  -> 修改器永久夸克链接：${LINKS.trainerQuark}
+  -> 海外 GitHub 下载：  ${LINKS.trainerGithub}
+
+====================================================================
+【10 秒上手：3 步直接使用（绝对不会装错）】
+====================================================================
+1. 直接下载本目录下的唯一程序：【NRFW_OpenBeta_Trainer.exe】
+   * 放在桌面或电脑任意文件夹即可——【不需要】放到游戏安装目录！
+   * 不需要解压、不需要安装任何运行库或额外配置文件。
+
+2. 启动 Steam《恶意不息》Open Beta 并进入游戏世界，然后双击运行【NRFW_OpenBeta_Trainer.exe】。
+   * 顶部状态栏亮绿显示「已连接 · PID · V+P」并跳出实时血量/体力/专注数值，即表示连接成功！
+   * 如果一直提示「未检测到游戏」或连接失败，请右键修改器选择「以管理员身份运行」。
+
+3. 直接使用全部功能：
+   * 全局热键（完美避让汉化补丁的 F8 / F9）：
+     - F1：实时锁血      - F2：实时锁体力      - F3：无限专注
+     - F4：无敌防死      - F5：隐身模式（敌人无视玩家）
+   * 【基础与职业】：改角色等级 (1–60)、改全部 24 个职业洞察（上限 60000）与解锁全职业。
+   * 【物品栏与词条】：游戏同款 5 列实景图标物品栏，【点击可堆叠格子直接弹框改数量】；
+     支持改金/银/铜币与幽光之种、直接「添加到背包」刷取 2,244 件物品（满格自动掉脚下）、搜索编辑 1,010 条词条与全满级升华。
+   * 【检测升级】：直连 GitHub 检测新版（可连通时显示更新按钮并打开最新 Release），永久保留夸克更新地址，并支持一键「F9 热重载汉化」。
+
+====================================================================
+【想看图解教程 / 杀软放行 / 常见问题？】
+====================================================================
+点进本目录的文件夹：【01_使用图文指南与说明书】（网盘内无需下载，直接点开就能看）：
+  - 01_一图看懂使用_高清功能图解.png   （2.5K 高清一图看懂全部功能与操作步骤）
+  - 02_详细使用说明与常见问题FAQ.txt    （热键、Defender 误报放行、安全保护与排查指南）
+  - 03_更新日志_v${version}.txt               （v${version} 完整更新日志与 SHA-256 校验）
+
+====================================================================
+【配套推荐：恶意不息 Open Beta 汉化优化补丁 (nrfw_zh)】
+====================================================================
+本修改器与《恶意不息》Open Beta 汉化优化补丁完全兼容，并在「检测升级」页签内置了
+本地汉化检测、双通道更新以及「一键 F9 零重启热重载汉化」：
+  -> 汉化包 · 国内夸克网盘（永久免提取码）：${LINKS.zhQuark}
+  -> 汉化包 · 海外 GitHub Release：        ${LINKS.zhGithub}
+
+====================================================================
+【v${version} 文件完整性校验 (SHA-256)】
+====================================================================
+  * NRFW_OpenBeta_Trainer.exe (${exeSize.toLocaleString('en-US')} 字节)
+    SHA-256: ${exeSha256}
+`;
+}
+
+function buildFaqTxt(version) {
+  return `====================================================================
+《恶意不息》Open Beta 外部修改器 v${version} - 详细使用说明与常见问题 FAQ
+====================================================================
+
+【一、单文件用法与运行机制】
+1. 真正单文件独立运行：
+   - 只需保留 NRFW_OpenBeta_Trainer.exe 这 1 个文件，放在桌面或任意常用目录即可。
+   - 请勿把修改器放进游戏安装目录（本工具为纯外部进程内存工具，不修改也不向游戏目录写文件）。
+   - 所有 2,232 个物品实景图标、25 个职业徽章、官方 UI 套件及永久夸克/GitHub 地址均已内嵌于单个 .exe。
+   - 若你在「检测升级」页签里手动指定过游戏目录或切换过语言，配置会自动保存在：
+     %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json
+     不会在修改器旁边生成任何杂乱文件。
+2. 零外部依赖：
+   - 仅依赖 Windows 10/11 原生系统 DLL，无需安装 VC++ 运行库、.NET 或额外插件。
+3. 退出自动还原：
+   - 本工具通过标准 Windows API 同步游戏 Quantum 双帧状态（Verified + Predicted）。
+   - 当你关闭 F1–F5 任意保护开关，或完全退出修改器时，会自动把游戏内的锁定/无敌/隐身标记还原为原始状态。
+
+【二、全局热键一览（零冲突设计）】
+  F1  -  实时锁血（锁定生命值并持续维持满血）
+  F2  -  实时锁体力（锁定体力并持续维持满体力）
+  F3  -  无限专注（锁定专注值并持续维持满专注）
+  F4  -  无敌防死（开启无敌与防死保护）
+  F5  -  隐身模式（敌人忽略玩家仇恨）
+  * 特意避让 F8 / F9，完全不与汉化补丁 (nrfw_zh) 的 F8 切换译文 / F9 热重载冲突。
+
+【三、三大页签核心操作详解】
+1. 页签一【基础与职业】
+   - 实时状态：20Hz 显示原版手绘 HP / 体力 / 专注条与精确数值；支持窗口「置顶」。
+   - 角色等级 (1–60)：输入目标等级按回车，或点 -1 / +1 / +5 / 设为 60；改级后自动重算血/体/专注上限。
+   - 职业洞察（全部 24 个 Open Beta 职业，上限 60000）：
+     顶部金色卡片实时显示当前装备职业；下方列表带实景徽章，支持单项修改、「全部职业 +10000 洞察」与「解锁全部职业发现」。
+     * 提示：若修改洞察时游戏里正好开着职业面板，关闭重开或切一下职业标签即可看到最新数值。
+
+2. 页签二【物品栏与词条】
+   - 左侧【游戏同款 5 列可视化物品栏】：
+     * 顶部可直接修改「金币」和「坩埚货币（幽光之种）」，或在搜索框输入物品名/词条名筛选背包。
+     * 手绘分类图标栏支持切换「全部 / 装备 / 食物 / 消耗 / 材料 / 杂物」，当前分类带金色光环。
+     * 【点击格子秒改数量】：点击任意可堆叠物品（材料、食物、消耗品等），格子旁会自动弹出浮动输入框，直接输入数量按回车（或点 ×10 / ×99）即可即时生效。
+     * 【不可堆叠安全保护】：武器、防具、工具、戒指等不可堆叠物品会自动拦截堆叠修改，防止背包数据错乱。
+   - 右上【选中物品详情】：一键调整等级 (1–40)、稀有度 (白/蓝/紫/金)、数量、一键满耐久与解锁 3 个额外宝石槽。
+   - 右下模式一【刷装备 / 物品替换】：内置 2,244 件 Open Beta 全量物品库（带实景缩略图），按中/英文名、武器类型、职业或套装搜索，点击「替换选中槽位」原地替换。
+     * 【已装备安全保护】：已穿戴在身上的槽位禁止跨大类替换（例如不能把已装备的胸甲直接换成大剑），请先在游戏内卸下，或先选中背包里未装备的普通格子再替换。
+   - 右下模式二【词条搜索与编辑】：内置 1,010 条词条（已自动区分新版/旧版/来源无重名歧义），支持按「暴击 / 生命 / 攻击 / 专注 / 吸血 / 护甲」等关键词搜索，自由添加/替换/移除/清空（最多 6 条）、调整阶级 (1–10) 与升华 (0–3) 或一键「全满级升华」，点「应用词条」立即重算属性。
+     * 提示：若修改背包或词条时游戏里正打开着背包窗口，关闭再重开背包（或移开鼠标再悬停）即可刷新图标与浮窗说明。
+
+3. 页签三【检测升级 & 汉化联动】
+   - GitHub 直连检测：启动时自动连接 GitHub Releases API 检测修改器与汉化包最新版本；仅当 GitHub 可连通时显示「更新 (GitHub)」按钮，点击直接在默认浏览器打开最新 Release 页面。
+   - 永久夸克更新地址：界面始终展示并支持一键打开修改器与汉化包的永久夸克网盘分享链接（免提取码，每次更新覆盖为最新版）。
+   - 汉化包检测与 F9 热重载：
+     * 自动识别游戏目录与已安装的 version.dll 版本。
+     * 点击「F9 热重载汉化」可在不切出游戏的情况下向运行中的游戏发送 F9 热重载指令并回显日志结果。
+
+【四、常见问题排查 (FAQ)】
+
+Q1：Windows Defender 或杀毒软件报毒/把 .exe 删了怎么办？
+A：所有纯外部内存修改器都会调用系统 API (OpenProcess / ReadProcessMemory / WriteProcessMemory) 读写游戏进程，未购买昂贵商业代码签名证书的开源工具经常会被杀软启发式误报。
+   处理方法：
+   1) 请务必先核对「03_更新日志_v${version}.txt」中的 SHA-256 校验值，确保文件来自官方夸克或 GitHub 渠道未被篡改；
+   2) 打开 Windows 安全中心 -> 病毒和威胁防护 -> 保护历史记录，找到被拦截项选择「还原」；
+   3) 在「管理设置 -> 排除项」中添加存放修改器的文件夹或 NRFW_OpenBeta_Trainer.exe 本身即可。
+
+Q2：顶部一直显示「等待游戏启动」或「附加失败」？
+A：1) 确认正在运行的是 Steam《恶意不息》Open Beta（进程名 NoRestForTheWicked.exe），且已进入角色/游戏世界；
+   2) 若 Steam 或游戏是以管理员权限启动的，普通权限的修改器无法读取进程——请右键 NRFW_OpenBeta_Trainer.exe 选择「以管理员身份运行」。
+
+Q3：游戏小更新后还能用吗？
+A：本修改器采用无硬编码 RVA 的 IL2CPP / Quantum 动态元数据解析机制，游戏常规热修补丁通常无需更新即可自适应继续使用。如遇大版本数据结构变动，打开「检测升级」页签一键探测新版即可。
+
+Q4：会破坏存档或影响联机吗？
+A：本工具仅用于【单人 / 离线存档体验与测试】，请勿在多人公共联机中影响他人体验。大幅修改角色等级、职业洞察、物品替换或词条前，建议先备份个人存档文件夹以防误操作。
+`;
+}
+
+function buildChangelogTxt(version, exeSize, exeSha256) {
+  return `====================================================================
+《恶意不息》Open Beta 外部修改器 - 更新日志 (v${version})
+====================================================================
+
+【永久下载渠道】
+- 修改器 · 国内夸克网盘（永久免提取码）：${LINKS.trainerQuark}
+- 修改器 · 海外 GitHub Release：        ${LINKS.trainerGithub}
+- 汉化包 · 国内夸克网盘（永久免提取码）：${LINKS.zhQuark}
+- 汉化包 · 海外 GitHub Release：        ${LINKS.zhGithub}
+
+--------------------------------------------------------------------
+■ v${version} 更新内容（适配公测新版本 Build 36823 · 移除 Worker 直连 GitHub）
+--------------------------------------------------------------------
+1. 【紧急适配 Open Beta Build 27503322 (36823)】
+   - 修复 GameAssembly.dll 更新后 il2cpp_image_get_class 机器码指令变化导致的无法附加问题。
+   - 实机验证所有核心保护（F1–F5）、等级/职业洞察、金银铜币、背包读写与原生刷装备桥 100% 正常。
+
+2. 【原生刷装备（添加到背包）+ 完整中英双语】
+   - 支持调用游戏原生 InventoryAPI::CreateInto 直接向背包发放任意 2,244 件物品，自动堆叠/建格/弹出拾取提示，满格自动掉落在脚下地面。
+   - 完整金/银/铜币 (1G=100S=10000C) 与幽光之种实时修改，支持自动识别系统语言与顶部一键切换 中文 / EN。
+
+3. 【彻底移除 Cloudflare Worker · 改用 GitHub 直连 + 夸克永久地址】
+   - 移除所有中转 Worker 域名配置与请求逻辑，改为直接请求 GitHub Releases API。
+   - 仅当当前网络可连通 GitHub 时才显示「更新 (GitHub)」按钮，点击直接打开最新 GitHub Release 页面。
+   - 界面永久保留修改器与汉化包夸克网盘更新地址，国内玩家无需折腾代理即可一键获取新版。
+
+--------------------------------------------------------------------
+■ 近期核心版本亮点回顾 (v0.2.0 – v0.2.3)
+--------------------------------------------------------------------
+- 游戏原版暗黑手绘视觉重构：内置官方 Open Beta UI 套件、2,232 个实景物品图标与 25 个职业徽章。
+- 游戏同款 5 列实景物品栏：金色光环分类栏、稀有度手绘底纹、已装备角标、点击格子浮动弹框直接改数量（含装备防误堆叠与已装备防跨类替换保护）。
+- 完整 2,244 件物品库 + 1,010 条无歧义词条库搜索与一键全满级升华。
+- 真正单文件独立运行：移除外置 updater_config.json，自定义配置自动存入 %LOCALAPPDATA%。
+- 一键 F9 零重启热重载汉化补丁，PE 版本号精准检测本地 version.dll。
+
+--------------------------------------------------------------------
+■ v${version} 文件校验信息 (SHA-256)
+--------------------------------------------------------------------
+  文件名：NRFW_OpenBeta_Trainer.exe
+  大小：  ${exeSize.toLocaleString('en-US')} 字节 (${(exeSize / 1024 / 1024).toFixed(2)} MB)
+  SHA-256: ${exeSha256}
+`;
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (!fs.existsSync(opts.exe)) {
+    throw new Error(`Missing built trainer executable: ${opts.exe}`);
+  }
+
+  const exeSize = fs.statSync(opts.exe).size;
+  const exeSha256 = sha256HexUpper(opts.exe);
+
+  // Recreate clean output stage folder
+  if (fs.existsSync(opts.out)) {
+    fs.rmSync(opts.out, { recursive: true, force: true });
+  }
+  const guideDir = path.join(opts.out, '01_使用图文指南与说明书');
+  fs.mkdirSync(guideDir, { recursive: true });
+
+  // 1. Copy single-file executable
+  const stagedExePath = path.join(opts.out, 'NRFW_OpenBeta_Trainer.exe');
+  fs.copyFileSync(opts.exe, stagedExePath);
+
+  // 2. Render 2560x1440 dark-gold visual guide PNG
+  const guidePngPath = path.join(guideDir, '01_一图看懂使用_高清功能图解.png');
+  await buildVisualGuidePng(opts, guidePngPath);
+
+  // 3. Write player-friendly TXT guides
+  const pinnedTxtPath = path.join(opts.out, `【必看】当前最新_v${opts.version}_使用与更新说明.txt`);
+  const faqTxtPath = path.join(guideDir, '02_详细使用说明与常见问题FAQ.txt');
+  const changelogTxtPath = path.join(guideDir, `03_更新日志_v${opts.version}.txt`);
+
+  writeTextCrlf(pinnedTxtPath, buildPinnedMustReadTxt(opts.version, exeSize, exeSha256));
+  writeTextCrlf(faqTxtPath, buildFaqTxt(opts.version));
+  writeTextCrlf(changelogTxtPath, buildChangelogTxt(opts.version, exeSize, exeSha256));
+
+  console.log('\n=== Quark Stage Package Ready ===');
+  console.log(`Output folder : ${opts.out}`);
+  console.log(`  - ${path.basename(pinnedTxtPath)} (${fs.statSync(pinnedTxtPath).size} B)`);
+  console.log(`  - NRFW_OpenBeta_Trainer.exe (${exeSize.toLocaleString('en-US')} B, SHA-256: ${exeSha256})`);
+  console.log(`  - 01_使用图文指南与说明书/`);
+  console.log(`      - 01_一图看懂使用_高清功能图解.png (${fs.statSync(guidePngPath).size.toLocaleString('en-US')} B)`);
+  console.log(`      - 02_详细使用说明与常见问题FAQ.txt (${fs.statSync(faqTxtPath).size} B)`);
+  console.log(`      - 03_更新日志_v${opts.version}.txt (${fs.statSync(changelogTxtPath).size} B)`);
+}
+
+main().catch((err) => {
+  console.error('[build_quark_stage] FATAL:', err);
+  process.exit(1);
+});

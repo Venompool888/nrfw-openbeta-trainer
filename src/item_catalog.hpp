@@ -17,6 +17,8 @@ struct CatalogItem {
     const wchar_t* nameZh;
     const wchar_t* nameEn;
     const wchar_t* subTag;
+    uint16_t maxStack;
+    bool isUnique;
 };
 
 // enchType values:

@@ -8,6 +8,13 @@
 
 namespace nrfw {
 
+struct Il2CppMethodDesc {
+    uintptr_t methodInfo = 0;
+    uintptr_t methodPointer = 0;
+    uint16_t slot = 0xFFFF;
+    uint8_t paramCount = 0;
+};
+
 // Patch-resilient external IL2CPP resolver for Unity 6 (metadata v39).
 // Parses GameAssembly.dll's remote PE Export Directory to locate s_Assemblies
 // and s_TypeInfoDefinitionTable with zero hardcoded game RVAs.
@@ -38,6 +45,24 @@ public:
         const char* fieldName,
         int32_t& outOffset,
         bool walkParents = true) const;
+
+    // Locates a MethodInfo* by name and optional parameter count (-1 = any).
+    bool FindMethod(
+        const ProcessMemory& proc,
+        uintptr_t klass,
+        const char* methodName,
+        int32_t expectedParamCount,
+        Il2CppMethodDesc& out) const;
+
+    // Computes an Il2CppClass vtable slot address (+0x138 + slot * 0x10) and reads its current pointer.
+    // When expectedMethodInfo != 0, also verifies VirtualInvokeData::method (+0x08) == expectedMethodInfo.
+    bool ResolveVtableSlotAddr(
+        const ProcessMemory& proc,
+        uintptr_t klass,
+        uint16_t slot,
+        uintptr_t& outSlotAddr,
+        uintptr_t& outCurrentPtr,
+        uintptr_t expectedMethodInfo = 0) const;
 
     // Reads Quantum.ComponentTypeId._reverseStringLookup (Dictionary<string, int>)
     // into a name -> ComponentTypeId map.

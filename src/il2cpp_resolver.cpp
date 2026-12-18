@@ -17,8 +17,19 @@ constexpr size_t kOffImageMetadataHandle = 0x28;
 constexpr size_t kOffClassName           = 0x10; // +0x18 is namespaze (read together as 2 pointers)
 constexpr size_t kOffClassParent         = 0x58;
 constexpr size_t kOffClassFields         = 0x80;
+constexpr size_t kOffClassMethods        = 0x98;
 constexpr size_t kOffClassStaticFields   = 0xB8;
+constexpr size_t kOffClassMethodCount    = 0x120;
 constexpr size_t kOffClassFieldCount     = 0x124;
+constexpr size_t kOffClassVtable         = 0x138;
+constexpr size_t kVtableEntryStride      = 0x10;
+constexpr size_t kOffVtableSlotMethod    = 0x08;
+
+constexpr size_t kOffMethodPointer       = 0x00;
+constexpr size_t kOffMethodName          = 0x18;
+constexpr size_t kOffMethodSlot          = 0x50;
+constexpr size_t kOffMethodParamCount    = 0x52;
+constexpr size_t kOffMethodFlags2        = 0x53; // bit 0 = is_generic (verified via il2cpp_method_is_generic)
 
 constexpr size_t kFieldInfoStride        = 0x20;
 constexpr size_t kOffFieldName           = 0x00;
@@ -235,31 +246,51 @@ bool Il2CppResolver::Initialize(const ProcessMemory& proc, const ModuleInfo& gam
         return false;
     }
 
-    uint8_t imgCode[128]{};
+    uint8_t imgCode[256]{};
     const uintptr_t addrImageGetClass = gameAssembly.base + rvaImageGetClass;
-    if (!proc.ReadBytes(addrImageGetClass, imgCode, sizeof(imgCode))) {
-        return false;
+    size_t imgCodeLen = sizeof(imgCode);
+    if (!proc.ReadBytes(addrImageGetClass, imgCode, imgCodeLen)) {
+        imgCodeLen = 128;
+        if (!proc.ReadBytes(addrImageGetClass, imgCode, imgCodeLen)) {
+            return false;
+        }
     }
-    // Pattern: 48 8B 05 ?? ?? ?? ?? 4A 8D 0C C0
+    // Pattern: 48 8B 05 <disp32> (mov rax, [rip + disp32]) followed within 0..4 bytes by either:
+    //   - 4A 8D 0C C0 (lea rcx, [rax + r8*8], e.g. Build 36789)
+    //   - 48 8D 0C C8 (lea rcx, [rax + rcx*8], e.g. Build 36823 after 49 63 C8 movsxd rcx, r8d)
     uintptr_t pTypeInfoPtr = 0;
-    for (size_t i = 0; i + 11 <= sizeof(imgCode); ++i) {
-        if (imgCode[i] == 0x48 && imgCode[i + 1] == 0x8B && imgCode[i + 2] == 0x05 &&
-            imgCode[i + 7] == 0x4A && imgCode[i + 8] == 0x8D &&
-            imgCode[i + 9] == 0x0C && imgCode[i + 10] == 0xC0) {
-            int32_t disp = 0;
-            std::memcpy(&disp, imgCode + i + 3, sizeof(disp));
-            pTypeInfoPtr = static_cast<uintptr_t>(
-                static_cast<int64_t>(addrImageGetClass + i + 7) + disp);
+    for (size_t i = 0; i + 11 <= imgCodeLen && pTypeInfoPtr == 0; ++i) {
+        if (imgCode[i] != 0x48 || imgCode[i + 1] != 0x8B || imgCode[i + 2] != 0x05) {
+            continue;
+        }
+        bool matchedLea = false;
+        for (size_t gap = 0; gap <= 4 && i + 7 + gap + 4 <= imgCodeLen; ++gap) {
+            const size_t p = i + 7 + gap;
+            const bool isLeaR8  = (imgCode[p] == 0x4A && imgCode[p + 1] == 0x8D &&
+                                   imgCode[p + 2] == 0x0C && imgCode[p + 3] == 0xC0);
+            const bool isLeaRcx = (imgCode[p] == 0x48 && imgCode[p + 1] == 0x8D &&
+                                   imgCode[p + 2] == 0x0C && imgCode[p + 3] == 0xC8);
+            if (isLeaR8 || isLeaRcx) {
+                matchedLea = true;
+                break;
+            }
+        }
+        if (!matchedLea) {
+            continue;
+        }
+        int32_t disp = 0;
+        std::memcpy(&disp, imgCode + i + 3, sizeof(disp));
+        const uintptr_t candPtr = static_cast<uintptr_t>(
+            static_cast<int64_t>(addrImageGetClass + i + 7) + disp);
+        uintptr_t candTable = 0;
+        if (ProcessMemory::IsValidUserAddress(candPtr) &&
+            proc.ReadPointer(candPtr, candTable) &&
+            ProcessMemory::IsValidUserAddress(candTable)) {
+            pTypeInfoPtr = candPtr;
             break;
         }
     }
     if (!ProcessMemory::IsValidUserAddress(pTypeInfoPtr)) {
-        return false;
-    }
-
-    uintptr_t typeInfoTable = 0;
-    if (!proc.ReadPointer(pTypeInfoPtr, typeInfoTable) ||
-        !ProcessMemory::IsValidUserAddress(typeInfoTable)) {
         return false;
     }
 
@@ -441,6 +472,99 @@ bool Il2CppResolver::GetFieldOffset(
         cur = parent;
     }
     return false;
+}
+
+bool Il2CppResolver::FindMethod(
+    const ProcessMemory& proc,
+    uintptr_t klass,
+    const char* methodName,
+    int32_t expectedParamCount,
+    Il2CppMethodDesc& out) const {
+    out = {};
+    if (!ProcessMemory::IsValidUserAddress(klass) || methodName == nullptr) {
+        return false;
+    }
+
+    uintptr_t methodsPtr = 0;
+    uint16_t methodCount = 0;
+    if (!proc.ReadPointer(klass + kOffClassMethods, methodsPtr) ||
+        !proc.Read<uint16_t>(klass + kOffClassMethodCount, methodCount) ||
+        !ProcessMemory::IsValidUserAddress(methodsPtr) ||
+        methodCount == 0 || methodCount > 4096) {
+        return false;
+    }
+
+    std::vector<uintptr_t> methodInfos(methodCount);
+    if (!proc.ReadBytes(methodsPtr, methodInfos.data(), methodInfos.size() * sizeof(uintptr_t))) {
+        return false;
+    }
+
+    std::string curName;
+    for (uintptr_t mi : methodInfos) {
+        if (!ProcessMemory::IsValidUserAddress(mi)) {
+            continue;
+        }
+        uint8_t miBuf[0x54]{};
+        if (!proc.ReadBytes(mi, miBuf, sizeof(miBuf))) {
+            continue;
+        }
+        // Skip generic method definitions (MethodInfo::is_generic at +0x53 bit 0).
+        if ((miBuf[kOffMethodFlags2] & 0x01u) != 0) {
+            continue;
+        }
+        const uint8_t paramCount = miBuf[kOffMethodParamCount];
+        if (expectedParamCount >= 0 && static_cast<int32_t>(paramCount) != expectedParamCount) {
+            continue;
+        }
+        uintptr_t namePtr = 0;
+        std::memcpy(&namePtr, miBuf + kOffMethodName, sizeof(namePtr));
+        if (!proc.ReadCString(namePtr, curName, 128) || curName != methodName) {
+            continue;
+        }
+        uintptr_t methodPtr = 0;
+        std::memcpy(&methodPtr, miBuf + kOffMethodPointer, sizeof(methodPtr));
+        if (!ProcessMemory::IsValidUserAddress(methodPtr)) {
+            continue;
+        }
+        uint16_t slot = 0xFFFF;
+        std::memcpy(&slot, miBuf + kOffMethodSlot, sizeof(slot));
+        out.methodInfo = mi;
+        out.methodPointer = methodPtr;
+        out.slot = slot;
+        out.paramCount = paramCount;
+        return true;
+    }
+    return false;
+}
+
+bool Il2CppResolver::ResolveVtableSlotAddr(
+    const ProcessMemory& proc,
+    uintptr_t klass,
+    uint16_t slot,
+    uintptr_t& outSlotAddr,
+    uintptr_t& outCurrentPtr,
+    uintptr_t expectedMethodInfo) const {
+    outSlotAddr = 0;
+    outCurrentPtr = 0;
+    if (!ProcessMemory::IsValidUserAddress(klass) || slot >= 512) {
+        return false;
+    }
+    const uintptr_t slotAddr =
+        klass + kOffClassVtable + static_cast<size_t>(slot) * kVtableEntryStride;
+    uintptr_t curPtr = 0;
+    if (!proc.ReadPointer(slotAddr, curPtr) || !ProcessMemory::IsValidUserAddress(curPtr)) {
+        return false;
+    }
+    if (expectedMethodInfo != 0) {
+        uintptr_t slotMethod = 0;
+        if (!proc.ReadPointer(slotAddr + kOffVtableSlotMethod, slotMethod) ||
+            slotMethod != expectedMethodInfo) {
+            return false;
+        }
+    }
+    outSlotAddr = slotAddr;
+    outCurrentPtr = curPtr;
+    return true;
 }
 
 bool Il2CppResolver::ReadComponentTypeIds(

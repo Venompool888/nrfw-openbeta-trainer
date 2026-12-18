@@ -13,13 +13,18 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const trainerRoot = path.resolve(__dirname, '..');
-const repoRoot = path.resolve(trainerRoot, '..', '..');
+const parentTwoUp = path.resolve(trainerRoot, '..', '..');
+const openBetaRoot = fs.existsSync(path.join(parentTwoUp, 'diff', 'items.tsv'))
+  ? parentTwoUp
+  : path.join(parentTwoUp, 'open beta');
+const repoRoot = fs.existsSync(path.join(parentTwoUp, 'node_modules'))
+  ? parentTwoUp
+  : path.resolve(openBetaRoot, '..');
 
 const require = createRequire(import.meta.url);
 const sharp = require(path.join(repoRoot, 'node_modules', 'sharp'));
 
-const uiKitRoot = path.join(repoRoot, 'open beta', 'ui-kit', 'NRFW-Open-Beta-UI');
-const openBetaRoot = path.join(repoRoot, 'open beta');
+const uiKitRoot = path.join(openBetaRoot, 'ui-kit', 'NRFW-Open-Beta-UI');
 const itemsTsvPath = path.join(openBetaRoot, 'diff', 'items.tsv');
 const classesTsvPath = path.join(openBetaRoot, 'diff', 'classes.tsv');
 const itemCatalogCppPath = path.join(trainerRoot, 'src', 'item_catalog.cpp');

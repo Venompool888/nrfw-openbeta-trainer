@@ -918,6 +918,500 @@ bool LoadRuntimeItemTables(
     return tables.ready;
 }
 
+// ============================================================================
+// Pure-External W^X Quantum Simulation Bridge (for native CreateInto / AddGold)
+// ============================================================================
+
+constexpr uint64_t kSimBridgeMagic   = 0x314E52545746524EULL; // "NRFWTRN1"
+constexpr uint32_t kSimBridgeVersion = 2u;
+constexpr size_t   kSimBridgePageSz  = 0x1000;
+constexpr size_t   kSimBridgeAllocSz = 0x2000;
+
+constexpr uint32_t kSimOpGiveItem = 1;
+constexpr uint32_t kSimOpGold     = 2;
+
+constexpr int32_t  kSimResOk           = 1;
+constexpr int32_t  kSimResAssetMiss    = -1;
+constexpr int32_t  kSimResGuidMismatch = -2;
+constexpr int32_t  kSimResUnknownOp    = -3;
+constexpr int32_t  kSimResCancelled    = -4;
+constexpr int32_t  kSimResInvalidEnt   = -5;
+constexpr int32_t  kSimResNotHeroItem  = -6;
+
+constexpr int32_t  kItemSourceLoot                   = 3;    // Quantum.NewInventoryItemSource::Loot
+constexpr uint8_t  kFallbackDropBag                  = 1;    // Quantum.TransferFallback::DropBag
+constexpr uint8_t  kTransferFlagsSkipDistributedLoot = 0x02; // Quantum.TransferFlags::SkipDistributedLoot
+
+enum class SimInvokeStatus {
+    Completed,
+    NotReady,
+    Busy,
+    TimedOut,
+};
+
+bool HasSpaceToken(const wchar_t* str, const wchar_t* token) noexcept {
+    if (!str || !token || token[0] == L'\0') {
+        return false;
+    }
+    const size_t tokLen = std::wcslen(token);
+    const wchar_t* p = str;
+    while (*p != L'\0') {
+        while (*p == L' ') {
+            ++p;
+        }
+        const wchar_t* start = p;
+        while (*p != L'\0' && *p != L' ') {
+            ++p;
+        }
+        if (static_cast<size_t>(p - start) == tokLen && std::wcsncmp(start, token, tokLen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsItemStackable(const CatalogItem* item, ItemCat fallbackCat) noexcept {
+    if (item != nullptr) {
+        return item->maxStack > 1;
+    }
+    return IsStackableCategory(fallbackCat);
+}
+
+// Returns maximum safe forced Rarity for CreateItemParameters (0..2), or -1 if rarity
+// must not be overridden (Unique items keep UniqueItemConfig.UniqueRarity; non-Potential
+// gear like torches/orbs/hooks skip forced rarity; Rings/Quivers/Pipes lack DropFrequency>0
+// Type 1/2 Potential enchantments in Build 36823 so Rarity=2 would throw in AddPotentialPurpleEnchantments).
+int32_t MaxSafeForcedRarity(const CatalogItem* item, ItemCat fallbackCat) noexcept {
+    if (item != nullptr && item->isUnique) {
+        return -1;
+    }
+    const ItemCat cat = item ? item->cat : fallbackCat;
+    if (!IsEnchantableCategory(cat)) {
+        return -1;
+    }
+    if (cat == ItemCat::Ring) {
+        return 1;
+    }
+    if (cat == ItemCat::Weapon && item != nullptr && item->subTag != nullptr) {
+        if (HasSpaceToken(item->subTag, L"quivers") || HasSpaceToken(item->subTag, L"pipes")) {
+            return 1;
+        }
+        if (HasSpaceToken(item->subTag, L"lights") || HasSpaceToken(item->subTag, L"orbs") ||
+            HasSpaceToken(item->subTag, L"hooks") || HasSpaceToken(item->subTag, L"plagueWhip")) {
+            return -1;
+        }
+    }
+    return 2;
+}
+
+struct alignas(8) SimBridgeMailbox {
+    uint64_t magic;                  // +0x00
+    uint32_t stubVersion;            // +0x08
+    uint32_t inHookCount;            // +0x0C
+
+    uint64_t origUpdate;             // +0x10
+    uint64_t fnFindAsset;            // +0x18
+    uint64_t findAssetSlot;          // +0x20
+    uint64_t fnCreateInto;           // +0x28
+    uint64_t fnAddGold;              // +0x30
+    uint64_t fnRemoveGold;           // +0x38
+
+    uint32_t pendingSeq;             // +0x40
+    uint32_t handledSeq;             // +0x44
+
+    uint32_t op;                     // +0x48
+    int32_t  count;                  // +0x4C
+    int64_t  heroEntity;             // +0x50
+    int64_t  itemGuid;               // +0x58
+    int32_t  itemSource;             // +0x60
+    uint8_t  fallback;               // +0x64
+    uint8_t  flags;                  // +0x65
+    uint8_t  suppressNotification;   // +0x66
+    uint8_t  pad67;                  // +0x67
+    int32_t  goldDelta;              // +0x68
+    int32_t  goldSource;             // +0x6C
+
+    uint8_t  createParams[0x40];     // +0x70: Nullable<CreateItemParameters>
+
+    int32_t  resultCode;             // +0xB0
+    int32_t  goldResult;             // +0xB4
+    uint64_t resolvedAssetPtr;       // +0xB8
+    uint8_t  transferStatus;         // +0xC0: 0=Nothing, 1=Partial, 2=Complete, 3=DuplicateKeyItem
+    uint8_t  padC1[3];               // +0xC1
+    int32_t  transferMoved;          // +0xC4
+    int32_t  lastTargetIndex;        // +0xC8
+    int32_t  lastTargetVersion;      // +0xCC
+    int32_t  lastBagIndex;           // +0xD0
+    int32_t  lastBagVersion;         // +0xD4
+
+    uint64_t heroItemDataClass;      // +0xD8: cached Quantum.HeroItemData Il2CppClass*
+    uint32_t cancelled;              // +0xE0: non-zero cancels pending op before execution
+    uint32_t padE4;                  // +0xE4
+};
+
+static_assert(offsetof(SimBridgeMailbox, magic) == 0x00, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, stubVersion) == 0x08, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, inHookCount) == 0x0C, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, origUpdate) == 0x10, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, fnFindAsset) == 0x18, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, findAssetSlot) == 0x20, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, fnCreateInto) == 0x28, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, fnAddGold) == 0x30, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, fnRemoveGold) == 0x38, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, pendingSeq) == 0x40, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, handledSeq) == 0x44, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, op) == 0x48, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, count) == 0x4C, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, heroEntity) == 0x50, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, itemGuid) == 0x58, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, itemSource) == 0x60, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, fallback) == 0x64, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, flags) == 0x65, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, suppressNotification) == 0x66, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, goldDelta) == 0x68, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, goldSource) == 0x6C, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, createParams) == 0x70, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, resultCode) == 0xB0, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, goldResult) == 0xB4, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, resolvedAssetPtr) == 0xB8, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, transferStatus) == 0xC0, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, transferMoved) == 0xC4, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, lastBagIndex) == 0xD0, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, lastBagVersion) == 0xD4, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, heroItemDataClass) == 0xD8, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, cancelled) == 0xE0, "SimBridgeMailbox layout mismatch");
+
+// Minimal x64 assembler with automatic rel32 label resolution (no manual jump arithmetic).
+struct X64Emit {
+    struct Label {
+        size_t bound = static_cast<size_t>(-1);
+        std::vector<size_t> fixups;
+    };
+
+    std::vector<uint8_t> code;
+
+    void Emit8(uint8_t b) { code.push_back(b); }
+    void Emit32(uint32_t v) {
+        const size_t pos = code.size();
+        code.resize(pos + 4);
+        std::memcpy(code.data() + pos, &v, 4);
+    }
+    void Emit64(uint64_t v) {
+        const size_t pos = code.size();
+        code.resize(pos + 8);
+        std::memcpy(code.data() + pos, &v, 8);
+    }
+    void EmitBytes(std::initializer_list<uint8_t> bs) {
+        code.insert(code.end(), bs.begin(), bs.end());
+    }
+    void Bind(Label& lbl) {
+        lbl.bound = code.size();
+        for (size_t patchPos : lbl.fixups) {
+            const int32_t rel = static_cast<int32_t>(
+                static_cast<int64_t>(lbl.bound) - static_cast<int64_t>(patchPos + 4));
+            std::memcpy(code.data() + patchPos, &rel, 4);
+        }
+        lbl.fixups.clear();
+    }
+    void EmitRel32Ref(Label& lbl) {
+        const size_t patchPos = code.size();
+        Emit32(0);
+        if (lbl.bound != static_cast<size_t>(-1)) {
+            const int32_t rel = static_cast<int32_t>(
+                static_cast<int64_t>(lbl.bound) - static_cast<int64_t>(patchPos + 4));
+            std::memcpy(code.data() + patchPos, &rel, 4);
+        } else {
+            lbl.fixups.push_back(patchPos);
+        }
+    }
+    void Jmp(Label& lbl)  { Emit8(0xE9); EmitRel32Ref(lbl); }
+    void Jb(Label& lbl)   { EmitBytes({0x0F, 0x82}); EmitRel32Ref(lbl); }
+    void Jae(Label& lbl)  { EmitBytes({0x0F, 0x83}); EmitRel32Ref(lbl); }
+    void Jz(Label& lbl)   { EmitBytes({0x0F, 0x84}); EmitRel32Ref(lbl); }
+    void Jne(Label& lbl)  { EmitBytes({0x0F, 0x85}); EmitRel32Ref(lbl); }
+    void Jns(Label& lbl)  { EmitBytes({0x0F, 0x89}); EmitRel32Ref(lbl); }
+    void Jle(Label& lbl)  { EmitBytes({0x0F, 0x8E}); EmitRel32Ref(lbl); }
+    void Jg(Label& lbl)   { EmitBytes({0x0F, 0x8F}); EmitRel32Ref(lbl); }
+};
+
+std::vector<uint8_t> BuildSimBridgeStub() {
+    X64Emit e;
+    X64Emit::Label lTail, lSlow, lCheckGold, lUnknownOp;
+    X64Emit::Label lErrCancelled, lErrInvalidEnt, lErrNotFound, lErrNotHeroItem, lErrGuid;
+    X64Emit::Label lCountReady, lClampRarity, lRarityOk;
+    X64Emit::Label lDoAddGold, lGoldOk, lDone;
+
+    // Entry: Hook_Update(rcx=this, rdx=frame, r8=methodInfo); RSP % 16 == 8.
+    // lea rax, [rip + (0x1000 - 7)]  -> rax = remoteBase + 0x1000 = &mailbox
+    e.EmitBytes({0x48, 0x8D, 0x05});
+    e.Emit32(static_cast<uint32_t>(kSimBridgePageSz - 7));
+
+    // test rdx, rdx ; jz lTail
+    e.EmitBytes({0x48, 0x85, 0xD2});
+    e.Jz(lTail);
+
+    // cmp byte ptr [rdx + 0x18], 0 ; jz lTail  (Verified frame only!)
+    e.EmitBytes({0x80, 0x7A, static_cast<uint8_t>(kOffFrameVerified), 0x00});
+    e.Jz(lTail);
+
+    // mov r9d, dword ptr [rax + 0x40] (pendingSeq)
+    e.EmitBytes({0x44, 0x8B, 0x48, 0x40});
+    // cmp r9d, dword ptr [rax + 0x44] (handledSeq) ; jne lSlow
+    e.EmitBytes({0x44, 0x3B, 0x48, 0x44});
+    e.Jne(lSlow);
+
+    // lTail: jmp qword ptr [rax + 0x10] (origUpdate)
+    e.Bind(lTail);
+    e.EmitBytes({0xFF, 0x60, 0x10});
+
+    // lSlow:
+    e.Bind(lSlow);
+    // push rbx ; push rsi ; push rdi ; push r12 ; push r13  (5 pushes = 40B -> RSP % 16 == 0)
+    e.EmitBytes({0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55});
+    // sub rsp, 0x80  (maintains RSP % 16 == 0; shadow + stack args [rsp+0x20..0x48])
+    e.EmitBytes({0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00});
+
+    // rbx=mailbox, rsi=this, rdi=frame, r12=methodInfo, r13d=pendingSeq
+    e.EmitBytes({0x48, 0x89, 0xC3});       // mov rbx, rax
+    e.EmitBytes({0x48, 0x89, 0xCE});       // mov rsi, rcx
+    e.EmitBytes({0x48, 0x89, 0xD7});       // mov rdi, rdx
+    e.EmitBytes({0x4D, 0x89, 0xC4});       // mov r12, r8
+    e.EmitBytes({0x45, 0x89, 0xCD});       // mov r13d, r9d
+
+    // lock inc dword ptr [rbx + 0x0C] (inHookCount)
+    e.EmitBytes({0xF0, 0xFF, 0x43, 0x0C});
+
+    // Zero result fields [rbx + 0xB0 .. 0xD4] (10 dwords; stops before heroItemDataClass at +0xD8)
+    for (uint8_t off = 0xB0; off <= 0xD4; off += 4) {
+        // mov dword ptr [rbx + disp32], 0
+        e.EmitBytes({0xC7, 0x83});
+        e.Emit32(off);
+        e.Emit32(0);
+    }
+
+    // Check cancelled flag ([rbx + 0xE0]) before executing any op
+    // cmp dword ptr [rbx + 0xE0], 0 ; jne lErrCancelled
+    e.EmitBytes({0x83, 0xBB});
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, cancelled)));
+    e.Emit8(0x00);
+    e.Jne(lErrCancelled);
+
+    // Guard heroEntity ([rbx + 0x50]) validity on live Frame* (rdi) before calling any game API.
+    // Matches verified Frame::Exists (Build 36823 @ 0x18075cc20):
+    //   _capacity = dword [rdi + 0x94], _info = qword [rdi + 0xA0] (stride 0x10, version at +0x04).
+    e.EmitBytes({0x8B, 0x43, 0x50});       // mov eax, dword ptr [rbx + 0x50] (index; zero-extended to rax)
+    e.EmitBytes({0x8B, 0x4B, 0x54});       // mov ecx, dword ptr [rbx + 0x54] (version)
+    e.EmitBytes({0x85, 0xC9});             // test ecx, ecx
+    e.Jns(lErrInvalidEnt);                 // require kEntityActiveBit (bit 31) == 1
+    e.EmitBytes({0x8B, 0x97});             // mov edx, dword ptr [rdi + 0x94] (_capacity)
+    e.Emit32(static_cast<uint32_t>(kOffFrameCapacity));
+    e.EmitBytes({0x85, 0xD2});             // test edx, edx
+    e.Jle(lErrInvalidEnt);                 // require _capacity > 0
+    e.EmitBytes({0x39, 0xD0});             // cmp eax, edx
+    e.Jae(lErrInvalidEnt);                 // unsigned: require 0 <= index < _capacity
+    e.EmitBytes({0x48, 0x8B, 0x97});       // mov rdx, qword ptr [rdi + 0xA0] (_info)
+    e.Emit32(static_cast<uint32_t>(kOffFrameInfo));
+    e.EmitBytes({0x48, 0x85, 0xD2});       // test rdx, rdx
+    e.Jz(lErrInvalidEnt);
+    e.EmitBytes({0x48, 0xC1, 0xE0, 0x04}); // shl rax, 4 (index * 0x10)
+    e.EmitBytes({0x39, 0x4C, 0x02, 0x04}); // cmp dword ptr [rdx + rax + 0x04], ecx
+    e.Jne(lErrInvalidEnt);
+
+    // Dispatch op = dword ptr [rbx + 0x48]
+    // cmp dword ptr [rbx + 0x48], 1 ; jne lCheckGold
+    e.EmitBytes({0x83, 0x7B, 0x48, 0x01});
+    e.Jne(lCheckGold);
+
+    // ---- OP_GIVE_ITEM (1) ----
+    // fnFindAsset(rcx=frame, rdx=itemGuid, r8=findAssetSlot)
+    e.EmitBytes({0x48, 0x89, 0xF9});       // mov rcx, rdi
+    e.EmitBytes({0x48, 0x8B, 0x53, 0x58}); // mov rdx, [rbx + 0x58]
+    e.EmitBytes({0x4C, 0x8B, 0x43, 0x20}); // mov r8,  [rbx + 0x20]
+    e.EmitBytes({0xFF, 0x53, 0x18});       // call qword ptr [rbx + 0x18]
+
+    // mov [rbx + 0xB8], rax  (resolvedAssetPtr)
+    e.EmitBytes({0x48, 0x89, 0x83});
+    e.Emit32(0xB8);
+    // test rax, rax ; jz lErrNotFound
+    e.EmitBytes({0x48, 0x85, 0xC0});
+    e.Jz(lErrNotFound);
+
+    // Verify resolvedAssetPtr inherits Quantum.HeroItemData (matching AssetRef<HeroItemData>.Get
+    // @ 0x180A0BFBD..0x180A0BFF3: Il2CppClass::typeHierarchyDepth +0x130, typeHierarchy +0xC8).
+    e.EmitBytes({0x4C, 0x8B, 0x83});       // mov r8, qword ptr [rbx + 0xD8] (heroItemDataClass)
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, heroItemDataClass)));
+    e.EmitBytes({0x4D, 0x85, 0xC0});       // test r8, r8
+    e.Jz(lErrNotHeroItem);
+    e.EmitBytes({0x48, 0x8B, 0x08});       // mov rcx, qword ptr [rax] (obj->klass)
+    e.EmitBytes({0x48, 0x85, 0xC9});       // test rcx, rcx
+    e.Jz(lErrNotHeroItem);
+    e.EmitBytes({0x41, 0x0F, 0xB6, 0x90, 0x30, 0x01, 0x00, 0x00}); // movzx edx, byte ptr [r8 + 0x130]
+    e.EmitBytes({0x85, 0xD2});             // test edx, edx
+    e.Jz(lErrNotHeroItem);
+    e.EmitBytes({0x38, 0x91, 0x30, 0x01, 0x00, 0x00}); // cmp byte ptr [rcx + 0x130], dl
+    e.Jb(lErrNotHeroItem);
+    e.EmitBytes({0x48, 0x8B, 0x89, 0xC8, 0x00, 0x00, 0x00}); // mov rcx, qword ptr [rcx + 0xC8]
+    e.EmitBytes({0x48, 0x85, 0xC9});       // test rcx, rcx
+    e.Jz(lErrNotHeroItem);
+    e.EmitBytes({0x4C, 0x39, 0x44, 0xD1, 0xF8}); // cmp qword ptr [rcx + rdx*8 - 8], r8
+    e.Jne(lErrNotHeroItem);
+
+    // Verify AssetObject.Guid (+0x18) == itemGuid ([rbx + 0x58])
+    e.EmitBytes({0x48, 0x8B, 0x48, 0x18}); // mov rcx, [rax + 0x18]
+    e.EmitBytes({0x48, 0x3B, 0x4B, 0x58}); // cmp rcx, [rbx + 0x58]
+    e.Jne(lErrGuid);
+
+    // r9 = HeroItemData*
+    e.EmitBytes({0x49, 0x89, 0xC1});       // mov r9, rax
+
+    // Defense-in-depth: if HeroItemData.MaxItemsInStack ([r9 + 0x80]) <= 1, clamp count to <= 50
+    // to prevent multi-thousand single-frame CreateInto loops on non-stackable assets.
+    e.EmitBytes({0x8B, 0x43, 0x4C});       // mov eax, [rbx + 0x4C] (count, zero-extended to rax)
+    e.EmitBytes({0x41, 0x83, 0xB9, 0x80, 0x00, 0x00, 0x00, 0x01}); // cmp dword ptr [r9 + 0x80], 1
+    e.Jg(lCountReady);
+    e.EmitBytes({0x83, 0xF8, 0x32});       // cmp eax, 50
+    e.Jle(lCountReady);
+    e.EmitBytes({0xB8, 0x32, 0x00, 0x00, 0x00}); // mov eax, 50
+    e.Bind(lCountReady);
+    e.EmitBytes({0x48, 0x89, 0x44, 0x24, 0x20}); // mov qword ptr [rsp + 0x20], rax
+
+    // Defense-in-depth: clamp forced Rarity=2 (Plagued) -> 1 (Magic) on non-Unique Rings (+0x4C),
+    // Quivers (+0x44), and Pipes (+0x3C == 39) whose Type 1/2 Potential pools are empty in Build 36823.
+    e.EmitBytes({0x80, 0x7B, 0x70, 0x00}); // cmp byte ptr [rbx + 0x70], 0 (createParams.HasValue)
+    e.Jz(lRarityOk);
+    e.EmitBytes({0x80, 0x7B, 0x7E, 0x02}); // cmp byte ptr [rbx + 0x7E], 2 (createParams.Rarity)
+    e.Jb(lRarityOk);
+    e.EmitBytes({0x41, 0x80, 0xB9, 0xB0, 0x00, 0x00, 0x00, 0x00}); // cmp byte ptr [r9 + 0xB0], 0 (IsUnique)
+    e.Jne(lRarityOk);
+    e.EmitBytes({0x41, 0x83, 0x79, 0x4C, 0x00}); // cmp dword ptr [r9 + 0x4C], 0 (TrinketType != 0 -> Ring)
+    e.Jne(lClampRarity);
+    e.EmitBytes({0x41, 0x83, 0x79, 0x44, 0x00}); // cmp dword ptr [r9 + 0x44], 0 (QuiverType != 0 -> Quiver)
+    e.Jne(lClampRarity);
+    e.EmitBytes({0x41, 0x83, 0x79, 0x3C, 0x27}); // cmp dword ptr [r9 + 0x3C], 39 (WeaponType == 39 -> Pipe)
+    e.Jne(lRarityOk);
+    e.Bind(lClampRarity);
+    e.EmitBytes({0xC6, 0x43, 0x7E, 0x01}); // mov byte ptr [rbx + 0x7E], 1 (Magic)
+    e.Bind(lRarityOk);
+
+    // Call InventoryAPI.CreateInto(sret rcx=&transferStatus, rdx=frame, r8=heroEntity, r9=itemData,
+    //                              [rsp+20]=count, [rsp+28]=source, [rsp+30]=fallback, [rsp+38]=flags,
+    //                              [rsp+40]=&createParams, [rsp+48]=nullptr)
+    e.EmitBytes({0x48, 0x8D, 0x8B});       // lea rcx, [rbx + 0xC0]
+    e.Emit32(0xC0);
+    e.EmitBytes({0x48, 0x89, 0xFA});       // mov rdx, rdi
+    e.EmitBytes({0x4C, 0x8B, 0x43, 0x50}); // mov r8, [rbx + 0x50]
+
+    e.EmitBytes({0x8B, 0x43, 0x60});       // mov eax, [rbx + 0x60] (itemSource, zero-extended to rax)
+    e.EmitBytes({0x48, 0x89, 0x44, 0x24, 0x28}); // mov qword ptr [rsp + 0x28], rax
+    e.EmitBytes({0x0F, 0xB6, 0x43, 0x64}); // movzx eax, byte ptr [rbx + 0x64] (fallback)
+    e.EmitBytes({0x48, 0x89, 0x44, 0x24, 0x30}); // mov qword ptr [rsp + 0x30], rax
+    e.EmitBytes({0x0F, 0xB6, 0x43, 0x65}); // movzx eax, byte ptr [rbx + 0x65] (flags)
+    e.EmitBytes({0x48, 0x89, 0x44, 0x24, 0x38}); // mov qword ptr [rsp + 0x38], rax
+    e.EmitBytes({0x48, 0x8D, 0x43, 0x70}); // lea rax, [rbx + 0x70] (&createParams)
+    e.EmitBytes({0x48, 0x89, 0x44, 0x24, 0x40}); // mov qword ptr [rsp + 0x40], rax
+    e.EmitBytes({0x48, 0xC7, 0x44, 0x24, 0x48, 0x00, 0x00, 0x00, 0x00}); // mov qword ptr [rsp+0x48], 0
+    e.EmitBytes({0xFF, 0x53, 0x28});       // call qword ptr [rbx + 0x28] (fnCreateInto)
+
+    // mov dword ptr [rbx + 0xB0], 1 (kSimResOk) ; jmp lDone
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResOk));
+    e.Jmp(lDone);
+
+    // lErrCancelled:
+    e.Bind(lErrCancelled);
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResCancelled));
+    e.Jmp(lDone);
+
+    // lErrInvalidEnt:
+    e.Bind(lErrInvalidEnt);
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResInvalidEnt));
+    e.Jmp(lDone);
+
+    // lErrNotFound:
+    e.Bind(lErrNotFound);
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResAssetMiss));
+    e.Jmp(lDone);
+
+    // lErrNotHeroItem:
+    e.Bind(lErrNotHeroItem);
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResNotHeroItem));
+    e.Jmp(lDone);
+
+    // lErrGuid:
+    e.Bind(lErrGuid);
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResGuidMismatch));
+    e.Jmp(lDone);
+
+    // lCheckGold:
+    e.Bind(lCheckGold);
+    e.EmitBytes({0x83, 0x7B, 0x48, 0x02}); // cmp dword ptr [rbx + 0x48], 2
+    e.Jne(lUnknownOp);
+
+    // ---- OP_GOLD (2) ----
+    e.EmitBytes({0x8B, 0x43, 0x68});       // mov eax, [rbx + 0x68] (goldDelta)
+    e.EmitBytes({0x85, 0xC0});             // test eax, eax
+    e.Jz(lGoldOk);
+    e.Jg(lDoAddGold);
+
+    // RemoveGold(rcx=frame, rdx=heroEntity, r8d=-goldDelta, r9=nullptr)
+    e.EmitBytes({0xF7, 0xD8});             // neg eax
+    e.EmitBytes({0x48, 0x89, 0xF9});       // mov rcx, rdi
+    e.EmitBytes({0x48, 0x8B, 0x53, 0x50}); // mov rdx, [rbx + 0x50]
+    e.EmitBytes({0x41, 0x89, 0xC0});       // mov r8d, eax
+    e.EmitBytes({0x45, 0x31, 0xC9});       // xor r9d, r9d
+    e.EmitBytes({0xFF, 0x53, 0x38});       // call qword ptr [rbx + 0x38] (fnRemoveGold)
+    e.EmitBytes({0x89, 0x83}); e.Emit32(0xB4); // mov [rbx + 0xB4], eax
+    e.Jmp(lGoldOk);
+
+    // lDoAddGold: AddGold(rcx=frame, rdx=heroEntity, r8d=goldDelta, r9d=goldSource,
+    //                     [rsp+20]=suppressNotification, [rsp+28]=nullptr)
+    e.Bind(lDoAddGold);
+    e.EmitBytes({0x48, 0x89, 0xF9});       // mov rcx, rdi
+    e.EmitBytes({0x48, 0x8B, 0x53, 0x50}); // mov rdx, [rbx + 0x50]
+    e.EmitBytes({0x41, 0x89, 0xC0});       // mov r8d, eax
+    e.EmitBytes({0x44, 0x8B, 0x4B, 0x6C}); // mov r9d, [rbx + 0x6C]
+    e.EmitBytes({0x0F, 0xB6, 0x43, 0x66}); // movzx eax, byte ptr [rbx + 0x66]
+    e.EmitBytes({0x48, 0x89, 0x44, 0x24, 0x20}); // mov [rsp + 0x20], rax
+    e.EmitBytes({0x48, 0xC7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00, 0x00}); // mov qword ptr [rsp+0x28], 0
+    e.EmitBytes({0xFF, 0x53, 0x30});       // call qword ptr [rbx + 0x30] (fnAddGold)
+    e.EmitBytes({0x89, 0x83}); e.Emit32(0xB4); // mov [rbx + 0xB4], eax
+
+    e.Bind(lGoldOk);
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResOk));
+    e.Jmp(lDone);
+
+    // lUnknownOp:
+    e.Bind(lUnknownOp);
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResUnknownOp));
+
+    // lDone:
+    e.Bind(lDone);
+    e.EmitBytes({0x0F, 0xAE, 0xF8});       // sfence
+    e.EmitBytes({0x44, 0x89, 0x6B, 0x44}); // mov dword ptr [rbx + 0x44], r13d (handledSeq = pendingSeq)
+    e.EmitBytes({0xF0, 0xFF, 0x4B, 0x0C}); // lock dec dword ptr [rbx + 0x0C] (inHookCount)
+
+    // Restore original args & stack, then tail-call origUpdate
+    e.EmitBytes({0x48, 0x89, 0xF1});       // mov rcx, rsi
+    e.EmitBytes({0x48, 0x89, 0xFA});       // mov rdx, rdi
+    e.EmitBytes({0x4D, 0x89, 0xE0});       // mov r8,  r12
+    e.EmitBytes({0x48, 0x89, 0xD8});       // mov rax, rbx
+    e.EmitBytes({0x48, 0x81, 0xC4, 0x80, 0x00, 0x00, 0x00}); // add rsp, 0x80
+    e.EmitBytes({0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5B}); // pop r13, r12, rdi, rsi, rbx
+    e.EmitBytes({0xFF, 0x60, 0x10});       // jmp qword ptr [rax + 0x10]
+
+    return e.code;
+}
+
+std::wstring FormatCoinString(int32_t copperTotal, bool english) {
+    const int32_t clamped = std::max(0, copperTotal);
+    const int32_t g = clamped / 10000;
+    const int32_t s = (clamped % 10000) / 100;
+    const int32_t c = clamped % 100;
+    if (english) {
+        return std::to_wstring(g) + L"g " + std::to_wstring(s) + L"s " + std::to_wstring(c) + L"c";
+    }
+    return std::to_wstring(g) + L"金 " + std::to_wstring(s) + L"银 " + std::to_wstring(c) + L"铜";
+}
+
 } // namespace
 
 // ============================================================================
@@ -1122,6 +1616,41 @@ bool ProcessMemory::ReadModuleImage(const ModuleInfo& mod, std::vector<uint8_t>&
     return anyRead > 0;
 }
 
+uintptr_t ProcessMemory::AllocRemoteMemory(size_t size, DWORD protect) const {
+    if (handle_ == nullptr || size == 0) {
+        return 0;
+    }
+    void* mem = VirtualAllocEx(handle_, nullptr, size, MEM_COMMIT | MEM_RESERVE, protect);
+    return reinterpret_cast<uintptr_t>(mem);
+}
+
+bool ProcessMemory::FreeRemoteMemory(uintptr_t addr) const {
+    if (handle_ == nullptr || !IsValidUserAddress(addr)) {
+        return false;
+    }
+    return VirtualFreeEx(handle_, reinterpret_cast<LPVOID>(addr), 0, MEM_RELEASE) != FALSE;
+}
+
+bool ProcessMemory::ProtectRemoteMemory(uintptr_t addr, size_t size, DWORD newProtect, DWORD* oldProtect) const {
+    if (handle_ == nullptr || !IsValidUserAddress(addr) || size == 0) {
+        return false;
+    }
+    DWORD dummyOld = 0;
+    return VirtualProtectEx(
+               handle_,
+               reinterpret_cast<LPVOID>(addr),
+               size,
+               newProtect,
+               oldProtect != nullptr ? oldProtect : &dummyOld) != FALSE;
+}
+
+bool ProcessMemory::FlushRemoteInstructionCache(uintptr_t addr, size_t size) const {
+    if (handle_ == nullptr || !IsValidUserAddress(addr) || size == 0) {
+        return false;
+    }
+    return FlushInstructionCache(handle_, reinterpret_cast<LPCVOID>(addr), size) != FALSE;
+}
+
 // ============================================================================
 // TrainerEngine::Impl
 // ============================================================================
@@ -1136,7 +1665,9 @@ struct TrainerCommand {
         TransformBagItem,
         EditBagItemStats,
         SetBagItemAffixes,
+        GiveItem,
         SetGold,
+        AddGold,
         SetCrucibleCurrency,
     };
 
@@ -1150,6 +1681,7 @@ struct TrainerCommand {
     TransformItemRequest transformReq{};
     EditItemStatsRequest statsReq{};
     EditItemAffixesRequest affixesReq{};
+    GiveItemRequest giveReq{};
 };
 
 struct TrainerEngine::Impl {
@@ -1198,6 +1730,25 @@ struct TrainerEngine::Impl {
     int32_t offViewFramePlayers = 0x70;
     ComponentIds compIds{};
     bool runtimeResolved = false;
+
+    // Quantum simulation bridge (pure-external W^X vtable hook on CommandProcessingSystem.Update)
+    struct SimBridgeTargets {
+        uintptr_t cmdSysClass = 0;
+        uintptr_t invApiClass = 0;
+        uintptr_t assetOptClass = 0;
+        uintptr_t heroItemDataClass = 0;
+        uintptr_t vtableSlotAddr = 0;
+        uintptr_t origUpdate = 0;
+        uintptr_t fnCreateInto = 0;
+        uintptr_t fnAddGold = 0;
+        uintptr_t fnRemoveGold = 0;
+        uintptr_t findAssetSlot = 0;
+        uintptr_t fnFindAsset = 0;
+        bool targetsResolved = false;
+    } simTargets{};
+    uintptr_t simRemoteBase = 0;
+    bool simBridgeInstalled = false;
+    ULONGLONG lastSimBridgeAttemptMs = 0;
 
     // Cached per-game runtime item tables & O(1) refcounted bag snapshot
     RuntimeItemTables itemTables{};
@@ -1307,6 +1858,10 @@ struct TrainerEngine::Impl {
         offViewFramePlayers = 0x70;
         compIds.Reset();
         runtimeResolved = false;
+        simTargets = {};
+        simRemoteBase = 0;
+        simBridgeInstalled = false;
+        lastSimBridgeAttemptMs = 0;
         lastResolveAttemptMs = 0;
         lastTablesAttemptMs = 0;
         itemTables.Reset();
@@ -1399,6 +1954,316 @@ struct TrainerEngine::Impl {
 
         runtimeResolved = true;
         return true;
+    }
+
+    // Resolves Quantum simulation bridge targets dynamically (zero hardcoded RVAs).
+    // Kept separate from EnsureRuntimeResolved() so attaching on the Main Menu before
+    // IL2CPP lazily populates CommandProcessingSystem/InventoryAPI methods retries cleanly in-world.
+    bool ResolveSimTargets() {
+        if (simTargets.targetsResolved) {
+            return true;
+        }
+        if (!il2cpp.IsInitialized()) {
+            return false;
+        }
+        if (simTargets.cmdSysClass == 0) {
+            simTargets.cmdSysClass = il2cpp.FindClass(
+                proc, "moon.quantum.forsaken.dll", "Quantum", "CommandProcessingSystem");
+            if (simTargets.cmdSysClass == 0) {
+                simTargets.cmdSysClass = il2cpp.FindClass(proc, "", "Quantum", "CommandProcessingSystem");
+            }
+        }
+        if (simTargets.invApiClass == 0) {
+            simTargets.invApiClass = il2cpp.FindClass(
+                proc, "moon.quantum.forsaken.dll", "Quantum", "InventoryAPI");
+            if (simTargets.invApiClass == 0) {
+                simTargets.invApiClass = il2cpp.FindClass(proc, "", "Quantum", "InventoryAPI");
+            }
+        }
+        if (simTargets.assetOptClass == 0) {
+            simTargets.assetOptClass = il2cpp.FindClass(
+                proc, "moon.quantum.forsaken.dll", "Quantum", "AssetResolutionOptimization");
+            if (simTargets.assetOptClass == 0) {
+                simTargets.assetOptClass = il2cpp.FindClass(proc, "", "Quantum", "AssetResolutionOptimization");
+            }
+        }
+        if (simTargets.heroItemDataClass == 0) {
+            simTargets.heroItemDataClass = il2cpp.FindClass(
+                proc, "moon.quantum.forsaken.dll", "Quantum", "HeroItemData");
+            if (simTargets.heroItemDataClass == 0) {
+                simTargets.heroItemDataClass = il2cpp.FindClass(proc, "", "Quantum", "HeroItemData");
+            }
+        }
+
+        Il2CppMethodDesc upd{}, createInto{}, addGold{}, removeGold{};
+        uintptr_t slotAddr = 0, curSlotPtr = 0;
+        if (simTargets.cmdSysClass != 0 &&
+            simTargets.invApiClass != 0 &&
+            simTargets.assetOptClass != 0 &&
+            simTargets.heroItemDataClass != 0 &&
+            il2cpp.FindMethod(proc, simTargets.cmdSysClass, "Update", 1, upd) &&
+            upd.slot < 512 &&
+            il2cpp.ResolveVtableSlotAddr(
+                proc, simTargets.cmdSysClass, upd.slot, slotAddr, curSlotPtr, upd.methodInfo) &&
+            il2cpp.FindMethod(proc, simTargets.invApiClass, "CreateInto", 8, createInto) &&
+            il2cpp.FindMethod(proc, simTargets.invApiClass, "AddGold", 5, addGold) &&
+            il2cpp.FindMethod(proc, simTargets.invApiClass, "RemoveGold", 3, removeGold)) {
+            simTargets.vtableSlotAddr = slotAddr;
+            simTargets.origUpdate = upd.methodPointer;
+            simTargets.fnCreateInto = createInto.methodPointer;
+            simTargets.fnAddGold = addGold.methodPointer;
+            simTargets.fnRemoveGold = removeGold.methodPointer;
+            simTargets.targetsResolved = true;
+            return true;
+        }
+        return false;
+    }
+
+    bool RefreshAssetLookupTarget() {
+        if (!simTargets.targetsResolved || simTargets.assetOptClass == 0) {
+            return false;
+        }
+        uintptr_t sf = 0;
+        if (!il2cpp.GetStaticFields(proc, simTargets.assetOptClass, sf)) {
+            return false;
+        }
+        uintptr_t slotPtr = 0;
+        uintptr_t fnPtr = 0;
+        if (!proc.ReadPointer(sf, slotPtr) || !ProcessMemory::IsValidUserAddress(slotPtr) ||
+            !proc.ReadPointer(slotPtr, fnPtr) || !ProcessMemory::IsValidUserAddress(fnPtr)) {
+            return false;
+        }
+        simTargets.findAssetSlot = slotPtr;
+        simTargets.fnFindAsset = fnPtr;
+        return true;
+    }
+
+    bool EnsureSimBridgeInstalled() {
+        if (!simTargets.targetsResolved && !ResolveSimTargets()) {
+            return false;
+        }
+        if (!RefreshAssetLookupTarget()) {
+            return false;
+        }
+        if (simBridgeInstalled && ProcessMemory::IsValidUserAddress(simRemoteBase)) {
+            // Do NOT tear fnFindAsset/findAssetSlot while an op may be in flight;
+            // InvokeSimBridge() refreshes them strictly after pendingSeq == handledSeq && inHookCount == 0.
+            const uintptr_t mbAddr = simRemoteBase + kSimBridgePageSz;
+            SimBridgeMailbox mb{};
+            if (proc.Read<SimBridgeMailbox>(mbAddr, mb) &&
+                mb.magic == kSimBridgeMagic &&
+                mb.stubVersion == kSimBridgeVersion) {
+                return true;
+            }
+            simBridgeInstalled = false;
+            simRemoteBase = 0;
+        }
+
+        uintptr_t curVtablePtr = 0;
+        if (!proc.ReadPointer(simTargets.vtableSlotAddr, curVtablePtr) ||
+            !ProcessMemory::IsValidUserAddress(curVtablePtr)) {
+            return false;
+        }
+
+        // Crash / restart recovery: check if a previous trainer instance left a valid bridge in this vtable slot.
+        if (curVtablePtr != simTargets.origUpdate) {
+            SimBridgeMailbox oldMb{};
+            if (proc.Read<SimBridgeMailbox>(curVtablePtr + kSimBridgePageSz, oldMb) &&
+                oldMb.magic == kSimBridgeMagic &&
+                oldMb.origUpdate == simTargets.origUpdate) {
+                if (oldMb.stubVersion == kSimBridgeVersion) {
+                    const uintptr_t mbAddr = curVtablePtr + kSimBridgePageSz;
+                    // Wait until idle before refreshing function pointers so we never tear an in-flight op.
+                    const ULONGLONG waitStart = GetTickCount64();
+                    while (oldMb.pendingSeq != oldMb.handledSeq || oldMb.inHookCount != 0) {
+                        if (GetTickCount64() - waitStart >= 300) {
+                            return false;
+                        }
+                        Sleep(10);
+                        if (!proc.Read<SimBridgeMailbox>(mbAddr, oldMb)) {
+                            return false;
+                        }
+                    }
+                    simRemoteBase = curVtablePtr;
+                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnFindAsset), simTargets.fnFindAsset);
+                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, findAssetSlot), simTargets.findAssetSlot);
+                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnCreateInto), simTargets.fnCreateInto);
+                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnAddGold), simTargets.fnAddGold);
+                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnRemoveGold), simTargets.fnRemoveGold);
+                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, heroItemDataClass), simTargets.heroItemDataClass);
+                    const uint32_t zeroCancel = 0;
+                    proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), zeroCancel);
+                    simBridgeInstalled = true;
+                    return true;
+                }
+                // Different stub version: restore original vtable pointer cleanly before installing fresh block.
+                if (!proc.Write<uintptr_t>(simTargets.vtableSlotAddr, simTargets.origUpdate)) {
+                    return false;
+                }
+                Sleep(60);
+            } else {
+                return false;
+            }
+        }
+
+        const std::vector<uint8_t> stub = BuildSimBridgeStub();
+        if (stub.empty() || stub.size() > kSimBridgePageSz) {
+            return false;
+        }
+
+        const uintptr_t remote = proc.AllocRemoteMemory(kSimBridgeAllocSz, PAGE_READWRITE);
+        if (!ProcessMemory::IsValidUserAddress(remote)) {
+            return false;
+        }
+
+        std::vector<uint8_t> codePage(kSimBridgePageSz, 0xCC);
+        std::memcpy(codePage.data(), stub.data(), stub.size());
+
+        SimBridgeMailbox mb{};
+        mb.magic = kSimBridgeMagic;
+        mb.stubVersion = kSimBridgeVersion;
+        mb.origUpdate = simTargets.origUpdate;
+        mb.fnFindAsset = simTargets.fnFindAsset;
+        mb.findAssetSlot = simTargets.findAssetSlot;
+        mb.fnCreateInto = simTargets.fnCreateInto;
+        mb.fnAddGold = simTargets.fnAddGold;
+        mb.fnRemoveGold = simTargets.fnRemoveGold;
+        mb.heroItemDataClass = simTargets.heroItemDataClass;
+        mb.cancelled = 0;
+
+        if (!proc.WriteBytes(remote, codePage.data(), codePage.size()) ||
+            !proc.Write<SimBridgeMailbox>(remote + kSimBridgePageSz, mb) ||
+            !proc.ProtectRemoteMemory(remote, kSimBridgePageSz, PAGE_EXECUTE_READ) ||
+            !proc.FlushRemoteInstructionCache(remote, kSimBridgePageSz)) {
+            proc.FreeRemoteMemory(remote);
+            return false;
+        }
+
+        if (!proc.Write<uintptr_t>(simTargets.vtableSlotAddr, remote)) {
+            proc.FreeRemoteMemory(remote);
+            return false;
+        }
+
+        simRemoteBase = remote;
+        simBridgeInstalled = true;
+        return true;
+    }
+
+    void UninstallSimBridge() {
+        if (!simBridgeInstalled || !proc.IsAttached() || !proc.IsProcessAlive()) {
+            simBridgeInstalled = false;
+            simRemoteBase = 0;
+            return;
+        }
+        // 1. Atomically restore the original CommandProcessingSystem.Update vtable slot.
+        if (ProcessMemory::IsValidUserAddress(simTargets.vtableSlotAddr) &&
+            ProcessMemory::IsValidUserAddress(simTargets.origUpdate)) {
+            uintptr_t cur = 0;
+            if (proc.ReadPointer(simTargets.vtableSlotAddr, cur) && cur == simRemoteBase) {
+                proc.Write<uintptr_t>(simTargets.vtableSlotAddr, simTargets.origUpdate);
+            }
+        }
+        // 2. Mark any pending op cancelled and wait up to 300ms for inHookCount == 0.
+        // 3. Intentionally do NOT call VirtualFreeEx on the 8 KB stub page: a game thread
+        //    preempted/stalled inside the fast path, prologue, or epilogue runs with
+        //    inHookCount == 0; freeing the page would risk a use-after-free ACCESS_VIOLATION
+        //    on resume. Leaving 8 KB resident makes uninstall completely UAF-free.
+        if (ProcessMemory::IsValidUserAddress(simRemoteBase)) {
+            const uintptr_t mbAddr = simRemoteBase + kSimBridgePageSz;
+            const uint32_t cancelFlag = 1;
+            proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), cancelFlag);
+            for (int attempt = 0; attempt < 15; ++attempt) {
+                uint32_t activeCount = 1;
+                if (proc.Read<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, inHookCount), activeCount) &&
+                    activeCount == 0) {
+                    break;
+                }
+                Sleep(20);
+            }
+        }
+        simBridgeInstalled = false;
+        simRemoteBase = 0;
+    }
+
+    SimInvokeStatus InvokeSimBridge(const SimBridgeMailbox& prepared, SimBridgeMailbox& outMb, DWORD timeoutMs = 1500) {
+        if (!EnsureSimBridgeInstalled()) {
+            return SimInvokeStatus::NotReady;
+        }
+        const uintptr_t mbAddr = simRemoteBase + kSimBridgePageSz;
+
+        // Wait up to 300ms if a previous operation is still in flight on the game thread;
+        // never overwrite payload or function pointers while pendingSeq != handledSeq || inHookCount != 0.
+        SimBridgeMailbox curMb{};
+        const ULONGLONG busyWaitStart = GetTickCount64();
+        while (true) {
+            if (!proc.Read<SimBridgeMailbox>(mbAddr, curMb)) {
+                return SimInvokeStatus::NotReady;
+            }
+            if (curMb.pendingSeq == curMb.handledSeq && curMb.inHookCount == 0) {
+                break;
+            }
+            if (GetTickCount64() - busyWaitStart >= 300) {
+                return SimInvokeStatus::Busy;
+            }
+            Sleep(10);
+        }
+
+        // Safely refresh dynamic asset lookup targets & HeroItemData class ONLY while completely idle.
+        if (curMb.fnFindAsset != simTargets.fnFindAsset ||
+            curMb.findAssetSlot != simTargets.findAssetSlot) {
+            if (!proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnFindAsset), simTargets.fnFindAsset) ||
+                !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, findAssetSlot), simTargets.findAssetSlot)) {
+                return SimInvokeStatus::NotReady;
+            }
+        }
+        if (curMb.heroItemDataClass != simTargets.heroItemDataClass) {
+            if (!proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, heroItemDataClass), simTargets.heroItemDataClass)) {
+                return SimInvokeStatus::NotReady;
+            }
+        }
+
+        const uint32_t seq = (curMb.handledSeq + 1u == 0u) ? 1u : (curMb.handledSeq + 1u);
+
+        // Clear cancelled flag and write request payload fields (op..createParams) while idle,
+        // then publish pendingSeq last.
+        const uint32_t zeroCancel = 0;
+        if (!proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), zeroCancel)) {
+            return SimInvokeStatus::NotReady;
+        }
+        const size_t payloadOff = offsetof(SimBridgeMailbox, op);
+        const size_t payloadSize = offsetof(SimBridgeMailbox, resultCode) - payloadOff;
+        if (!proc.WriteBytes(
+                mbAddr + payloadOff,
+                reinterpret_cast<const uint8_t*>(&prepared) + payloadOff,
+                payloadSize)) {
+            return SimInvokeStatus::NotReady;
+        }
+        if (!proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, pendingSeq), seq)) {
+            return SimInvokeStatus::NotReady;
+        }
+
+        const ULONGLONG start = GetTickCount64();
+        while (GetTickCount64() - start < timeoutMs) {
+            if (!proc.Read<SimBridgeMailbox>(mbAddr, outMb)) {
+                return SimInvokeStatus::TimedOut;
+            }
+            if (outMb.handledSeq == seq) {
+                return SimInvokeStatus::Completed;
+            }
+            Sleep(8);
+        }
+
+        // Timeout: mark op cancelled so the stub skips execution when simulation resumes
+        // (preventing phantom delayed item spawns or double gold on unpause).
+        const uint32_t cancelFlag = 1;
+        proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), cancelFlag);
+        // Re-check once in case the stub finished on the exact timeout boundary.
+        if (proc.Read<SimBridgeMailbox>(mbAddr, outMb) &&
+            outMb.handledSeq == seq &&
+            outMb.resultCode != kSimResCancelled) {
+            return SimInvokeStatus::Completed;
+        }
+        return SimInvokeStatus::TimedOut;
     }
 
     // P0-4: Key RuntimeItemTables on BOTH world.game AND live ArmamentSystem pointer
@@ -1893,9 +2758,289 @@ struct TrainerEngine::Impl {
         forceBagRefresh.store(true);
     }
 
+    void ExecuteGoldChange(const ActiveWorldContext& world, bool isSet, int32_t value) {
+        const ComponentLoc hiVer = GetHeroComponentLoc(proc, world.verEcs, compIds.heroInventory, 0x18);
+        if (!hiVer.Valid()) {
+            PublishActionFeedback(false, Tr(L"修改金钱失败：未找到 HeroInventoryComponent", L"Money edit failed: HeroInventoryComponent not found"));
+            return;
+        }
+        int32_t curGold = 0;
+        if (!proc.Read<int32_t>(hiVer.addr + kOffHeroInvGold, curGold)) {
+            PublishActionFeedback(false, Tr(L"修改金钱失败：无法读取当前金钱", L"Money edit failed: unable to read current gold"));
+            return;
+        }
+        const int64_t target64 = isSet
+            ? static_cast<int64_t>(value)
+            : (static_cast<int64_t>(curGold) + static_cast<int64_t>(value));
+        const int32_t target = static_cast<int32_t>(std::clamp<int64_t>(target64, 0, kMaxCurrency));
+        const int32_t delta = target - curGold;
+        if (delta == 0) {
+            forceBagRefresh.store(true);
+            PublishActionFeedback(
+                true,
+                IsEnglish()
+                    ? (L"Money is already " + FormatCoinString(target, true))
+                    : (L"当前金钱已是 " + FormatCoinString(target, false)));
+            return;
+        }
+
+        SimBridgeMailbox req{};
+        req.op = kSimOpGold;
+        std::memcpy(&req.heroEntity, &world.hero, sizeof(EntityRef));
+        req.goldDelta = delta;
+        req.goldSource = kItemSourceLoot;
+        req.suppressNotification = 0;
+
+        SimBridgeMailbox resp{};
+        const SimInvokeStatus simStatus = InvokeSimBridge(req, resp, 1500);
+        bool usedNative = false;
+
+        if (simStatus == SimInvokeStatus::Completed) {
+            if (resp.resultCode == kSimResOk && resp.goldResult > 0) {
+                usedNative = true;
+            } else if (resp.resultCode == kSimResInvalidEnt) {
+                PublishActionFeedback(
+                    false,
+                    Tr(L"修改金钱失败：角色实体已刷新或切图，请重试",
+                       L"Money edit failed: hero entity changed; please retry"));
+                return;
+            } else {
+                PublishActionFeedback(
+                    false,
+                    Tr(L"修改金钱失败：游戏未应用金钱变更（请确认角色处于可操作状态）",
+                       L"Money edit failed: game rejected currency update (ensure hero is active)"));
+                return;
+            }
+        } else if (simStatus == SimInvokeStatus::TimedOut || simStatus == SimInvokeStatus::Busy) {
+            // NEVER fall back to direct dual-frame writes after submitting a SimBridge op
+            // (prevents double-applying gold if the game was paused and unpauses later).
+            PublishActionFeedback(
+                false,
+                simStatus == SimInvokeStatus::Busy
+                    ? Tr(L"修改金钱失败：上一条模拟指令仍在执行，请稍后重试",
+                         L"Money edit failed: previous simulation op still in flight")
+                    : Tr(L"修改金钱超时：游戏模拟帧未响应（已取消，请确认游戏未暂停）",
+                         L"Money edit timed out: simulation tick did not respond (cancelled)"));
+            return;
+        } else {
+            // Safe dual-frame direct fallback ONLY when SimBridge was unavailable before submission.
+            const FrameEcsCache* ecsFrames[2] = {&world.verEcs, &world.predEcs};
+            int writtenFrames = 0;
+            for (const FrameEcsCache* ecs : ecsFrames) {
+                const ComponentLoc hi = GetHeroComponentLoc(proc, *ecs, compIds.heroInventory, 0x18);
+                if (hi.Valid() && WriteComponentField<int32_t>(proc, hi, kOffHeroInvGold, target)) {
+                    ++writtenFrames;
+                }
+            }
+            if (writtenFrames == 0) {
+                PublishActionFeedback(false, Tr(L"修改金钱失败：写入内存失败", L"Money edit failed: memory write failed"));
+                return;
+            }
+        }
+
+        forceBagRefresh.store(true);
+        const std::wstring coinStr = FormatCoinString(target, IsEnglish());
+        PublishActionFeedback(
+            true,
+            IsEnglish()
+                ? (L"Money set to " + coinStr + (usedNative ? L"" : L" (direct)"))
+                : (L"已将金钱设为 " + coinStr + (usedNative ? L"" : L"（直写）")));
+    }
+
+    void ExecuteGiveItem(const ActiveWorldContext& world, const GiveItemRequest& req) {
+        if (req.itemGuid == 0) {
+            PublishActionFeedback(false, Tr(L"添加物品失败：无效物品 GUID", L"Give item failed: invalid item GUID"));
+            return;
+        }
+        // Intercept heroGoldData (Copper / 铜币): InventoryAPI::CreateInto spawns unusable
+        // dummy Copper slots instead of adding currency. Route cleanly to AddGold via kSimOpGold.
+        if (req.itemGuid == kHeroGoldDataGuid) {
+            const int32_t addCopper = std::clamp(req.count, 1, kMaxCurrency);
+            ExecuteGoldChange(world, false, addCopper);
+            return;
+        }
+        if (!EnsureSimBridgeInstalled()) {
+            PublishActionFeedback(
+                false,
+                Tr(L"添加物品失败：游戏模拟桥接未就绪（请确认已在世界内）",
+                   L"Give item failed: simulation bridge not ready (ensure you are in-world)"));
+            return;
+        }
+
+        const CatalogItem* cat = FindCatalogItemByGuid(req.itemGuid);
+        const ItemCat effectiveCat = cat ? cat->cat : req.category;
+        const bool stackable = IsItemStackable(cat, effectiveCat);
+        const int32_t maxCnt = stackable ? 9999 : 50;
+        const int32_t count = std::clamp(req.count, 1, maxCnt);
+
+        SimBridgeMailbox mb{};
+        mb.op = kSimOpGiveItem;
+        mb.count = count;
+        std::memcpy(&mb.heroEntity, &world.hero, sizeof(EntityRef));
+        mb.itemGuid = req.itemGuid;
+        mb.itemSource = kItemSourceLoot;
+        mb.fallback = kFallbackDropBag;
+        // SkipDistributedLoot (0x02) prevents unintended co-op loot duplication via DistributeLoot
+        // while keeping kItemSourceLoot (3) so the local pickup toast still displays cleanly.
+        mb.flags = kTransferFlagsSkipDistributedLoot;
+        mb.suppressNotification = 0;
+
+        std::memset(mb.createParams, 0, sizeof(mb.createParams));
+        const bool canOverrideLevel  = IsEnchantableCategory(effectiveCat) || effectiveCat == ItemCat::Tool;
+        const int32_t maxSafeRarity  = MaxSafeForcedRarity(cat, effectiveCat);
+        const bool useLevel  = canOverrideLevel && req.overrideLevel;
+        const bool useRarity = (maxSafeRarity >= 0) && req.overrideRarity;
+        if (useLevel || useRarity) {
+            // Nullable<CreateItemParameters>: +0x00 HasValue, +0x08 Count,
+            // +0x0C UpgradeLevel.HasValue, +0x0D UpgradeLevel.Value, +0x0E Rarity, +0x10 Source
+            // NOTE: Rarity is clamped to [0, maxSafeRarity] (never 3/Unique, never overridden on
+            // Unique items, and clamped to <=1 on Rings/Quivers/Pipes whose Type 1/2 pools are empty).
+            mb.createParams[0x00] = 1;
+            std::memcpy(mb.createParams + 0x08, &count, sizeof(count));
+            if (useLevel) {
+                const uint8_t lv = static_cast<uint8_t>(std::clamp<int32_t>(req.level, kMinItemLevel, kMaxItemLevel));
+                mb.createParams[0x0C] = 1;
+                mb.createParams[0x0D] = lv;
+            }
+            if (useRarity) {
+                mb.createParams[0x0E] = static_cast<uint8_t>(std::clamp<int32_t>(req.rarity, 0, maxSafeRarity));
+            }
+            std::memcpy(mb.createParams + 0x10, &kItemSourceLoot, sizeof(kItemSourceLoot));
+        }
+
+        SimBridgeMailbox resp{};
+        const SimInvokeStatus simStatus = InvokeSimBridge(mb, resp, 1500);
+        if (simStatus != SimInvokeStatus::Completed) {
+            PublishActionFeedback(
+                false,
+                simStatus == SimInvokeStatus::Busy
+                    ? Tr(L"添加物品失败：上一条模拟指令仍在执行，请稍后重试",
+                         L"Give item failed: previous simulation op still in flight")
+                    : Tr(L"添加物品超时：游戏模拟帧未响应（已取消，请确认游戏未暂停在主菜单）",
+                         L"Give item timed out: simulation tick did not respond (cancelled)"));
+            return;
+        }
+
+        const std::wstring itemName = cat
+            ? (IsEnglish() ? std::wstring(cat->nameEn) : std::wstring(cat->nameZh))
+            : (L"GUID " + std::to_wstring(req.itemGuid));
+
+        if (resp.resultCode == kSimResInvalidEnt) {
+            PublishActionFeedback(
+                false,
+                Tr(L"添加失败：角色实体已刷新或切图，请重试",
+                   L"Give item failed: hero entity changed; please retry"));
+            return;
+        }
+        if (resp.resultCode == kSimResNotHeroItem) {
+            PublishActionFeedback(
+                false,
+                IsEnglish()
+                    ? (L"Failed to grant \"" + itemName + L"\": resolved asset is not a HeroItemData")
+                    : (L"添加失败：目标资产不是有效的物品类型 [" + itemName + L"]"));
+            return;
+        }
+        if (resp.resultCode == kSimResCancelled) {
+            PublishActionFeedback(
+                false,
+                Tr(L"添加物品已取消（模拟帧超时）", L"Give item cancelled (simulation timed out)"));
+            return;
+        }
+        if (resp.resultCode == kSimResAssetMiss) {
+            PublishActionFeedback(
+                false,
+                IsEnglish()
+                    ? (L"Failed to grant \"" + itemName + L"\": asset not loaded in game DB")
+                    : (L"添加失败：游戏未加载资产 [" + itemName + L"]"));
+            return;
+        }
+        if (resp.resultCode == kSimResGuidMismatch) {
+            PublishActionFeedback(
+                false,
+                IsEnglish()
+                    ? (L"Failed to grant \"" + itemName + L"\": resolved asset GUID mismatch")
+                    : (L"添加失败：资产 GUID 校验不匹配 [" + itemName + L"]"));
+            return;
+        }
+        if (resp.resultCode != kSimResOk) {
+            PublishActionFeedback(
+                false,
+                IsEnglish()
+                    ? (L"Failed to grant \"" + itemName + L"\" (code " + std::to_wstring(resp.resultCode) + L")")
+                    : (L"添加失败：未知错误码 " + std::to_wstring(resp.resultCode)));
+            return;
+        }
+
+        forceBagRefresh.store(true);
+        const bool hasDropBag = (resp.lastBagIndex != 0 || resp.lastBagVersion != 0);
+
+        if (resp.transferStatus == 3) {
+            PublishActionFeedback(
+                false,
+                IsEnglish()
+                    ? (L"Already own unique/key item \"" + itemName + L"\"")
+                    : (L"已拥有唯一/关键物品 [" + itemName + L"]，无法重复获取"));
+            return;
+        }
+
+        if (resp.transferMoved >= count) {
+            PublishActionFeedback(
+                true,
+                IsEnglish()
+                    ? (L"Granted \"" + itemName + L"\" x" + std::to_wstring(resp.transferMoved) + L" into bag")
+                    : (L"已添加 [" + itemName + L"] ×" + std::to_wstring(resp.transferMoved) + L" 到背包"));
+            return;
+        }
+
+        if (resp.transferMoved > 0 && hasDropBag) {
+            const int32_t dropped = count - resp.transferMoved;
+            PublishActionFeedback(
+                true,
+                IsEnglish()
+                    ? (L"Added \"" + itemName + L"\" x" + std::to_wstring(resp.transferMoved) +
+                       L" to bag; overflow x" + std::to_wstring(dropped) + L" dropped at your feet!")
+                    : (L"已放入背包 ×" + std::to_wstring(resp.transferMoved) +
+                       L"，背包已满，超出 ×" + std::to_wstring(dropped) + L" 已掉落到脚下地面！"));
+            return;
+        }
+
+        if (resp.transferMoved == 0 && hasDropBag) {
+            PublishActionFeedback(
+                true,
+                IsEnglish()
+                    ? (L"Bag full! Dropped \"" + itemName + L"\" x" + std::to_wstring(count) + L" on the ground at your feet")
+                    : (L"背包已满！[" + itemName + L"] ×" + std::to_wstring(count) + L" 已直接掉落在脚下地面"));
+            return;
+        }
+
+        if (resp.transferMoved > 0) {
+            PublishActionFeedback(
+                true,
+                IsEnglish()
+                    ? (L"Partially granted \"" + itemName + L"\" x" + std::to_wstring(resp.transferMoved) +
+                       L" / " + std::to_wstring(count))
+                    : (L"部分添加 [" + itemName + L"] ×" + std::to_wstring(resp.transferMoved) +
+                       L" / " + std::to_wstring(count)));
+            return;
+        }
+
+        PublishActionFeedback(
+            false,
+            IsEnglish()
+                ? (L"Could not add \"" + itemName + L"\" (bag full and ground drop unavailable here)")
+                : (L"无法添加 [" + itemName + L"]（背包已满且当前位置无法生成地面掉落袋）"));
+    }
+
     void ExecuteTransformBagItem(const ActiveWorldContext& world, const TransformItemRequest& req) {
         if (!compIds.InventoryValid() || !req.itemRef.Valid() || req.targetGuid == 0) {
             PublishActionFeedback(false, Tr(L"替换物品失败：参数或背包组件无效", L"Transform failed: invalid parameters or inventory component"));
+            return;
+        }
+        if (req.targetGuid == kHeroGoldDataGuid) {
+            PublishActionFeedback(
+                false,
+                Tr(L"铜币属于货币，请直接使用上方「金钱栏」修改，不支持替换为背包物品",
+                   L"Copper is currency — please use the Money Bar above instead of transforming a bag slot"));
             return;
         }
         EnsureItemTablesResolved(world);
@@ -1980,7 +3125,7 @@ struct TrainerEngine::Impl {
         uint16_t curCount = 1;
         std::memcpy(&curCount, verSlot.data() + kOffItemCount, sizeof(curCount));
         uint16_t newCount = 1;
-        if (!IsStackableCategory(targetCat)) {
+        if (!IsItemStackable(targetInfo, targetCat)) {
             newCount = 1;
         } else if (req.count > 0) {
             newCount = std::clamp<uint16_t>(req.count, 1, 9999);
@@ -2114,12 +3259,13 @@ struct TrainerEngine::Impl {
             return;
         }
 
-        // P0-1: Guard non-stackable gear/tools against invalid stack counts > 1
+        // Guard non-stackable items (gear, tools, housing stations, keys, quest items, etc.)
+        // using authoritative per-item MaxItemsInStack > 1.
         int64_t curGuid = 0;
         std::memcpy(&curGuid, verSlot.data() + kOffItemDataGuid, sizeof(curGuid));
         const CatalogItem* curInfo = FindCatalogItemByGuid(curGuid);
         const bool isNonStackable =
-            (curInfo && !IsStackableCategory(curInfo->cat)) ||
+            (curInfo && !IsItemStackable(curInfo, curInfo->cat)) ||
             (verSlot[kOffItemHasStats] != 0) ||
             (verSlot[kOffItemHasEnchantment] != 0) ||
             (verSlot[kOffItemHasWeapon] != 0);
@@ -2129,7 +3275,7 @@ struct TrainerEngine::Impl {
             req.setCount && !req.setLevel && !req.setRarity && !req.repairDurability && !req.setExtraGemSlots;
         if (req.setCount && isNonStackable && clampedCnt != 1) {
             if (countOnlyReq) {
-                PublishActionFeedback(false, Tr(L"装备/工具类不可堆叠，数量固定为 1", L"Gear and tools are non-stackable (quantity fixed at 1)"));
+                PublishActionFeedback(false, Tr(L"该物品不可堆叠，数量固定为 1", L"This item is non-stackable (quantity fixed at 1)"));
                 return;
             }
         }
@@ -2625,27 +3771,17 @@ struct TrainerEngine::Impl {
                     ExecuteSetBagItemAffixes(world, cmd.affixesReq);
                     break;
 
-                case TrainerCommand::Type::SetGold: {
-                    const int32_t clamped = std::clamp(cmd.value, 0, kMaxCurrency);
-                    int writtenFrames = 0;
-                    for (const FrameEcsCache* ecs : ecsFrames) {
-                        const ComponentLoc hi = GetHeroComponentLoc(proc, *ecs, compIds.heroInventory, 0x18);
-                        if (hi.Valid() && WriteComponentField<int32_t>(proc, hi, kOffHeroInvGold, clamped)) {
-                            ++writtenFrames;
-                        }
-                    }
-                    if (writtenFrames > 0) {
-                        forceBagRefresh.store(true);
-                        PublishActionFeedback(
-                            true,
-                            IsEnglish()
-                                ? (L"Set Gold (copper value) to " + std::to_wstring(clamped))
-                                : (L"已将金币（铜币值）设为 " + std::to_wstring(clamped)));
-                    } else {
-                        PublishActionFeedback(false, Tr(L"修改金币失败：未找到 HeroInventoryComponent", L"Set gold failed: HeroInventoryComponent not found"));
-                    }
+                case TrainerCommand::Type::GiveItem:
+                    ExecuteGiveItem(world, cmd.giveReq);
                     break;
-                }
+
+                case TrainerCommand::Type::SetGold:
+                    ExecuteGoldChange(world, true, cmd.value);
+                    break;
+
+                case TrainerCommand::Type::AddGold:
+                    ExecuteGoldChange(world, false, cmd.value);
+                    break;
 
                 case TrainerCommand::Type::SetCrucibleCurrency: {
                     const int32_t clamped = std::clamp(cmd.value, 0, kMaxCurrency);
@@ -2909,6 +4045,7 @@ struct TrainerEngine::Impl {
         out.gold = cachedGold;
         out.crucibleCurrency = cachedCrucible;
         out.itemTablesReady = itemTables.ready;
+        out.simBridgeReady = simBridgeInstalled;
         out.bagRevision = bagRevision;
         out.bagItems = cachedBagItems; // O(1) refcount copy!
     }
@@ -2921,6 +4058,7 @@ struct TrainerEngine::Impl {
         }
 
         if (proc.IsAttached() && proc.IsProcessAlive()) {
+            UninstallSimBridge();
             RestoreAllToggledFlags();
         }
         proc.Detach();
@@ -3015,6 +4153,14 @@ struct TrainerEngine::Impl {
         next.hasVerifiedFrame = hasVerified;
         next.hasPredictedFrame = hasPredicted;
         next.statusMessage = Tr(L"已连接游戏", L"Connected");
+
+        if (!simBridgeInstalled) {
+            const ULONGLONG now = GetTickCount64();
+            if (lastSimBridgeAttemptMs == 0 || now - lastSimBridgeAttemptMs >= 1000) {
+                lastSimBridgeAttemptMs = now;
+                EnsureSimBridgeInstalled();
+            }
+        }
 
         ApplyRealTimeToggles(world);
         ExecutePendingCommands(world);
@@ -3198,6 +4344,17 @@ bool TrainerEngine::RequestUnlockClasses(const int32_t* classIds, size_t count) 
     return true;
 }
 
+bool TrainerEngine::RequestGiveItem(const GiveItemRequest& req) {
+    if (!impl_->running.load() || req.itemGuid == 0) {
+        return false;
+    }
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::GiveItem;
+    cmd.giveReq = req;
+    impl_->EnqueueCommand(std::move(cmd));
+    return true;
+}
+
 bool TrainerEngine::RequestTransformBagItem(const TransformItemRequest& req) {
     if (!impl_->running.load() || !req.itemRef.Valid() || req.targetGuid == 0) {
         return false;
@@ -3238,6 +4395,17 @@ bool TrainerEngine::RequestSetGold(int32_t gold) {
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::SetGold;
     cmd.value = std::clamp(gold, 0, kMaxCurrency);
+    impl_->EnqueueCommand(std::move(cmd));
+    return true;
+}
+
+bool TrainerEngine::RequestAddGold(int32_t deltaCopper) {
+    if (!impl_->running.load()) {
+        return false;
+    }
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::AddGold;
+    cmd.value = deltaCopper;
     impl_->EnqueueCommand(std::move(cmd));
     return true;
 }

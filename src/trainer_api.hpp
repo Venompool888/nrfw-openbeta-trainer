@@ -24,6 +24,7 @@ inline constexpr int32_t kMinAffixTier = 1;
 inline constexpr int32_t kMaxAffixTier = 10;
 inline constexpr int32_t kMaxExtraGemSlots = 3;
 inline constexpr int32_t kMaxCurrency = 999999999;
+inline constexpr int64_t kHeroGoldDataGuid = 1842939164968590819LL; // heroGoldData (Copper / 铜币)
 
 // Shared Open Beta item category enum (used by item_catalog.hpp, memory_engine, and UI).
 enum class ItemCat : uint8_t {
@@ -165,6 +166,16 @@ struct TransformItemRequest {
     bool resetAffixes = false; // if true, clears existing enchantments on transform
 };
 
+struct GiveItemRequest {
+    int64_t itemGuid = 0;
+    ItemCat category = ItemCat::Other;
+    int32_t count = 1;            // Clamped: 1..9999 stackables, 1..50 gear
+    bool overrideLevel = false;
+    uint8_t level = 1;            // 1..40 when overrideLevel == true
+    bool overrideRarity = false;
+    uint8_t rarity = 0;           // 0..3 when overrideRarity == true
+};
+
 struct EditAffixSpec {
     int64_t guid = 0;        // Enchantment AssetGuid (resolved dynamically to SmallRefId)
     int16_t exaltStacks = 0; // 0..3
@@ -222,6 +233,7 @@ struct LiveSnapshot {
     int32_t gold = 0;
     int32_t crucibleCurrency = 0;
     bool itemTablesReady = false;
+    bool simBridgeReady = false;
     uint64_t bagRevision = 0;
     SharedBagList bagItems;
 
@@ -292,11 +304,13 @@ public:
     bool RequestUnlockAllClasses();
     bool RequestUnlockClasses(const int32_t* classIds, size_t count);
 
-    // Phase 2: Item/Equipment Spawner (in-place transform), Affix/Stats Editor, & Currency
+    // Phase 2: Item/Equipment Spawner (native give + in-place transform), Affix/Stats Editor, & Currency
+    bool RequestGiveItem(const GiveItemRequest& req);
     bool RequestTransformBagItem(const TransformItemRequest& req);
     bool RequestEditBagItemStats(const EditItemStatsRequest& req);
     bool RequestSetBagItemAffixes(const EditItemAffixesRequest& req);
     bool RequestSetGold(int32_t gold);
+    bool RequestAddGold(int32_t deltaCopper);
     bool RequestSetCrucibleCurrency(int32_t amount);
     void RequestRefreshBag();
 

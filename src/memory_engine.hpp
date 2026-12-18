@@ -81,6 +81,12 @@ public:
     // Reads a remote module image into a local buffer (for AoB/PE inspection without injection).
     bool ReadModuleImage(const ModuleInfo& mod, std::vector<uint8_t>& out) const;
 
+    // Remote virtual memory helpers for W^X simulation bridge allocation & cleanup.
+    uintptr_t AllocRemoteMemory(size_t size, DWORD protect) const;
+    bool FreeRemoteMemory(uintptr_t addr) const;
+    bool ProtectRemoteMemory(uintptr_t addr, size_t size, DWORD newProtect, DWORD* oldProtect = nullptr) const;
+    bool FlushRemoteInstructionCache(uintptr_t addr, size_t size) const;
+
 private:
     HANDLE handle_ = nullptr;
     uint32_t pid_ = 0;

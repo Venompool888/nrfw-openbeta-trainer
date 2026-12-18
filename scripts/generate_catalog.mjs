@@ -1,15 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const trainerRoot = path.resolve(__dirname, '..');
-const repoRoot = path.resolve(trainerRoot, '..', '..');
+const parentTwoUp = path.resolve(trainerRoot, '..', '..');
+const openBetaRoot = fs.existsSync(path.join(parentTwoUp, 'diff', 'items.tsv'))
+  ? parentTwoUp
+  : path.join(parentTwoUp, 'open beta');
 
-const itemsPath = path.join(repoRoot, 'open beta', 'diff', 'items.tsv');
-const enchPath = path.join(repoRoot, 'open beta', 'quantum', 'enchantments.tsv');
-const keysPath = path.join(repoRoot, 'open beta', 'localization', 'keys.tsv');
+const itemsPath = path.join(openBetaRoot, 'diff', 'items.tsv');
+const enchPath = path.join(openBetaRoot, 'quantum', 'enchantments.tsv');
+const keysPath = path.join(openBetaRoot, 'localization', 'keys.tsv');
+const betaAllJsonlPath = path.join(openBetaRoot, 'experimental', 'quantum', 'beta-all.jsonl');
 
 const outHppPath = path.join(trainerRoot, 'src', 'item_catalog.hpp');
 const outCppPath = path.join(trainerRoot, 'src', 'item_catalog.cpp');
@@ -328,7 +333,53 @@ for (const r of itemRows) {
     nameZh: zh,
     nameEn: en,
     subTag: tagParts.join(' '),
+    maxStack: 1,
+    isUnique: false,
   });
+}
+
+// 2b. Stream beta-all.jsonl to populate authoritative MaxItemsInStack & UniqueItemConfig.IsUnique
+const itemMetaByGuid = new Map();
+if (fs.existsSync(betaAllJsonlPath)) {
+  const rl = readline.createInterface({
+    input: fs.createReadStream(betaAllJsonlPath, { encoding: 'utf8', highWaterMark: 1024 * 1024 }),
+    crlfDelay: Infinity,
+  });
+  const idRe = /^\{"id":"(-?\d+)"/;
+  for await (const line of rl) {
+    if (!line) continue;
+    const m = idRe.exec(line.slice(0, 128));
+    if (!m) continue;
+    const g = m[1];
+    if (!seenItemGuids.has(g)) continue;
+    const obj = JSON.parse(line);
+    const f = obj.fields || {};
+    const rawStack = Number(f.MaxItemsInStack);
+    const maxStack = Number.isFinite(rawStack)
+      ? Math.max(1, Math.min(65535, Math.trunc(rawStack)))
+      : 1;
+    const isUnique = Boolean(f.UniqueItemConfig && f.UniqueItemConfig.IsUnique);
+    itemMetaByGuid.set(g, { maxStack, isUnique });
+  }
+} else {
+  throw new Error(`Missing required Quantum AssetDB JSONL: ${betaAllJsonlPath}`);
+}
+
+let uniqueItemCount = 0;
+let nonStackableInStackCat = 0;
+for (const it of items) {
+  const meta = itemMetaByGuid.get(it.guid);
+  if (!meta) {
+    throw new Error(`Item GUID ${it.guid} (${it.nameEn}) not found in ${betaAllJsonlPath}`);
+  }
+  it.maxStack = meta.maxStack;
+  it.isUnique = meta.isUnique;
+  if (it.isUnique) uniqueItemCount++;
+  const isGearOrTool = [
+    'ItemCat::Weapon', 'ItemCat::Shield', 'ItemCat::Helm', 'ItemCat::Body',
+    'ItemCat::Gloves', 'ItemCat::Pants', 'ItemCat::Ring', 'ItemCat::Tool',
+  ].includes(it.cat);
+  if (!isGearOrTool && it.maxStack <= 1) nonStackableInStackCat++;
 }
 
 items.sort((a, b) => {
@@ -553,6 +604,8 @@ struct CatalogItem {
     const wchar_t* nameZh;
     const wchar_t* nameEn;
     const wchar_t* subTag;
+    uint16_t maxStack;
+    bool isUnique;
 };
 
 // enchType values:
@@ -606,7 +659,7 @@ cppLines.push('');
 cppLines.push(`const CatalogItem kCatalogItems[${items.length}] = {`);
 for (const it of items) {
   cppLines.push(
-    `    {${it.guid}LL, ${it.cat}, ${it.dropLevel}u, ${escapeWideLiteral(it.nameZh)}, ${escapeWideLiteral(it.nameEn)}, ${escapeWideLiteral(it.subTag)}},`
+    `    {${it.guid}LL, ${it.cat}, ${it.dropLevel}u, ${escapeWideLiteral(it.nameZh)}, ${escapeWideLiteral(it.nameEn)}, ${escapeWideLiteral(it.subTag)}, ${it.maxStack}u, ${it.isUnique ? 'true' : 'false'}},`
   );
 }
 cppLines.push('};');
@@ -734,4 +787,4 @@ fs.writeFileSync(outHppPath, hpp, 'utf8');
 fs.writeFileSync(outCppPath, cppLines.join('\n'), 'utf8');
 
 console.log(`Generated ${outHppPath} and ${outCppPath}`);
-console.log(`Items: ${items.length}, Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);
+console.log(`Items: ${items.length} (JSONL matched: ${itemMetaByGuid.size}, unique: ${uniqueItemCount}, non-stackable in stackable cats: ${nonStackableInStackCat}), Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);
