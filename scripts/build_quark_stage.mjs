@@ -42,7 +42,7 @@ const LINKS = {
 
 function parseArgs(argv) {
   const opts = {
-    version: '0.3.0',
+    version: '0.3.1',
     exe: path.join(trainerRoot, 'dist', 'NRFW_OpenBeta_Trainer.exe'),
     out: null,
     tab0: null,
