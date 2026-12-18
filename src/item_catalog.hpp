@@ -44,6 +44,8 @@ const CatalogItem* FindCatalogItemByGuid(int64_t guid) noexcept;
 const CatalogAffix* FindCatalogAffixByGuid(int64_t guid) noexcept;
 
 const wchar_t* ItemCatNameZh(ItemCat cat) noexcept;
+const wchar_t* ItemCatNameEn(ItemCat cat) noexcept;
 const wchar_t* AffixTypeNameZh(uint8_t enchType) noexcept;
+const wchar_t* AffixTypeNameEn(uint8_t enchType) noexcept;
 
 } // namespace nrfw

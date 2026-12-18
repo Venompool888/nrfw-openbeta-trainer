@@ -18,12 +18,12 @@ const DEFAULT_MANIFEST = {
   notice: "",
   channels: {
     trainer: {
-      version: "0.2.2",
+      version: "0.2.3",
       publishedAt: "2026-12-18",
       // "direct": 一键自动下载 + SHA-256 校验 + 自动替换重启
       // "external_link": 国内夸克网盘 + 海外 GitHub Release 双通道下载
       mode: "external_link",
-      changelog: "v0.2.2：纯外部单文件修改器，升级国内夸克网盘 + 海外 GitHub Release 双通道更新源（Worker 不可达时自动回退 GitHub Releases 探测），支持 F9 汉化热重载与零重启词库热更新。",
+      changelog: "v0.2.3：新增全界面中英双语自动识别与顶部一键实时切换（中文/EN）、英文词条去重标签，更新国内夸克网盘 + 海外 GitHub Release 双通道与 F9 汉化热重载。",
       externalUrl: "https://pan.quark.cn/s/1815c6081126",
       externalLabel: "夸克网盘(国内)",
       githubUrl: "https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest",
@@ -34,7 +34,7 @@ const DEFAULT_MANIFEST = {
       publishedAt: "2026-12-18",
       mode: "external_link",
       changelog: "Open Beta 独立汉化优化补丁 v0.2.9：持续更新精选汉化优化与硬编码 UI 补全，支持游戏内 F8 双向热切换与 F9 实时热重载。",
-      externalUrl: "https://pan.quark.cn/s/8fa2911ac20e",
+      externalUrl: "https://pan.quark.cn/s/41f4b68413eb",
       externalLabel: "夸克网盘(国内)",
       githubUrl: "https://github.com/Venompool888/nrfw-zh/releases/latest",
       files: []
@@ -210,7 +210,7 @@ async function handleFileDownload(request, env, rawName) {
         method: isHead ? "HEAD" : "GET",
         redirect: "follow",
         headers: {
-          "User-Agent": "NRFW-OpenBeta-Update-Worker/0.2.2"
+          "User-Agent": "NRFW-OpenBeta-Update-Worker/0.2.3"
         }
       });
     } catch (err) {

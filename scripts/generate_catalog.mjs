@@ -212,6 +212,48 @@ function deriveAffixSourceTag(rawPath, dropLevel, internalName, sameClassZh) {
   return internalName || '其他';
 }
 
+function deriveAffixSourceTagEn(rawPath, dropLevel, internalName) {
+  const p = (rawPath || '').replace(/\\/g, '/');
+  const pl = p.toLowerCase();
+  const baseName = path.posix.basename(p, '.asset');
+
+  if (pl.includes('/new/gems/tradeoffs/')) return 'Gem Curse v2';
+  if (pl.includes('/new/gems/')) {
+    const m = p.match(/\/new\/gems\/([^/]+)\//i);
+    return m ? `Gem v2 (${humanizeCamel(m[1])})` : 'Gem v2';
+  }
+  if (pl.includes('/gems/')) {
+    let tier = 'Gem';
+    if (baseName.endsWith('.minor')) tier = 'Minor Gem';
+    else if (baseName.endsWith('.major')) tier = 'Major Gem';
+    else if (baseName.endsWith('.great')) tier = 'Great Gem';
+    const m = p.match(/\/gems\/([^/]+)\//i);
+    if (m && m[1].toLowerCase() !== 'tradeoffs') return `${tier} (${humanizeCamel(m[1])})`;
+    return tier;
+  }
+  if (pl.includes('/new/tradeoff')) return 'Curse v2';
+  if (pl.includes('/plaguedtradeoff/')) return 'Legacy Curse';
+  if (pl.includes('/new/plagued/')) return 'Plagued v2';
+  if (pl.includes('/new/magical/')) return 'v2';
+  if (pl.includes('/facets/')) return 'Facet';
+  if (pl.includes('/rings/')) {
+    const m = p.match(/\/rings\/([^/]+)\//i);
+    return m ? `Ring (${humanizeCamel(m[1])})` : 'Ring';
+  }
+  if (pl.includes('/unique/')) {
+    const m = p.match(/\/unique\/([^/]+)\//i);
+    return m ? `Unique (${humanizeCamel(m[1])})` : 'Unique';
+  }
+  if (pl.includes('/traits/')) {
+    const m = p.match(/\/traits\/([^/]+)\//i);
+    return m ? `Trait (${humanizeCamel(m[1])})` : 'Trait';
+  }
+  if (pl.includes('/plagued/')) return 'Legacy Plagued';
+  if (pl.includes('/magical/')) return 'Legacy';
+  if (dropLevel > 0) return `Lv${dropLevel}`;
+  return internalName || 'Other';
+}
+
 function affixVersionRank(rawPath) {
   const pl = (rawPath || '').toLowerCase();
   if (pl.includes('/new/')) return 0; // Prioritize active Open Beta v2 affixes first
@@ -403,6 +445,7 @@ for (const r of enchRows) {
   }
 
   const sourceTag = deriveAffixSourceTag(rawPath, dropLevel, internalName, sameClassZh);
+  const sourceTagEn = deriveAffixSourceTagEn(rawPath, dropLevel, internalName);
   const versionRank = affixVersionRank(rawPath);
 
   affixes.push({
@@ -412,6 +455,7 @@ for (const r of enchRows) {
     dropLevel,
     versionRank,
     sourceTag,
+    sourceTagEn,
     rawPath,
     nameZh: zh,
     nameEn: en,
@@ -419,57 +463,59 @@ for (const r of enchRows) {
   });
 }
 
-// Disambiguate ALL colliding (enchType, nameZh) groups so every single affix row is uniquely distinguishable!
-const groupsByDisplay = new Map();
-for (const af of affixes) {
-  const key = `${af.enchType}|${af.nameZh}`;
-  if (!groupsByDisplay.has(key)) groupsByDisplay.set(key, []);
-  groupsByDisplay.get(key).push(af);
+// Helper to disambiguate colliding display labels for a given language field
+function disambiguateAffixField(listAll, field, tagField) {
+  const groups = new Map();
+  for (const af of listAll) {
+    const key = `${af.enchType}|${af[field]}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(af);
+  }
+  for (const list of groups.values()) {
+    if (list.length <= 1) continue;
+    for (const af of list) {
+      af[field] = `${af[field]} · ${af[tagField]}`;
+    }
+    const subGroups = new Map();
+    for (const af of list) {
+      if (!subGroups.has(af[field])) subGroups.set(af[field], []);
+      subGroups.get(af[field]).push(af);
+    }
+    for (const sub of subGroups.values()) {
+      if (sub.length <= 1) continue;
+      const levelsDistinct = new Set(sub.map((a) => a.dropLevel)).size === sub.length;
+      if (levelsDistinct) {
+        for (const af of sub) {
+          af[field] = `${af[field]} (Lv${af.dropLevel})`;
+        }
+        continue;
+      }
+      const baseNames = sub.map((a) => {
+        const p = (a.rawPath || '').replace(/\\/g, '/');
+        const parts = p.split('/').filter(Boolean);
+        const file = path.posix.basename(p, '.asset');
+        const parent = parts.length >= 2 ? parts[parts.length - 2] : '';
+        return parent ? `${parent}/${file}` : file;
+      });
+      if (new Set(baseNames).size === sub.length) {
+        sub.forEach((af, i) => {
+          af[field] = `${af[field]} [${baseNames[i]}]`;
+        });
+        continue;
+      }
+      sub.forEach((af, i) => {
+        af[field] = `${af[field]} (#${i + 1} Lv${af.dropLevel})`;
+      });
+    }
+  }
 }
 
-for (const list of groupsByDisplay.values()) {
-  if (list.length <= 1) continue;
-  // Pass 1: append sourceTag
-  for (const af of list) {
-    af.nameZh = `${af.nameZh} · ${af.sourceTag}`;
-  }
-  // Pass 2: if still colliding within the group, add dropLevel / path subfolder / internalName
-  const subGroups = new Map();
-  for (const af of list) {
-    if (!subGroups.has(af.nameZh)) subGroups.set(af.nameZh, []);
-    subGroups.get(af.nameZh).push(af);
-  }
-  for (const sub of subGroups.values()) {
-    if (sub.length <= 1) continue;
-    const levelsDistinct = new Set(sub.map((a) => a.dropLevel)).size === sub.length;
-    if (levelsDistinct) {
-      for (const af of sub) {
-        af.nameZh = `${af.nameZh} (Lv${af.dropLevel})`;
-      }
-      continue;
-    }
-    const baseNames = sub.map((a) => {
-      const p = (a.rawPath || '').replace(/\\/g, '/');
-      const parts = p.split('/').filter(Boolean);
-      const file = path.posix.basename(p, '.asset');
-      const parent = parts.length >= 2 ? parts[parts.length - 2] : '';
-      return parent ? `${parent}/${file}` : file;
-    });
-    if (new Set(baseNames).size === sub.length) {
-      sub.forEach((af, i) => {
-        af.nameZh = `${af.nameZh} [${baseNames[i]}]`;
-      });
-      continue;
-    }
-    sub.forEach((af, i) => {
-      af.nameZh = `${af.nameZh} (#${i + 1} Lv${af.dropLevel})`;
-    });
-  }
-}
+disambiguateAffixField(affixes, 'nameZh', 'sourceTag');
+disambiguateAffixField(affixes, 'nameEn', 'sourceTagEn');
 
 // Final uniqueness verification
-const finalUniqueSet = new Set(affixes.map((a) => `${a.enchType}|${a.nameZh}`));
-const remainingDupes = affixes.length - finalUniqueSet.size;
+const remainingDupesZh = affixes.length - new Set(affixes.map((a) => `${a.enchType}|${a.nameZh}`)).size;
+const remainingDupesEn = affixes.length - new Set(affixes.map((a) => `${a.enchType}|${a.nameEn}`)).size;
 
 // Sort affixes: enchType, then active v2 ('new/') ahead of legacy, then Chinese name
 affixes.sort((a, b) => {
@@ -534,7 +580,9 @@ const CatalogItem* FindCatalogItemByGuid(int64_t guid) noexcept;
 const CatalogAffix* FindCatalogAffixByGuid(int64_t guid) noexcept;
 
 const wchar_t* ItemCatNameZh(ItemCat cat) noexcept;
+const wchar_t* ItemCatNameEn(ItemCat cat) noexcept;
 const wchar_t* AffixTypeNameZh(uint8_t enchType) noexcept;
+const wchar_t* AffixTypeNameEn(uint8_t enchType) noexcept;
 
 } // namespace nrfw
 `;
@@ -632,6 +680,27 @@ cppLines.push('        default:                  return L"其他";');
 cppLines.push('    }');
 cppLines.push('}');
 cppLines.push('');
+cppLines.push('const wchar_t* ItemCatNameEn(ItemCat cat) noexcept {');
+cppLines.push('    switch (cat) {');
+cppLines.push('        case ItemCat::Weapon:     return L"Weapon";');
+cppLines.push('        case ItemCat::Shield:     return L"Shield";');
+cppLines.push('        case ItemCat::Helm:       return L"Helm";');
+cppLines.push('        case ItemCat::Body:       return L"Body";');
+cppLines.push('        case ItemCat::Gloves:     return L"Gloves";');
+cppLines.push('        case ItemCat::Pants:      return L"Pants";');
+cppLines.push('        case ItemCat::Ring:       return L"Ring";');
+cppLines.push('        case ItemCat::Rune:       return L"Rune";');
+cppLines.push('        case ItemCat::Gem:        return L"Gem";');
+cppLines.push('        case ItemCat::Food:       return L"Food";');
+cppLines.push('        case ItemCat::Consumable: return L"Consumable";');
+cppLines.push('        case ItemCat::Material:   return L"Material";');
+cppLines.push('        case ItemCat::Tool:       return L"Tool";');
+cppLines.push('        case ItemCat::Recipe:     return L"Recipe";');
+cppLines.push('        case ItemCat::Housing:    return L"Housing";');
+cppLines.push('        default:                  return L"Other";');
+cppLines.push('    }');
+cppLines.push('}');
+cppLines.push('');
 cppLines.push('const wchar_t* AffixTypeNameZh(uint8_t enchType) noexcept {');
 cppLines.push('    switch (enchType) {');
 cppLines.push('        case 0:  return L"常规";');
@@ -645,6 +714,19 @@ cppLines.push('        default: return L"其他";');
 cppLines.push('    }');
 cppLines.push('}');
 cppLines.push('');
+cppLines.push('const wchar_t* AffixTypeNameEn(uint8_t enchType) noexcept {');
+cppLines.push('    switch (enchType) {');
+cppLines.push('        case 0:  return L"Standard";');
+cppLines.push('        case 1:  return L"Buff";');
+cppLines.push('        case 2:  return L"Curse";');
+cppLines.push('        case 3:  return L"Facet";');
+cppLines.push('        case 4:  return L"Unique";');
+cppLines.push('        case 5:  return L"Gem";');
+cppLines.push('        case 6:  return L"Trait";');
+cppLines.push('        default: return L"Other";');
+cppLines.push('    }');
+cppLines.push('}');
+cppLines.push('');
 cppLines.push('} // namespace nrfw');
 cppLines.push('');
 
@@ -652,4 +734,4 @@ fs.writeFileSync(outHppPath, hpp, 'utf8');
 fs.writeFileSync(outCppPath, cppLines.join('\n'), 'utf8');
 
 console.log(`Generated ${outHppPath} and ${outCppPath}`);
-console.log(`Items: ${items.length}, Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, remaining duplicates: ${remainingDupes})`);
+console.log(`Items: ${items.length}, Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);

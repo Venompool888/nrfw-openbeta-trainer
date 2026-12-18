@@ -268,7 +268,7 @@ inline void DrawTextStyled(HDC hdc, const wchar_t* text, RECT rc, HFONT font, CO
     HGDIOBJ oldFont = SelectObject(hdc, font);
     COLORREF oldColor = SetTextColor(hdc, color);
     int oldBk = SetBkMode(hdc, TRANSPARENT);
-    DrawTextW(hdc, text, -1, &rc, flags);
+    DrawTextW(hdc, text, -1, &rc, flags | DT_NOPREFIX);
     SetBkMode(hdc, oldBk);
     SetTextColor(hdc, oldColor);
     SelectObject(hdc, oldFont);

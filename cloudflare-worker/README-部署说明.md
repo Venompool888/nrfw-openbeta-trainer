@@ -14,12 +14,12 @@
 
 ---
 
-## 永久官方分发地址（v0.2.2 已内置）
+## 永久官方分发地址（v0.2.3 已内置）
 
 - **主更新清单 Worker**：`https://nrfw-openbeta-update.venompool.fun`
 - **修改器（国内夸克网盘，永久免密）**：`https://pan.quark.cn/s/1815c6081126`
 - **修改器（海外 GitHub Release）**：`https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest`
-- **汉化包（国内夸克网盘，永久免密）**：`https://pan.quark.cn/s/8fa2911ac20e`
+- **汉化包（国内夸克网盘，永久免密）**：`https://pan.quark.cn/s/41f4b68413eb`
 - **汉化包（海外 GitHub Release）**：`https://github.com/Venompool888/nrfw-zh/releases/latest`
 
 ---
@@ -44,7 +44,7 @@ cloudflare-worker/
 ├── wrangler.toml                        # Worker 路由 / R2 / KV / 环境变量配置
 ├── src/
 │   └── index.js                         # Worker 核心代码（零第三方依赖，支持直接粘贴部署）
-├── manifest.production.json             # 线上 R2 可直接上传的 v0.2.2 / v0.2.9 生产清单
+├── manifest.production.json             # 线上 R2 可直接上传的 v0.2.3 / v0.2.9 生产清单
 ├── manifest.quark-github.example.json   # 国内夸克网盘 + 海外 GitHub Release 双通道模板
 ├── manifest.example.json                # R2 直连一键升级 (direct) 清单模板
 ├── scripts/
@@ -94,7 +94,7 @@ npx wrangler deploy
 
 # 6. 使用脚本自动计算 SHA-256、生成 manifest.json 并上传到 R2
 .\scripts\publish-release.ps1 `
-    -TrainerVersion "0.2.2" `
+    -TrainerVersion "0.2.3" `
     -TrainerExe "..\dist\NRFW_OpenBeta_Trainer.exe" `
     -ZhVersion "0.2.9" `
     -ZhDir "D:\path\to\NRFW_OpenBeta_ZH_Standalone" `

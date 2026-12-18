@@ -269,6 +269,9 @@ public:
     bool Start();
     void Stop();
 
+    // Language switch for live statusMessage & action toast messages (thread-safe)
+    void SetEnglishUi(bool english);
+
     // Thread-safe snapshot copy for UI rendering (~20Hz)
     LiveSnapshot GetSnapshot() const;
 

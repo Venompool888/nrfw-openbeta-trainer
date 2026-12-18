@@ -5,7 +5,7 @@
 .EXAMPLE
     # 仅生成 manifest.json（直连 R2 一键升级模式）
     .\scripts\publish-release.ps1 `
-        -TrainerVersion "0.2.2" `
+        -TrainerVersion "0.2.3" `
         -TrainerExe "..\dist\NRFW_OpenBeta_Trainer.exe" `
         -ZhVersion "0.2.9" `
         -ZhDir "D:\path\to\NRFW_OpenBeta_ZH_Standalone"
@@ -13,7 +13,7 @@
 .EXAMPLE
     # 生成 manifest.json 并自动上传所有文件到 Cloudflare R2
     .\scripts\publish-release.ps1 `
-        -TrainerVersion "0.2.2" `
+        -TrainerVersion "0.2.3" `
         -TrainerExe "..\dist\NRFW_OpenBeta_Trainer.exe" `
         -ZhVersion "0.2.9" `
         -ZhDir "D:\path\to\NRFW_OpenBeta_ZH_Standalone" `
@@ -22,11 +22,11 @@
 .EXAMPLE
     # 使用国内夸克网盘 + 海外 GitHub Release 双通道外链模式（无需 R2 上传大文件）
     .\scripts\publish-release.ps1 `
-        -TrainerVersion "0.2.2" -TrainerMode "external_link" -TrainerExternalUrl "https://pan.quark.cn/s/1815c6081126" `
-        -ZhVersion "0.2.9" -ZhMode "external_link" -ZhExternalUrl "https://pan.quark.cn/s/8fa2911ac20e"
+        -TrainerVersion "0.2.3" -TrainerMode "external_link" -TrainerExternalUrl "https://pan.quark.cn/s/1815c6081126" `
+        -ZhVersion "0.2.9" -ZhMode "external_link" -ZhExternalUrl "https://pan.quark.cn/s/41f4b68413eb"
 #>
 param(
-    [string]$TrainerVersion = "0.2.2",
+    [string]$TrainerVersion = "0.2.3",
     [ValidateSet("direct", "external_link")]
     [string]$TrainerMode = "direct",
     [string]$TrainerExe = "..\dist\NRFW_OpenBeta_Trainer.exe",
@@ -40,7 +40,7 @@ param(
     [string]$ZhMode = "direct",
     [string]$ZhDir = "",
     [string]$ZhChangelog = "恶意不息 Open Beta 独立汉化优化补丁更新（version.dll + runtime_patch_delta.json）。",
-    [string]$ZhExternalUrl = "https://pan.quark.cn/s/8fa2911ac20e",
+    [string]$ZhExternalUrl = "https://pan.quark.cn/s/41f4b68413eb",
     [string]$ZhExternalLabel = "夸克网盘(国内)",
     [string]$ZhGitHubUrl = "https://github.com/Venompool888/nrfw-zh/releases/latest",
 

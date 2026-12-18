@@ -29,15 +29,24 @@ constexpr const wchar_t* kZhDllFileName        = L"version.dll";
 constexpr const wchar_t* kZhJsonFileName       = L"runtime_patch_delta.json";
 constexpr const wchar_t* kZhLogFileName        = L"nrfw_zh_patch.log";
 constexpr const wchar_t* kAppDataSubDir        = L"NRFWOpenBetaTrainer";
-constexpr const wchar_t* kHttpUserAgent           = L"NRFW-OpenBeta-Trainer-Updater/0.2.2";
+constexpr const wchar_t* kHttpUserAgent           = L"NRFW-OpenBeta-Trainer-Updater/0.2.3";
 constexpr const wchar_t* kDefaultWorkerBaseUrl    = L"https://nrfw-openbeta-update.venompool.fun";
 constexpr const wchar_t* kDefaultTrainerQuarkUrl  = L"https://pan.quark.cn/s/1815c6081126";
-constexpr const wchar_t* kDefaultZhPatchQuarkUrl  = L"https://pan.quark.cn/s/8fa2911ac20e";
+constexpr const wchar_t* kDefaultZhPatchQuarkUrl  = L"https://pan.quark.cn/s/41f4b68413eb";
 constexpr const wchar_t* kDefaultTrainerGitHubUrl = L"https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest";
 constexpr const wchar_t* kDefaultZhPatchGitHubUrl = L"https://github.com/Venompool888/nrfw-zh/releases/latest";
 constexpr const wchar_t* kTrainerGitHubApiUrl     = L"https://api.github.com/repos/Venompool888/nrfw-openbeta-trainer/releases/latest";
 constexpr const wchar_t* kZhPatchGitHubApiUrl     = L"https://api.github.com/repos/Venompool888/nrfw-zh/releases/latest";
-constexpr const wchar_t* kDefaultDomesticLabel    = L"夸克网盘(国内)";
+constexpr const wchar_t* kDefaultDomesticLabelZh  = L"夸克网盘(国内)";
+constexpr const wchar_t* kDefaultDomesticLabelEn  = L"Quark (CN)";
+
+inline const wchar_t* LText(bool en, const wchar_t* zh, const wchar_t* enStr) noexcept {
+    return en ? enStr : zh;
+}
+
+inline std::wstring LStr(bool en, const std::wstring& zh, const std::wstring& enStr) {
+    return en ? enStr : zh;
+}
 
 const wchar_t* DefaultQuarkUrlFor(UpdateChannel ch) noexcept {
     return (ch == UpdateChannel::Trainer) ? kDefaultTrainerQuarkUrl : kDefaultZhPatchQuarkUrl;
@@ -56,6 +65,7 @@ constexpr const char* kBuiltinDefaultConfigJson = R"json({
   "workerBaseUrl": "https://nrfw-openbeta-update.venompool.fun",
   "manifestPath": "/manifest.json",
   "gameDirOverride": "",
+  "language": "",
   "autoCheckOnStartup": false
 })json";
 
@@ -1810,17 +1820,17 @@ bool ParseChannelManifestObj(const JsonValue& obj,
     out.publishedAt = TrimWide(obj.GetWString("publishedAt"));
     out.changelog = obj.GetWString("changelog");
     out.externalUrl = TrimWide(obj.GetWString("externalUrl"));
-    out.externalLabel = TrimWide(obj.GetWString("externalLabel", kDefaultDomesticLabel));
+    out.externalLabel = TrimWide(obj.GetWString("externalLabel", kDefaultDomesticLabelZh));
     out.githubUrl = TrimWide(obj.GetWString("githubUrl"));
 
     // Substitute permanent Quark Drive URL if externalUrl is absent or points to a legacy host
     if (out.externalUrl.empty() || IsLegacyDeprecatedShareUrl(out.externalUrl)) {
         out.externalUrl = DefaultQuarkUrlFor(ch);
-        out.externalLabel = kDefaultDomesticLabel;
+        out.externalLabel = kDefaultDomesticLabelZh;
     }
     if (out.externalLabel.empty() ||
         ToLowerWide(out.externalLabel).find(L"qq") != std::wstring::npos) {
-        out.externalLabel = kDefaultDomesticLabel;
+        out.externalLabel = kDefaultDomesticLabelZh;
     }
     if (out.githubUrl.empty() || !IsHttpOrHttpsUrl(out.githubUrl)) {
         out.githubUrl = DefaultGitHubUrlFor(ch);
@@ -1917,7 +1927,7 @@ bool FetchGitHubReleaseFallback(UpdateChannel ch,
     out.mode = UpdateMode::ExternalLink;
     out.changelog = std::move(notes);
     out.externalUrl = DefaultQuarkUrlFor(ch);
-    out.externalLabel = kDefaultDomesticLabel;
+    out.externalLabel = kDefaultDomesticLabelZh;
     out.githubUrl = std::move(htmlUrl);
     return true;
 }
@@ -1991,6 +2001,7 @@ struct UpdateManager::Impl {
     std::wstring configFilePath;
 
     std::atomic<bool> cancelRequested{false};
+    std::atomic<bool> englishUi{false};
     std::atomic<bool> trainerBusy{false};
     std::atomic<bool> zhPatchBusy{false};
     CancellableHttpSlot trainerHttpSlot;
@@ -2065,6 +2076,12 @@ struct UpdateManager::Impl {
                     cfg.manifestPath = mp;
                 }
                 cfg.gameDirOverride = StripTrailingSlashes(TrimWide(root.GetWString("gameDirOverride")));
+                const std::wstring langNorm = ToLowerWide(TrimWide(root.GetWString("language")));
+                if (langNorm == L"zh" || langNorm == L"en") {
+                    cfg.language = langNorm;
+                } else {
+                    cfg.language.clear();
+                }
                 cfg.autoCheckOnStartup = root.GetBool("autoCheckOnStartup", false);
             }
         }
@@ -2076,6 +2093,7 @@ struct UpdateManager::Impl {
         json += "  \"workerBaseUrl\": " + JsonQuoteWide(snapshot.config.workerBaseUrl) + ",\n";
         json += "  \"manifestPath\": " + JsonQuoteWide(snapshot.config.manifestPath) + ",\n";
         json += "  \"gameDirOverride\": " + JsonQuoteWide(snapshot.config.gameDirOverride) + ",\n";
+        json += "  \"language\": " + JsonQuoteWide(snapshot.config.language) + ",\n";
         json += "  \"autoCheckOnStartup\": ";
         json += (snapshot.config.autoCheckOnStartup ? "true" : "false");
         json += "\n}\n";
@@ -2118,8 +2136,9 @@ struct UpdateManager::Impl {
         }
         const bool running = UpdateManager::IsGameProcessRunning();
 
+        const bool en = englishUi.load(std::memory_order_acquire);
         bool zhDetected = false;
-        std::wstring zhLocalVer = L"未安装";
+        std::wstring zhLocalVer = LText(en, L"未安装", L"Not Installed");
         if (!gameDir.empty()) {
             const std::wstring dllPath = JoinPath(gameDir, kZhDllFileName);
             const std::wstring jsonPath = JoinPath(gameDir, kZhJsonFileName);
@@ -2145,16 +2164,16 @@ struct UpdateManager::Impl {
                             jsonHash == kKnownV025DeltaJsonSha256) {
                             zhLocalVer = L"0.2.5";
                         } else {
-                            zhLocalVer = L"已安装(版本未知)";
+                            zhLocalVer = LText(en, L"已安装(版本未知)", L"Installed (Unknown)");
                         }
                     }
                 }
             } else if (hasDll || hasJson) {
                 zhDetected = false;
-                zhLocalVer = L"文件不完整";
+                zhLocalVer = LText(en, L"文件不完整", L"Incomplete");
             }
         } else {
-            zhLocalVer = L"未检测到游戏目录";
+            zhLocalVer = LText(en, L"未检测到游戏目录", L"Game Folder Not Found");
         }
 
         SrwExclusiveLock guard(lock);
@@ -2178,6 +2197,7 @@ struct UpdateManager::Impl {
 
     void RunCheck(UpdateChannel ch) {
         RefreshLocalStateInternal();
+        const bool en = englishUi.load(std::memory_order_acquire);
 
         UpdaterConfig cfg;
         std::wstring localVer;
@@ -2196,14 +2216,16 @@ struct UpdateManager::Impl {
             st.totalBytes = 0;
             st.lastSuccess = true;
             st.statusMessage = (ch == UpdateChannel::Trainer)
-                                   ? L"正在探测修改器新版本..."
-                                   : L"正在探测汉化包新版本...";
+                                   ? LText(en, L"正在探测修改器新版本...", L"Checking for trainer updates...")
+                                   : LText(en, L"正在探测汉化包新版本...", L"Checking for ZH patch updates...");
             st.statusSeq++;
         }
 
         if (IsPlaceholderBaseUrl(cfg.workerBaseUrl)) {
             SetChannelError(
-                ch, L"尚未配置更新服务器域名：请填入 Cloudflare Worker 自定义域名");
+                ch, LText(en,
+                          L"尚未配置更新服务器域名：请填入 Cloudflare Worker 自定义域名",
+                          L"Update server URL not configured: please enter a Cloudflare Worker domain"));
             return;
         }
 
@@ -2231,10 +2253,10 @@ struct UpdateManager::Impl {
                 if (chVal && ParseChannelManifestObj(*chVal, ch, cfg.workerBaseUrl, parsed)) {
                     loadedOk = true;
                 } else {
-                    primaryErr = L"更新清单缺少有效通道或版本号";
+                    primaryErr = LText(en, L"更新清单缺少有效通道或版本号", L"Manifest missing valid channel or version");
                 }
             } else {
-                primaryErr = L"更新清单 JSON 格式无效";
+                primaryErr = LText(en, L"更新清单 JSON 格式无效", L"Invalid manifest JSON format");
             }
         }
 
@@ -2242,7 +2264,9 @@ struct UpdateManager::Impl {
             {
                 SrwExclusiveLock guard(lock);
                 auto& st = ChannelRefLocked(ch);
-                st.statusMessage = L"主更新源不可达，正在自动回退 GitHub Releases 探测...";
+                st.statusMessage = LText(en,
+                                         L"主更新源不可达，正在自动回退 GitHub Releases 探测...",
+                                         L"Primary source unreachable, falling back to GitHub Releases...");
                 st.statusSeq++;
             }
             std::wstring ghErr;
@@ -2250,13 +2274,17 @@ struct UpdateManager::Impl {
                 loadedOk = true;
                 usedGitHubFallback = true;
             } else {
-                SetChannelError(ch, L"探测更新失败（主源：" + primaryErr + L"；GitHub 回退：" + ghErr + L"）");
+                SetChannelError(
+                    ch,
+                    LStr(en,
+                         L"探测更新失败（主源：" + primaryErr + L"；GitHub 回退：" + ghErr + L"）",
+                         L"Update check failed (Primary & GitHub fallback unreachable)"));
                 return;
             }
         }
 
         if (!loadedOk) {
-            SetChannelError(ch, L"探测更新已取消");
+            SetChannelError(ch, LText(en, L"探测更新已取消", L"Update check canceled"));
             return;
         }
 
@@ -2289,13 +2317,14 @@ struct UpdateManager::Impl {
                 effectiveLocalVer = parsed.version;
             } else if (!zhDetected) {
                 hasUpdate = true;
-            } else if (localVer == L"已安装(版本未知)") {
+            } else if (localVer == L"已安装(版本未知)" || localVer == L"Installed (Unknown)") {
                 hasUpdate = true;
             } else {
                 hasUpdate = (UpdateManager::CompareSemVer(localVer, parsed.version) < 0);
             }
         }
 
+        const bool enNow = englishUi.load(std::memory_order_acquire);
         SrwExclusiveLock guard(lock);
         auto& st = ChannelRefLocked(ch);
         st.localVersion = effectiveLocalVer;
@@ -2304,36 +2333,49 @@ struct UpdateManager::Impl {
         st.mode = parsed.mode;
         st.changelog = parsed.changelog;
         st.externalUrl = parsed.externalUrl;
-        st.externalLabel = parsed.externalLabel;
+        st.externalLabel = enNow ? kDefaultDomesticLabelEn : parsed.externalLabel;
         st.githubUrl = parsed.githubUrl;
         st.files = parsed.files;
         st.updateAvailable = hasUpdate;
         st.lastSuccess = true;
         st.progressPercent = 0;
 
-        const std::wstring fallbackTag = usedGitHubFallback ? L" · GitHub 回退" : L"";
+        const std::wstring fallbackTag = usedGitHubFallback
+                                             ? LText(enNow, L" · GitHub 回退", L" · GitHub Fallback")
+                                             : L"";
         if (!hasUpdate) {
             st.phase = UpdatePhase::UpToDate;
             st.statusMessage = (ch == UpdateChannel::Trainer)
-                                   ? (L"修改器已是最新版本 (v" + st.localVersion + L")" + fallbackTag)
-                                   : (L"汉化包已是最新版本 (v" + st.localVersion + L")" + fallbackTag);
+                                   ? LStr(enNow,
+                                          L"修改器已是最新版本 (v" + st.localVersion + L")" + fallbackTag,
+                                          L"Trainer is up to date (v" + st.localVersion + L")" + fallbackTag)
+                                   : LStr(enNow,
+                                          L"汉化包已是最新版本 (v" + st.localVersion + L")" + fallbackTag,
+                                          L"ZH patch is up to date (v" + st.localVersion + L")" + fallbackTag);
         } else {
             st.phase = UpdatePhase::UpdateAvailable;
             const std::wstring modeHint = (parsed.mode == UpdateMode::ExternalLink)
-                                              ? L"（国内夸克 / 海外 GitHub 下载）"
-                                              : L"（支持一键自动升级）";
+                                              ? LText(enNow, L"（国内夸克 / 海外 GitHub 下载）", L" (Quark CN / GitHub)")
+                                              : LText(enNow, L"（支持一键自动升级）", L" (One-Click Auto-Update)");
             if (ch == UpdateChannel::Trainer) {
-                st.statusMessage = L"发现修改器新版本 v" + parsed.version + modeHint + fallbackTag;
+                st.statusMessage = LStr(enNow,
+                                        L"发现修改器新版本 v" + parsed.version + modeHint + fallbackTag,
+                                        L"Trainer update v" + parsed.version + L" available" + modeHint + fallbackTag);
             } else if (!zhDetected) {
-                st.statusMessage = L"发现汉化包 v" + parsed.version + L"（当前未安装）" + fallbackTag;
+                st.statusMessage = LStr(enNow,
+                                        L"发现汉化包 v" + parsed.version + L"（当前未安装）" + fallbackTag,
+                                        L"ZH patch v" + parsed.version + L" available (Not Installed)" + fallbackTag);
             } else {
-                st.statusMessage = L"发现汉化包新版本 v" + parsed.version + modeHint + fallbackTag;
+                st.statusMessage = LStr(enNow,
+                                        L"发现汉化包新版本 v" + parsed.version + modeHint + fallbackTag,
+                                        L"ZH patch update v" + parsed.version + L" available" + modeHint + fallbackTag);
             }
         }
         st.statusSeq++;
     }
 
     void RunApplyTrainer() {
+        const bool en = englishUi.load(std::memory_order_acquire);
         ChannelUpdateStatus snapSt;
         {
             SrwSharedLock guard(lock);
@@ -2342,41 +2384,48 @@ struct UpdateManager::Impl {
 
         if (snapSt.mode == UpdateMode::ExternalLink) {
             if (!IsHttpOrHttpsUrl(snapSt.externalUrl)) {
-                SetChannelError(UpdateChannel::Trainer, L"外链下载地址无效（仅支持 http/https）");
+                SetChannelError(UpdateChannel::Trainer,
+                                LText(en, L"外链下载地址无效（仅支持 http/https）", L"Invalid download URL (http/https only)"));
                 return;
             }
             const HINSTANCE res = ShellExecuteW(
                 nullptr, L"open", snapSt.externalUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             if (reinterpret_cast<INT_PTR>(res) <= 32) {
-                SetChannelError(UpdateChannel::Trainer, L"无法打开浏览器下载链接");
+                SetChannelError(UpdateChannel::Trainer,
+                                LText(en, L"无法打开浏览器下载链接", L"Failed to open browser link"));
                 return;
             }
             SrwExclusiveLock guard(lock);
             auto& st = snapshot.trainer;
             st.lastSuccess = true;
-            st.statusMessage = L"已在默认浏览器打开下载页面，请下载后替换当前程序";
+            st.statusMessage = LText(en,
+                                     L"已在默认浏览器打开下载页面，请下载后替换当前程序",
+                                     L"Opened download page in browser; replace current .exe after downloading");
             st.statusSeq++;
             return;
         }
 
         if (snapSt.files.empty()) {
-            SetChannelError(UpdateChannel::Trainer, L"更新清单中未包含修改器下载文件信息");
+            SetChannelError(UpdateChannel::Trainer,
+                            LText(en, L"更新清单中未包含修改器下载文件信息", L"Manifest contains no trainer file entries"));
             return;
         }
 
         const UpdateFileInfo& fi = snapSt.files.front();
         if (!IsHttpOrHttpsUrl(fi.url)) {
-            SetChannelError(UpdateChannel::Trainer, L"修改器下载地址无效");
+            SetChannelError(UpdateChannel::Trainer, LText(en, L"修改器下载地址无效", L"Invalid trainer download URL"));
             return;
         }
         if (!IsValidSha256Hex(fi.sha256)) {
-            SetChannelError(UpdateChannel::Trainer, L"更新清单缺少有效的 SHA-256 校验值，已拒绝自动替换");
+            SetChannelError(UpdateChannel::Trainer,
+                            LText(en, L"更新清单缺少有效的 SHA-256 校验值，已拒绝自动替换",
+                                  L"Missing valid SHA-256 checksum in manifest; update aborted"));
             return;
         }
 
         const std::wstring currentExe = GetCurrentExePath();
         if (currentExe.empty()) {
-            SetChannelError(UpdateChannel::Trainer, L"无法获取当前程序路径");
+            SetChannelError(UpdateChannel::Trainer, LText(en, L"无法获取当前程序路径", L"Failed to resolve current .exe path"));
             return;
         }
         const std::wstring newExePath = currentExe + L".new";
@@ -2388,7 +2437,9 @@ struct UpdateManager::Impl {
             st.progressPercent = 0;
             st.downloadedBytes = 0;
             st.totalBytes = fi.sizeBytes;
-            st.statusMessage = L"正在下载修改器 v" + snapSt.remoteVersion + L"...";
+            st.statusMessage = LStr(en,
+                                    L"正在下载修改器 v" + snapSt.remoteVersion + L"...",
+                                    L"Downloading trainer v" + snapSt.remoteVersion + L"...");
             st.statusSeq++;
         }
 
@@ -2409,7 +2460,7 @@ struct UpdateManager::Impl {
             err);
         if (!dlOk) {
             DeleteFileW(newExePath.c_str());
-            SetChannelError(UpdateChannel::Trainer, L"下载失败：" + err);
+            SetChannelError(UpdateChannel::Trainer, LStr(en, L"下载失败：" + err, L"Download failed"));
             return;
         }
 
@@ -2418,24 +2469,26 @@ struct UpdateManager::Impl {
             auto& st = snapshot.trainer;
             st.phase = UpdatePhase::Verifying;
             st.progressPercent = 99;
-            st.statusMessage = L"正在校验 SHA-256 完整性...";
+            st.statusMessage = LText(en, L"正在校验 SHA-256 完整性...", L"Verifying SHA-256 checksum...");
             st.statusSeq++;
         }
 
         std::wstring actualHash;
         if (!ComputeFileSha256(newExePath, actualHash, err)) {
             DeleteFileW(newExePath.c_str());
-            SetChannelError(UpdateChannel::Trainer, err);
+            SetChannelError(UpdateChannel::Trainer, LStr(en, err, L"SHA-256 verification error"));
             return;
         }
         if (actualHash != fi.sha256) {
             DeleteFileW(newExePath.c_str());
-            SetChannelError(UpdateChannel::Trainer, L"SHA-256 校验失败（文件可能损坏或被篡改），已取消升级");
+            SetChannelError(UpdateChannel::Trainer,
+                            LText(en, L"SHA-256 校验失败（文件可能损坏或被篡改），已取消升级",
+                                  L"SHA-256 mismatch (file corrupted); update aborted"));
             return;
         }
         if (!VerifyPeExecutableFile(newExePath, err)) {
             DeleteFileW(newExePath.c_str());
-            SetChannelError(UpdateChannel::Trainer, err);
+            SetChannelError(UpdateChannel::Trainer, LStr(en, err, L"Downloaded file is not a valid Windows executable"));
             return;
         }
 
@@ -2444,13 +2497,13 @@ struct UpdateManager::Impl {
             auto& st = snapshot.trainer;
             st.phase = UpdatePhase::Installing;
             st.progressPercent = 100;
-            st.statusMessage = L"校验通过，正在准备自动替换并重启...";
+            st.statusMessage = LText(en, L"校验通过，正在准备自动替换并重启...", L"Verified; preparing self-replace & restart...");
             st.statusSeq++;
         }
 
         if (!LaunchSelfReplaceHelper(currentExe, newExePath, err)) {
             DeleteFileW(newExePath.c_str());
-            SetChannelError(UpdateChannel::Trainer, err);
+            SetChannelError(UpdateChannel::Trainer, LStr(en, err, L"Failed to launch self-replace helper"));
             return;
         }
 
@@ -2460,12 +2513,15 @@ struct UpdateManager::Impl {
         st.phase = UpdatePhase::RestartRequired;
         st.lastSuccess = true;
         st.progressPercent = 100;
-        st.statusMessage = L"新版本已就绪，正在退出并自动启动 v" + snapSt.remoteVersion + L"...";
+        st.statusMessage = LStr(en,
+                                L"新版本已就绪，正在退出并自动启动 v" + snapSt.remoteVersion + L"...",
+                                L"Update ready; exiting to relaunch v" + snapSt.remoteVersion + L"...");
         st.statusSeq++;
     }
 
     void RunApplyZhPatch() {
         RefreshLocalStateInternal();
+        const bool en = englishUi.load(std::memory_order_acquire);
 
         ChannelUpdateStatus snapSt;
         std::wstring gameDir;
@@ -2479,19 +2535,23 @@ struct UpdateManager::Impl {
 
         if (snapSt.mode == UpdateMode::ExternalLink) {
             if (!IsHttpOrHttpsUrl(snapSt.externalUrl)) {
-                SetChannelError(UpdateChannel::ZhPatch, L"外链下载地址无效（仅支持 http/https）");
+                SetChannelError(UpdateChannel::ZhPatch,
+                                LText(en, L"外链下载地址无效（仅支持 http/https）", L"Invalid download URL (http/https only)"));
                 return;
             }
             const HINSTANCE res = ShellExecuteW(
                 nullptr, L"open", snapSt.externalUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             if (reinterpret_cast<INT_PTR>(res) <= 32) {
-                SetChannelError(UpdateChannel::ZhPatch, L"无法打开浏览器下载链接");
+                SetChannelError(UpdateChannel::ZhPatch,
+                                LText(en, L"无法打开浏览器下载链接", L"Failed to open browser link"));
                 return;
             }
             SrwExclusiveLock guard(lock);
             auto& st = snapshot.zhPatch;
             st.lastSuccess = true;
-            st.statusMessage = L"已在默认浏览器打开汉化包下载页面，请关闭游戏后解压覆盖至游戏根目录";
+            st.statusMessage = LText(en,
+                                     L"已在默认浏览器打开汉化包下载页面，请关闭游戏后解压覆盖至游戏根目录",
+                                     L"Opened ZH patch download page in browser");
             st.statusSeq++;
             return;
         }
@@ -2499,26 +2559,32 @@ struct UpdateManager::Impl {
         if (gameDir.empty() || !IsValidGameDirectory(gameDir)) {
             SetChannelError(
                 UpdateChannel::ZhPatch,
-                L"未自动检测到《恶意不息》游戏目录，请在 updater_config.json 的 gameDirOverride 中手动指定游戏根目录");
+                LText(en,
+                      L"未自动检测到《恶意不息》游戏目录，请在设置中手动指定游戏根目录",
+                      L"Game folder not detected; please set the Game Folder path in Settings"));
             return;
         }
 
         if (snapSt.files.empty()) {
-            SetChannelError(UpdateChannel::ZhPatch, L"更新清单中未包含汉化包文件列表");
+            SetChannelError(UpdateChannel::ZhPatch,
+                            LText(en, L"更新清单中未包含汉化包文件列表", L"Manifest contains no ZH patch files"));
             return;
         }
 
         for (const auto& fi : snapSt.files) {
             if (!IsSafeFileBaseName(fi.name)) {
-                SetChannelError(UpdateChannel::ZhPatch, L"更新清单包含不安全的文件名：" + fi.name);
+                SetChannelError(UpdateChannel::ZhPatch,
+                                LStr(en, L"更新清单包含不安全的文件名：" + fi.name, L"Unsafe filename in manifest: " + fi.name));
                 return;
             }
             if (!IsHttpOrHttpsUrl(fi.url)) {
-                SetChannelError(UpdateChannel::ZhPatch, L"汉化包文件下载地址无效：" + fi.name);
+                SetChannelError(UpdateChannel::ZhPatch,
+                                LStr(en, L"汉化包文件下载地址无效：" + fi.name, L"Invalid download URL: " + fi.name));
                 return;
             }
             if (!IsValidSha256Hex(fi.sha256)) {
-                SetChannelError(UpdateChannel::ZhPatch, L"文件缺少有效的 SHA-256 校验值：" + fi.name);
+                SetChannelError(UpdateChannel::ZhPatch,
+                                LStr(en, L"文件缺少有效的 SHA-256 校验值：" + fi.name, L"Missing valid SHA-256: " + fi.name));
                 return;
             }
         }
@@ -2550,7 +2616,9 @@ struct UpdateManager::Impl {
             st.updateAvailable = false;
             st.progressPercent = 100;
             st.lastSuccess = true;
-            st.statusMessage = L"本地汉化文件已是最新版本 (v" + snapSt.remoteVersion + L")，无需重复更新";
+            st.statusMessage = LStr(en,
+                                    L"本地汉化文件已是最新版本 (v" + snapSt.remoteVersion + L")，无需重复更新",
+                                    L"Local ZH patch files already match v" + snapSt.remoteVersion);
             st.statusSeq++;
             return;
         }
@@ -2562,7 +2630,9 @@ struct UpdateManager::Impl {
         if (!snapSt.zhPatchDetected && gameIsRunning) {
             SetChannelError(
                 UpdateChannel::ZhPatch,
-                L"当前未安装汉化补丁且游戏正在运行，请先关闭游戏后再安装");
+                LText(en,
+                      L"当前未安装汉化补丁且游戏正在运行，请先关闭游戏后再安装",
+                      L"ZH patch is not installed and game is running; please close the game first"));
             return;
         }
 
@@ -2572,11 +2642,8 @@ struct UpdateManager::Impl {
         if (!gameIsRunning) {
             filesToApply = changedFiles;
         } else if (!needsDllUpdate) {
-            // Zero-restart live JSON hot-update: version.dll is unchanged, safe to hot-swap JSON & F9!
             filesToApply = changedFiles;
         } else {
-            // Game is running AND version.dll needs updating: hot-apply any non-DLL files (JSON) now,
-            // then ask user to close the game to finish replacing version.dll.
             for (const auto& fi : changedFiles) {
                 if (_wcsicmp(fi.name.c_str(), kZhDllFileName) != 0) {
                     filesToApply.push_back(fi);
@@ -2585,7 +2652,9 @@ struct UpdateManager::Impl {
             if (filesToApply.empty()) {
                 SetChannelError(
                     UpdateChannel::ZhPatch,
-                    L"检测到游戏正在运行（NoRestForTheWicked.exe），version.dll 正被占用无法替换，请先关闭游戏再点击升级！");
+                    LText(en,
+                          L"检测到游戏正在运行（NoRestForTheWicked.exe），version.dll 正被占用无法替换，请先关闭游戏再点击升级！",
+                          L"Game is running; version.dll is locked. Please close the game before updating."));
                 return;
             }
             deferredDllBecauseRunning = true;
@@ -2596,8 +2665,6 @@ struct UpdateManager::Impl {
             totalExpected += fi.sizeBytes;
         }
 
-        // Prefer same-volume staging directory inside gameDir so MoveFileExW is an atomic NTFS rename;
-        // fall back to %TEMP% only if gameDir rejects staging folder creation.
         std::wstring stageDir = JoinPath(
             gameDir, L".nrfw_zh_stage_" + std::to_wstring(GetCurrentProcessId()));
         if (!EnsureDirectoryExists(stageDir)) {
@@ -2622,8 +2689,11 @@ struct UpdateManager::Impl {
                 auto& st = snapshot.zhPatch;
                 st.phase = UpdatePhase::Downloading;
                 st.totalBytes = totalExpected;
-                st.statusMessage = L"正在下载汉化文件 (" + std::to_wstring(i + 1) + L"/" +
-                                   std::to_wstring(filesToApply.size()) + L")：" + fi.name;
+                st.statusMessage = LStr(en,
+                                        L"正在下载汉化文件 (" + std::to_wstring(i + 1) + L"/" +
+                                            std::to_wstring(filesToApply.size()) + L")：" + fi.name,
+                                        L"Downloading (" + std::to_wstring(i + 1) + L"/" +
+                                            std::to_wstring(filesToApply.size()) + L"): " + fi.name);
                 st.statusSeq++;
             }
 
@@ -2649,7 +2719,8 @@ struct UpdateManager::Impl {
                 err);
             if (!ok) {
                 cleanupStage();
-                SetChannelError(UpdateChannel::ZhPatch, L"下载 " + fi.name + L" 失败：" + err);
+                SetChannelError(UpdateChannel::ZhPatch,
+                                LStr(en, L"下载 " + fi.name + L" 失败：" + err, L"Failed to download " + fi.name));
                 return;
             }
             cumulativeDone += fileDownloaded;
@@ -2661,7 +2732,7 @@ struct UpdateManager::Impl {
             auto& st = snapshot.zhPatch;
             st.phase = UpdatePhase::Verifying;
             st.progressPercent = 92;
-            st.statusMessage = L"正在校验汉化文件 SHA-256...";
+            st.statusMessage = LText(en, L"正在校验汉化文件 SHA-256...", L"Verifying SHA-256 checksums...");
             st.statusSeq++;
         }
 
@@ -2672,20 +2743,23 @@ struct UpdateManager::Impl {
             std::wstring actualHash, err;
             if (!ComputeFileSha256(partPath, actualHash, err)) {
                 cleanupStage();
-                SetChannelError(UpdateChannel::ZhPatch, err);
+                SetChannelError(UpdateChannel::ZhPatch, LStr(en, err, L"SHA-256 computation failed: " + fi.name));
                 return;
             }
             if (actualHash != fi.sha256) {
                 cleanupStage();
                 SetChannelError(UpdateChannel::ZhPatch,
-                                L"文件 " + fi.name + L" SHA-256 校验失败，已安全中止（未修改游戏目录）");
+                                LStr(en,
+                                     L"文件 " + fi.name + L" SHA-256 校验失败，已安全中止（未修改游戏目录）",
+                                     L"SHA-256 mismatch for " + fi.name + L"; aborted safely"));
                 return;
             }
             if (_wcsicmp(fi.name.c_str(), kZhDllFileName) == 0) {
                 applyingDllNow = true;
                 if (!VerifyPeExecutableFile(partPath, err)) {
                     cleanupStage();
-                    SetChannelError(UpdateChannel::ZhPatch, L"下载的 version.dll 非有效 PE 文件：" + err);
+                    SetChannelError(UpdateChannel::ZhPatch,
+                                    LStr(en, L"下载的 version.dll 非有效 PE 文件：" + err, L"Downloaded version.dll is not a valid PE file"));
                     return;
                 }
                 downloadedDllPeVer = ReadPeFileVersion(partPath);
@@ -2697,7 +2771,9 @@ struct UpdateManager::Impl {
             cleanupStage();
             SetChannelError(
                 UpdateChannel::ZhPatch,
-                L"检测到游戏刚刚启动（NoRestForTheWicked.exe），已中止替换 version.dll，请关闭游戏后重试！");
+                LText(en,
+                      L"检测到游戏刚刚启动（NoRestForTheWicked.exe），已中止替换 version.dll，请关闭游戏后重试！",
+                      L"Game started during download; aborted version.dll replacement. Close the game and retry."));
             return;
         }
 
@@ -2706,7 +2782,7 @@ struct UpdateManager::Impl {
             auto& st = snapshot.zhPatch;
             st.phase = UpdatePhase::Installing;
             st.progressPercent = 96;
-            st.statusMessage = L"正在备份旧文件(.bak)并原子替换汉化文件...";
+            st.statusMessage = LText(en, L"正在备份旧文件(.bak)并原子替换汉化文件...", L"Backing up (.bak) and applying files...");
             st.statusSeq++;
         }
 
@@ -2732,7 +2808,9 @@ struct UpdateManager::Impl {
             if (rec.hadOriginal) {
                 if (!CopyFileW(rec.target.c_str(), rec.backup.c_str(), FALSE)) {
                     swapFailed = true;
-                    swapErr = L"无法备份旧文件 " + fi.name + L"（请检查目录写入权限或关闭杀毒软件拦截）";
+                    swapErr = LStr(en,
+                                   L"无法备份旧文件 " + fi.name + L"（请检查目录写入权限或关闭杀毒软件拦截）",
+                                   L"Failed to back up " + fi.name + L" (check folder permissions)");
                     break;
                 }
             }
@@ -2741,8 +2819,10 @@ struct UpdateManager::Impl {
             if (!MoveFileExW(partPath.c_str(), rec.target.c_str(),
                              MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
                 swapFailed = true;
-                swapErr = L"无法替换 " + fi.name + L"（文件可能被游戏占用或权限不足，错误码 " +
-                          std::to_wstring(GetLastError()) + L"）";
+                swapErr = LStr(en,
+                               L"无法替换 " + fi.name + L"（文件可能被游戏占用或权限不足，错误码 " +
+                                   std::to_wstring(GetLastError()) + L"）",
+                               L"Failed to replace " + fi.name + L" (error " + std::to_wstring(GetLastError()) + L")");
                 records.push_back(std::move(rec));
                 break;
             }
@@ -2751,7 +2831,6 @@ struct UpdateManager::Impl {
         }
 
         if (swapFailed) {
-            // Roll back any swapped or partially-overwritten files from .bak
             for (const auto& rec : records) {
                 if (rec.hadOriginal && FileExists(rec.backup)) {
                     CopyFileW(rec.backup.c_str(), rec.target.c_str(), FALSE);
@@ -2769,7 +2848,7 @@ struct UpdateManager::Impl {
         // 5. If game is running, trigger F9 hot-reload immediately so new JSON takes effect live!
         std::wstring hotReloadNote;
         if (UpdateManager::IsGameProcessRunning()) {
-            UpdateManager::SendF9HotReloadToGame(&hotReloadNote, gameDir);
+            UpdateManager::SendF9HotReloadToGame(&hotReloadNote, gameDir, en);
         }
 
         if (deferredDllBecauseRunning) {
@@ -2780,7 +2859,10 @@ struct UpdateManager::Impl {
             st.updateAvailable = true;
             st.progressPercent = 100;
             st.lastSuccess = true;
-            st.statusMessage = L"词库 JSON 已在线热更新并发送 F9 实时生效！但 version.dll 正被游戏占用，请关闭游戏后再次点击升级完成 DLL 替换";
+            st.statusMessage = LText(
+                en,
+                L"词库 JSON 已在线热更新并发送 F9 实时生效！但 version.dll 正被游戏占用，请关闭游戏后再次点击升级完成 DLL 替换",
+                L"JSON hot-updated & F9 reloaded live! Close the game and click Update again to replace version.dll.");
             st.statusSeq++;
             return;
         }
@@ -2797,12 +2879,17 @@ struct UpdateManager::Impl {
         st.progressPercent = 100;
         st.lastSuccess = true;
         if (!hotReloadNote.empty()) {
-            st.statusMessage = L"汉化词库已在线热更新至 v" + installedVer + L"！" + hotReloadNote;
+            st.statusMessage = LStr(en,
+                                    L"汉化词库已在线热更新至 v" + installedVer + L"！" + hotReloadNote,
+                                    L"ZH JSON hot-updated to v" + installedVer + L"! " + hotReloadNote);
         } else if (!downloadedDllPeVer.empty()) {
-            st.statusMessage = L"汉化包已成功升级至 v" + installedVer +
-                               L"（PE 版本校验通过，旧文件已备份为 .bak）";
+            st.statusMessage = LStr(en,
+                                    L"汉化包已成功升级至 v" + installedVer + L"（PE 版本校验通过，旧文件已备份为 .bak）",
+                                    L"ZH patch updated to v" + installedVer + L" (PE verified; backups saved as .bak)");
         } else {
-            st.statusMessage = L"汉化包已成功升级至 v" + installedVer + L"（旧文件已备份为 .bak）";
+            st.statusMessage = LStr(en,
+                                    L"汉化包已成功升级至 v" + installedVer + L"（旧文件已备份为 .bak）",
+                                    L"ZH patch updated to v" + installedVer + L" (backups saved as .bak)");
         }
         st.statusSeq++;
     }
@@ -2837,6 +2924,7 @@ struct UpdateManager::Impl {
         }
 
         // Transition phase synchronously before spawning thread so callers see in-flight state immediately
+        const bool en = englishUi.load(std::memory_order_acquire);
         {
             SrwExclusiveLock guard(lock);
             auto& st = ChannelRefLocked(ch);
@@ -2847,8 +2935,8 @@ struct UpdateManager::Impl {
                 st.totalBytes = 0;
                 st.lastSuccess = true;
                 st.statusMessage = (ch == UpdateChannel::Trainer)
-                                       ? L"正在探测修改器新版本..."
-                                       : L"正在探测汉化包新版本...";
+                                       ? LText(en, L"正在探测修改器新版本...", L"Checking for trainer updates...")
+                                       : LText(en, L"正在探测汉化包新版本...", L"Checking for ZH patch updates...");
                 st.statusSeq++;
             } else if (st.mode != UpdateMode::ExternalLink) {
                 st.phase = UpdatePhase::Downloading;
@@ -2856,8 +2944,8 @@ struct UpdateManager::Impl {
                 st.downloadedBytes = 0;
                 st.lastSuccess = true;
                 st.statusMessage = (ch == UpdateChannel::Trainer)
-                                       ? L"正在准备下载修改器更新..."
-                                       : L"正在准备下载汉化包更新...";
+                                       ? LText(en, L"正在准备下载修改器更新...", L"Preparing trainer download...")
+                                       : LText(en, L"正在准备下载汉化包更新...", L"Preparing ZH patch download...");
                 st.statusSeq++;
             }
         }
@@ -2867,7 +2955,7 @@ struct UpdateManager::Impl {
         if (!h) {
             delete task;
             BusyFlag(ch).store(false, std::memory_order_release);
-            SetChannelError(ch, L"启动后台更新线程失败");
+            SetChannelError(ch, LText(en, L"启动后台更新线程失败", L"Failed to start background update thread"));
             return false;
         }
         hRef = h;
@@ -2888,6 +2976,7 @@ UpdateManager::~UpdateManager() {
 bool UpdateManager::Initialize() {
     {
         SrwExclusiveLock guard(impl_->lock);
+        const bool en = impl_->englishUi.load(std::memory_order_acquire);
         impl_->cancelRequested.store(false, std::memory_order_release);
         impl_->trainerHttpSlot.Reset();
         impl_->zhPatchHttpSlot.Reset();
@@ -2896,15 +2985,17 @@ bool UpdateManager::Initialize() {
         impl_->snapshot.trainer.mode = UpdateMode::ExternalLink;
         impl_->snapshot.trainer.localVersion = kTrainerVersion;
         impl_->snapshot.trainer.externalUrl = kDefaultTrainerQuarkUrl;
-        impl_->snapshot.trainer.externalLabel = kDefaultDomesticLabel;
+        impl_->snapshot.trainer.externalLabel = en ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
         impl_->snapshot.trainer.githubUrl = kDefaultTrainerGitHubUrl;
-        impl_->snapshot.trainer.statusMessage = L"点击“探测修改器升级”检查最新版本";
+        impl_->snapshot.trainer.statusMessage = LText(
+            en, L"点击“探测修改器升级”检查最新版本", L"Click \"Check Update\" to check for trainer updates");
         impl_->snapshot.zhPatch.channel = UpdateChannel::ZhPatch;
         impl_->snapshot.zhPatch.mode = UpdateMode::ExternalLink;
         impl_->snapshot.zhPatch.externalUrl = kDefaultZhPatchQuarkUrl;
-        impl_->snapshot.zhPatch.externalLabel = kDefaultDomesticLabel;
+        impl_->snapshot.zhPatch.externalLabel = en ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
         impl_->snapshot.zhPatch.githubUrl = kDefaultZhPatchGitHubUrl;
-        impl_->snapshot.zhPatch.statusMessage = L"点击“探测汉化包升级”检查最新版本";
+        impl_->snapshot.zhPatch.statusMessage = LText(
+            en, L"点击“探测汉化包升级”检查最新版本", L"Click \"Check Update\" to check for ZH patch updates");
         impl_->LoadConfigLocked();
     }
     impl_->RefreshLocalStateInternal();
@@ -2974,6 +3065,55 @@ bool UpdateManager::SetGameDirOverride(const std::wstring& gameDir) {
     return saved;
 }
 
+bool UpdateManager::SetLanguagePreference(const std::wstring& lang) {
+    const std::wstring norm = ToLowerWide(TrimWide(lang));
+    std::wstring validLang;
+    if (norm == L"zh" || norm == L"en") {
+        validLang = norm;
+    }
+    bool saved = false;
+    {
+        SrwExclusiveLock guard(impl_->lock);
+        impl_->snapshot.config.language = validLang;
+        saved = impl_->SaveConfigLocked();
+    }
+    if (validLang == L"en") {
+        SetEnglishUi(true);
+    } else if (validLang == L"zh") {
+        SetEnglishUi(false);
+    }
+    return saved;
+}
+
+void UpdateManager::SetEnglishUi(bool english) {
+    impl_->englishUi.store(english, std::memory_order_release);
+    {
+        SrwExclusiveLock guard(impl_->lock);
+        auto refreshChannelText = [&](ChannelUpdateStatus& st, bool isTrainer) {
+            st.externalLabel = english ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
+            if (st.phase == UpdatePhase::Idle) {
+                st.statusMessage = isTrainer
+                    ? LText(english, L"点击“探测修改器升级”检查最新版本", L"Click \"Check Update\" to check for trainer updates")
+                    : LText(english, L"点击“探测汉化包升级”检查最新版本", L"Click \"Check Update\" to check for ZH patch updates");
+                st.statusSeq++;
+            } else if (st.phase == UpdatePhase::UpToDate && !st.localVersion.empty()) {
+                st.statusMessage = isTrainer
+                    ? LStr(english, L"修改器已是最新版本 (v" + st.localVersion + L")", L"Trainer is up to date (v" + st.localVersion + L")")
+                    : LStr(english, L"汉化包已是最新版本 (v" + st.localVersion + L")", L"ZH patch is up to date (v" + st.localVersion + L")");
+                st.statusSeq++;
+            } else if (st.phase == UpdatePhase::UpdateAvailable && !st.remoteVersion.empty()) {
+                st.statusMessage = isTrainer
+                    ? LStr(english, L"发现修改器新版本 v" + st.remoteVersion, L"Trainer update v" + st.remoteVersion + L" available")
+                    : LStr(english, L"发现汉化包新版本 v" + st.remoteVersion, L"ZH patch update v" + st.remoteVersion + L" available");
+                st.statusSeq++;
+            }
+        };
+        refreshChannelText(impl_->snapshot.trainer, true);
+        refreshChannelText(impl_->snapshot.zhPatch, false);
+    }
+    impl_->RefreshLocalStateInternal();
+}
+
 bool UpdateManager::ReloadConfig() {
     {
         SrwExclusiveLock guard(impl_->lock);
@@ -3003,6 +3143,7 @@ bool UpdateManager::ApplyUpdateAsync(UpdateChannel channel) {
 }
 
 bool UpdateManager::OpenExternalDownloadLink(UpdateChannel channel) {
+    const bool en = impl_->englishUi.load(std::memory_order_acquire);
     std::wstring url;
     {
         SrwSharedLock guard(impl_->lock);
@@ -3014,18 +3155,19 @@ bool UpdateManager::OpenExternalDownloadLink(UpdateChannel channel) {
     const HINSTANCE res = ShellExecuteW(
         nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(res) <= 32) {
-        impl_->SetChannelError(channel, L"打开默认浏览器失败");
+        impl_->SetChannelError(channel, LText(en, L"打开默认浏览器失败", L"Failed to open default browser"));
         return false;
     }
     SrwExclusiveLock guard(impl_->lock);
     auto& st = impl_->ChannelRefLocked(channel);
     st.lastSuccess = true;
-    st.statusMessage = L"已在默认浏览器打开夸克网盘下载页";
+    st.statusMessage = LText(en, L"已在默认浏览器打开夸克网盘下载页", L"Opened Quark Drive download page in browser");
     st.statusSeq++;
     return true;
 }
 
 bool UpdateManager::OpenGitHubReleaseLink(UpdateChannel channel) {
+    const bool en = impl_->englishUi.load(std::memory_order_acquire);
     std::wstring url;
     {
         SrwSharedLock guard(impl_->lock);
@@ -3037,18 +3179,19 @@ bool UpdateManager::OpenGitHubReleaseLink(UpdateChannel channel) {
     const HINSTANCE res = ShellExecuteW(
         nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(res) <= 32) {
-        impl_->SetChannelError(channel, L"打开 GitHub Release 页面失败");
+        impl_->SetChannelError(channel, LText(en, L"打开 GitHub Release 页面失败", L"Failed to open GitHub Release page"));
         return false;
     }
     SrwExclusiveLock guard(impl_->lock);
     auto& st = impl_->ChannelRefLocked(channel);
     st.lastSuccess = true;
-    st.statusMessage = L"已在默认浏览器打开 GitHub Release 下载页";
+    st.statusMessage = LText(en, L"已在默认浏览器打开 GitHub Release 下载页", L"Opened GitHub Releases page in browser");
     st.statusSeq++;
     return true;
 }
 
 bool UpdateManager::TriggerZhPatchHotReload(std::wstring* outMessage) {
+    const bool en = impl_->englishUi.load(std::memory_order_acquire);
     std::wstring gameDir;
     {
         SrwSharedLock guard(impl_->lock);
@@ -3061,7 +3204,7 @@ bool UpdateManager::TriggerZhPatchHotReload(std::wstring* outMessage) {
     }
 
     std::wstring msg;
-    const bool ok = SendF9HotReloadToGame(&msg, gameDir);
+    const bool ok = SendF9HotReloadToGame(&msg, gameDir, en);
     if (outMessage) {
         *outMessage = msg;
     }
@@ -3073,7 +3216,9 @@ bool UpdateManager::TriggerZhPatchHotReload(std::wstring* outMessage) {
     return ok;
 }
 
-bool UpdateManager::SendF9HotReloadToGame(std::wstring* outMessage, const std::wstring& gameDirHint) {
+bool UpdateManager::SendF9HotReloadToGame(std::wstring* outMessage,
+                                          const std::wstring& gameDirHint,
+                                          bool english) {
     auto setMsg = [&](const std::wstring& m) {
         if (outMessage) {
             *outMessage = m;
@@ -3083,7 +3228,9 @@ bool UpdateManager::SendF9HotReloadToGame(std::wstring* outMessage, const std::w
     DWORD gamePid = 0;
     std::wstring procGameDir;
     if (!FindRunningGameProcess(gamePid, procGameDir) || gamePid == 0) {
-        setMsg(L"游戏未运行（未检测到 NoRestForTheWicked.exe），请先启动游戏后再热重载");
+        setMsg(LText(english,
+                     L"游戏未运行（未检测到 NoRestForTheWicked.exe），请先启动游戏后再热重载",
+                     L"Game is not running (NoRestForTheWicked.exe not found); launch the game first"));
         return false;
     }
 
@@ -3091,31 +3238,34 @@ bool UpdateManager::SendF9HotReloadToGame(std::wstring* outMessage, const std::w
                                ? gameDirHint
                                : (!procGameDir.empty() ? procGameDir : DetectGameDirectory());
     if (gameDir.empty() || !FileExists(JoinPath(gameDir, kZhDllFileName))) {
-        setMsg(L"未检测到游戏目录下的 version.dll 汉化补丁");
+        setMsg(LText(english,
+                     L"未检测到游戏目录下的 version.dll 汉化补丁",
+                     L"ZH patch version.dll not found in the game folder"));
         return false;
     }
 
     HWND gameHwnd = FindGameWindowForPid(gamePid);
     if (!gameHwnd) {
-        setMsg(L"已检测到游戏进程，但尚未找到游戏主窗口（可能仍在启动中），请稍后再试");
+        setMsg(LText(english,
+                     L"已检测到游戏进程，但尚未找到游戏主窗口（可能仍在启动中），请稍后再试",
+                     L"Game process detected, but main window is not ready yet; try again shortly"));
         return false;
     }
 
     const std::wstring logPath = JoinPath(gameDir, kZhLogFileName);
     const uint64_t logSizeBefore = GetFileSizeBytes(logPath);
 
-    // Bit 30 = 0 (first key press, non-repeat); scan code 0x43 = F9.
-    // Posts directly to UnityWndClass without stealing focus from the trainer!
     constexpr LPARAM kF9DownLParam = 0x00430001;
     constexpr LPARAM kF9UpLParam   = static_cast<LPARAM>(0xC0430001u);
     if (!PostMessageW(gameHwnd, WM_KEYDOWN, VK_F9, kF9DownLParam)) {
-        setMsg(L"向游戏窗口发送 F9 热重载指令失败（若游戏以管理员权限运行，请以管理员身份运行修改器）");
+        setMsg(LText(english,
+                     L"向游戏窗口发送 F9 热重载指令失败（若游戏以管理员权限运行，请以管理员身份运行修改器）",
+                     L"Failed to post F9 reload to game window (try running trainer as Administrator)"));
         return false;
     }
     Sleep(20);
     PostMessageW(gameHwnd, WM_KEYUP, VK_F9, kF9UpLParam);
 
-    // Wait briefly (~300ms) for nrfw_zh's background reload thread + refresh to append to nrfw_zh_patch.log
     bool confirmedInLog = false;
     for (int attempt = 0; attempt < 7; ++attempt) {
         Sleep(50);
@@ -3132,9 +3282,13 @@ bool UpdateManager::SendF9HotReloadToGame(std::wstring* outMessage, const std::w
     }
 
     if (confirmedInLog) {
-        setMsg(L"已向游戏发送 F9 热重载指令并确认汉化刷新完成");
+        setMsg(LText(english,
+                     L"已向游戏发送 F9 热重载指令并确认汉化刷新完成",
+                     L"Sent F9 hot-reload to game and confirmed ZH patch refresh"));
     } else {
-        setMsg(L"已向游戏窗口发送 F9 热重载指令（请切回游戏查看汉化刷新效果）");
+        setMsg(LText(english,
+                     L"已向游戏窗口发送 F9 热重载指令（请切回游戏查看汉化刷新效果）",
+                     L"Sent F9 hot-reload signal to game window"));
     }
     return true;
 }

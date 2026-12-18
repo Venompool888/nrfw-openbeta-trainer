@@ -1162,6 +1162,12 @@ struct TrainerEngine::Impl {
     std::atomic<bool> running{false};
     std::atomic<bool> stopRequested{false};
     std::atomic<bool> forceBagRefresh{true};
+    std::atomic<bool> englishUi{false};
+
+    bool IsEnglish() const noexcept { return englishUi.load(); }
+    const wchar_t* Tr(const wchar_t* zh, const wchar_t* en) const noexcept {
+        return englishUi.load() ? en : zh;
+    }
 
     // Toggle states requested by UI
     std::atomic<bool> lockHp{false};
@@ -1889,7 +1895,7 @@ struct TrainerEngine::Impl {
 
     void ExecuteTransformBagItem(const ActiveWorldContext& world, const TransformItemRequest& req) {
         if (!compIds.InventoryValid() || !req.itemRef.Valid() || req.targetGuid == 0) {
-            PublishActionFeedback(false, L"替换物品失败：参数或背包组件无效");
+            PublishActionFeedback(false, Tr(L"替换物品失败：参数或背包组件无效", L"Transform failed: invalid parameters or inventory component"));
             return;
         }
         EnsureItemTablesResolved(world);
@@ -1897,7 +1903,7 @@ struct TrainerEngine::Impl {
         ResolvedInventory verInv{};
         ResolvedInventory predInv{};
         if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, verInv)) {
-            PublishActionFeedback(false, L"替换物品失败：无法解析角色背包");
+            PublishActionFeedback(false, Tr(L"替换物品失败：无法解析角色背包", L"Transform failed: unable to resolve hero inventory"));
             return;
         }
         ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
@@ -1905,11 +1911,11 @@ struct TrainerEngine::Impl {
         std::vector<uint8_t> verSlot;
         const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, req.itemRef, &verSlot);
         if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride) {
-            PublishActionFeedback(false, L"替换物品失败：该背包槽位已失效，请刷新背包");
+            PublishActionFeedback(false, Tr(L"替换物品失败：该背包槽位已失效，请刷新背包", L"Transform failed: bag slot expired, please refresh inventory"));
             return;
         }
         if (verSlot[kOffItemPendingDestroy] != 0) {
-            PublishActionFeedback(false, L"替换物品失败：该槽位正在销毁中");
+            PublishActionFeedback(false, Tr(L"替换物品失败：该槽位正在销毁中", L"Transform failed: slot is pending destruction"));
             return;
         }
 
@@ -1930,7 +1936,7 @@ struct TrainerEngine::Impl {
         }
 
         if (isEquipped && curCat != targetCat) {
-            PublishActionFeedback(false, L"该物品已装备，请先在游戏内卸下后再替换为其他类型");
+            PublishActionFeedback(false, Tr(L"该物品已装备，请先在游戏内卸下后再替换为其他类型", L"Item is equipped: unequip in-game before cross-category transform"));
             return;
         }
 
@@ -1942,7 +1948,7 @@ struct TrainerEngine::Impl {
                 armIdx = it->second;
             }
             if (armIdx <= 0) {
-                PublishActionFeedback(false, L"该武器/盾牌未在运行时 ArmamentSystem 中注册，已中止替换以防异常");
+                PublishActionFeedback(false, Tr(L"该武器/盾牌未在运行时 ArmamentSystem 中注册，已中止替换以防异常", L"Weapon/shield not found in runtime ArmamentSystem; transform aborted"));
                 return;
             }
         }
@@ -2075,24 +2081,28 @@ struct TrainerEngine::Impl {
 
         if (writtenFrames > 0) {
             FinalizeItemMutation(world, verInv, predInv, req.itemRef, isEquipped);
-            const std::wstring targetName = targetInfo ? std::wstring(targetInfo->nameZh) : std::to_wstring(req.targetGuid);
+            const std::wstring targetName =
+                targetInfo ? std::wstring(IsEnglish() ? targetInfo->nameEn : targetInfo->nameZh)
+                           : std::to_wstring(req.targetGuid);
             PublishActionFeedback(
                 true,
-                L"已将槽位替换为「" + targetName + L"」（若背包已打开请重开以刷新图标）");
+                IsEnglish()
+                    ? (L"Transformed slot into \"" + targetName + L"\" (reopen bag to refresh icon)")
+                    : (L"已将槽位替换为「" + targetName + L"」（若背包已打开请重开以刷新图标）"));
         } else {
-            PublishActionFeedback(false, L"写入目标物品数据失败");
+            PublishActionFeedback(false, Tr(L"写入目标物品数据失败", L"Failed to write target item data"));
         }
     }
 
     void ExecuteEditBagItemStats(const ActiveWorldContext& world, const EditItemStatsRequest& req) {
         if (!compIds.InventoryValid() || !req.itemRef.Valid()) {
-            PublishActionFeedback(false, L"修改物品属性失败：无效槽位");
+            PublishActionFeedback(false, Tr(L"修改物品属性失败：无效槽位", L"Item edit failed: invalid slot"));
             return;
         }
         ResolvedInventory verInv{};
         ResolvedInventory predInv{};
         if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, verInv)) {
-            PublishActionFeedback(false, L"修改物品属性失败：无法解析角色背包");
+            PublishActionFeedback(false, Tr(L"修改物品属性失败：无法解析角色背包", L"Item edit failed: unable to resolve hero inventory"));
             return;
         }
         ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
@@ -2100,7 +2110,7 @@ struct TrainerEngine::Impl {
         std::vector<uint8_t> verSlot;
         const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, req.itemRef, &verSlot);
         if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride || verSlot[kOffItemPendingDestroy] != 0) {
-            PublishActionFeedback(false, L"修改物品属性失败：槽位已失效");
+            PublishActionFeedback(false, Tr(L"修改物品属性失败：槽位已失效", L"Item edit failed: slot expired"));
             return;
         }
 
@@ -2119,7 +2129,7 @@ struct TrainerEngine::Impl {
             req.setCount && !req.setLevel && !req.setRarity && !req.repairDurability && !req.setExtraGemSlots;
         if (req.setCount && isNonStackable && clampedCnt != 1) {
             if (countOnlyReq) {
-                PublishActionFeedback(false, L"装备/工具类不可堆叠，数量固定为 1");
+                PublishActionFeedback(false, Tr(L"装备/工具类不可堆叠，数量固定为 1", L"Gear and tools are non-stackable (quantity fixed at 1)"));
                 return;
             }
         }
@@ -2173,30 +2183,37 @@ struct TrainerEngine::Impl {
         if (writtenFrames > 0) {
             FinalizeItemMutation(world, verInv, predInv, req.itemRef, isEquipped);
             if (countOnlyReq) {
-                PublishActionFeedback(true, L"已将物品数量修改为 ×" + std::to_wstring(clampedCnt));
+                PublishActionFeedback(
+                    true,
+                    IsEnglish()
+                        ? (L"Updated item quantity to x" + std::to_wstring(clampedCnt))
+                        : (L"已将物品数量修改为 ×" + std::to_wstring(clampedCnt)));
             } else {
-                PublishActionFeedback(true, L"已应用物品等级/稀有度/数量修改并触发属性重算");
+                PublishActionFeedback(
+                    true,
+                    Tr(L"已应用物品等级/稀有度/数量修改并触发属性重算",
+                       L"Applied item stats changes and triggered live recalculation"));
             }
         } else {
-            PublishActionFeedback(false, L"写入物品属性失败");
+            PublishActionFeedback(false, Tr(L"写入物品属性失败", L"Failed to write item stats"));
         }
     }
 
     void ExecuteSetBagItemAffixes(const ActiveWorldContext& world, const EditItemAffixesRequest& req) {
         if (!compIds.InventoryValid() || !req.itemRef.Valid()) {
-            PublishActionFeedback(false, L"修改词条失败：无效槽位");
+            PublishActionFeedback(false, Tr(L"修改词条失败：无效槽位", L"Affix edit failed: invalid slot"));
             return;
         }
         EnsureItemTablesResolved(world);
         if (!itemTables.ready) {
-            PublishActionFeedback(false, L"修改词条失败：运行时附魔索引表尚未就绪");
+            PublishActionFeedback(false, Tr(L"修改词条失败：运行时附魔索引表尚未就绪", L"Affix edit failed: runtime enchantment table not ready"));
             return;
         }
 
         ResolvedInventory verInv{};
         ResolvedInventory predInv{};
         if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, verInv)) {
-            PublishActionFeedback(false, L"修改词条失败：无法解析角色背包");
+            PublishActionFeedback(false, Tr(L"修改词条失败：无法解析角色背包", L"Affix edit failed: unable to resolve hero inventory"));
             return;
         }
         ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
@@ -2204,7 +2221,7 @@ struct TrainerEngine::Impl {
         std::vector<uint8_t> verSlot;
         const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, req.itemRef, &verSlot);
         if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride || verSlot[kOffItemPendingDestroy] != 0) {
-            PublishActionFeedback(false, L"修改词条失败：槽位已失效");
+            PublishActionFeedback(false, Tr(L"修改词条失败：槽位已失效", L"Affix edit failed: slot expired"));
             return;
         }
 
@@ -2214,7 +2231,7 @@ struct TrainerEngine::Impl {
         const bool canEnchant = (verSlot[kOffItemHasEnchantment] != 0) ||
                                 (curInfo && IsEnchantableCategory(curInfo->cat));
         if (!canEnchant) {
-            PublishActionFeedback(false, L"该物品类型不支持附魔词条");
+            PublishActionFeedback(false, Tr(L"该物品类型不支持附魔词条", L"This item type does not support affixes"));
             return;
         }
 
@@ -2229,7 +2246,7 @@ struct TrainerEngine::Impl {
             }
             auto it = itemTables.enchGuidToId.find(spec.guid);
             if (it == itemTables.enchGuidToId.end() || it->second == 0) {
-                PublishActionFeedback(false, L"所选词条未在游戏运行时附魔表中找到，已中止写入");
+                PublishActionFeedback(false, Tr(L"所选词条未在游戏运行时附魔表中找到，已中止写入", L"Selected affix not found in runtime table; write aborted"));
                 return;
             }
             rawAffixes[newCount].exaltStacks =
@@ -2244,7 +2261,7 @@ struct TrainerEngine::Impl {
         if (req.setFacet && req.facet.guid != 0) {
             auto it = itemTables.enchGuidToId.find(req.facet.guid);
             if (it == itemTables.enchGuidToId.end() || it->second == 0) {
-                PublishActionFeedback(false, L"所选刻面未在运行时附魔表中找到");
+                PublishActionFeedback(false, Tr(L"所选刻面未在运行时附魔表中找到", L"Selected facet not found in runtime table"));
                 return;
             }
             rawFacet.exaltStacks =
@@ -2296,9 +2313,11 @@ struct TrainerEngine::Impl {
             FinalizeItemMutation(world, verInv, predInv, req.itemRef, isEquipped);
             PublishActionFeedback(
                 true,
-                L"已更新装备词条（共 " + std::to_wstring(newCount) + L" 条，属性已触发实时重算）");
+                IsEnglish()
+                    ? (L"Updated affixes (" + std::to_wstring(newCount) + L" total; stats recalculating)")
+                    : (L"已更新装备词条（共 " + std::to_wstring(newCount) + L" 条，属性已触发实时重算）"));
         } else {
-            PublishActionFeedback(false, L"写入装备词条失败");
+            PublishActionFeedback(false, Tr(L"写入装备词条失败", L"Failed to write item affixes"));
         }
     }
 
@@ -2340,29 +2359,31 @@ struct TrainerEngine::Impl {
                     if (writtenFrames > 0) {
                         PublishActionFeedback(
                             true,
-                            L"已将角色等级设为 Lv." + std::to_wstring(targetLevel) + L"（基础属性立即刷新）");
+                            IsEnglish()
+                                ? (L"Set Hero level to Lv." + std::to_wstring(targetLevel) + L" (base stats updated)")
+                                : (L"已将角色等级设为 Lv." + std::to_wstring(targetLevel) + L"（基础属性立即刷新）"));
                     } else {
-                        PublishActionFeedback(false, L"修改等级失败：未找到 LevelComponent");
+                        PublishActionFeedback(false, Tr(L"修改等级失败：未找到 LevelComponent", L"Set level failed: LevelComponent not found"));
                     }
                     break;
                 }
 
                 case TrainerCommand::Type::SetClassInsight: {
                     if (cmd.classId <= 0 || cmd.classId > kMaxClassId) {
-                        PublishActionFeedback(false, L"无效的职业 ID");
+                        PublishActionFeedback(false, Tr(L"无效的职业 ID", L"Invalid class ID"));
                         break;
                     }
                     const int32_t newCur = std::clamp(cmd.value, 0, kMaxInsightPoints);
                     const ComponentLoc verCls =
                         GetHeroComponentLoc(proc, world.verEcs, compIds.classComp, kClassComponentSize);
                     if (!verCls.Valid()) {
-                        PublishActionFeedback(false, L"修改洞察失败：未找到 ClassComponent");
+                        PublishActionFeedback(false, Tr(L"修改洞察失败：未找到 ClassComponent", L"Set insights failed: ClassComponent not found"));
                         break;
                     }
                     const size_t slotOff = static_cast<size_t>(cmd.classId) * kClassSlotStride;
                     uint16_t oldTotal = 0;
                     if (!proc.Read<uint16_t>(verCls.addr + slotOff + kOffClassTotalPoints, oldTotal)) {
-                        PublishActionFeedback(false, L"读取职业洞察数据失败");
+                        PublishActionFeedback(false, Tr(L"读取职业洞察数据失败", L"Failed to read class insight data"));
                         break;
                     }
                     const uint16_t curU16 = static_cast<uint16_t>(newCur);
@@ -2397,23 +2418,24 @@ struct TrainerEngine::Impl {
                     if (writtenFrames > 0) {
                         PublishActionFeedback(
                             true,
-                            L"已设置职业洞察为 " + std::to_wstring(curU16) +
-                                L" / 累计 " + std::to_wstring(totU16));
+                            IsEnglish()
+                                ? (L"Set class Insights to " + std::to_wstring(curU16) + L" / Total " + std::to_wstring(totU16))
+                                : (L"已设置职业洞察为 " + std::to_wstring(curU16) + L" / 累计 " + std::to_wstring(totU16)));
                     } else {
-                        PublishActionFeedback(false, L"写入职业洞察失败");
+                        PublishActionFeedback(false, Tr(L"写入职业洞察失败", L"Failed to write class insights"));
                     }
                     break;
                 }
 
                 case TrainerCommand::Type::AddClassInsight: {
                     if (cmd.classId <= 0 || cmd.classId > kMaxClassId) {
-                        PublishActionFeedback(false, L"无效的职业 ID");
+                        PublishActionFeedback(false, Tr(L"无效的职业 ID", L"Invalid class ID"));
                         break;
                     }
                     const ComponentLoc verCls =
                         GetHeroComponentLoc(proc, world.verEcs, compIds.classComp, kClassComponentSize);
                     if (!verCls.Valid()) {
-                        PublishActionFeedback(false, L"增减洞察失败：未找到 ClassComponent");
+                        PublishActionFeedback(false, Tr(L"增减洞察失败：未找到 ClassComponent", L"Modify insights failed: ClassComponent not found"));
                         break;
                     }
                     const size_t slotOff = static_cast<size_t>(cmd.classId) * kClassSlotStride;
@@ -2421,7 +2443,7 @@ struct TrainerEngine::Impl {
                     uint16_t oldTot = 0;
                     if (!proc.Read<uint16_t>(verCls.addr + slotOff + kOffClassCurrentPoints, oldCur) ||
                         !proc.Read<uint16_t>(verCls.addr + slotOff + kOffClassTotalPoints, oldTot)) {
-                        PublishActionFeedback(false, L"读取职业洞察数据失败");
+                        PublishActionFeedback(false, Tr(L"读取职业洞察数据失败", L"Failed to read class insight data"));
                         break;
                     }
                     const int32_t newCur = std::clamp<int32_t>(
@@ -2461,10 +2483,11 @@ struct TrainerEngine::Impl {
                     if (writtenFrames > 0) {
                         PublishActionFeedback(
                             true,
-                            L"职业洞察已更新为 " + std::to_wstring(newCur) +
-                                L" / 累计 " + std::to_wstring(newTot));
+                            IsEnglish()
+                                ? (L"Class Insights updated to " + std::to_wstring(newCur) + L" / Total " + std::to_wstring(newTot))
+                                : (L"职业洞察已更新为 " + std::to_wstring(newCur) + L" / 累计 " + std::to_wstring(newTot)));
                     } else {
-                        PublishActionFeedback(false, L"写入职业洞察失败");
+                        PublishActionFeedback(false, Tr(L"写入职业洞察失败", L"Failed to write class insights"));
                     }
                     break;
                 }
@@ -2475,7 +2498,7 @@ struct TrainerEngine::Impl {
                     const ComponentLoc predCls =
                         GetHeroComponentLoc(proc, world.predEcs, compIds.classComp, kClassComponentSize);
                     if (!verCls.Valid()) {
-                        PublishActionFeedback(false, L"批量修改洞察失败：未找到 ClassComponent");
+                        PublishActionFeedback(false, Tr(L"批量修改洞察失败：未找到 ClassComponent", L"Batch insights failed: ClassComponent not found"));
                         break;
                     }
                     int updatedCount = 0;
@@ -2529,10 +2552,11 @@ struct TrainerEngine::Impl {
                     if (updatedCount > 0) {
                         PublishActionFeedback(
                             true,
-                            L"已为 " + std::to_wstring(updatedCount) + L" 个职业增加 " +
-                                std::to_wstring(cmd.value) + L" 洞察");
+                            IsEnglish()
+                                ? (L"Added +" + std::to_wstring(cmd.value) + L" Insights to " + std::to_wstring(updatedCount) + L" classes")
+                                : (L"已为 " + std::to_wstring(updatedCount) + L" 个职业增加 " + std::to_wstring(cmd.value) + L" 洞察"));
                     } else {
-                        PublishActionFeedback(false, L"批量增加职业洞察失败");
+                        PublishActionFeedback(false, Tr(L"批量增加职业洞察失败", L"Failed to add insights to classes"));
                     }
                     break;
                 }
@@ -2543,7 +2567,7 @@ struct TrainerEngine::Impl {
                     const ComponentLoc predCls =
                         GetHeroComponentLoc(proc, world.predEcs, compIds.classComp, kClassComponentSize);
                     if (!verCls.Valid()) {
-                        PublishActionFeedback(false, L"解锁职业失败：未找到 ClassComponent");
+                        PublishActionFeedback(false, Tr(L"解锁职业失败：未找到 ClassComponent", L"Unlock classes failed: ClassComponent not found"));
                         break;
                     }
                     int unlockedCount = 0;
@@ -2580,9 +2604,11 @@ struct TrainerEngine::Impl {
                     if (unlockedCount > 0) {
                         PublishActionFeedback(
                             true,
-                            L"已解锁 " + std::to_wstring(unlockedCount) + L" 个职业的发现状态");
+                            IsEnglish()
+                                ? (L"Unlocked Discovered status for " + std::to_wstring(unlockedCount) + L" classes")
+                                : (L"已解锁 " + std::to_wstring(unlockedCount) + L" 个职业的发现状态"));
                     } else {
-                        PublishActionFeedback(false, L"解锁全部职业失败");
+                        PublishActionFeedback(false, Tr(L"解锁全部职业失败", L"Failed to unlock all classes"));
                     }
                     break;
                 }
@@ -2610,9 +2636,13 @@ struct TrainerEngine::Impl {
                     }
                     if (writtenFrames > 0) {
                         forceBagRefresh.store(true);
-                        PublishActionFeedback(true, L"已将金币（铜币值）设为 " + std::to_wstring(clamped));
+                        PublishActionFeedback(
+                            true,
+                            IsEnglish()
+                                ? (L"Set Gold (copper value) to " + std::to_wstring(clamped))
+                                : (L"已将金币（铜币值）设为 " + std::to_wstring(clamped)));
                     } else {
-                        PublishActionFeedback(false, L"修改金币失败：未找到 HeroInventoryComponent");
+                        PublishActionFeedback(false, Tr(L"修改金币失败：未找到 HeroInventoryComponent", L"Set gold failed: HeroInventoryComponent not found"));
                     }
                     break;
                 }
@@ -2628,9 +2658,13 @@ struct TrainerEngine::Impl {
                     }
                     if (writtenFrames > 0) {
                         forceBagRefresh.store(true);
-                        PublishActionFeedback(true, L"已将试炼货币设为 " + std::to_wstring(clamped));
+                        PublishActionFeedback(
+                            true,
+                            IsEnglish()
+                                ? (L"Set Crucible Gloamseed to " + std::to_wstring(clamped))
+                                : (L"已将试炼货币设为 " + std::to_wstring(clamped)));
                     } else {
-                        PublishActionFeedback(false, L"修改试炼货币失败：未找到 HeroInventoryComponent");
+                        PublishActionFeedback(false, Tr(L"修改试炼货币失败：未找到 HeroInventoryComponent", L"Set Crucible currency failed: HeroInventoryComponent not found"));
                     }
                     break;
                 }
@@ -2925,7 +2959,7 @@ struct TrainerEngine::Impl {
             next.connected = false;
             next.inWorld = false;
             next.pid = 0;
-            next.statusMessage = L"未检测到游戏";
+            next.statusMessage = Tr(L"未检测到游戏", L"Game Not Detected");
             CommitSnapshot(next);
             DrainPendingCommandsNotInWorld();
             return;
@@ -2936,7 +2970,7 @@ struct TrainerEngine::Impl {
 
         if (gameAssembly.base == 0) {
             if (!proc.GetModuleInfo(kGameAssemblyName, gameAssembly)) {
-                next.statusMessage = L"等待 GameAssembly.dll 加载";
+                next.statusMessage = Tr(L"等待 GameAssembly.dll 加载", L"Waiting for GameAssembly.dll");
                 CommitSnapshot(next);
                 DrainPendingCommandsNotInWorld();
                 return;
@@ -2944,7 +2978,7 @@ struct TrainerEngine::Impl {
         }
 
         if (!EnsureRuntimeResolved()) {
-            next.statusMessage = L"正在解析 IL2CPP 运行时...";
+            next.statusMessage = Tr(L"正在解析 IL2CPP 运行时...", L"Resolving IL2CPP runtime...");
             CommitSnapshot(next);
             DrainPendingCommandsNotInWorld();
             return;
@@ -2957,7 +2991,7 @@ struct TrainerEngine::Impl {
             next.hasVerifiedFrame = hasVerified;
             next.hasPredictedFrame = hasPredicted;
             next.inWorld = false;
-            next.statusMessage = L"已连接游戏，等待进入世界";
+            next.statusMessage = Tr(L"已连接游戏，等待进入世界", L"Attached, Waiting for World");
             appliedLockHp = false;
             appliedLockStamina = false;
             appliedInfiniteFocus = false;
@@ -2980,7 +3014,7 @@ struct TrainerEngine::Impl {
         next.inWorld = true;
         next.hasVerifiedFrame = hasVerified;
         next.hasPredictedFrame = hasPredicted;
-        next.statusMessage = L"已连接游戏";
+        next.statusMessage = Tr(L"已连接游戏", L"Connected");
 
         ApplyRealTimeToggles(world);
         ExecutePendingCommands(world);
@@ -2995,7 +3029,7 @@ struct TrainerEngine::Impl {
             pending.swap(commandQueue);
         }
         if (!pending.empty()) {
-            PublishActionFeedback(false, L"尚未进入游戏世界，无法应用修改");
+            PublishActionFeedback(false, Tr(L"尚未进入游戏世界，无法应用修改", L"Not in game world yet; cannot apply changes"));
         }
     }
 
@@ -3028,6 +3062,11 @@ void TrainerEngine::Stop() {
     }
 }
 
+void TrainerEngine::SetEnglishUi(bool english) {
+    impl_->englishUi.store(english);
+    impl_->WakeWorker();
+}
+
 LiveSnapshot TrainerEngine::GetSnapshot() const {
     SrwSharedLock guard(impl_->snapshotLock);
     return impl_->snapshot;
@@ -3035,31 +3074,46 @@ LiveSnapshot TrainerEngine::GetSnapshot() const {
 
 void TrainerEngine::SetLockHp(bool enabled) {
     impl_->lockHp.store(enabled);
-    impl_->PublishActionFeedback(true, enabled ? L"已开启：实时锁血 (F1)" : L"已关闭：实时锁血 (F1)");
+    impl_->PublishActionFeedback(
+        true,
+        enabled ? impl_->Tr(L"已开启：实时锁血 (F1)", L"Enabled: Lock HP (F1)")
+                : impl_->Tr(L"已关闭：实时锁血 (F1)", L"Disabled: Lock HP (F1)"));
     impl_->WakeWorker();
 }
 
 void TrainerEngine::SetLockStamina(bool enabled) {
     impl_->lockStamina.store(enabled);
-    impl_->PublishActionFeedback(true, enabled ? L"已开启：实时锁体力 (F2)" : L"已关闭：实时锁体力 (F2)");
+    impl_->PublishActionFeedback(
+        true,
+        enabled ? impl_->Tr(L"已开启：实时锁体力 (F2)", L"Enabled: Lock Stamina (F2)")
+                : impl_->Tr(L"已关闭：实时锁体力 (F2)", L"Disabled: Lock Stamina (F2)"));
     impl_->WakeWorker();
 }
 
 void TrainerEngine::SetInfiniteFocus(bool enabled) {
     impl_->infiniteFocus.store(enabled);
-    impl_->PublishActionFeedback(true, enabled ? L"已开启：无限专注 (F3)" : L"已关闭：无限专注 (F3)");
+    impl_->PublishActionFeedback(
+        true,
+        enabled ? impl_->Tr(L"已开启：无限专注 (F3)", L"Enabled: Infinite Focus (F3)")
+                : impl_->Tr(L"已关闭：无限专注 (F3)", L"Disabled: Infinite Focus (F3)"));
     impl_->WakeWorker();
 }
 
 void TrainerEngine::SetInvincible(bool enabled) {
     impl_->invincible.store(enabled);
-    impl_->PublishActionFeedback(true, enabled ? L"已开启：无敌防死 (F4)" : L"已关闭：无敌防死 (F4)");
+    impl_->PublishActionFeedback(
+        true,
+        enabled ? impl_->Tr(L"已开启：无敌防死 (F4)", L"Enabled: Invincible (F4)")
+                : impl_->Tr(L"已关闭：无敌防死 (F4)", L"Disabled: Invincible (F4)"));
     impl_->WakeWorker();
 }
 
 void TrainerEngine::SetInvisible(bool enabled) {
     impl_->invisible.store(enabled);
-    impl_->PublishActionFeedback(true, enabled ? L"已开启：隐身模式 (F5)" : L"已关闭：隐身模式 (F5)");
+    impl_->PublishActionFeedback(
+        true,
+        enabled ? impl_->Tr(L"已开启：隐身模式 (F5)", L"Enabled: Invisibility (F5)")
+                : impl_->Tr(L"已关闭：隐身模式 (F5)", L"Disabled: Invisibility (F5)"));
     impl_->WakeWorker();
 }
 
@@ -3080,7 +3134,7 @@ bool TrainerEngine::RequestSetClassInsight(int32_t classId, int32_t currentPoint
         return false;
     }
     if (classId <= 0 || classId > kMaxClassId) {
-        impl_->PublishActionFeedback(false, L"无效的职业 ID");
+        impl_->PublishActionFeedback(false, impl_->Tr(L"无效的职业 ID", L"Invalid class ID"));
         return false;
     }
     TrainerCommand cmd{};
@@ -3097,7 +3151,7 @@ bool TrainerEngine::RequestAddClassInsight(int32_t classId, int32_t delta) {
         return false;
     }
     if (classId <= 0 || classId > kMaxClassId) {
-        impl_->PublishActionFeedback(false, L"无效的职业 ID");
+        impl_->PublishActionFeedback(false, impl_->Tr(L"无效的职业 ID", L"Invalid class ID"));
         return false;
     }
     TrainerCommand cmd{};

@@ -7,7 +7,7 @@
 
 namespace nrfw {
 
-inline constexpr const wchar_t* kTrainerVersion = L"0.2.2";
+inline constexpr const wchar_t* kTrainerVersion = L"0.2.3";
 inline constexpr const wchar_t* kDefaultConfigFileName = L"updater_config.json";
 inline constexpr const wchar_t* kZhVersionMetaFileName = L"nrfw_zh_version.json";
 
@@ -72,6 +72,7 @@ struct UpdaterConfig {
     std::wstring workerBaseUrl;                 // e.g. L"https://update.example.com"
     std::wstring manifestPath = L"/manifest.json";
     std::wstring gameDirOverride;               // Optional manual override for Open Beta game root
+    std::wstring language;                      // L"" = auto-detect, L"zh" = Chinese, L"en" = English
     bool autoCheckOnStartup = false;
 };
 
@@ -109,6 +110,8 @@ public:
     // Config helpers (persisted to updater_config.json)
     bool SetWorkerBaseUrl(const std::wstring& url);
     bool SetGameDirOverride(const std::wstring& gameDir);
+    bool SetLanguagePreference(const std::wstring& lang);
+    void SetEnglishUi(bool english);
     bool ReloadConfig();
     std::wstring GetConfigFilePath() const;
 
@@ -140,7 +143,8 @@ public:
     static std::wstring DetectGameDirectory();
     static bool IsGameProcessRunning();
     static bool SendF9HotReloadToGame(std::wstring* outMessage = nullptr,
-                                      const std::wstring& gameDirHint = {});
+                                      const std::wstring& gameDirHint = {},
+                                      bool english = false);
 
 private:
     struct Impl;
