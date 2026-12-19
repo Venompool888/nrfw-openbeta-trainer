@@ -189,6 +189,13 @@ enum ControlId : int {
     ID_BTN_LEVEL_INC5,
     ID_BTN_LEVEL_MAX,
 
+    ID_EDIT_CERIM_CORE,
+    ID_BTN_CERIM_APPLY,
+    ID_BTN_CERIM_DEC1,
+    ID_BTN_CERIM_INC1,
+    ID_BTN_CERIM_INC5,
+    ID_BTN_CERIM_INC10,
+
     ID_EDIT_ACTIVE_INSIGHT,
     ID_BTN_ACTIVE_SET,
     ID_BTN_ACTIVE_ADD1K,
@@ -349,6 +356,10 @@ struct UiLayout {
     RECT classColHeader{};
     RECT listFrame{};
     RECT levelEditFrame{};
+    RECT cerimDivider{};
+    RECT cerimHeaderRc{};
+    RECT cerimEditFrame{};
+    RECT levelNoteRc{};
     RECT activeEditFrame{};
     RECT classEditFrame{};
 
@@ -1226,6 +1237,7 @@ private:
 
         setBtn(ID_BTN_LEVEL_APPLY, hBtnLevelApply_, T(L"应用等级", L"Apply Level"));
         setBtn(ID_BTN_LEVEL_MAX,   hBtnLevelMax_,   T(L"设为 60",  L"Set 60"));
+        setBtn(ID_BTN_CERIM_APPLY, hBtnCerimApply_, T(L"应用核心", L"Apply Cores"));
 
         setBtn(ID_BTN_ACTIVE_SET,    hBtnActiveSet_,    T(L"设为",   L"Set"));
         setBtn(ID_BTN_ACTIVE_ADD1K,  hBtnActiveAdd1k_,  T(L"+1000",  L"+1K"));
@@ -1367,6 +1379,13 @@ private:
         hBtnLevelInc5_  = CreateCustomButton(hwnd_, ID_BTN_LEVEL_INC5,  L"+5",      ButtonStyle::Normal);
         hBtnLevelMax_   = CreateCustomButton(hwnd_, ID_BTN_LEVEL_MAX,   L"设为 60", ButtonStyle::Normal);
 
+        hEditCerimCore_ = CreateDarkEdit(hwnd_, ID_EDIT_CERIM_CORE, L"0", ID_BTN_CERIM_APPLY, true, 6);
+        hBtnCerimApply_ = CreateCustomButton(hwnd_, ID_BTN_CERIM_APPLY, L"应用核心", ButtonStyle::PrimaryGold);
+        hBtnCerimDec1_  = CreateCustomButton(hwnd_, ID_BTN_CERIM_DEC1,  L"-1",      ButtonStyle::Normal);
+        hBtnCerimInc1_  = CreateCustomButton(hwnd_, ID_BTN_CERIM_INC1,  L"+1",      ButtonStyle::Normal);
+        hBtnCerimInc5_  = CreateCustomButton(hwnd_, ID_BTN_CERIM_INC5,  L"+5",      ButtonStyle::Normal);
+        hBtnCerimInc10_ = CreateCustomButton(hwnd_, ID_BTN_CERIM_INC10, L"+10",     ButtonStyle::Normal);
+
         hEditActiveInsight_ = CreateDarkEdit(hwnd_, ID_EDIT_ACTIVE_INSIGHT, L"10000", ID_BTN_ACTIVE_SET, true, 6);
         hBtnActiveSet_      = CreateCustomButton(hwnd_, ID_BTN_ACTIVE_SET,    L"设为",   ButtonStyle::PrimaryGold);
         hBtnActiveAdd1k_    = CreateCustomButton(hwnd_, ID_BTN_ACTIVE_ADD1K,  L"+1000",  ButtonStyle::Normal);
@@ -1397,6 +1416,7 @@ private:
         coreControls_ = {
             hToggleHp_, hToggleStamina_, hToggleFocus_, hToggleInvincible_, hToggleInvisible_, hToggleDurability_,
             hEditLevel_, hBtnLevelApply_, hBtnLevelDec1_, hBtnLevelInc1_, hBtnLevelInc5_, hBtnLevelMax_,
+            hEditCerimCore_, hBtnCerimApply_, hBtnCerimDec1_, hBtnCerimInc1_, hBtnCerimInc5_, hBtnCerimInc10_,
             hEditActiveInsight_, hBtnActiveSet_, hBtnActiveAdd1k_, hBtnActiveAdd10k_, hBtnActiveMax_,
             hListClasses_, hEditClassInsight_, hBtnClassSet_, hBtnClassAdd1k_, hBtnClassAdd10k_,
             hBtnClassMax_, hBtnSelectActive_, hBtnAllAdd10k_, hBtnUnlockAll_
@@ -1723,6 +1743,7 @@ private:
 
     void ApplyFontsToControls() {
         SendMessageW(hEditLevel_,         WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditCerimCore_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hEditActiveInsight_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hEditClassInsight_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hListClasses_,       WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.body),     TRUE);
@@ -2330,8 +2351,8 @@ private:
             const int rx = M + leftW + colGap;
 
             int ly = contentTop;
-            const bool compactH = (contentH < S(600));
-            const int vitalsH = compactH ? S(124) : S(142);
+            const bool compactH = (contentH < S(620));
+            const int vitalsH = compactH ? S(106) : S(124);
             layout_.vitalsCard = { lx, ly, lx + leftW, ly + vitalsH };
             {
                 const int padX = S(14);
@@ -2339,22 +2360,22 @@ private:
                 const int valW = S(108);
                 const int barX = lx + padX + lblW;
                 const int barR = lx + leftW - padX - valW - S(6);
-                const int r0 = ly + (compactH ? S(41) : S(44));
-                const int step = compactH ? S(26) : S(31);
-                layout_.hpBarTrack      = { barX, r0,          barR, r0 + S(18) };
+                const int r0 = ly + (compactH ? S(35) : S(40));
+                const int step = compactH ? S(23) : S(27);
+                layout_.hpBarTrack      = { barX, r0,          barR, r0 + S(16) };
                 layout_.staminaBarTrack = { barX, r0 + step,   barR, r0 + step + S(13) };
                 layout_.focusBarTrack   = { barX, r0 + 2*step, barR, r0 + 2*step + S(13) };
             }
             ly += vitalsH + G;
 
-            const int togglesH = compactH ? S(244) : S(276);
+            const int togglesH = compactH ? S(216) : S(246);
             layout_.togglesCard = { lx, ly, lx + leftW, ly + togglesH };
             {
                 const int padX = S(14);
                 const int tileW = leftW - 2 * padX;
-                const int tileH = compactH ? S(26) : S(30);
-                const int rowGap = compactH ? S(4) : S(5);
-                int ty = ly + (compactH ? S(38) : S(40));
+                const int tileH = compactH ? S(24) : S(27);
+                const int rowGap = compactH ? S(3) : S(4);
+                int ty = ly + (compactH ? S(32) : S(36));
                 MoveWindow(hToggleHp_,         lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
                 MoveWindow(hToggleStamina_,    lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
                 MoveWindow(hToggleFocus_,      lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
@@ -2364,18 +2385,21 @@ private:
             }
             ly += togglesH + G;
 
-            layout_.levelCard = { lx, ly, lx + leftW, std::max<LONG>(ly + S(130), contentBottom) };
+            layout_.levelCard = { lx, ly, lx + leftW, std::max<LONG>(ly + S(182), contentBottom) };
             {
                 const int padX = S(14);
-                const int ctrlH = S(26);
-                const int r0 = ly + (compactH ? S(44) : S(54));
+                const int ctrlH = compactH ? S(22) : S(26);
+                const int rowGap = compactH ? S(4) : S(6);
+                const int editPadY = compactH ? S(3) : S(5);
+                const int editTrimH = compactH ? S(5) : S(8);
+                const int r0 = ly + (compactH ? S(33) : S(38));
                 int x = lx + padX + S(112);
-                const int editW = S(58);
+                const int editW = S(64);
                 layout_.levelEditFrame = { x, r0, x + editW, r0 + ctrlH };
-                MoveWindow(hEditLevel_, x + S(3), r0 + S(5), editW - S(6), ctrlH - S(8), TRUE);
+                MoveWindow(hEditLevel_, x + S(3), r0 + editPadY, editW - S(6), ctrlH - editTrimH, TRUE);
                 MoveWindow(hBtnLevelApply_, x + editW + S(8), r0, (lx + leftW - padX) - (x + editW + S(8)), ctrlH, TRUE);
 
-                const int r1 = r0 + ctrlH + (compactH ? S(7) : S(9));
+                const int r1 = r0 + ctrlH + rowGap;
                 const int qGap = S(8);
                 const int qW = (leftW - 2 * padX - 3 * qGap) / 4;
                 int qx = lx + padX;
@@ -2383,6 +2407,30 @@ private:
                 MoveWindow(hBtnLevelInc1_, qx, r1, qW, ctrlH, TRUE); qx += qW + qGap;
                 MoveWindow(hBtnLevelInc5_, qx, r1, qW, ctrlH, TRUE); qx += qW + qGap;
                 MoveWindow(hBtnLevelMax_,  qx, r1, (lx + leftW - padX) - qx, ctrlH, TRUE);
+
+                const int divY = r1 + ctrlH + (compactH ? S(5) : S(8));
+                layout_.cerimDivider = { lx + padX, divY, lx + leftW - padX, divY + 1 };
+
+                const int subY = divY + (compactH ? S(4) : S(6));
+                const int subH = compactH ? S(15) : S(18);
+                layout_.cerimHeaderRc = { lx + padX, subY, lx + leftW - padX, subY + subH };
+
+                const int r2 = subY + subH + S(3);
+                layout_.cerimEditFrame = { x, r2, x + editW, r2 + ctrlH };
+                MoveWindow(hEditCerimCore_, x + S(3), r2 + editPadY, editW - S(6), ctrlH - editTrimH, TRUE);
+                MoveWindow(hBtnCerimApply_, x + editW + S(8), r2, (lx + leftW - padX) - (x + editW + S(8)), ctrlH, TRUE);
+
+                const int r3 = r2 + ctrlH + rowGap;
+                qx = lx + padX;
+                MoveWindow(hBtnCerimDec1_,  qx, r3, qW, ctrlH, TRUE); qx += qW + qGap;
+                MoveWindow(hBtnCerimInc1_,  qx, r3, qW, ctrlH, TRUE); qx += qW + qGap;
+                MoveWindow(hBtnCerimInc5_,  qx, r3, qW, ctrlH, TRUE); qx += qW + qGap;
+                MoveWindow(hBtnCerimInc10_, qx, r3, (lx + leftW - padX) - qx, ctrlH, TRUE);
+
+                const int noteH = compactH ? S(16) : S(18);
+                const int noteBotPad = S(6);
+                layout_.levelNoteRc = { lx + padX, layout_.levelCard.bottom - noteBotPad - noteH,
+                                        lx + leftW - padX, layout_.levelCard.bottom - noteBotPad };
             }
 
             // Right column: Full-height 24-Class Insights Card
@@ -3596,11 +3644,21 @@ private:
                     lastSyncedCrucible_ = safeCrucible;
                 }
             }
+            if (next.hasCerimCore) {
+                const int32_t safeCerim = std::max<int32_t>(0, next.cerimCoreCurrency);
+                if (focused != hEditCerimCore_ && lastSyncedCerimCore_ != safeCerim) {
+                    SetWindowTextW(hEditCerimCore_, std::to_wstring(safeCerim).c_str());
+                    lastSyncedCerimCore_ = safeCerim;
+                }
+            } else {
+                lastSyncedCerimCore_ = -1;
+            }
         } else {
             levelAutoSynced_ = false;
             activeClassAutoSelected_ = false;
             lastSyncedGold_ = -1;
             lastSyncedCrucible_ = -1;
+            lastSyncedCerimCore_ = -1;
         }
 
         SyncToggleButtonStates(next);
@@ -3628,7 +3686,9 @@ private:
         const bool levelChanged =
             (next.inWorld != snapshot_.inWorld) ||
             (next.level != snapshot_.level) ||
-            (next.experience != snapshot_.experience);
+            (next.experience != snapshot_.experience) ||
+            (next.hasCerimCore != snapshot_.hasCerimCore) ||
+            (next.cerimCoreCurrency != snapshot_.cerimCoreCurrency);
 
         const auto* prevAct = snapshot_.FindClassInsight(snapshot_.activeClassId);
         const auto* nextAct = next.FindClassInsight(next.activeClassId);
@@ -3788,6 +3848,31 @@ private:
                        : (L"已请求将角色等级设为 Lv." + lvStr), true);
     }
 
+    void ApplyTargetCerimCore(int32_t amount) {
+        amount = std::clamp(amount, 0, nrfw::kMaxCerimCoreCurrency);
+        std::wstring valStr = std::to_wstring(amount);
+        SetWindowTextW(hEditCerimCore_, valStr.c_str());
+
+        if (!snapshot_.inWorld) {
+            SetToast(T(L"请先进入游戏世界后再修改塞利姆核心", L"Enter the game world before editing Cerim Cores"), false);
+            return;
+        }
+        moonknightEngine_.RequestSetCerimCoreCurrency(amount);
+        SetToast(isEn_ ? (L"Requested Cerim Cores -> " + valStr)
+                       : (L"已请求将塞利姆核心设为 " + valStr), true);
+    }
+
+    void ApplyCerimCoreDelta(int32_t delta) {
+        if (!snapshot_.inWorld) {
+            SetToast(T(L"请先进入游戏世界后再修改塞利姆核心", L"Enter the game world before editing Cerim Cores"), false);
+            return;
+        }
+        moonknightEngine_.RequestAddCerimCoreCurrency(delta);
+        const std::wstring deltaStr = (delta >= 0 ? L"+" : L"") + std::to_wstring(delta);
+        SetToast(isEn_ ? (L"Requested Cerim Cores " + deltaStr)
+                       : (L"已请求调整塞利姆核心 " + deltaStr), true);
+    }
+
     void OnCommand(WPARAM wParam) {
         const int id = LOWORD(wParam);
         const int code = HIWORD(wParam);
@@ -3933,6 +4018,23 @@ private:
             case ID_BTN_LEVEL_INC1: ApplyTargetLevel(((snapshot_.inWorld && snapshot_.level >= 1) ? snapshot_.level : 1) + 1); break;
             case ID_BTN_LEVEL_INC5: ApplyTargetLevel(((snapshot_.inWorld && snapshot_.level >= 1) ? snapshot_.level : 1) + 5); break;
             case ID_BTN_LEVEL_MAX:  ApplyTargetLevel(nrfw::kMaxLevel); break;
+
+            case ID_BTN_CERIM_APPLY: {
+                int32_t val = 0;
+                if (!ParseEditInt(hEditCerimCore_, val) || val < 0 || val > nrfw::kMaxCerimCoreCurrency) {
+                    SetToast(isEn_
+                        ? (L"Enter a valid Cerim Core count (0–" + std::to_wstring(nrfw::kMaxCerimCoreCurrency) + L")")
+                        : (L"请输入有效的塞利姆核心数量 (0–" + std::to_wstring(nrfw::kMaxCerimCoreCurrency) + L")"),
+                        false);
+                    return;
+                }
+                ApplyTargetCerimCore(val);
+                break;
+            }
+            case ID_BTN_CERIM_DEC1:  ApplyCerimCoreDelta(-1);  break;
+            case ID_BTN_CERIM_INC1:  ApplyCerimCoreDelta(1);   break;
+            case ID_BTN_CERIM_INC5:  ApplyCerimCoreDelta(5);   break;
+            case ID_BTN_CERIM_INC10: ApplyCerimCoreDelta(10);  break;
 
             case ID_BTN_ACTIVE_SET: {
                 if (!snapshot_.inWorld || snapshot_.activeClassId <= 0) {
@@ -4779,7 +4881,7 @@ private:
         DrawTextStyled(hdc, T(L"全局热键 F1–F6 · 避让 F8/F9", L"Global Hotkeys F1–F6 · Avoids F8/F9"),
                        subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-        RECT footRc = { rc.left + S(14), rc.bottom - S(23), rc.right - S(14), rc.bottom - S(5) };
+        RECT footRc = { rc.left + S(14), rc.bottom - S(22), rc.right - S(14), rc.bottom - S(4) };
         DrawTextStyled(hdc, T(L"关闭开关或退出时自动恢复默认状态与原始标记",
                               L"Original flags & default behavior restored on toggle-off/exit"),
                        footRc, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -4787,25 +4889,43 @@ private:
 
     void PaintLevelCard(HDC hdc) {
         const RECT& rc = layout_.levelCard;
-        RECT liveRc = { rc.left + S(110), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"角色等级编辑", L"Level Editor"), venompoolFonts_, dpi_, liveRc.left - S(8));
+        RECT liveRc = { rc.left + S(168), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
+        DrawCardPanel(hdc, rc, T(L"角色等级与塞利姆核心", L"Level & Cerim Cores"), venompoolFonts_, dpi_, liveRc.left - S(6));
 
         std::wstring liveLv = (snapshot_.inWorld && snapshot_.level > 0)
             ? (std::wstring(T(L"当前 Lv.", L"Lv.")) + std::to_wstring(snapshot_.level) + L"  ·  XP: " + FormatNumberWithCommas(snapshot_.experience))
             : T(L"当前 Lv.—  ·  XP: —", L"Lv.—  ·  XP: —");
         DrawTextStyled(hdc, liveLv.c_str(), liveRc, venompoolFonts_.monoBold,
                        snapshot_.inWorld ? kTextPrimary : kTextMuted,
-                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         RECT lblRc = { rc.left + S(14), layout_.levelEditFrame.top, layout_.levelEditFrame.left - S(4), layout_.levelEditFrame.bottom };
         DrawTextStyled(hdc, T(L"目标等级 (1–60):", L"Target Lv (1–60):"), lblRc, venompoolFonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         DrawRoundRect(hdc, layout_.levelEditFrame, S(5), kBgInput,
                       (GetFocus() == hEditLevel_) ? kAccentGold : kBorderSubtle, 1);
 
-        RECT noteRc = { rc.left + S(14), rc.bottom - S(26), rc.right - S(14), rc.bottom - S(7) };
-        DrawTextStyled(hdc, T(L"改级后自动重算属性；HUD 经验条在下次获取经验或切菜单后刷新",
-                              L"Stats recalculate next tick; HUD XP bar refreshes on XP gain or menu"),
-                       noteRc, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawHLine(hdc, layout_.cerimDivider.left, layout_.cerimDivider.right, layout_.cerimDivider.top, kBorderSubtle);
+
+        const RECT& ch = layout_.cerimHeaderRc;
+        RECT cerimTitleRc = { ch.left, ch.top, ch.left + S(160), ch.bottom };
+        RECT cerimValRc   = { ch.left + S(160), ch.top, ch.right, ch.bottom };
+        DrawTextStyled(hdc, T(L"塞利姆核心 (未花费)", L"Cerim Cores (Unspent)"),
+                       cerimTitleRc, venompoolFonts_.small, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        std::wstring liveCore = (snapshot_.inWorld && snapshot_.hasCerimCore)
+            ? (std::wstring(T(L"当前 ", L"Cur ")) + FormatNumberWithCommas(snapshot_.cerimCoreCurrency))
+            : T(L"当前 —", L"Cur —");
+        DrawTextStyled(hdc, liveCore.c_str(), cerimValRc, venompoolFonts_.monoBold,
+                       (snapshot_.inWorld && snapshot_.hasCerimCore) ? kAccentGold : kTextMuted,
+                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+        RECT cerimLblRc = { rc.left + S(14), layout_.cerimEditFrame.top, layout_.cerimEditFrame.left - S(4), layout_.cerimEditFrame.bottom };
+        DrawTextStyled(hdc, T(L"目标数量:", L"Target Count:"), cerimLblRc, venompoolFonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawRoundRect(hdc, layout_.cerimEditFrame, S(5), kBgInput,
+                      (GetFocus() == hEditCerimCore_) ? kAccentGold : kBorderSubtle, 1);
+
+        DrawTextStyled(hdc, T(L"改级自动重算属性；改核心后重开核心界面刷新显示",
+                              L"Stats update next tick; reopen Core UI to refresh core count"),
+                       layout_.levelNoteRc, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
     void PaintInsightsCard(HDC hdc) {
@@ -5628,7 +5748,8 @@ private:
             COLORREF border = meta.active ? kAccentGold : (meta.hovered ? kBorderHover : kBorderSubtle);
             DrawRoundRect(hdc, local, S(6), fill, border, 1);
 
-            RECT hkRc = { S(8), S(5), S(38), h - S(5) };
+            const int hkPadY = (h <= S(24)) ? S(3) : S(5);
+            RECT hkRc = { S(8), hkPadY, S(38), h - hkPadY };
             DrawRoundRect(hdc, hkRc, S(4), meta.active ? kAccentGoldDim : kBgInput,
                           meta.active ? kBorderGold : kBorderSubtle, 1);
             DrawTextStyled(hdc, meta.hotkeyLabel ? meta.hotkeyLabel : L"", hkRc, venompoolFonts_.monoBold,
@@ -6238,6 +6359,7 @@ private:
     bool hotkeysRegistered_ = false;
     bool shutdownDone_ = false;
     bool levelAutoSynced_ = false;
+    int32_t lastSyncedCerimCore_ = -1;
     bool activeClassAutoSelected_ = false;
     int32_t lastSyncedGold_ = -1;
     int32_t lastSyncedCrucible_ = -1;
@@ -6342,6 +6464,13 @@ private:
     HWND hBtnLevelInc1_  = nullptr;
     HWND hBtnLevelInc5_  = nullptr;
     HWND hBtnLevelMax_   = nullptr;
+
+    HWND hEditCerimCore_ = nullptr;
+    HWND hBtnCerimApply_ = nullptr;
+    HWND hBtnCerimDec1_  = nullptr;
+    HWND hBtnCerimInc1_  = nullptr;
+    HWND hBtnCerimInc5_  = nullptr;
+    HWND hBtnCerimInc10_ = nullptr;
 
     HWND hEditActiveInsight_ = nullptr;
     HWND hBtnActiveSet_      = nullptr;

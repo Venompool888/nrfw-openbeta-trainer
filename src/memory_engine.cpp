@@ -173,6 +173,7 @@ constexpr size_t kLevelComponentSize           = 0x18;
 constexpr size_t kOffLevelExperience           = 0x00; // FP (int64_t)
 constexpr size_t kOffLevelValue                = 0x10; // int32_t
 
+constexpr size_t kOffAttrCerimCoreDefault      = 0x34; // int32_t unboxed fallback (Build 36823 AttributeComponent.CerimCoreCurrency)
 constexpr size_t kOffStatsUpdateRequested      = 0x4DC; // uint8_t
 
 constexpr size_t kClassComponentSize           = 0x2F0;
@@ -397,6 +398,7 @@ struct FrameEcsCache {
 
 struct ComponentIds {
     int32_t aiTargetable = -1;
+    int32_t attribute = -1;
     int32_t classComp = -1;
     int32_t equipment = -1;
     int32_t focus = -1;
@@ -2209,6 +2211,8 @@ bool ProcessMemory::FlushRemoteInstructionCache(uintptr_t addr, size_t size) con
 struct TrainerCommand {
     enum class Type {
         SetLevel,
+        SetCerimCoreCurrency,
+        AddCerimCoreCurrency,
         SetClassInsight,
         AddClassInsight,
         AddClassesInsight,
@@ -2289,6 +2293,9 @@ struct TrainerEngine::Impl {
     int32_t offActiveViewFrame = 0x20;
     int32_t offViewFrameSessionHandler = 0x1B0;
     int32_t offViewFramePlayers = 0x70;
+    int32_t offAttrCerimCoreCurrency = static_cast<int32_t>(kOffAttrCerimCoreDefault);
+    int32_t minAttrCompStride = static_cast<int32_t>(kOffAttrCerimCoreDefault + sizeof(int32_t));
+    bool attrFieldResolved = false;
     ComponentIds compIds{};
     bool runtimeResolved = false;
 
@@ -2434,6 +2441,9 @@ struct TrainerEngine::Impl {
         offActiveViewFrame = 0x20;
         offViewFrameSessionHandler = 0x1B0;
         offViewFramePlayers = 0x70;
+        offAttrCerimCoreCurrency = static_cast<int32_t>(kOffAttrCerimCoreDefault);
+        minAttrCompStride = static_cast<int32_t>(kOffAttrCerimCoreDefault + sizeof(int32_t));
+        attrFieldResolved = false;
         compIds.Reset();
         runtimeResolved = false;
         simTargets = {};
@@ -2519,6 +2529,7 @@ struct TrainerEngine::Impl {
                 return false;
             }
             compIds.aiTargetable     = LookupComponentId(idMap, "AiTargetableComponent");
+            compIds.attribute        = LookupComponentId(idMap, "AttributeComponent");
             compIds.classComp        = LookupComponentId(idMap, "ClassComponent");
             compIds.equipment        = LookupComponentId(idMap, "EquipmentComponent");
             compIds.focus            = LookupComponentId(idMap, "FocusComponent");
@@ -2541,6 +2552,25 @@ struct TrainerEngine::Impl {
 
             if (!compIds.AllCoreValid()) {
                 return false;
+            }
+        }
+
+        if (!attrFieldResolved && compIds.attribute > 0) {
+            uintptr_t attrClass = il2cpp.FindClass(proc, "moon.quantum.forsaken.dll", "Quantum", "AttributeComponent");
+            if (attrClass == 0) {
+                attrClass = il2cpp.FindClass(proc, "", "Quantum", "AttributeComponent");
+            }
+            if (attrClass != 0) {
+                int32_t boxedOff = 0;
+                if (il2cpp.GetFieldOffset(proc, attrClass, "CerimCoreCurrency", boxedOff, false) &&
+                    boxedOff >= 0x10 && boxedOff < 0x200) {
+                    const int32_t unboxedOff = boxedOff - 0x10;
+                    if ((unboxedOff % static_cast<int32_t>(sizeof(int32_t))) == 0) {
+                        offAttrCerimCoreCurrency = unboxedOff;
+                        minAttrCompStride = unboxedOff + static_cast<int32_t>(sizeof(int32_t));
+                    }
+                }
+                attrFieldResolved = true;
             }
         }
 
@@ -4678,6 +4708,93 @@ struct TrainerEngine::Impl {
                     break;
                 }
 
+                case TrainerCommand::Type::SetCerimCoreCurrency: {
+                    if (compIds.attribute <= 0) {
+                        PublishActionFeedback(
+                            false,
+                            Tr(L"修改塞利姆核心失败：未解析到 AttributeComponent",
+                               L"Set Cerim Cores failed: AttributeComponent not resolved"));
+                        break;
+                    }
+                    const int32_t target = std::clamp(cmd.value, 0, kMaxCerimCoreCurrency);
+                    int writtenFrames = 0;
+                    for (const FrameEcsCache* ecs : ecsFrames) {
+                        const ComponentLoc attr = GetHeroComponentLoc(proc, *ecs, compIds.attribute, minAttrCompStride);
+                        if (attr.Valid() &&
+                            WriteComponentField<int32_t>(
+                                proc, attr, static_cast<size_t>(offAttrCerimCoreCurrency), target)) {
+                            ++writtenFrames;
+                        }
+                    }
+                    if (writtenFrames > 0) {
+                        PublishActionFeedback(
+                            true,
+                            IsEnglish()
+                                ? (L"Set Cerim Cores to " + std::to_wstring(target) + L" (reopen Core UI to refresh)")
+                                : (L"已将塞利姆核心设为 " + std::to_wstring(target) + L"（重开核心界面刷新显示）"));
+                    } else {
+                        PublishActionFeedback(
+                            false,
+                            Tr(L"修改塞利姆核心失败：未找到 AttributeComponent",
+                               L"Set Cerim Cores failed: AttributeComponent not found"));
+                    }
+                    break;
+                }
+
+                case TrainerCommand::Type::AddCerimCoreCurrency: {
+                    if (compIds.attribute <= 0) {
+                        PublishActionFeedback(
+                            false,
+                            Tr(L"修改塞利姆核心失败：未解析到 AttributeComponent",
+                               L"Adjust Cerim Cores failed: AttributeComponent not resolved"));
+                        break;
+                    }
+                    const ComponentLoc verAttr =
+                        GetHeroComponentLoc(proc, world.verEcs, compIds.attribute, minAttrCompStride);
+                    if (!verAttr.Valid()) {
+                        PublishActionFeedback(
+                            false,
+                            Tr(L"修改塞利姆核心失败：未找到 AttributeComponent",
+                               L"Adjust Cerim Cores failed: AttributeComponent not found"));
+                        break;
+                    }
+                    int32_t curVal = 0;
+                    if (!proc.Read<int32_t>(verAttr.addr + static_cast<size_t>(offAttrCerimCoreCurrency), curVal)) {
+                        PublishActionFeedback(
+                            false,
+                            Tr(L"读取塞利姆核心数量失败",
+                               L"Failed to read current Cerim Core count"));
+                        break;
+                    }
+                    const int64_t nextVal = static_cast<int64_t>(curVal) + static_cast<int64_t>(cmd.value);
+                    const int32_t target = static_cast<int32_t>(
+                        std::clamp<int64_t>(nextVal, 0, kMaxCerimCoreCurrency));
+                    int writtenFrames = 0;
+                    for (const FrameEcsCache* ecs : ecsFrames) {
+                        const ComponentLoc attr = GetHeroComponentLoc(proc, *ecs, compIds.attribute, minAttrCompStride);
+                        if (attr.Valid() &&
+                            WriteComponentField<int32_t>(
+                                proc, attr, static_cast<size_t>(offAttrCerimCoreCurrency), target)) {
+                            ++writtenFrames;
+                        }
+                    }
+                    if (writtenFrames > 0) {
+                        const std::wstring deltaStr =
+                            (cmd.value >= 0 ? L"+" : L"") + std::to_wstring(cmd.value);
+                        PublishActionFeedback(
+                            true,
+                            IsEnglish()
+                                ? (L"Cerim Cores " + deltaStr + L" -> " + std::to_wstring(target) + L" (reopen Core UI to refresh)")
+                                : (L"塞利姆核心 " + deltaStr + L" → " + std::to_wstring(target) + L"（重开核心界面刷新显示）"));
+                    } else {
+                        PublishActionFeedback(
+                            false,
+                            Tr(L"写入塞利姆核心数量失败",
+                               L"Failed to write Cerim Core count"));
+                    }
+                    break;
+                }
+
                 case TrainerCommand::Type::SetClassInsight: {
                     if (cmd.classId <= 0 || cmd.classId > kMaxClassId) {
                         PublishActionFeedback(false, Tr(L"无效的职业 ID", L"Invalid class ID"));
@@ -5812,6 +5929,18 @@ struct TrainerEngine::Impl {
             }
         }
 
+        // Cerim Core Currency (AttributeComponent.CerimCoreCurrency, int32_t)
+        if (compIds.attribute > 0) {
+            const ComponentLoc attr = GetHeroComponentLoc(proc, world.verEcs, compIds.attribute, minAttrCompStride);
+            if (attr.Valid()) {
+                int32_t coreVal = 0;
+                if (proc.Read<int32_t>(attr.addr + static_cast<size_t>(offAttrCerimCoreCurrency), coreVal)) {
+                    out.hasCerimCore = true;
+                    out.cerimCoreCurrency = coreVal;
+                }
+            }
+        }
+
         // ClassComponent (single bulk read of 0x2F0 bytes)
         const ComponentLoc cls = GetHeroComponentLoc(proc, world.verEcs, compIds.classComp, kClassComponentSize);
         if (cls.Valid()) {
@@ -6151,6 +6280,28 @@ bool TrainerEngine::RequestSetLevel(int32_t level) {
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::SetLevel;
     cmd.level = clamped;
+    impl_->EnqueueCommand(std::move(cmd));
+    return true;
+}
+
+bool TrainerEngine::RequestSetCerimCoreCurrency(int32_t amount) {
+    if (!impl_->running.load()) {
+        return false;
+    }
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::SetCerimCoreCurrency;
+    cmd.value = std::clamp(amount, 0, kMaxCerimCoreCurrency);
+    impl_->EnqueueCommand(std::move(cmd));
+    return true;
+}
+
+bool TrainerEngine::RequestAddCerimCoreCurrency(int32_t delta) {
+    if (!impl_->running.load()) {
+        return false;
+    }
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::AddCerimCoreCurrency;
+    cmd.value = delta;
     impl_->EnqueueCommand(std::move(cmd));
     return true;
 }

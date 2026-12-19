@@ -28,6 +28,7 @@ inline constexpr int32_t kMaxClassId = 42;
 inline constexpr int32_t kMinLevel = 1;
 inline constexpr int32_t kMaxLevel = 60;
 inline constexpr int32_t kMaxInsightPoints = 60000;
+inline constexpr int32_t kMaxCerimCoreCurrency = 99999; // Safe clamp (native AttributeComponent.CerimCoreCurrency is unscaled int32_t)
 
 inline constexpr size_t kMaxItemAffixes = 6;
 inline constexpr size_t kMaxItemGems = 4;
@@ -284,6 +285,8 @@ struct LiveSnapshot {
     int32_t level = 0;
     int64_t experience = 0;
     int32_t activeClassId = 0;
+    bool hasCerimCore = false;
+    int32_t cerimCoreCurrency = 0;
 
     // Indexed directly by CharacterClass enum value (0 .. kMaxClassCount-1).
     // Each entry also carries its own classId field.
@@ -370,6 +373,8 @@ public:
 
     // Queued one-shot mutations (non-blocking; result reported via lastActionSeq / lastActionMessage)
     bool RequestSetLevel(int32_t level);
+    bool RequestSetCerimCoreCurrency(int32_t amount);
+    bool RequestAddCerimCoreCurrency(int32_t delta);
     bool RequestSetClassInsight(int32_t classId, int32_t currentPoints, bool setDiscovered = true);
     bool RequestAddClassInsight(int32_t classId, int32_t delta);
     bool RequestAddAllClassesInsight(int32_t delta);

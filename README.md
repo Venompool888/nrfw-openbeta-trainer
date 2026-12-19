@@ -22,7 +22,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 - **Tab 1 — Core & Classes**:
   - Real-time 20Hz painterly **HP / Stamina / Focus** bars.
   - Global hotkeys (**F1–F6**, avoiding F8/F9): **Lock HP**, **Lock Stamina**, **Infinite Focus**, **Invincible / Prevent Death**, **Invisibility**, **Infinite Durability** — all cleanly restored on toggle-off or exit. **Infinite Durability (F6)** continuously keeps equipped gear, tools, torches, fishing rods, and damaged bag items at max durability so all active `*ScalesWithDurability` affixes stay at maximum bonus (items already broken at `0` durability before enabling F6 may need to be unequipped and re-equipped to refresh modifiers).
-  - **Level Editor (1–60)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
+  - **Level Editor (1–60)** + **Cerim Core Currency Editor (0–99,999)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
 - **Tab 2 — Visual Inventory & Affixes**:
   - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
   - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and **automatically drops overflow onto the ground at your feet** when the bag is full), or transform an existing slot in place + **1,010-Affix Search & Editor** (`834` Chinese-localized; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
@@ -67,7 +67,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 | 顶部状态栏 | 连接状态 / PID / 语言切换 / 窗口置顶 | 自动检测并附加 `NoRestForTheWicked.exe`，支持 `EN/中文` 一键切换与置顶显示 |
 | 实时状态 | 原版手绘 HP / 体力 / 专注条 | 20Hz 实时监控当前值与上限 |
 | 实时保护开关 | `F1` 实时锁血 / `F2` 实时锁体力 / `F3` 无限专注 / `F4` 无敌防死 / `F5` 隐身模式 / `F6` 无限耐久 | 关闭开关或退出修改器时自动恢复默认状态与游戏原始标记；`F6` 实时将已装备装备、工具、火把、鱼竿及背包内受损物品保持满耐久，使所有 `*ScalesWithDurability` 词条始终保持最高加成（开启 `F6` 前已归 `0` 损坏的物品如需恢复词条加成请卸下重装） |
-| 角色等级编辑 | 等级修改（1–60） | 实时显示当前等级与经验，支持输入目标等级或 `-1` / `+1` / `+5` / `设为 60` |
+| 角色等级与塞利姆核心 | 等级修改（1–60）与核心货币（0–99,999） | 实时显示当前等级、经验与未花费塞利姆核心，支持手动输入或 `-1` / `+1` / `+5` / `+10` / `设为 60`（双帧直写持久化，重开核心界面刷新显示） |
 | 职业洞察编辑 | 当前装备职业快捷栏 + 全部 24 职业完整列表 | 含实景职业徽章，上限 `60000`，支持单项修改、`全部职业 +10000 洞察`、`解锁全部职业发现` |
 
 #### 2. 物品栏与词条页签 (`Inventory & Affixes`)
