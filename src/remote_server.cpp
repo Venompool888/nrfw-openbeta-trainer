@@ -1295,7 +1295,15 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.invisible);
     out += ",\"infiniteDurability\":";
     AppendJsonBool(out, snap.infiniteDurability);
+    out += ",\"freeUpgrades\":";
+    AppendJsonBool(out, snap.freeUpgrades);
     out += "}";
+    out += ",\"freeUpgradesAvailable\":";
+    AppendJsonBool(out, snap.freeUpgradesAvailable);
+    out += ",\"freeUpgradesStarting\":";
+    AppendJsonBool(out, snap.freeUpgradesStarting);
+    out += ",\"freeUpgradesRestorePending\":";
+    AppendJsonBool(out, snap.freeUpgradesRestorePending);
 
     out += ",\"lastActionSeq\":";
     AppendJsonU64(out, snap.lastActionSeq);
@@ -2399,6 +2407,22 @@ struct RemoteServer::Impl {
 
         if (path == "/api/toggles") {
             bool ok = true;
+            // Validate the new toggle before applying any part of a batched request.
+            if (root.Find("freeUpgrades")) {
+                bool enabled = false;
+                if (!TryGetBool(root, "freeUpgrades", enabled)) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_free_upgrades");
+                    return;
+                }
+                if (enabled && !engine->GetSnapshot().freeUpgradesAvailable) {
+                    SendJsonError(s, 409, "Conflict", "free_upgrades_unavailable");
+                    return;
+                }
+                if (!engine->SetFreeUpgrades(revision, enabled)) {
+                    SendJsonError(s, 409, "Conflict", "request_rejected");
+                    return;
+                }
+            }
             bool b = false;
             if (TryGetBool(root, "lockHp", b)) ok &= engine->SetLockHp(revision, b);
             if (TryGetBool(root, "lockStamina", b)) ok &= engine->SetLockStamina(revision, b);

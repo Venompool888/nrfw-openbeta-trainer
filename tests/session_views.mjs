@@ -42,9 +42,10 @@ TrainerApiClient.prototype._fetchJson = async (path, { body }) => {
 };
 await import(`../web/${kind}/${kind}.js`);
 assert.ok(api);
+api._stopped = false;
 api.connectionState = 'sse';
 const tiles = [...document.querySelectorAll(mobile ? '#toggle-grid .m3-toggle-tile' : '#togglesGrid .toggle-tile')];
-assert.equal(tiles.length, 6);
+assert.equal(tiles.length, 7);
 const button = el => mobile ? el.querySelector('input') : el;
 const labels = () => tiles.map(el => el.querySelector(mobile ? '.toggle-label' : '.toggle-text').textContent);
 const input = {
@@ -68,9 +69,9 @@ if (mobile) {
 }
 api._handleSnapshot({ ...input, worldRevision: 24, coopAvailable: false });
 assert.ok(tiles.every(el => button(el).disabled));
-api._handleSnapshot({ ...input, worldRevision: 25, coopAvailable: false, writeAllowed: true });
+api._handleSnapshot({ ...input, worldRevision: 25, coopAvailable: false, writeAllowed: true, freeUpgradesAvailable: true });
 assert.ok(tiles.every(el => !button(el).disabled));
-assert.deepEqual(labels(), originals);
+assert.deepEqual(labels().slice(0, 6), originals.slice(0, 6));
 button(tiles[0]).click();
 assert.equal(sent.at(-1)[0], '/api/toggles');
 assert.equal(sent.at(-1)[1].worldRevision, 25);

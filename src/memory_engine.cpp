@@ -17,6 +17,7 @@
 #include "shortcut_catalog.hpp"
 #include "trainer_api.hpp"
 #include <bit>
+#include "upgrade_guard.hpp"
 
 static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
               "MoonKnight / Venompool888 copyright provenance integrity check failed");
@@ -115,7 +116,7 @@ uint64_t Fnv1a64(const void* data, size_t len, uint64_t seed = 14695981039346656
 
 constexpr const wchar_t* kTargetProcessName = L"NoRestForTheWicked.exe";
 constexpr const wchar_t* kGameAssemblyName  = L"GameAssembly.dll";
-constexpr DWORD kActiveTickIntervalMs       = 16; // ~60 Hz while any toggle F1-F6 is ON
+constexpr DWORD kActiveTickIntervalMs       = 16; // ~60 Hz while toggles or a fee change are active
 constexpr DWORD kIdleTickIntervalMs         = 80; // ~12.5 Hz when all toggles are OFF (wakes instantly on command/toggle)
 
 // ============================================================================
@@ -3142,6 +3143,17 @@ struct TrainerEngine::Impl {
     std::atomic<bool> invincible{false};
     std::atomic<bool> invisible{false};
     std::atomic<bool> infiniteDurability{false}; // F6: pure dual-frame refill (no native Hero debug flag)
+    enum class CostRequest { None, Enable, Disable };
+    std::atomic<CostRequest> costRequest{CostRequest::None};
+    upgrade_costs::Guard upgradeGuard;
+    struct UpgradeState {
+        upgrade_costs::Changes changes;
+        WorldIdentity world{};
+        bool active = false;
+        bool starting = false;
+        bool available = false;
+        ULONGLONG lastProbe = 0;
+    } upgrades;
 
     uintptr_t ownerWindow = 0;
     ToggleBinding toggleBinding{};
@@ -3347,6 +3359,8 @@ struct TrainerEngine::Impl {
     }
 
     bool HasAnyActiveOrPendingToggle() const noexcept {
+        // Recovery must keep ticking even if a new session is still loading.
+        if (upgrades.starting || upgrades.changes.Pending() || costRequest.load() != CostRequest::None) return true;
         if (activeAccess != WorldAccess::Local) return false;
         return lockHp.load() || lockStamina.load() || infiniteFocus.load() ||
                invincible.load() || invisible.load() || infiniteDurability.load() ||
@@ -3360,6 +3374,7 @@ struct TrainerEngine::Impl {
         {
             SrwExclusiveLock guard(commandLock);
             writableRevision = 0;
+            costRequest.store(CostRequest::None);
             if (!commandQueue.empty() || lockHp || lockStamina || infiniteFocus ||
                 invincible || invisible || infiniteDurability) {
                 PublishActionFeedback(false, Tr(L"会话已变化，已取消排队操作并关闭保护",
@@ -3398,6 +3413,9 @@ struct TrainerEngine::Impl {
 
     void ResetSessionState() {
         TransitionTo({}, WorldAccess::Unavailable);
+        upgradeGuard.Close();
+        upgrades = {};
+        costRequest.store(CostRequest::None);
         gameAssembly = {};
         il2cpp.Reset();
         viewFrameClass = 0;
@@ -4252,6 +4270,116 @@ struct TrainerEngine::Impl {
     bool StillWritable() {
         ActiveWorldContext current{};
         return RefreshWritableWorld(current);
+    }
+
+    // Build 36823: an empty shared realm can have only one player too.
+    // Require both the local deterministic transport and a local session type.
+    bool LocalUpgradeSession(const ActiveWorldContext& w) const {
+        uintptr_t online = 0, quantum = 0, game = 0, network = 0, klass = 0, owner = 0;
+        int32_t type = -1, mode = -1, sessionState = 0;
+        uint8_t inserted = 0;
+        uint32_t verified = 0, predicted = 0;
+        if (w.access != WorldAccess::Local || !localNetworkClass ||
+            !proc.Read(w.session + kOffSessionState, sessionState) || sessionState != kSessionStateRunning ||
+            !proc.Read(w.session + kOffSessionInsertedPlayer, inserted) || inserted != 1 ||
+            !proc.ReadPointer(w.session + kOffSessionGame, game) || game != w.game ||
+            !proc.Read(w.session + kOffSessionDefinitionType, type) || // SessionDefinition.Type
+            (type != 1 && type != 3 && type != 5 && type != 6) ||
+            !proc.ReadPointer(w.session + kOffSessionOnlineHandler, online) || online ||
+            !proc.ReadPointer(w.session + kOffSessionDeterministic, quantum) || !ProcessMemory::IsValidUserAddress(quantum) || quantum != w.quantum ||
+            !proc.Read(quantum + kOffQuantumMode, mode) || mode != 1 ||
+            !proc.ReadPointer(quantum + kOffQuantumGame, game) || game != w.game ||
+            !proc.ReadPointer(quantum + kOffQuantumNetwork, network) || !ProcessMemory::IsValidUserAddress(network) ||
+            !proc.ReadPointer(network, klass) || klass != localNetworkClass ||
+            !proc.ReadPointer(network + kOffLocalNetworkSession, owner) || owner != quantum ||
+            !proc.Read(w.verifiedFrame + kOffFrameActivePlayers, verified) ||
+            !proc.Read(w.predictedFrame + kOffFrameActivePlayers, predicted) ||
+            !verified || (verified & (verified - 1)) != 0 || verified != predicted) return false;
+
+        // Leave an existing global VendorCheat alone, including its effect
+        // on the Seneschal, who shares Danos' contribution command.
+        for (const auto* ecs : {&w.verEcs, &w.predEcs}) {
+            const auto loc = GetHeroComponentLoc(proc, *ecs, compIds.hero, 0xCAC);
+            uint32_t flags = 0;
+            if (!loc.Valid() || !proc.Read(loc.addr + 0xCA8, flags) || (flags & 1)) return false;
+        }
+        return true;
+    }
+
+    void UpdateUpgradeCosts(const ActiveWorldContext* world, LiveSnapshot& next) {
+        using namespace upgrade_costs;
+        auto& u = upgrades;
+        const auto request = costRequest.exchange(CostRequest::None);
+        const bool sameWorld = world && *world == u.world;
+        const bool enable = request == CostRequest::Enable && sameWorld && u.available;
+        const auto base = gameAssembly.base;
+        const auto now = GetTickCount64();
+
+        // Probe idle availability at most once a second. Never rely on the
+        // cached result to authorize a write or keep it active after a swap.
+        if (u.starting || u.active || request != CostRequest::None || !sameWorld || now - u.lastProbe >= 1000) {
+            u.lastProbe = now;
+            const bool supported = world && IsSupportedImage(proc, gameAssembly);
+            u.available = supported && LocalUpgradeSession(*world) &&
+                          Changes::Matches(proc, base, u.active ? State::Free : State::Original);
+        }
+
+        const auto cancelled = [&] {
+            return stopRequested.load() || request == CostRequest::Disable ||
+                   costRequest.load() == CostRequest::Disable;
+        };
+        const bool wasActive = u.active;
+        if (u.active && (!u.available || !sameWorld || !upgradeGuard.Alive() || cancelled()))
+            u.active = false;
+
+        if (!u.active && u.changes.Pending()) {
+            if (u.changes.Restore(proc, base, upgradeGuard.Record())) {
+                PublishActionFeedback(true, Tr(L"F7 已关闭，已恢复原费用，请重新打开商人界面",
+                                               L"F7 off. Normal costs restored. Reopen the vendor screen."));
+            } else if (wasActive) {
+                PublishActionFeedback(false, Tr(L"F7 费用还原未完成，正在重试，请暂停操作",
+                                                L"F7 restore incomplete. Please pause purchases while it retries."));
+            }
+        } else if (u.starting) {
+            // The worker has resolved a fresh world on this tick. Never use
+            // cached frame pointers from before the guard process launched.
+            if (cancelled()) {
+                u.starting = false;
+                PublishActionFeedback(true, Tr(L"已取消开启 F7", L"F7 activation cancelled."));
+            } else if (!sameWorld || !u.available || !upgradeGuard.Alive() || upgradeGuard.TimedOut()) {
+                u.starting = false;
+                u.available = false;
+                PublishActionFeedback(false, Tr(L"F7 未开启，单人王国或还原进程状态已改变",
+                                                L"F7 not activated. The local realm or recovery process changed."));
+            } else if (upgradeGuard.Ready()) {
+                u.starting = false;
+                if (u.changes.Enable(proc, base, upgradeGuard.Record()) &&
+                    upgradeGuard.Alive() && !cancelled()) {
+                    u.active = true;
+                    PublishActionFeedback(true, Tr(L"F7 已开启，升级、附魔与达诺斯建造免费，请重新打开商人界面",
+                                                   L"F7 on. Free upgrades, enchants and Danos projects. Reopen the vendor screen."));
+                } else {
+                    u.available = false;
+                    const bool restored = u.changes.Restore(proc, base, upgradeGuard.Record());
+                    PublishActionFeedback(false, restored
+                        ? Tr(L"F7 开启已中止，费用未更改", L"F7 activation stopped. Costs unchanged.")
+                        : Tr(L"F7 未能完整还原，正在重试，请暂停操作", L"F7 rollback incomplete. Retrying. Please pause purchases."));
+                }
+            }
+        } else if (request == CostRequest::Enable && !u.active) {
+            u.starting = enable && u.available && !cancelled() && upgradeGuard.Launch(proc.Pid());
+            if (!u.starting) {
+                u.available = false;
+                PublishActionFeedback(false, Tr(L"F7 未开启，请检查游戏版本及单人王国状态",
+                                                L"F7 unavailable. Check the game build and local realm."));
+            }
+        }
+        if (!u.starting && !u.changes.Pending()) upgradeGuard.Close();
+        u.world = world ? static_cast<const WorldIdentity&>(*world) : WorldIdentity{};
+        next.freeUpgrades = u.active;
+        next.freeUpgradesStarting = u.starting;
+        next.freeUpgradesRestorePending = !u.active && u.changes.Pending();
+        next.freeUpgradesAvailable = u.available && !next.freeUpgradesRestorePending;
     }
 
     uintptr_t ToggleAddress() const {
@@ -7369,6 +7497,8 @@ struct TrainerEngine::Impl {
         }
 
         if (proc.IsAttached() && proc.IsProcessAlive()) {
+            // Restoration only needs the original process, even while loading.
+            for (int i = 0; i < 4 && !upgrades.changes.Restore(proc, gameAssembly.base, upgradeGuard.Record()); ++i) Sleep(10);
             RestoreAllToggledFlags();
             UninstallSimBridge();
         }
@@ -7583,6 +7713,7 @@ struct TrainerEngine::Impl {
         bool hasVerified = false;
         bool hasPredicted = false;
         if (!ResolveActiveWorld(world, hasVerified, hasPredicted)) {
+            UpdateUpgradeCosts(nullptr, next);
             next.hasVerifiedFrame = hasVerified;
             next.hasPredictedFrame = hasPredicted;
             next.inWorld = false;
@@ -7607,8 +7738,8 @@ struct TrainerEngine::Impl {
         next.attachDiagnosticDetail = IsEnglish()
             ? (L"Attached to PID " + std::to_wstring(next.pid) + L" and in-world; live memory I/O active")
             : (L"已附加到 PID " + std::to_wstring(next.pid) + L" 并进入世界，实时读写正常");
-
         TransitionTo(world, world.access);
+        UpdateUpgradeCosts(world.access == WorldAccess::Local ? &world : nullptr, next);
         next.localPlayer = world.playerRef;
         next.playerCount = world.playerCount;
         if (world.access == WorldAccess::Coop) {
@@ -7769,6 +7900,14 @@ bool TrainerEngine::SetInfiniteDurability(uint64_t revision, bool enabled) {
     return impl_->SetToggle(revision, impl_->infiniteDurability, enabled,
         enabled ? impl_->Tr(L"已开启：无限耐久 (F6)", L"Enabled: Infinite Durability (F6)")
                 : impl_->Tr(L"已关闭：无限耐久 (F6)", L"Disabled: Infinite Durability (F6)"));
+}
+
+bool TrainerEngine::SetFreeUpgrades(uint64_t revision, bool enabled) {
+    SrwExclusiveLock guard(impl_->commandLock);
+    if (!impl_->AcceptsEdits(revision)) return false;
+    impl_->costRequest.store(enabled ? Impl::CostRequest::Enable : Impl::CostRequest::Disable);
+    impl_->WakeWorker();
+    return true;
 }
 
 bool TrainerEngine::RequestSetLevel(uint64_t revision, int32_t level) {

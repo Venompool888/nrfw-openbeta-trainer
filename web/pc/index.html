@@ -149,7 +149,7 @@
 
             <section class="card">
               <div class="card-header">
-                <h2 class="card-title" data-i18n="secToggles">实时保护开关 (F1–F6)</h2>
+                <h2 class="card-title" data-i18n="secToggles">实时开关 (F1–F7)</h2>
               </div>
               <div class="toggles-grid" id="togglesGrid">
                 <button type="button" class="toggle-tile" data-toggle="lockHp" aria-pressed="false">
@@ -180,6 +180,14 @@
                 <button type="button" class="toggle-tile" data-toggle="infiniteDurability" aria-pressed="false">
                   <span class="toggle-hotkey">F6</span>
                   <span class="toggle-text" data-i18n="tgDurability">无限耐久</span>
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                </button>
+                <button type="button" class="toggle-tile" data-toggle="freeUpgrades" id="btnFreeUpgrades" aria-pressed="false" disabled>
+                  <span class="toggle-hotkey">F7</span>
+                  <span class="toggle-text">
+                    <span data-i18n="tgFreeUpgrades">装备升级、附魔与达诺斯建造免费</span>
+                    <span class="hint" data-i18n="tgFreeUpgradesHint">免材料和金钱 · 仅限离线单人</span>
+                  </span>
                   <span class="switch-track"><span class="switch-knob"></span></span>
                 </button>
               </div>
