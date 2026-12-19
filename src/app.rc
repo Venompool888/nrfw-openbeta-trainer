@@ -3,8 +3,8 @@
 201 RCDATA "nrfw_assets.pak"
 
 1 VERSIONINFO
-FILEVERSION     0,3,3,0
-PRODUCTVERSION  0,3,3,0
+FILEVERSION     0,3,4,0
+PRODUCTVERSION  0,3,4,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          0x40004L
@@ -17,11 +17,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "NRFW Open Beta Trainer"
             VALUE "FileDescription",  "No Rest for the Wicked Open Beta External Trainer"
-            VALUE "FileVersion",      "0.3.3"
+            VALUE "FileVersion",      "0.3.4"
             VALUE "InternalName",     "NRFW_OpenBeta_Trainer"
-            VALUE "OriginalFilename", "NRFW_OpenBeta_Trainer.exe"
+            VALUE "OriginalFilename", "NRFW_OpenBeta_Trainer_v0.3.4.exe"
             VALUE "ProductName",      "NRFW Open Beta Trainer"
-            VALUE "ProductVersion",   "0.3.3"
+            VALUE "ProductVersion",   "0.3.4"
         END
     END
     BLOCK "VarFileInfo"

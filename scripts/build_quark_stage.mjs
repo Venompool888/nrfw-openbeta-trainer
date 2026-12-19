@@ -3,7 +3,7 @@
 //   mods/OpenBetaTrainer/dist/quark_stage_v<version>/
 // including:
 //   - 【必看】当前最新_v<version>_使用与更新说明.txt
-//   - NRFW_OpenBeta_Trainer.exe
+//   - NRFW_OpenBeta_Trainer_v<version>.exe
 //   - 01_使用图文指南与说明书/
 //       ├── 01_一图看懂使用_高清功能图解.png   (2560x1440 dark-gold visual guide)
 //       ├── 02_详细使用说明与常见问题FAQ.txt
@@ -42,8 +42,8 @@ const LINKS = {
 
 function parseArgs(argv) {
   const opts = {
-    version: '0.3.3',
-    exe: path.join(trainerRoot, 'dist', 'NRFW_OpenBeta_Trainer.exe'),
+    version: '0.3.4',
+    exe: null,
     out: null,
     tab0: null,
     tab1: null,
@@ -58,6 +58,9 @@ function parseArgs(argv) {
     else if (k === '--tab0' && v) { opts.tab0 = path.resolve(v); i++; }
     else if (k === '--tab1' && v) { opts.tab1 = path.resolve(v); i++; }
     else if (k === '--tab2' && v) { opts.tab2 = path.resolve(v); i++; }
+  }
+  if (!opts.exe) {
+    opts.exe = path.join(trainerRoot, 'dist', `NRFW_OpenBeta_Trainer_v${opts.version}.exe`);
   }
   if (!opts.out) {
     opts.out = path.join(trainerRoot, 'dist', `quark_stage_v${opts.version}`);
@@ -709,7 +712,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
               <div class="mini-badge">①</div>
               <div class="mini-step-title">放任意目录</div>
             </div>
-            <div class="mini-step-desc">下载单个 <span class="hl">NRFW_OpenBeta_Trainer.exe</span> 到桌面即可，<span class="hl">无需放入游戏目录</span>。</div>
+            <div class="mini-step-desc">下载单个 <span class="hl">NRFW_OpenBeta_Trainer_v${opts.version}.exe</span> 到桌面即可，<span class="hl">无需放入游戏目录</span>。</div>
           </div>
 
           <div class="mini-step">
@@ -815,6 +818,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
 }
 
 function buildPinnedMustReadTxt(version, exeSize, exeSha256) {
+  const exeName = `NRFW_OpenBeta_Trainer_v${version}.exe`;
   return `====================================================================
 《恶意不息 (No Rest for the Wicked)》职业公测（Open Beta）外部修改器
 ====================================================================
@@ -830,11 +834,11 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256) {
 ====================================================================
 【10 秒上手：3 步直接使用（绝对不会装错）】
 ====================================================================
-1. 直接下载本目录下的唯一程序：【NRFW_OpenBeta_Trainer.exe】
+1. 直接下载本目录下的唯一程序：【${exeName}】
    * 放在桌面或电脑任意文件夹即可——【不需要】放到游戏安装目录！
    * 不需要解压、不需要安装任何运行库或额外配置文件。
 
-2. 启动 Steam《恶意不息》Open Beta 并进入游戏世界，然后双击运行【NRFW_OpenBeta_Trainer.exe】。
+2. 启动 Steam《恶意不息》Open Beta 并进入游戏世界，然后双击运行【${exeName}】。
    * 顶部状态栏亮绿显示「已连接 · PID · V+P」并跳出实时血量/体力/专注数值，即表示连接成功！
    * 如果一直提示「未检测到游戏」或连接失败，请右键修改器选择「以管理员身份运行」。
 
@@ -866,19 +870,20 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256) {
 ====================================================================
 【v${version} 文件完整性校验 (SHA-256)】
 ====================================================================
-  * NRFW_OpenBeta_Trainer.exe (${exeSize.toLocaleString('en-US')} 字节)
+  * ${exeName} (${exeSize.toLocaleString('en-US')} 字节)
     SHA-256: ${exeSha256}
 `;
 }
 
 function buildFaqTxt(version) {
+  const exeName = `NRFW_OpenBeta_Trainer_v${version}.exe`;
   return `====================================================================
 《恶意不息》Open Beta 外部修改器 v${version} - 详细使用说明与常见问题 FAQ
 ====================================================================
 
 【一、单文件用法与运行机制】
 1. 真正单文件独立运行：
-   - 只需保留 NRFW_OpenBeta_Trainer.exe 这 1 个文件，放在桌面或任意常用目录即可。
+   - 只需保留 ${exeName} 这 1 个文件，放在桌面或任意常用目录即可。
    - 请勿把修改器放进游戏安装目录（本工具为纯外部进程内存工具，不修改也不向游戏目录写文件）。
    - 所有 2,234 个物品实景图标（覆盖 2,246 件物品中全部有图标资产）、25 个职业徽章、官方 UI 套件及永久夸克/GitHub 地址均已内嵌于单个 .exe。
    - 若你在「检测升级」页签里手动指定过游戏目录或切换过语言，配置会自动保存在：
@@ -932,11 +937,11 @@ A：所有纯外部内存修改器都会调用系统 API (OpenProcess / ReadProc
    处理方法：
    1) 请务必先核对「03_更新日志_v${version}.txt」中的 SHA-256 校验值，确保文件来自官方夸克或 GitHub 渠道未被篡改；
    2) 打开 Windows 安全中心 -> 病毒和威胁防护 -> 保护历史记录，找到被拦截项选择「还原」；
-   3) 在「管理设置 -> 排除项」中添加存放修改器的文件夹或 NRFW_OpenBeta_Trainer.exe 本身即可。
+   3) 在「管理设置 -> 排除项」中添加存放修改器的文件夹或 ${exeName} 本身即可。
 
 Q2：顶部一直显示「等待游戏启动」或「附加失败」？
 A：1) 确认正在运行的是 Steam《恶意不息》Open Beta（进程名 NoRestForTheWicked.exe），且已进入角色/游戏世界；
-   2) 若 Steam 或游戏是以管理员权限启动的，普通权限的修改器无法读取进程——请右键 NRFW_OpenBeta_Trainer.exe 选择「以管理员身份运行」。
+   2) 若 Steam 或游戏是以管理员权限启动的，普通权限的修改器无法读取进程——请右键 ${exeName} 选择「以管理员身份运行」。
 
 Q3：游戏小更新后还能用吗？
 A：本修改器以 IL2CPP / Quantum 动态元数据解析为主，配合少量 Build 27503322 (36823) 实机校验过的 W^X 模拟桥安全保护，常规小补丁通常可继续兼容；如遇大版本数据结构变动，打开「检测升级」页签一键探测新版即可。
@@ -947,6 +952,7 @@ A：本工具仅用于【单人 / 离线存档体验与测试】，请勿在多�
 }
 
 function buildChangelogTxt(version, exeSize, exeSha256) {
+  const exeName = `NRFW_OpenBeta_Trainer_v${version}.exe`;
   return `====================================================================
 《恶意不息》Open Beta 外部修改器 - 更新日志 (v${version})
 ====================================================================
@@ -958,7 +964,21 @@ function buildChangelogTxt(version, exeSize, exeSha256) {
 - 汉化包 · 海外 GitHub Release：        ${LINKS.zhGithub}
 
 --------------------------------------------------------------------
-■ v${version} 热修复（修复「孔位」「融合」下拉框空白显示 bug）
+■ v${version} 更新内容（7 项红队深度加固 · 文件名内置版本号）
+--------------------------------------------------------------------
+1. 【红队 P0/P1 加固】
+   - 烟斗禁插词条 + 紫词条自动正确升紫（不再错挂在蓝装上）+ 封死 autoUpgradeRarity=false 绕过潜能孔位夹紧。
+   - 修复 PollAllSnapshots 中 std::move 后误读 next.inWorld 的状态刷新 bug。
+   - 修复词条编辑器增/删/替/清后 lastWorkingAffixSel_ 失同步误改其他词条行的问题。
+   - 修复 maxSafeForcedRarity=-1 被误翻成紫装 (2) 的隐患，并在替换装备时彻底清理僵尸 PotentialData。
+   - 移除切换语言时 UI 线程同步 RefreshLocalState()（消除读盘/SHA-256 卡顿）。
+   - 修复初始窗口边框 rawDpi_ 计算、未知热更物品 GUID 动态推断能力、潜能应用仅写变更字段（dirty-only）。
+
+2. 【发布规范升级】
+   - 构建与发布产物统一采用带版本号文件名：${exeName}。
+
+--------------------------------------------------------------------
+■ v0.3.3 热修复（修复「孔位」「融合」下拉框空白显示 bug）
 --------------------------------------------------------------------
 - 修复 v0.3.2 新增的「孔位 (ID_COMBO_POT_SOCKETS)」与「融合 (ID_COMBO_FUSION_LINKS)」两个自绘下拉框遗漏 WM_DRAWITEM / WM_MEASUREITEM 路由导致显示为空白的问题。
 - 优化潜能编辑行标签（孔位 / 融合 / 潜能）与控件框的动态右对齐排版，避免不同 DPI 下偏移。
@@ -995,7 +1015,7 @@ function buildChangelogTxt(version, exeSize, exeSha256) {
 --------------------------------------------------------------------
 ■ v${version} 文件校验信息 (SHA-256)
 --------------------------------------------------------------------
-  文件名：NRFW_OpenBeta_Trainer.exe
+  文件名：${exeName}
   大小：  ${exeSize.toLocaleString('en-US')} 字节 (${(exeSize / 1024 / 1024).toFixed(2)} MB)
   SHA-256: ${exeSha256}
 `;
@@ -1018,7 +1038,8 @@ async function main() {
   fs.mkdirSync(guideDir, { recursive: true });
 
   // 1. Copy single-file executable
-  const stagedExePath = path.join(opts.out, 'NRFW_OpenBeta_Trainer.exe');
+  const exeName = `NRFW_OpenBeta_Trainer_v${opts.version}.exe`;
+  const stagedExePath = path.join(opts.out, exeName);
   fs.copyFileSync(opts.exe, stagedExePath);
 
   // 2. Render 2560x1440 dark-gold visual guide PNG
@@ -1037,7 +1058,7 @@ async function main() {
   console.log('\n=== Quark Stage Package Ready ===');
   console.log(`Output folder : ${opts.out}`);
   console.log(`  - ${path.basename(pinnedTxtPath)} (${fs.statSync(pinnedTxtPath).size} B)`);
-  console.log(`  - NRFW_OpenBeta_Trainer.exe (${exeSize.toLocaleString('en-US')} B, SHA-256: ${exeSha256})`);
+  console.log(`  - ${exeName} (${exeSize.toLocaleString('en-US')} B, SHA-256: ${exeSha256})`);
   console.log(`  - 01_使用图文指南与说明书/`);
   console.log(`      - 01_一图看懂使用_高清功能图解.png (${fs.statSync(guidePngPath).size.toLocaleString('en-US')} B)`);
   console.log(`      - 02_详细使用说明与常见问题FAQ.txt (${fs.statSync(faqTxtPath).size} B)`);

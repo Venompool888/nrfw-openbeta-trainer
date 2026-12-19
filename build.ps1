@@ -11,7 +11,17 @@ $SrcDir     = Join-Path $RootDir "src"
 $ScriptsDir = Join-Path $RootDir "scripts"
 $ObjDir     = Join-Path $RootDir "obj"
 $DistDir    = Join-Path $RootDir "dist"
-$OutExe     = if ($OutputPath -ne "") { $OutputPath } else { Join-Path $DistDir "NRFW_OpenBeta_Trainer.exe" }
+
+$TrainerVersion = "0.3.4"
+$UpdaterApiPath = Join-Path $SrcDir "updater_api.hpp"
+if (Test-Path $UpdaterApiPath) {
+    $apiText = Get-Content -LiteralPath $UpdaterApiPath -Raw -Encoding UTF8
+    if ($apiText -match 'kTrainerVersion\s*=\s*L"([^"]+)"') {
+        $TrainerVersion = $Matches[1]
+    }
+}
+$ExeName    = "NRFW_OpenBeta_Trainer_v$TrainerVersion.exe"
+$OutExe     = if ($OutputPath -ne "") { $OutputPath } else { Join-Path $DistDir $ExeName }
 $StageExe   = Join-Path $ObjDir "NRFW_OpenBeta_Trainer.stage.exe"
 
 function Resolve-ZigCompiler {
@@ -147,7 +157,7 @@ $CompileArgs = @(
     "-lwindowscodecs"
 )
 
-Write-Host "[2/3] Building NRFW_OpenBeta_Trainer.exe..."
+Write-Host "[2/3] Building $(Split-Path -Leaf $OutExe)..."
 & $ZigExe @CompileArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Build failed with exit code $LASTEXITCODE"

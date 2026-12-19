@@ -3301,13 +3301,13 @@ struct TrainerEngine::Impl {
             newRarity = 3;
         } else if (req.rarity <= 3) {
             if (targetIsGear) {
-                const int32_t maxR = (targetCaps.maxSafeForcedRarity >= 0) ? targetCaps.maxSafeForcedRarity : 2;
+                const int32_t maxR = std::max<int32_t>(0, targetCaps.maxSafeForcedRarity);
                 newRarity = static_cast<uint8_t>(std::clamp<int32_t>(req.rarity, 0, maxR));
             } else {
                 newRarity = 0;
             }
         } else if (targetIsGear) {
-            const int32_t maxR = (targetCaps.maxSafeForcedRarity >= 0) ? targetCaps.maxSafeForcedRarity : 2;
+            const int32_t maxR = std::max<int32_t>(0, targetCaps.maxSafeForcedRarity);
             newRarity = static_cast<uint8_t>(std::clamp<int32_t>(verSlot[kOffItemRarity], 0, maxR));
         } else {
             newRarity = 0;
@@ -3404,6 +3404,12 @@ struct TrainerEngine::Impl {
                         }
                         ok &= proc.Write<uint8_t>(itemAddr + kOffItemGemCount, potSlots);
                     }
+                } else {
+                    // Clear stale PotentialData when transforming Potential gear into Unique or non-Potential offhand.
+                    const int32_t zeroPts = 0;
+                    ok &= proc.Write<int32_t>(itemAddr + kOffItemPotentialStoredPoints, zeroPts);
+                    ok &= proc.Write<uint8_t>(itemAddr + kOffItemPotentialFusionLinks, zero);
+                    ok &= proc.Write<uint8_t>(itemAddr + kOffItemPotentialGemSlots, zero);
                 }
                 ok &= proc.Write<uint8_t>(itemAddr + kOffItemHasWeapon, one);
                 if (prevHasWep == 0) {
@@ -3477,6 +3483,12 @@ struct TrainerEngine::Impl {
                         }
                         ok &= proc.Write<uint8_t>(itemAddr + kOffItemGemCount, potSlots);
                     }
+                } else {
+                    // Clear stale PotentialData when transforming Potential armor into Unique armor.
+                    const int32_t zeroPts = 0;
+                    ok &= proc.Write<int32_t>(itemAddr + kOffItemPotentialStoredPoints, zeroPts);
+                    ok &= proc.Write<uint8_t>(itemAddr + kOffItemPotentialFusionLinks, zero);
+                    ok &= proc.Write<uint8_t>(itemAddr + kOffItemPotentialGemSlots, zero);
                 }
                 ok &= proc.Write<uint8_t>(itemAddr + kOffItemHasWeapon, zero);
             } else if (targetIsTool) {
@@ -3548,14 +3560,26 @@ struct TrainerEngine::Impl {
         int64_t curGuid = 0;
         std::memcpy(&curGuid, verSlot.data() + kOffItemDataGuid, sizeof(curGuid));
         const CatalogItem* curInfo = FindCatalogItemByGuid(curGuid);
-        const ItemCat curCat = curInfo ? curInfo->cat : ItemCat::Other;
-        const ItemCapabilities caps = QueryItemCapabilities(curGuid, curCat);
-        const bool isUnique = (curInfo && curInfo->isUnique);
+        const bool hasStats = (verSlot[kOffItemHasStats] != 0);
         const bool hasEnch = (verSlot[kOffItemHasEnchantment] != 0);
         const bool hasDur = (verSlot[kOffItemHasDurability] != 0);
+        const uint8_t curRarity = verSlot[kOffItemRarity];
+        const ItemCat curCat = curInfo ? curInfo->cat : ItemCat::Other;
+        ItemCapabilities caps = QueryItemCapabilities(curGuid, curCat);
+        if (!curInfo) {
+            // Future-patch unknown GUID: infer safe capabilities from live ECS component presence.
+            const bool isLiveUnique = (curRarity == 3u);
+            caps.isEnchantable = hasEnch;
+            caps.hasStatsAndDurability = hasStats || hasDur || hasEnch;
+            caps.canHaveSockets = hasEnch;
+            caps.usesPotential = hasEnch && !isLiveUnique;
+            caps.canAddFusionLinks = caps.usesPotential;
+            caps.maxSafeForcedRarity = (hasEnch && !isLiveUnique) ? 2 : -1;
+        }
+        const bool isUnique = curInfo ? curInfo->isUnique : (curRarity == 3u);
         const bool isNonStackable =
             !caps.isStackable ||
-            (verSlot[kOffItemHasStats] != 0) ||
+            hasStats ||
             hasEnch ||
             (verSlot[kOffItemHasWeapon] != 0);
 
@@ -3593,8 +3617,8 @@ struct TrainerEngine::Impl {
             return;
         }
 
-        const bool applyLevel = req.setLevel && (caps.hasStatsAndDurability || verSlot[kOffItemHasStats] != 0 || hasEnch);
-        const bool applyRarity = req.setRarity && caps.isEnchantable && !isUnique;
+        const bool applyLevel = req.setLevel && (caps.hasStatsAndDurability || hasStats || hasEnch);
+        const bool applyRarity = req.setRarity && caps.isEnchantable && !isUnique && caps.maxSafeForcedRarity >= 1;
         const bool applyCount = req.setCount && (!isNonStackable || clampedCnt == 1);
         const bool applyRepair = req.repairDurability && hasDur;
         const bool applyExtraGems = req.setExtraGemSlots && hasEnch && caps.canHaveSockets && !caps.usesPotential;
@@ -3606,15 +3630,20 @@ struct TrainerEngine::Impl {
             PublishActionFeedback(false, Tr(L"独特装备稀有度固定为金色 (Unique)，不可更改", L"Unique item rarity is fixed at Gold"));
             return;
         }
+        if (req.setRarity && caps.isEnchantable && !isUnique && caps.maxSafeForcedRarity <= 0 &&
+            !applyLevel && !applyCount && !applyRepair && !applyExtraGems &&
+            !applyPotSlots && !applyLinks && !applyStored) {
+            PublishActionFeedback(false, Tr(L"该物品品质受安全规则锁定，不可修改稀有度", L"Rarity is locked by safety rules for this item type"));
+            return;
+        }
         if (!applyLevel && !applyRarity && !applyCount && !applyRepair &&
             !applyExtraGems && !applyPotSlots && !applyLinks && !applyStored) {
             PublishActionFeedback(false, Tr(L"没有可应用于该物品的修改项", L"No requested edits apply to this item type"));
             return;
         }
 
-        const uint8_t curRarity = verSlot[kOffItemRarity];
         const uint8_t clampedLvl = static_cast<uint8_t>(std::clamp<int32_t>(req.level, kMinItemLevel, kMaxItemLevel));
-        const int32_t maxSafeRar = (caps.maxSafeForcedRarity >= 0) ? caps.maxSafeForcedRarity : 2;
+        const int32_t maxSafeRar = std::max<int32_t>(0, caps.maxSafeForcedRarity);
         uint8_t effRarity = curRarity;
         bool didClamp = false;
         if (applyRarity) {
@@ -3853,6 +3882,7 @@ struct TrainerEngine::Impl {
         std::array<RawEnchantment, kMaxItemAffixes> rawAffixes{};
         uint8_t newCount = 0;
         int32_t nonPurpleCount = 0;
+        bool hasPurpleAffix = false;
         for (const auto& spec : req.affixes) {
             if (newCount >= kMaxItemAffixes) {
                 break;
@@ -3864,6 +3894,11 @@ struct TrainerEngine::Impl {
             if (it == itemTables.enchGuidToId.end() || it->second == 0) {
                 PublishActionFeedback(false, Tr(L"所选词条未在游戏运行时附魔表中找到，已中止写入", L"Selected affix not found in runtime table; write aborted"));
                 return;
+            }
+            if (const CatalogAffix* af = FindCatalogAffixByGuid(spec.guid)) {
+                if (af->enchType == 1u || af->enchType == 2u) {
+                    hasPurpleAffix = true;
+                }
             }
             if (CountsTowardPotentialAffixCap(spec.guid)) {
                 ++nonPurpleCount;
@@ -3877,6 +3912,20 @@ struct TrainerEngine::Impl {
         }
 
         const ItemCapabilities caps = QueryItemCapabilities(curGuid, curInfo ? curInfo->cat : ItemCat::Other);
+        const bool isUnique = curInfo ? curInfo->isUnique : (verSlot[kOffItemRarity] == 3u);
+        if (caps.usesPotential && caps.maxSafeForcedRarity == 0 && newCount > 0) {
+            PublishActionFeedback(
+                false,
+                Tr(L"烟斗在 Build 27503322 无附魔词条池，禁止写入词条（仅支持宝石槽与潜能）",
+                   L"Pipes have no enchantment pool in Build 27503322 (sockets/Potential only)"));
+            return;
+        }
+        if (!isUnique && caps.maxSafeForcedRarity < 0 && newCount > 0 && verSlot[kOffItemHasEnchantment] == 0) {
+            PublishActionFeedback(
+                false,
+                Tr(L"该非潜能副手物品不支持附魔词条", L"This non-Potential offhand item cannot hold affixes"));
+            return;
+        }
         if (caps.usesPotential && nonPurpleCount > kMaxNonPurplePotentialAffixes) {
             PublishActionFeedback(
                 false,
@@ -3905,8 +3954,15 @@ struct TrainerEngine::Impl {
 
         const uint8_t prevHasEnch = verSlot[kOffItemHasEnchantment];
         const uint8_t curRarity = verSlot[kOffItemRarity];
-        const bool shouldUpgradeRarity = (req.autoUpgradeRarity && newCount > 0 && curRarity == 0);
-        const uint8_t targetRarity = shouldUpgradeRarity ? 1u : curRarity;
+        uint8_t targetRarity = curRarity;
+        if (req.autoUpgradeRarity && newCount > 0 && !isUnique && caps.maxSafeForcedRarity >= 1) {
+            if (curRarity == 0u) {
+                targetRarity = (hasPurpleAffix && caps.maxSafeForcedRarity >= 2) ? 2u : 1u;
+            } else if (curRarity == 1u && hasPurpleAffix && caps.maxSafeForcedRarity >= 2) {
+                targetRarity = 2u;
+            }
+        }
+        const bool shouldWriteRarity = (targetRarity != curRarity);
         const uint8_t curPotSlots = (prevHasEnch != 0) ? verSlot[kOffItemPotentialGemSlots] : 0u;
         const uint8_t curLinks = (prevHasEnch != 0) ? verSlot[kOffItemPotentialFusionLinks] : 0u;
         const uint8_t curGemCount = (prevHasEnch != 0)
@@ -3918,7 +3974,7 @@ struct TrainerEngine::Impl {
         bool clampedGems = false;
         uint8_t newPotSlots = curPotSlots;
         uint8_t newGemCount = curGemCount;
-        if (caps.usesPotential && (shouldUpgradeRarity || targetRarity != 0)) {
+        if (caps.usesPotential && (targetRarity != 0u || newCount > 0)) {
             const uint8_t maxAllowed = static_cast<uint8_t>(
                 std::max<int32_t>(0, std::min<int32_t>(3, kMaxNonPurplePotentialAffixes - nonPurpleCount)));
             if (curPotSlots > maxAllowed) {
@@ -3955,9 +4011,8 @@ struct TrainerEngine::Impl {
             if (req.setFacet) {
                 ok &= proc.Write<RawEnchantment>(itemAddr + kOffItemFacet, rawFacet);
             }
-            if (shouldUpgradeRarity) {
-                const uint8_t magicRarity = 1;
-                ok &= proc.Write<uint8_t>(itemAddr + kOffItemRarity, magicRarity);
+            if (shouldWriteRarity) {
+                ok &= proc.Write<uint8_t>(itemAddr + kOffItemRarity, targetRarity);
             }
             if (enforcePotClamp) {
                 ok &= proc.Write<uint8_t>(itemAddr + kOffItemPotentialGemSlots, newPotSlots);

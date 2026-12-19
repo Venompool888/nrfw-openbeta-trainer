@@ -1,4 +1,4 @@
-# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.3`)
+# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.4`)
 
 A standalone, zero-dependency, pure-external Windows desktop trainer for **No Rest for the Wicked — Open Beta** (Unity 6 / IL2CPP / Photon Quantum), with automatic **Chinese / English** OS language detection and instant 1-click live UI switching.
 
@@ -8,7 +8,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ## Quick Overview (English)
 
-- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge cleanly restored on exit; zero DLL injection, zero remote threads, and zero game-folder modifications).
+- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer_v0.3.4.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge cleanly restored on exit; zero DLL injection, zero remote threads, and zero game-folder modifications).
 - **Bilingual Auto-Detect & Live Switch (`中文 / EN`)**: Automatically opens in Chinese on Chinese Windows and **English** on non-Chinese Windows, with a 1-click **`EN` / `中文`** toggle button in the top bar (preference persisted to `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`).
 - **Tab 1 — Core & Classes**:
   - Real-time 20Hz painterly **HP / Stamina / Focus** bars.
@@ -27,7 +27,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 | Package | International (GitHub Releases) | China Mainland (Quark Drive · No Passcode) |
 | --- | --- | --- |
-| **Open Beta Trainer (`NRFW_OpenBeta_Trainer.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) |
+| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.3.4.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) |
 | **Companion Chinese Patch (`nrfw_zh`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/41f4b68413eb) |
 
 ---
@@ -36,7 +36,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ### 核心特点
 
-- **真正单文件 `.exe` · 开箱即用**：所有图标资源与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
+- **真正单文件 `.exe` · 开箱即用**：所有图标资源与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.3.4.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
 - **适配最新 Open Beta Build `27503322` (36823)**：兼容新版 `GameAssembly.dll` 的 `il2cpp_image_get_class` 指令序列并动态解析全部 Quantum 偏移。
 - **自动识别系统语言 + 一键切换中/英文 (`中文 / EN`)**：中文系统默认中文，非中文系统自动显示全英文界面；点击顶栏 `EN` / `中文` 按钮可零重启实时切换并自动记住偏好。
 - **纯外部进程内存安全架构（W^X 模拟桥）**：基于标准 Windows API（`OpenProcess` / `ReadProcessMemory` / `WriteProcessMemory`，以及为原生刷装备与金钱调用分配的 W^X 远程模拟桥 `VirtualAllocEx` / `VirtualProtectEx`，严格分离 `PAGE_EXECUTE_READ` 代码页与 `PAGE_READWRITE` 通信页并在退出时自动卸载还原），**不注入 DLL、不创建远程线程（无 `CreateRemoteThread`）、不篡改游戏安装目录**。
@@ -78,7 +78,7 @@ Requirements: Windows x64 + [Zig 0.17.1](https://ziglang.org/) (`zig` in `PATH` 
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Outputs `dist\NRFW_OpenBeta_Trainer.exe` and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
+Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Trainer_v0.3.4.exe`) and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
 
 ## Safety Notes / 免责与提示
 
