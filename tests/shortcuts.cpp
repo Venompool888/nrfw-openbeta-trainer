@@ -75,7 +75,8 @@ struct Fixture {
             else if (name == "LadderStaticInstanceData") instance.put(0x29, uint8_t(0));
         }
     }
-    TrainerEngine::Impl engine;
+    TrainerEngine api;
+    TrainerEngine::Impl& engine = *api.impl_;
     ActiveWorldContext world;
 
     void entity(int i, int32_t guid, const char* name) {
@@ -143,6 +144,7 @@ struct Fixture {
 
         world.hero = info[2];
         world.verifiedFrame = uintptr_t(&frame);
+        engine.BindShortcutWorld(&world);
         CHECK(InitFrameEcsHeader(engine.proc, world.verifiedFrame, world.verEcs));
     }
 
@@ -154,6 +156,11 @@ struct Fixture {
         cmd.shortcutEntIndex = 1;
         cmd.shortcutEntVersion = version;
         cmd.shortcutAction = action;
+        cmd.shortcutWorldId = engine.shortcutWorldId.load();
+        return dispatch(cmd);
+    }
+
+    bool dispatch(const TrainerCommand& cmd) {
         triggers.clear();
         resets.clear();
         std::atomic<bool> stop{false};
@@ -177,6 +184,7 @@ struct Fixture {
     }
 
     ShortcutSnapshot scan() {
+        engine.BindShortcutWorld(&world);
         engine.RefreshShortcuts(world, true, 0, 0, 0);
         CHECK(engine.cachedShortcuts && !engine.cachedShortcuts->empty());
         for (const auto& row : *engine.cachedShortcuts)
@@ -208,6 +216,76 @@ void PreOpened() {
     CHECK(f.scan().canOpen); // Repair even if the platform already recovered.
     CHECK(f.run(ShortcutAction::Open));
     CHECK(f.resets == std::vector<int64_t>{gate} && f.triggers.empty());
+}
+
+void PreOpenedStateMatrix(Fixture& f, int guid, int outputGuid) {
+    // A realm reload can leave all three inputs independent. Try every state
+    // with each action twice on the same live platform.
+    auto& lever = f.blocks[2].comps[0];
+    auto& output = f.blocks[4].comps[1];
+    for (int flags = 0; flags < 8; ++flags) {
+        const bool open = (flags & 4) == 0;
+        const bool stuck = (flags & 3) != 0;
+        for (const auto action : {ShortcutAction::Open, ShortcutAction::Close}) {
+            const bool wantOpen = action == ShortcutAction::Open;
+            lever.put(0x20, flags & 1);
+            lever.put(0x24, uint8_t((flags >> 1) & 1));
+            output.put(0x1C, open ? 0 : 1);
+            const auto before = f.scan();
+            CHECK(before.isOpen == open && before.canOpen == (!open || stuck) && before.canClose == open);
+            CHECK(f.run(action, guid));
+            CHECK(f.triggers.size() == size_t(open != wantOpen));
+            if (!f.triggers.empty()) CHECK(f.triggers.front() == outputGuid);
+            CHECK(f.resets.size() == size_t(stuck && (wantOpen || open)));
+            if (!f.resets.empty()) CHECK(f.resets.front() == guid);
+            const auto after = f.scan();
+            CHECK(after.isOpen == wantOpen && after.canOpen == !wantOpen && after.canClose == wantOpen);
+            CHECK(f.run(action, guid) && f.triggers.empty() && f.resets.empty());
+        }
+    }
+}
+
+void ChangedRealm() {
+    Fixture f;
+    f.engine.running = true;
+    f.world.sessionHandle = 10;
+    f.world.game = 11;
+    const auto row = f.scan();
+    CHECK(f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion, ShortcutAction::Close));
+    const auto cmd = f.engine.commandQueue.front();
+    f.engine.commandQueue.clear();
+    f.engine.running = false;
+    // EntityRef and GUID can both be identical in the next realm.
+    f.world.sessionHandle = 12;
+    f.world.game = 13;
+    CHECK(f.scan().isOpen);
+    CHECK(!f.dispatch(cmd));
+    CHECK(f.triggers.empty() && f.resets.empty());
+    f.engine.running = true;
+    CHECK(!f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion, ShortcutAction::Close, row.worldId));
+    const auto current = f.scan();
+    CHECK(current.worldId && current.worldId != row.worldId);
+    CHECK(f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion, ShortcutAction::Close, current.worldId));
+    f.engine.BindShortcutWorld(nullptr);
+    CHECK(!f.engine.cachedShortcuts);
+    CHECK(!f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion));
+    CHECK(f.scan().worldId != current.worldId); // Reloaded the same world with reused pointers.
+    CHECK(!f.dispatch(f.engine.commandQueue.front()));
+    f.engine.running = false;
+}
+
+void MissingOrMovingCoordinates() {
+    Fixture f;
+    f.blocks[4].comps[1].put(0x1C, 1);
+    f.blocks[3].comps[0].put(kOffTransformLPosition, int32_t(65536));
+    CHECK(f.scan().distance == 1);
+    f.blocks[3].comps[0].put(kOffTransformLPosition, int32_t(65536 * 71));
+    CHECK(f.scan().distance == 71); // A stationary hero must see a change of radius.
+    f.engine.RefreshShortcuts(f.world, false, 0, 0, 0);
+    CHECK(!f.engine.cachedShortcuts || f.engine.cachedShortcuts->empty());
+    f.blocks[3].lookup[1] = 0xFFFF;
+    f.engine.RefreshShortcuts(f.world, true, 0, 0, 0);
+    CHECK(!f.engine.cachedShortcuts || f.engine.cachedShortcuts->empty());
 }
 
 void StaleOrUnsafe() {
@@ -351,6 +429,7 @@ void LanRequests() {
     TrainerEngine engine;
     RemoteServer::Impl server(&engine, nullptr);
     engine.impl_->running = true;
+    engine.impl_->shortcutWorldId.store(42);
     auto& queue = engine.impl_->commandQueue;
     auto post = [&](const char* path, const char* body) {
         queue.clear();
@@ -364,6 +443,11 @@ void LanRequests() {
     post(trigger, R"({"instanceGuid":-1567786910})");
     CHECK(queue.size() == 1 && queue.front().shortcutAction == ShortcutAction::Open);
     CHECK(queue.front().shortcutInstanceGuid == -1567786910);
+    CHECK(queue.front().shortcutWorldId == 42);
+    post(close, R"({"instanceGuid":7,"worldId":42})");
+    CHECK(queue.size() == 1 && queue.front().shortcutWorldId == 42);
+    post(close, R"({"instanceGuid":7,"worldId":40})");
+    CHECK(queue.empty());
     post(trigger, R"({"instanceGuid":7,"entityIndex":3,"entityVersion":-2147483644,"action":"close"})");
     CHECK(queue.size() == 1 && queue.front().shortcutAction == ShortcutAction::Close);
     CHECK(queue.front().shortcutEntIndex == 3 && queue.front().shortcutEntVersion == -2147483644);
@@ -375,7 +459,8 @@ void LanRequests() {
     CHECK(queue.size() == 1 && queue.front().shortcutAction == ShortcutAction::Close);
     post(close, R"({"instanceGuid":42,"action":"open"})");
     CHECK(queue.empty());
-    for (const auto body : {R"({"instanceGuid":7,"action":"toggle"})", R"({"instanceGuid":7,"action":true})",
+    for (const auto body : {R"({"instanceGuid":7,"worldId":0})", R"({"instanceGuid":7,"worldId":42,"worldId":42})",
+             R"({"instanceGuid":7,"action":"toggle"})", R"({"instanceGuid":7,"action":true})",
              R"({"instanceGuid":7,"action":"close","action":"open"})", R"({"instanceGuid":7,"instanceGuid":8})",
              R"({"entityIndex":1})", R"({"instanceGuid":0})", R"({"instanceGuid":2147483648})",
              R"({"instanceGuid":7,"entityIndex":1})", R"({"instanceGuid":7,"entityIndex":1,"entityVersion":1})"}) {
@@ -391,6 +476,8 @@ void LanRequests() {
     CHECK(ParseJson(SerializeSnapshot(snap, true), json));
     const auto* rows = json.Find("shortcuts");
     CHECK(rows && !rows->arrVal.empty());
+    int64_t world = 0;
+    CHECK(TryGetInt64(rows->arrVal[0], "worldId", world) && world > 0);
     bool open = true, canClose = false;
     CHECK(TryGetBool(rows->arrVal[0], "canOpen", open) && !open);
     CHECK(TryGetBool(rows->arrVal[0], "canClose", canClose) && canClose);
@@ -432,10 +519,18 @@ void Catalog() {
             CHECK(!f.scan().isOpen && f.scan().canOpen);
             CHECK(f.run(ShortcutAction::Open, v.lever) && f.triggers == std::vector<int64_t>{v.output});
             CHECK(f.scan().isOpen);
+            PreOpenedStateMatrix(f, v.lever, v.output);
         } else {
             CHECK(!f.run(ShortcutAction::Close, v.lever) && f.triggers.empty() && f.resets.empty());
+            f.blocks[2].comps[0].put(0x20, 1);
+            f.blocks[2].comps[0].put(0x24, uint8_t(1));
+            CHECK(f.scan().canOpen);
+            CHECK(f.run(ShortcutAction::Open, v.lever) && f.triggers.empty());
+            CHECK(f.resets == std::vector<int64_t>{v.lever} && f.scan().isOpen);
+            CHECK(f.run(ShortcutAction::Open, v.lever) && f.triggers.empty() && f.resets.empty());
         }
     }
+    std::puts("PASS: 128 gate state/action combinations with repeated requests");
     // Ordinary initial-zero drawbridge lever: the linked door determines its state.
     Fixture f;
     f.entity(0, 511435124, "LeverStaticInstanceData");
@@ -481,6 +576,8 @@ int main() {
     Catalog();
     Overload();
     PreOpened();
+    MissingOrMovingCoordinates();
+    ChangedRealm();
     StaleOrUnsafe();
     LinkedOutputs();
     Standalone();

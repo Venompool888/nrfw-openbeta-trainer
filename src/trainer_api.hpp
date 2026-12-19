@@ -193,6 +193,7 @@ private:
 enum class ShortcutAction : uint8_t { Open, Close };
 
 struct ShortcutSnapshot {
+    uint64_t worldId = 0;       // Opaque generation, no game addresses leave the worker.
     int32_t entityIndex = -1;
     int32_t entityVersion = 0;
     int32_t instanceGuid = 0;
@@ -438,7 +439,8 @@ public:
         int32_t instanceGuid,
         int32_t entityIndex,
         int32_t entityVersion,
-        ShortcutAction action = ShortcutAction::Open);
+        ShortcutAction action = ShortcutAction::Open,
+        uint64_t worldId = 0);
 
 private:
     struct Impl;

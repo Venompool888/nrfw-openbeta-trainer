@@ -46,7 +46,7 @@ import {
   soundToggleLabel,
   soundToggleToast,
 } from '../shared/i18n.js';
-import { TrainerApiClient, canUseShortcut } from '../shared/api.js';
+import { TrainerApiClient, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 
 // ==================== CONSTANTS & HELPERS ====================
 const HOST_STORAGE_KEY = 'nrfw_host_override';
@@ -235,7 +235,7 @@ const state = {
   keepScreenOn: false,
   lastActionSeqSeen: -1,
   lastBagRevRendered: -1,
-  lastShortcutsRevRendered: -1,
+  lastShortcutView: '',
   lastLangRendered: getLang(),
 
   // Inventory filters
@@ -1620,10 +1620,9 @@ function renderShortcuts(snap, force = false) {
     $('radar-hero-coords').textContent = 'X: -- · Y: -- · Z: --';
   }
 
-  if (!force && snap && snap.shortcutsRevision === state.lastShortcutsRevRendered) return;
-  if (snap && Number.isFinite(snap.shortcutsRevision)) {
-    state.lastShortcutsRevRendered = snap.shortcutsRevision;
-  }
+  const view = shortcutViewKey(snap);
+  if (!force && view === state.lastShortcutView) return;
+  state.lastShortcutView = view;
 
   const list = $('shortcut-list');
   const empty = $('sc-empty');
@@ -1689,6 +1688,7 @@ function renderShortcuts(snap, force = false) {
       button.type = 'button';
       button.disabled = !canUseShortcut(snap, sc, action);
       button.addEventListener('click', () => {
+        if (!canUseShortcut(api.lastSnapshot, sc, action)) return;
         playSfx('primary');
         haptic('success');
         api.triggerShortcut(sc, action).catch(() => {});
@@ -2245,8 +2245,7 @@ function bindEvents() {
 
   // API listeners
   api.on('status', () => {
-    if (!api.lastSnapshot && state.lastShortcutsRevRendered !== -1) {
-      state.lastShortcutsRevRendered = -1;
+    if (!api.lastSnapshot && state.lastShortcutView) {
       renderShortcuts(null, true);
     }
     updateStatusPill();
@@ -2255,6 +2254,7 @@ function bindEvents() {
   });
   api.on('vitals', (snap) => {
     renderVitals(snap);
+    if (shortcutViewKey(snap) !== state.lastShortcutView) renderShortcuts(snap);
   });
   api.on('snapshot', (snap) => {
     renderVitals(snap);

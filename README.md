@@ -36,7 +36,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - Real-time proximity scanner (active only while viewing the Shortcuts tab; paused automatically when away or minimized) detecting nearby **kick-down ladders/ropes, drawbridges, one-way shortcut doors, gate/bridge/elevator levers, trapdoors, key doors, and turnable push-cog cranks** with live Hero `(X, Y, Z)` + zone name, exact distance, 8-way compass direction, height delta (`ΔY`), and live **Closed / Open / Reusable / Locked** state badges.
   - Built-in bilingual catalog covering **182 physical Open Beta shortcuts** (`235` runtime `InstanceGuid`s across all zones & multi-state puzzle swaps) with Core-Only, Closed-Only, Type, Radius (`20m / 50m / 100m / All Loaded`), and `Ctrl+F` keyword filters.
   - **Open** leaves an open shortcut alone. Double-click, `Enter` and **Open Nearest Closed** also open only. **Close** restores supported mechanisms. Cranks have separate **Turn** and **Reset** actions.
-  - **Recover a stuck gate** by loading the affected area, showing all states, selecting the gate and choosing **Open** or **Repair**. The radar checks the linked platform even after reloading the realm. Wait for moving parts to stop before retrying. Four pre-opened puzzle variants have no reversible actuator, so Close is unavailable.
+  - **Recover a stuck gate** by loading the affected area, showing all states, selecting the gate and choosing **Open** or **Repair**. The radar checks the linked platform even after reloading the realm. Select the gate again after changing realms or characters. Wait for moving parts to stop before retrying. Four pre-opened puzzle variants have no reversible actuator, so Close is unavailable.
   - Desktop, web and Android use the same controls. The host rechecks the live target and linked states in the verified frame before calling `TriggerEntity` or `UntriggerEntity` through SimBridge v7. Back up the realm before changing persistent shortcuts.
 - **Tab 4 — Updates**:
   - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
@@ -134,7 +134,7 @@ The filenames below match this source revision. Check the download page for the 
 | 实时捷径雷达 | 距离 / 8 向方位 / 高度差 (`ΔY`) + 实时开关状态 | 仅在切入本页签且窗口未最小化时以 ~5Hz 扫描周围 **踢落梯子/绳索、吊桥、单向捷径门、闸门/桥梁/升降梯拉杆、活板门、钥匙门与转动舵轮**；内置 Open Beta 全图 **182 处物理捷径（235 个 `InstanceGuid`）** 中英文地标描述与 56 个区域坐标框 |
 | 多维筛选与搜索 | 核心捷径 / 未开启 / 类型 / 半径 (`20m–全图`) / `Ctrl+F` 搜索 | 默认开启「仅核心捷径」并保留「包含已开启」状态，便于实时观察捷径由「未开启」切换为「已开启」。使用 `↑/↓` 切换，按 `Enter` 或双击可开启选中项 |
 | 开启与关闭 | 桌面、网页和 Android 均提供独立按钮 | 「开启」和「开启最近未开捷径」不会反向关闭已开的通道。「关闭/还原」可复位支持还原的机关。舵轮使用「转动」和「复位」。没有可逆机关的剧情捷径无法关闭。 |
-| 修复卡住的捷径 | 读档后仍可按平台或门的实际位置修复 | 先备份王国存档。进入受影响区域，选择「包含已开启」，找到对应拉杆，点击「开启捷径」或「修复捷径」。等待机关停止移动后刷新确认。若目标已卸载或状态变化，模拟桥会中止操作。 |
+| 修复卡住的捷径 | 读档后仍可按平台或门的实际位置修复 | 先备份王国存档。进入受影响区域，选择「包含已开启」，找到对应拉杆，点击「开启捷径」或「修复捷径」。等待机关停止移动后刷新确认。目标卸载、切换王国或更换角色后，请重新选中捷径。 |
 
 #### 4. 检测升级页签 (`Updates`)
 - **直连 GitHub Releases 检测 + 条件显示更新按钮**：启动时自动探测 GitHub Releases API，**仅当 GitHub 可连通时显示「更新 (GitHub)」按钮**，点击直接在浏览器打开最新 Release 页面；无多余中转服务器依赖。
@@ -153,9 +153,9 @@ Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Tr
 
 Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestToggles` to exercise the F1–F6 lifecycle in isolated test processes. This test works without the game and leaves the desktop build untouched.
 
-Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestShortcuts` for the isolated radar, native bridge, LAN handler and web client tests. The shortcut client test requires Node.js. You can combine the switch with `-TestToggles -TestUpgradeCosts`.
+Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestShortcuts` for the isolated radar, native bridge, Win32 selection, LAN handler and web client tests. The shortcut client test requires Node.js. You can combine the switch with `-TestToggles -TestUpgradeCosts`.
 
-The LAN API accepts `POST /api/shortcuts/trigger` with a nonzero signed `instanceGuid` and an optional `action` of `open` (default) or `close`. Send the radar's `entityIndex` and `entityVersion` together to reject stale selections. Clients use `POST /api/shortcuts/close` for Close so an older host cannot interpret it as Open. Check `canOpen` and `canClose` before enabling controls. A successful POST acknowledges queueing. The next snapshot or vitals event carries the result.
+The LAN API accepts `POST /api/shortcuts/trigger` with a nonzero signed `instanceGuid` and an optional `action` of `open` (default) or `close`. Return the radar row's `worldId`, `entityIndex` and `entityVersion` with each action. The host rejects stale selections even if the same gate appears in another realm. Requests without `worldId` use the world active when the request is queued. Clients use `POST /api/shortcuts/close` for Close so an older host cannot interpret it as Open. Check `canOpen` and `canClose` before enabling controls. A successful POST acknowledges queueing. The next snapshot or vitals event carries the result.
 
 To build the Android Companion APK (`dist\NRFW_OpenBeta_Companion_v0.3.8.apk`):
 

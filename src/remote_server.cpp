@@ -1223,7 +1223,9 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
             for (size_t i = 0; i < snap.shortcuts->size(); ++i) {
                 const ShortcutSnapshot& sc = (*snap.shortcuts)[i];
                 if (i > 0) out.push_back(',');
-                out += "{\"entityIndex\":";
+                out += "{\"worldId\":";
+                AppendJsonU64(out, sc.worldId);
+                out += ",\"entityIndex\":";
                 AppendJsonI64(out, sc.entityIndex);
                 out += ",\"entityVersion\":";
                 AppendJsonI64(out, sc.entityVersion);
@@ -2723,7 +2725,7 @@ struct RemoteServer::Impl {
         if (path == "/api/shortcuts/trigger" || path == "/api/shortcuts/close") {
             // Legacy /trigger with no action always means Open. A misspelled or
             // contradictory action must never silently invoke the opposite method.
-            for (const auto key : {"action", "instanceGuid", "entityIndex", "entityVersion"}) {
+            for (const auto key : {"action", "instanceGuid", "entityIndex", "entityVersion", "worldId"}) {
                 if (std::count_if(root.objVal.begin(), root.objVal.end(),
                         [key](const auto& entry) { return entry.first == key; }) > 1) {
                     SendJsonError(s, 400, "Bad Request", "ambiguous_shortcut_request");
@@ -2738,7 +2740,11 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "invalid_shortcut_action");
                 return;
             }
-            int64_t guid = 0, index = -1, version = 0;
+            int64_t guid = 0, index = -1, version = 0, worldId = 0;
+            if (root.Find("worldId") && (!TryGetInt64(root, "worldId", worldId) || worldId <= 0)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_shortcut_world");
+                return;
+            }
             if (!TryGetInt64(root, "instanceGuid", guid) || !guid || guid < INT32_MIN || guid > INT32_MAX) {
                 SendJsonError(s, 400, "Bad Request", "invalid_shortcut_id");
                 return;
@@ -2752,7 +2758,7 @@ struct RemoteServer::Impl {
             }
             const bool ok = engine->RequestTriggerShortcut(
                 static_cast<int32_t>(guid), static_cast<int32_t>(index), static_cast<int32_t>(version),
-                action == "close" ? ShortcutAction::Close : ShortcutAction::Open);
+                action == "close" ? ShortcutAction::Close : ShortcutAction::Open, static_cast<uint64_t>(worldId));
             if (ok) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;

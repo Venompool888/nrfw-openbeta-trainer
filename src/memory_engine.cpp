@@ -3108,6 +3108,7 @@ struct TrainerCommand {
     EditItemAffixesRequest affixesReq{};
     GiveItemRequest giveReq{};
 
+    uint64_t shortcutWorldId = 0;
     int32_t shortcutInstanceGuid = 0;
     int32_t shortcutEntIndex = -1;
     int32_t shortcutEntVersion = 0;
@@ -3235,6 +3236,14 @@ struct TrainerEngine::Impl {
 
     // Phase 3: Nearby Shortcuts Radar cache & throttling
     std::unordered_map<uintptr_t, ShortcutStaticKind> staticClassKindCache;
+    struct ShortcutWorld {
+        uintptr_t session = 0;
+        uintptr_t game = 0;
+        EntityRef hero{};
+        bool operator==(const ShortcutWorld&) const = default;
+    } shortcutWorld;
+    uint64_t nextShortcutWorldId = GetTickCount64();
+    std::atomic<uint64_t> shortcutWorldId{0};
     SharedShortcutList cachedShortcuts{};
     uint64_t lastShortcutsHash = 0;
     uint64_t shortcutsRevision = 0;
@@ -3377,10 +3386,7 @@ struct TrainerEngine::Impl {
         durabilityScanBuf.clear();
         forceBagRefresh.store(true);
         staticClassKindCache.clear();
-        cachedShortcuts.reset();
-        lastShortcutsHash = 0;
-        lastShortcutScanMs = 0;
-        shortcutFollowUpRefreshMs = 0;
+        BindShortcutWorld(nullptr);
         forceShortcutRefresh.store(false);
         toggleBinding = {};
         publishedToggles = 0;
@@ -6723,16 +6729,33 @@ struct TrainerEngine::Impl {
         return true;
     }
 
+    void ClearShortcutList() {
+        if (cachedShortcuts) {
+            cachedShortcuts.reset();
+            lastShortcutsHash = 0;
+            ++shortcutsRevision;
+        }
+    }
+
+    // GUIDs and full EntityRefs are repeatable across realms. Give each active
+    // session/character its own generation, even when no menu tick is observed.
+    void BindShortcutWorld(const ActiveWorldContext* world) {
+        const ShortcutWorld next = world
+            ? ShortcutWorld{world->sessionHandle, world->game, world->hero} : ShortcutWorld{};
+        if (next == shortcutWorld) return;
+        shortcutWorld = next;
+        shortcutWorldId.store(world ? ++nextShortcutWorldId : 0);
+        ClearShortcutList();
+        lastShortcutScanMs = 0;
+        shortcutFollowUpRefreshMs = 0;
+    }
+
     void RefreshShortcuts(const ActiveWorldContext& world, bool heroPosValid, float hx, float hy, float hz) {
         ShortcutIndex index;
         SparseSetReader txReader, entReader;
-        if (!LoadShortcutIndex(world, index) ||
+        if (!heroPosValid || !LoadShortcutIndex(world, index) ||
             !txReader.Load(proc, world.verEcs, compIds.transformComp, 0x0C)) {
-            if (cachedShortcuts) {
-                cachedShortcuts.reset();
-                lastShortcutsHash = 0;
-                ++shortcutsRevision;
-            }
+            ClearShortcutList();
             return;
         }
         std::vector<uintptr_t> edObjs;
@@ -6744,22 +6767,20 @@ struct TrainerEngine::Impl {
             entReader.Load(proc, world.verEcs, compIds.entityComp, 0x1C);
         }
 
+        const uint64_t worldId = shortcutWorldId.load();
         auto listPtr = std::make_shared<std::vector<ShortcutSnapshot>>();
         listPtr->reserve(96);
         for (const auto& [instGuid, target] : index.targets) {
             if (target.kind == ShortcutStaticKind::Other || target.kind == ShortcutStaticKind::MovingPlatform ||
                 target.kind == ShortcutStaticKind::Puzzle) continue;
             const auto ent = target.ent;
-            float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+            // Missing position is not a zero-distance candidate for Open Nearest.
             const uintptr_t txAddr = txReader.ResolveCompAddr(proc, ent);
-            if (txAddr != 0) {
-                int32_t lpos[3]{};
-                if (proc.ReadBytes(txAddr + kOffTransformLPosition, lpos, sizeof(lpos))) {
-                    sx = static_cast<float>(static_cast<double>(lpos[0]) / 65536.0);
-                    sy = static_cast<float>(static_cast<double>(lpos[1]) / 65536.0);
-                    sz = static_cast<float>(static_cast<double>(lpos[2]) / 65536.0);
-                }
-            }
+            int32_t lpos[3]{};
+            if (!txAddr || !proc.ReadBytes(txAddr + kOffTransformLPosition, lpos, sizeof(lpos))) continue;
+            const float sx = static_cast<float>(lpos[0]) / 65536.0f;
+            const float sy = static_cast<float>(lpos[1]) / 65536.0f;
+            const float sz = static_cast<float>(lpos[2]) / 65536.0f;
 
             int64_t assetGuid = 0;
             if (entReader.valid && !edObjs.empty()) {
@@ -6777,18 +6798,17 @@ struct TrainerEngine::Impl {
             ShortcutState state{};
             if (!ReadShortcut(index, target, assetGuid, state)) continue;
             auto& snap = state.row;
+            snap.worldId = worldId;
             const auto kindHint = snap.kind;
             const auto* cat = FindShortcutByGuid(instGuid);
-            if (!cat && txAddr) cat = FindShortcutByPos(sx, sy, sz, kindHint, 3.0f, 1.5f);
+            if (!cat) cat = FindShortcutByPos(sx, sy, sz, kindHint, 3.0f, 1.5f);
             snap.x = sx;
             snap.y = sy;
             snap.z = sz;
-            if (heroPosValid) {
-                snap.dx = sx - hx;
-                snap.dy = sy - hy;
-                snap.dz = sz - hz;
-                snap.distance = std::sqrt(snap.dx * snap.dx + snap.dy * snap.dy + snap.dz * snap.dz);
-            }
+            snap.dx = sx - hx;
+            snap.dy = sy - hy;
+            snap.dz = sz - hz;
+            snap.distance = std::sqrt(snap.dx * snap.dx + snap.dy * snap.dy + snap.dz * snap.dz);
 
             if (cat != nullptr) {
                 snap.isMatchedCatalog = true;
@@ -6823,9 +6843,9 @@ struct TrainerEngine::Impl {
         });
 
         // Hash quantized Hero position + shortcut list state to avoid redundant UI redraws while idle.
-        const int32_t qhx = heroPosValid ? static_cast<int32_t>(std::llround(hx * 10.0f)) : 0;
-        const int32_t qhy = heroPosValid ? static_cast<int32_t>(std::llround(hy * 10.0f)) : 0;
-        const int32_t qhz = heroPosValid ? static_cast<int32_t>(std::llround(hz * 10.0f)) : 0;
+        const int32_t qhx = static_cast<int32_t>(std::llround(hx * 10.0f));
+        const int32_t qhy = static_cast<int32_t>(std::llround(hy * 10.0f));
+        const int32_t qhz = static_cast<int32_t>(std::llround(hz * 10.0f));
         uint64_t h = Fnv1a64(&qhx, sizeof(qhx));
         h = Fnv1a64(&qhy, sizeof(qhy), h);
         h = Fnv1a64(&qhz, sizeof(qhz), h);
@@ -6837,6 +6857,9 @@ struct TrainerEngine::Impl {
             h = Fnv1a64(&s.instanceGuid, sizeof(s.instanceGuid), h);
             h = Fnv1a64(&s.entityIndex, sizeof(s.entityIndex), h);
             h = Fnv1a64(&s.entityVersion, sizeof(s.entityVersion), h);
+            h = Fnv1a64(&s.x, sizeof(s.x), h);
+            h = Fnv1a64(&s.y, sizeof(s.y), h);
+            h = Fnv1a64(&s.z, sizeof(s.z), h);
             const uint8_t bits = static_cast<uint8_t>(
                 (s.isOpen ? 1u : 0u) |
                 (s.isDisabled ? 2u : 0u) |
@@ -6933,6 +6956,10 @@ struct TrainerEngine::Impl {
 
     void ExecuteTriggerShortcut(const ActiveWorldContext& world, const TrainerCommand& cmd) {
         forceShortcutRefresh.store(true);
+        if (!cmd.shortcutWorldId || cmd.shortcutWorldId != shortcutWorldId.load()) {
+            PublishActionFeedback(false, Tr(L"王国或角色已切换，请重新选择捷径", L"Realm or hero changed. Select the shortcut again."));
+            return;
+        }
         const bool close = cmd.shortcutAction == ShortcutAction::Close;
         ShortcutIndex index;
         ShortcutState state{};
@@ -7370,7 +7397,10 @@ struct TrainerEngine::Impl {
         }
 
         // Phase 3: Nearby Shortcuts Radar (throttled ~5Hz when Shortcuts tab active, 0Hz when inactive)
-        if (shortcutsScanEnabled.load() || forceShortcutRefresh.load() || shortcutFollowUpRefreshMs) {
+        if (!out.heroPosValid) {
+            ClearShortcutList();
+            lastShortcutScanMs = 0;
+        } else if (shortcutsScanEnabled.load() || forceShortcutRefresh.load() || shortcutFollowUpRefreshMs) {
             const ULONGLONG now = GetTickCount64();
             const bool forced = forceShortcutRefresh.exchange(false);
             const bool followUpDue = (shortcutFollowUpRefreshMs != 0 && now >= shortcutFollowUpRefreshMs);
@@ -7644,12 +7674,7 @@ struct TrainerEngine::Impl {
                 lastBagHash = 0;
                 ++bagRevision;
             }
-            if (cachedShortcuts && !cachedShortcuts->empty()) {
-                cachedShortcuts.reset();
-                lastShortcutsHash = 0;
-                ++shortcutsRevision;
-            }
-            shortcutFollowUpRefreshMs = 0;
+            BindShortcutWorld(nullptr);
             next.bagRevision = bagRevision;
             next.shortcutsRevision = shortcutsRevision;
             CommitSnapshot(next);
@@ -7683,6 +7708,7 @@ struct TrainerEngine::Impl {
             }
         }
 
+        BindShortcutWorld(&world);
         ApplyRealTimeToggles(world);
         ExecutePendingCommands(world);
         ReadHeroSnapshot(world, next);
@@ -8027,15 +8053,19 @@ bool TrainerEngine::RequestTriggerShortcut(
     int32_t instanceGuid,
     int32_t entityIndex,
     int32_t entityVersion,
-    ShortcutAction action) {
+    ShortcutAction action,
+    uint64_t worldId) {
+    // Older LAN clients omit worldId. Bind their request at enqueue time.
+    const uint64_t currentWorld = impl_->shortcutWorldId.load();
     const EntityRef hint{entityIndex, entityVersion};
-    if (!impl_->running.load() || instanceGuid == 0 ||
+    if (!impl_->running.load() || !currentWorld || (worldId && worldId != currentWorld) || instanceGuid == 0 ||
         ((entityIndex != -1 || entityVersion) && !hint.IsActive()) ||
         (action != ShortcutAction::Open && action != ShortcutAction::Close)) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::TriggerShortcut;
+    cmd.shortcutWorldId = currentWorld;
     cmd.shortcutInstanceGuid = instanceGuid;
     cmd.shortcutEntIndex = entityIndex;
     cmd.shortcutEntVersion = entityVersion;

@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-import { TrainerApiClient, canUseShortcut } from '../shared/api.js';
+import { TrainerApiClient, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
   affixTypeName,
@@ -263,7 +263,7 @@ const state = {
   selectedShortcutKey: null,
   lastActionSeq: 0,
   lastBagRev: -1,
-  lastShortcutsRev: -1,
+  lastShortcutView: '',
   popoverRef: null,
   dirtyInputs: new Set(),
 };
@@ -1350,11 +1350,12 @@ function getFilteredShortcuts() {
 }
 
 function selectedShortcut(list) {
-  return list.find((sc) => `${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}` === state.selectedShortcutKey);
+  return list.find((sc) => `${sc.worldId}:${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}` === state.selectedShortcutKey);
 }
 
 function renderShortcuts() {
   const s = state.snapshot;
+  state.lastShortcutView = shortcutViewKey(s);
   const zone = s?.heroPosValid
     ? (getLang() === 'en' ? s.heroZoneEn : s.heroZoneZh) || t('未知区域', 'Unknown Zone')
     : t('位置未知', 'Pos N/A');
@@ -1370,6 +1371,7 @@ function renderShortcuts() {
   const allList = Array.isArray(s?.shortcuts) ? s.shortcuts : [];
   const filtered = getFilteredShortcuts();
   const selected = selectedShortcut(filtered);
+  if (!selected) state.selectedShortcutKey = '';
   $('btnScTriggerSel').disabled = !canUseShortcut(s, selected, 'open');
   $('btnScCloseSel').disabled = !canUseShortcut(s, selected, 'close');
   $('btnScTriggerNearest').disabled = !filtered.some((sc) => !sc.isOpen && canUseShortcut(s, sc, 'open'));
@@ -1394,7 +1396,7 @@ function renderShortcuts() {
 
   const frag = document.createDocumentFragment();
   for (const sc of filtered) {
-    const key = `${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}`;
+    const key = `${sc.worldId}:${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}`;
     const isSel = key === state.selectedShortcutKey;
     const desc = (getLang() === 'en' ? sc.descEn : sc.descZh) || shortcutKindLong(sc.kind);
     const scZone = (getLang() === 'en' ? sc.zoneEn : sc.zoneZh) || '—';
@@ -2095,7 +2097,6 @@ function wireApiEvents() {
   api.on('status', () => {
     if (!api.lastSnapshot && state.snapshot) {
       state.snapshot = null;
-      state.lastShortcutsRev = -1;
       state.selectedShortcutKey = '';
       renderShortcuts();
     }
@@ -2125,8 +2126,8 @@ function wireApiEvents() {
       renderInspector();
       renderActiveAffixes();
     }
-    if (state.activeTab === 'shortcuts' && snap.shortcutsRevision !== state.lastShortcutsRev) {
-      state.lastShortcutsRev = snap.shortcutsRevision;
+    if (!snap.inWorld) state.selectedShortcutKey = '';
+    if (state.activeTab === 'shortcuts' && shortcutViewKey(snap) !== state.lastShortcutView) {
       renderShortcuts();
     }
   });
@@ -2134,7 +2135,10 @@ function wireApiEvents() {
   api.on('vitals', (snap) => {
     state.snapshot = snap;
     renderVitalsAndToggles();
-    if (state.activeTab === 'shortcuts' && snap.heroPosValid) {
+    if (!snap.inWorld) state.selectedShortcutKey = '';
+    if (state.activeTab === 'shortcuts' && shortcutViewKey(snap) !== state.lastShortcutView) {
+      renderShortcuts();
+    } else if (state.activeTab === 'shortcuts' && snap.heroPosValid) {
       const zone = (getLang() === 'en' ? snap.heroZoneEn : snap.heroZoneZh) || t('未知区域', 'Unknown Zone');
       $('heroZoneText').textContent = zone;
       $('heroCoordsText').textContent = `(${Number(snap.heroPos.x).toFixed(1)}, ${Number(snap.heroPos.y).toFixed(1)}, ${Number(snap.heroPos.z).toFixed(1)})`;

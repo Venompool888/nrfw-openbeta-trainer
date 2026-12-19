@@ -101,8 +101,12 @@ function Invoke-TrainerFixture([string]$FixtureName) {
         (Join-Path $SrcDir "item_catalog.cpp"),
         (Join-Path $SrcDir "shortcut_catalog.cpp")
     )
-    if ($FixtureName -eq "shortcuts") {
-        # The shortcut fixture also exercises the LAN request handler.
+    if ($FixtureName -eq "shortcut_ui") {
+        $TestSources += @((Join-Path $SrcDir "remote_server.cpp"), (Join-Path $SrcDir "asset_loader.cpp"),
+                          "-lgdi32", "-lcomctl32", "-ldwmapi", "-luxtheme", "-lmsimg32", "-lwindowscodecs")
+    }
+    if ($FixtureName -in @("shortcuts", "shortcut_ui")) {
+        # Both shortcut fixtures link the LAN request handler.
         $TestSources += @((Join-Path $SrcDir "updater.cpp"), (Join-Path $SrcDir "asset_manifest.cpp"),
                           "-lwinhttp", "-lshell32", "-lws2_32", "-liphlpapi", "-lbcrypt", "-lole32")
     }
@@ -119,6 +123,7 @@ if ($TestUpgradeCosts -or $TestToggles -or $TestShortcuts) {
     if ($TestToggles) { Invoke-TrainerFixture "toggle_lifetime" }
     if ($TestShortcuts) {
         Invoke-TrainerFixture "shortcuts"
+        Invoke-TrainerFixture "shortcut_ui"
         if (!$NodeExe) { throw "Node.js is required to test the shortcut client" }
         & $NodeExe (Join-Path $RootDir "tests\shortcut_api.mjs")
         if ($LASTEXITCODE -ne 0) { throw "Shortcut client tests failed ($LASTEXITCODE)" }

@@ -3950,7 +3950,15 @@ private:
         SetButtonTitleAndEnabled(ID_BTN_SC_TRIGGER_NEAREST, hBtnScTriggerNearest_, nearLabel, nearestClosed != nullptr);
     }
 
-    void RebuildShortcutFilter() {
+    void RememberShortcutSelection() {
+        const auto* sc = GetSelectedShortcut();
+        selectedShortcutWorld_ = sc ? sc->worldId : 0;
+        selectedShortcutGuid_ = sc ? sc->instanceGuid : 0;
+        selectedShortcutEntIdx_ = sc ? sc->entityIndex : -1;
+        selectedShortcutEntVersion_ = sc ? sc->entityVersion : 0;
+    }
+
+    void RebuildShortcutFilter(bool selectFirst = false) {
         filteredShortcuts_.clear();
         shortcutTotalInRadius_ = 0;
         shortcutClosedInRadius_ = 0;
@@ -3997,32 +4005,23 @@ private:
             }
         }
 
-        // Preserve stable selection by instanceGuid (fallback entityIndex) across 4Hz re-sorts
+        // A refresh can remove a row or reuse a GUID. Never redirect a pending
+        // Close click to a different gate just because it is now nearest.
         LRESULT keepSel = -1;
-        if (snapshot_.shortcuts && (selectedShortcutGuid_ != 0 || selectedShortcutEntIdx_ >= 0)) {
+        if (snapshot_.shortcuts && selectedShortcutGuid_ != 0) {
             for (size_t row = 0; row < filteredShortcuts_.size(); ++row) {
                 const auto& sc = (*snapshot_.shortcuts)[filteredShortcuts_[row]];
-                if ((selectedShortcutGuid_ != 0 && sc.instanceGuid == selectedShortcutGuid_) ||
-                    (selectedShortcutGuid_ == 0 && sc.entityIndex == selectedShortcutEntIdx_)) {
+                if (sc.worldId == selectedShortcutWorld_ && sc.instanceGuid == selectedShortcutGuid_ &&
+                    sc.entityIndex == selectedShortcutEntIdx_ && sc.entityVersion == selectedShortcutEntVersion_) {
                     keepSel = static_cast<LRESULT>(row);
                     break;
                 }
             }
         }
-        if (keepSel < 0 && !filteredShortcuts_.empty()) {
-            keepSel = 0;
-        }
-
+        if (selectFirst && keepSel < 0 && !filteredShortcuts_.empty()) keepSel = 0;
         SendMessageW(hListShortcuts_, LB_SETCOUNT, static_cast<WPARAM>(filteredShortcuts_.size()), 0);
-        if (keepSel >= 0) {
-            SendMessageW(hListShortcuts_, LB_SETCURSEL, static_cast<WPARAM>(keepSel), 0);
-            const auto& sc = (*snapshot_.shortcuts)[filteredShortcuts_[static_cast<size_t>(keepSel)]];
-            selectedShortcutGuid_   = sc.instanceGuid;
-            selectedShortcutEntIdx_ = sc.entityIndex;
-        } else {
-            selectedShortcutGuid_   = 0;
-            selectedShortcutEntIdx_ = -1;
-        }
+        SendMessageW(hListShortcuts_, LB_SETCURSEL, static_cast<WPARAM>(keepSel), 0);
+        RememberShortcutSelection();
 
         if (activeTab_ == ActiveTab::Shortcuts && hListShortcuts_) {
             ShowWindow(hListShortcuts_, filteredShortcuts_.empty() ? SW_HIDE : SW_SHOW);
@@ -4047,7 +4046,7 @@ private:
             SetToast(T(L"机关已锁定、移动中或联动状态未知", L"Mechanism locked, moving or unavailable"), false);
         } else if (close ? !sc.canClose : !sc.canOpen) {
             SetToast(close ? T(L"当前无法关闭", L"Cannot close now") : T(L"该捷径已开启", L"Already open"), false);
-        } else if (!moonknightEngine_.RequestTriggerShortcut(sc.instanceGuid, sc.entityIndex, sc.entityVersion, action)) {
+        } else if (!moonknightEngine_.RequestTriggerShortcut(sc.instanceGuid, sc.entityIndex, sc.entityVersion, action, sc.worldId)) {
             SetToast(T(L"捷径请求失败，请刷新列表", L"Request failed. Refresh the list."), false);
         }
     }
@@ -4360,6 +4359,7 @@ private:
                 LoadSelectedBagItemIntoEditors(true);
             }
         }
+        if (inWorldChanged) selectedShortcutGuid_ = 0;
         if (shortcutsChanged && activeTab_ == ActiveTab::Shortcuts) {
             RebuildShortcutFilter();
         }
@@ -4551,7 +4551,7 @@ private:
             if (id == ID_EDIT_BAG_SEARCH)     { HideQuantityPopover(); RebuildBagFilter(); return; }
             if (id == ID_EDIT_CATALOG_SEARCH) { RebuildCatalogItemFilter(); return; }
             if (id == ID_EDIT_AFFIX_SEARCH)   { RebuildCatalogAffixFilter(); return; }
-            if (id == ID_EDIT_SC_SEARCH)      { RebuildShortcutFilter(); return; }
+            if (id == ID_EDIT_SC_SEARCH)      { RebuildShortcutFilter(true); return; }
         }
         if (code == CBN_SELCHANGE) {
             if (id == ID_COMBO_CATALOG_CAT) { RebuildCatalogItemFilter(); return; }
@@ -4590,10 +4590,7 @@ private:
                 return;
             }
             if (id == ID_LIST_SHORTCUTS) {
-                if (const auto* sc = GetSelectedShortcut()) {
-                    selectedShortcutGuid_   = sc->instanceGuid;
-                    selectedShortcutEntIdx_ = sc->entityIndex;
-                }
+                RememberShortcutSelection();
                 SyncShortcutButtons();
                 InvalidateRect(hListShortcuts_, nullptr, FALSE);
                 InvalidateRect(hwnd_, &layout_.shortcutActionCard, FALSE);
@@ -8106,8 +8103,10 @@ private:
     bool shortcutClosedOnly_ = false;
     size_t shortcutTotalInRadius_ = 0;
     size_t shortcutClosedInRadius_ = 0;
+    uint64_t selectedShortcutWorld_ = 0;
     int32_t selectedShortcutGuid_ = 0;
     int32_t selectedShortcutEntIdx_ = -1;
+    int32_t selectedShortcutEntVersion_ = 0;
 
     // Grid & floating quantity popover state
     int gridScrollY_ = 0;

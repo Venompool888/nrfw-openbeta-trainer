@@ -16,7 +16,7 @@ server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 try {
   const api = new TrainerApiClient({ apiBase: 'http://127.0.0.1:' + server.address().port, pin: '' });
-  const row = { instanceGuid: -1567786910, entityIndex: 7, entityVersion: -2147483644, kind: 5, isReusable: false };
+  const row = { worldId: 7654321098, instanceGuid: -1567786910, entityIndex: 7, entityVersion: -2147483644, kind: 5, isReusable: false };
   const ready = { inWorld: true, shortcutBridgeReady: true };
   const open = { ...row, isOpen: true, isReusable: true, canOpen: false, canClose: true };
   assert.equal(canUseShortcut(ready, open, 'open'), false);
@@ -26,6 +26,19 @@ try {
   assert.equal(canUseShortcut(ready, row, 'close'), false); // old server has no capabilities
   assert.equal(canUseShortcut({ inWorld: true }, open, 'close'), false);
   assert.equal(canUseShortcut({ inWorld: true }, { ...open, kind: 10 }, 'close'), true);
+  // Vitals are allowed to omit the list, but must never bring it from a
+  // previous world or apply an updated revision to stale rows.
+  api._handleSnapshot({ ...ready, shortcutsRevision: 10, shortcuts: [open] });
+  api._handleVitals({ shortcutBridgeReady: false });
+  assert.equal(api.lastSnapshot.shortcuts.length, 1);
+  assert.equal(canUseShortcut(api.lastSnapshot, open, 'close'), false);
+  api._handleVitals({ inWorld: false });
+  assert.equal(api.lastSnapshot.shortcuts.length, 0);
+  api._handleVitals({ ...ready });
+  assert.equal(api.lastSnapshot.shortcuts.length, 0);
+  api._handleSnapshot({ ...ready, shortcutsRevision: 10, shortcuts: [open] });
+  api._handleVitals({ shortcutsRevision: 11 });
+  assert.equal(api.lastSnapshot.shortcuts.length, 0);
   await api.triggerShortcut(row);
   await api.triggerShortcut(row, 'close');
   assert.deepEqual(requests, [
