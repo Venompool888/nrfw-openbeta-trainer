@@ -190,6 +190,8 @@ private:
     std::shared_ptr<const std::vector<BagItemSnapshot>> data_;
 };
 
+enum class ShortcutAction : uint8_t { Open, Close };
+
 struct ShortcutSnapshot {
     int32_t entityIndex = -1;
     int32_t entityVersion = 0;
@@ -199,6 +201,8 @@ struct ShortcutSnapshot {
     bool isOpen = false;         // false=未开启/Closed, true=已开启/Open
     bool isReusable = false;     // true for SingleUse==0 levers & PushCogs
     bool isDisabled = false;     // true if Lever.IsDisabled or PushCog.Locked
+    bool canOpen = false;        // Includes repair of a stuck pre-opened lever.
+    bool canClose = false;       // Includes resetting a lever with a closed platform.
     bool isMatchedCatalog = false;
     bool requiresKey = false;
     bool isOneWay = false;
@@ -430,12 +434,11 @@ public:
     // Phase 3: Nearby Shortcuts Radar & Native Interaction Trigger
     void SetShortcutsScanEnabled(bool enabled);
     void RequestRefreshShortcuts();
-    void RequestTriggerShortcut(
+    bool RequestTriggerShortcut(
         int32_t instanceGuid,
         int32_t entityIndex,
         int32_t entityVersion,
-        ShortcutKind kind,
-        bool isReusable);
+        ShortcutAction action = ShortcutAction::Open);
 
 private:
     struct Impl;

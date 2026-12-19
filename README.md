@@ -30,12 +30,14 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
   - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and **automatically drops overflow onto the ground at your feet** when the bag is full), or transform an existing slot in place + **1,010-Affix Search & Editor** (`834` Chinese-localized; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
   - **Open Beta Potential System Editor**: Dedicated controls for **Gem Sockets** (`1–4` White / `0–3` Enchanted / `+0–3` Unique Extra), **Fusion Links** (`0–2`, White non-offhand Potential gear requiring `sockets >= links * 2`), and **Stored Potential** (`0–999`), with capability-aware guardrails (Pipes forced White-only for Build `27503322` safety; Rings/Quivers capped at Magic).
-  - **1-Click Scribe Table Recipe Unlock (`943` Craftable Recipes)**: Live learned-recipe progress counter + idempotent, toast-free batch unlock via `RuntimeCharacterDataAPI::MarkItemKnown` inside the W^X SimBridge (v6, 64 items/tick, immediately updates the Scribe Table UI via `KnownItemsViewAPI`).
+  - **1-Click Scribe Table Recipe Unlock (`943` Craftable Recipes)**: Live learned-recipe progress counter + idempotent, toast-free batch unlock via `RuntimeCharacterDataAPI::MarkItemKnown` inside the W^X SimBridge (v7, 64 items/tick, immediately updates the Scribe Table UI via `KnownItemsViewAPI`).
   - **Keyboard Shortcuts**: `Ctrl+F` focuses the catalog/affix search box (`Shift+Ctrl+F` focuses bag search), `Esc` clears search text or closes the quantity popover, and `Up`/`Down` navigate search results directly from the search box.
-- **Tab 3 — Nearby Shortcuts Radar & Native Trigger**:
+- **Tab 3 — Nearby Shortcuts, Open and Close**
   - Real-time proximity scanner (active only while viewing the Shortcuts tab; paused automatically when away or minimized) detecting nearby **kick-down ladders/ropes, drawbridges, one-way shortcut doors, gate/bridge/elevator levers, trapdoors, key doors, and turnable push-cog cranks** with live Hero `(X, Y, Z)` + zone name, exact distance, 8-way compass direction, height delta (`ΔY`), and live **Closed / Open / Reusable / Locked** state badges.
   - Built-in bilingual catalog covering **182 physical Open Beta shortcuts** (`235` runtime `InstanceGuid`s across all zones & multi-state puzzle swaps) with Core-Only, Closed-Only, Type, Radius (`20m / 50m / 100m / All Loaded`), and `Ctrl+F` keyword filters.
-  - **Genuine Native Trigger**: Calls the game's own `Quantum.TriggerEntityApi.TriggerEntity` via the W^X simulation bridge (`SimBridge v6`) — or drives `PushCogData`'s native autopilot for cranks — playing full drop/open animations & Wwise SFX, updating physics/navmesh collision, and persisting to the realm save with zero Hero soft-lock (works from any distance or the blocked side; supports double-click / `Enter` or 1-click **Trigger Nearest Closed**).
+  - **Open** leaves an open shortcut alone. Double-click, `Enter` and **Open Nearest Closed** also open only. **Close** restores supported mechanisms. Cranks have separate **Turn** and **Reset** actions.
+  - **Recover a stuck gate** by loading the affected area, showing all states, selecting the gate and choosing **Open** or **Repair**. The radar checks the linked platform even after reloading the realm. Wait for moving parts to stop before retrying. Four pre-opened puzzle variants have no reversible actuator, so Close is unavailable.
+  - Desktop, web and Android use the same controls. The host rechecks the live target and linked states in the verified frame before calling `TriggerEntity` or `UntriggerEntity` through SimBridge v7. Back up the realm before changing persistent shortcuts.
 - **Tab 4 — Updates**:
   - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
   - Always displays & provides 1-click access to the permanent **Quark Drive** links (`https://pan.quark.cn/s/1815c6081126` & `https://pan.quark.cn/s/41f4b68413eb`) plus **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
@@ -124,14 +126,15 @@ The filenames below match this source revision. Check the download page for the 
 | 物品详情与潜能编辑 | 大图预览 + 双行属性/潜能编辑 | 上行一键修改等级（1–40）、稀有度（白/蓝/紫/金）、数量与满耐久；下行直接编辑 **潜能宝石槽（白装 1–4 孔 / 附魔 0–3 孔 / 独特外孔 0–3）、融合链（0–2，白装非副手且 `孔位≥链×2`）与已存潜能（0–999）**，并按游戏规则自动拦截不合法组合 |
 | 刷装备 · 凭空添加 / 原地替换 | 内置 **2,246** 项 Open Beta 全量物品库（**2,234** 个内嵌图标） | 支持**直接凭空添加到背包**（调用游戏原生 `InventoryAPI::CreateInto` 逻辑，自动堆叠/开新格/触发拾取提示，**背包装不下超出部分自动掉落在脚下地面**；烟斗自动锁定普通白品质防止断言崩溃，戒指/箭袋最高魔法蓝品质）；亦支持原地安全替换选中槽位并触发即时属性重算 |
 | 装备词条搜索与编辑 | 内置 **1,010** 条词条库（**834** 条中文汉化）+ 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（支持 `Ctrl+F` 快捷搜索、`Esc` 清空、上下方向键选结果），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并遵循潜能孔数校验（非紫词条+孔位≤4，允许 4 常规+2 紫顶配）立即写入重算 |
-| 抄写台配方全解锁 | **943** 项可制作非独特配方（Build `27503322` 校验） | 底部实时显示 `抄写台配方：X / 943`，一键通过 W^X 模拟桥（v6）调用原生 `RuntimeCharacterDataAPI::MarkItemKnown` 分批静默解锁（64 项/帧，无弹窗轰炸、幂等跳过已学配方并即时刷新游戏抄写台 UI） |
+| 抄写台配方全解锁 | **943** 项可制作非独特配方（Build `27503322` 校验） | 底部实时显示 `抄写台配方：X / 943`，一键通过 W^X 模拟桥（v7）调用原生 `RuntimeCharacterDataAPI::MarkItemKnown` 分批静默解锁（64 项/帧，无弹窗轰炸、幂等跳过已学配方并即时刷新游戏抄写台 UI） |
 
 #### 3. 附近捷径页签 (`Shortcuts`)
 | 模块 | 功能 | 说明 |
 | --- | --- | --- |
 | 实时捷径雷达 | 距离 / 8 向方位 / 高度差 (`ΔY`) + 实时开关状态 | 仅在切入本页签且窗口未最小化时以 ~5Hz 扫描周围 **踢落梯子/绳索、吊桥、单向捷径门、闸门/桥梁/升降梯拉杆、活板门、钥匙门与转动舵轮**；内置 Open Beta 全图 **182 处物理捷径（235 个 `InstanceGuid`）** 中英文地标描述与 56 个区域坐标框 |
-| 多维筛选与搜索 | 核心捷径 / 未开启 / 类型 / 半径 (`20m–全图`) / `Ctrl+F` 搜索 | 默认开启「仅核心捷径」并保留「包含已开启」状态，便于实时观察捷径由「未开启」切换为「已开启」；支持 `↑/↓` 切换、`Enter`/双击直接触发 |
-| 游戏原生互动触发 | `TriggerEntity` 模拟桥 (`SimBridge v6`) + 舵轮原生平滑驱动 | 通过 W^X 模拟桥在 Verified 帧调用游戏自身 `Quantum.TriggerEntityApi.TriggerEntity`（舵轮则写入内置 `TargetAngle` 自动驾驶），完整触发放下/开启粒子动画、音效、物理/寻路碰撞更新与王国存档持久化，不卡角色动作，支持隔墙/反侧一键开启及 **开启最近未开捷径** |
+| 多维筛选与搜索 | 核心捷径 / 未开启 / 类型 / 半径 (`20m–全图`) / `Ctrl+F` 搜索 | 默认开启「仅核心捷径」并保留「包含已开启」状态，便于实时观察捷径由「未开启」切换为「已开启」。使用 `↑/↓` 切换，按 `Enter` 或双击可开启选中项 |
+| 开启与关闭 | 桌面、网页和 Android 均提供独立按钮 | 「开启」和「开启最近未开捷径」不会反向关闭已开的通道。「关闭/还原」可复位支持还原的机关。舵轮使用「转动」和「复位」。没有可逆机关的剧情捷径无法关闭。 |
+| 修复卡住的捷径 | 读档后仍可按平台或门的实际位置修复 | 先备份王国存档。进入受影响区域，选择「包含已开启」，找到对应拉杆，点击「开启捷径」或「修复捷径」。等待机关停止移动后刷新确认。若目标已卸载或状态变化，模拟桥会中止操作。 |
 
 #### 4. 检测升级页签 (`Updates`)
 - **直连 GitHub Releases 检测 + 条件显示更新按钮**：启动时自动探测 GitHub Releases API，**仅当 GitHub 可连通时显示「更新 (GitHub)」按钮**，点击直接在浏览器打开最新 Release 页面；无多余中转服务器依赖。
@@ -149,6 +152,10 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Trainer_v0.3.8.exe`) and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
 
 Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestToggles` to exercise the F1–F6 lifecycle in isolated test processes. This test works without the game and leaves the desktop build untouched.
+
+Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestShortcuts` for the isolated radar, native bridge, LAN handler and web client tests. The shortcut client test requires Node.js. You can combine the switch with `-TestToggles -TestUpgradeCosts`.
+
+The LAN API accepts `POST /api/shortcuts/trigger` with a nonzero signed `instanceGuid` and an optional `action` of `open` (default) or `close`. Send the radar's `entityIndex` and `entityVersion` together to reject stale selections. Clients use `POST /api/shortcuts/close` for Close so an older host cannot interpret it as Open. Check `canOpen` and `canClose` before enabling controls. A successful POST acknowledges queueing. The next snapshot or vitals event carries the result.
 
 To build the Android Companion APK (`dist\NRFW_OpenBeta_Companion_v0.3.8.apk`):
 

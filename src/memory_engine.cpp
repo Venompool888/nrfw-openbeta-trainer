@@ -295,6 +295,8 @@ constexpr size_t kOffDoorStaticInteractSide    = 0x130; // int32_t (0=Both, 1=Fr
 constexpr size_t kOffLeverStaticInitialState   = 0x60; // int32_t (0=Pulled, 1=Pushed)
 constexpr size_t kOffLeverStaticSingleUse      = 0x64; // uint8_t
 constexpr size_t kOffLeverStaticDisableInter   = 0x65; // uint8_t
+constexpr size_t kOffLeverStaticLinkedGuids    = 0x68; // Int32[] LinkedEntitiesInstanceGuids
+constexpr size_t kOffMovingPlatformState       = 0x1C; // A, B, A->B, B->A
 constexpr size_t kOffPushCogStaticStartRot     = 0x70; // FP rotations (* 360 = deg)
 constexpr size_t kOffPushCogStaticConstrained  = 0x90; // uint8_t
 constexpr size_t kOffPushCogStaticMinRot       = 0x98; // FP rotations
@@ -310,6 +312,8 @@ enum class ShortcutStaticKind : uint8_t {
     Door = 2,
     Lever = 3,
     PushCog = 4,
+    MovingPlatform = 5,
+    Puzzle = 6,
 };
 
 #pragma pack(push, 1)
@@ -444,6 +448,7 @@ struct ComponentIds {
     int32_t linkedEntity = -1;
     int32_t entityInstData128 = -1;
     int32_t interactable = -1;
+    int32_t movingPlatformComp = -1;
 
     void Reset() noexcept {
         *this = {};
@@ -1235,7 +1240,7 @@ bool LoadRuntimeItemTables(
 // ============================================================================
 
 constexpr uint64_t kSimBridgeMagic   = 0x314E52545746524EULL; // "NRFWTRN1"
-constexpr uint32_t kSimBridgeVersion = 6u;
+constexpr uint32_t kSimBridgeVersion = 7u;
 constexpr size_t   kSimBridgePageSz  = 0x1000;
 constexpr size_t   kSimBridgeAllocSz = 0x2000;
 constexpr size_t   kSimBridgeMaxRecipeBatch = 64u;
@@ -1244,6 +1249,7 @@ constexpr uint32_t kSimOpGiveItem        = 1;
 constexpr uint32_t kSimOpGold            = 2;
 constexpr uint32_t kSimOpTriggerShortcut = 3;
 constexpr uint32_t kSimOpLearnRecipe     = 4;
+constexpr uint32_t kSimOpUntriggerShortcut = 5;
 
 constexpr int32_t  kSimResOk           = 1;
 constexpr int32_t  kSimResAssetMiss    = -1;
@@ -1442,6 +1448,27 @@ static_assert(offsetof(ToggleBinding, window) == 8 && offsetof(ToggleBinding, pi
 static_assert(offsetof(ToggleBinding, hero) == 24 && offsetof(ToggleBinding, frames) == 32);
 static_assert(offsetof(ToggleBinding, fields) == 48 && sizeof(ToggleBinding) == 96);
 
+// A single native trigger can toggle every output of a lever. Compare the
+// observed inputs again in Verified Update, including all linked positions.
+constexpr size_t kMaxShortcutLinks = 16;
+struct ShortcutCheck {
+    EntityRef ent;
+    int32_t component;
+    uint32_t offset;
+    uint32_t expected;
+    uint32_t mask;
+};
+
+struct ShortcutChecks {
+    uintptr_t storage;
+    uint32_t count;
+    uint32_t reserved;
+    // Parent identity, state and flags, then identity and position per output.
+    ShortcutCheck fields[5 + 4 * kMaxShortcutLinks];
+};
+static_assert(sizeof(ShortcutCheck) == 24 && offsetof(ShortcutCheck, expected) == 16);
+static_assert(offsetof(ShortcutChecks, fields) == 16 && std::size(ShortcutChecks{}.fields) == 69);
+
 struct alignas(8) SimBridgeMailbox {
     uint64_t magic;                  // +0x00
     uint32_t stubVersion;            // +0x08
@@ -1486,11 +1513,12 @@ struct alignas(8) SimBridgeMailbox {
     uint32_t cancelled;              // +0xE0: non-zero cancels pending op before execution
     uint32_t padE4;                  // +0xE4
 
-    // Version 4 additions: Nearby Shortcuts native TriggerEntityApi.TriggerEntity(Frame, Int64, Boolean)
-    uint64_t fnTriggerEntity;        // +0xE8: Quantum.TriggerEntityApi.TriggerEntity (3 params)
-    uint64_t miTriggerEntity;        // +0xF0: MethodInfo* for TriggerEntity (passed in r9)
+    // v7 selects one native function + MethodInfo pair per request. The v6 toggle
+    // binding starts immediately after recipeGuids and is never part of this payload.
+    uint64_t fnShortcut;             // +0xE8: TriggerEntity or UntriggerEntity
+    uint64_t miShortcut;             // +0xF0: matching MethodInfo*
     int64_t  shortcutLinkedId;       // +0xF8: sign-extended int32_t InstanceGuid
-    int32_t  shortcutEntIndex;       // +0x100: target EntityRef.Index (< 0 skips Frame::Exists check)
+    int32_t  shortcutEntIndex;       // +0x100: target EntityRef.Index (required)
     int32_t  shortcutEntVersion;     // +0x104: target EntityRef.Version
     uint8_t  shortcutAllowTriggered; // +0x108: bool allowWhileTriggered (0 or 1)
     uint8_t  pad109[7];              // +0x109..0x10F
@@ -1503,6 +1531,7 @@ struct alignas(8) SimBridgeMailbox {
     uint32_t pad124;                 // +0x124
     int64_t  recipeGuids[kSimBridgeMaxRecipeBatch]; // +0x128: batch of craftable HeroItemData AssetGuids
     BridgeToggles toggles;           // v6, independent of all one-shot command payloads
+    ShortcutChecks shortcutChecks;   // v7, read only during shortcut dispatch
 };
 
 static_assert(sizeof(SimBridgeMailbox) <= kSimBridgePageSz, "SimBridgeMailbox must fit in RW page");
@@ -1538,8 +1567,8 @@ static_assert(offsetof(SimBridgeMailbox, lastBagIndex) == 0xD0, "SimBridgeMailbo
 static_assert(offsetof(SimBridgeMailbox, lastBagVersion) == 0xD4, "SimBridgeMailbox layout mismatch");
 static_assert(offsetof(SimBridgeMailbox, heroItemDataClass) == 0xD8, "SimBridgeMailbox layout mismatch");
 static_assert(offsetof(SimBridgeMailbox, cancelled) == 0xE0, "SimBridgeMailbox layout mismatch");
-static_assert(offsetof(SimBridgeMailbox, fnTriggerEntity) == 0xE8, "SimBridgeMailbox layout mismatch");
-static_assert(offsetof(SimBridgeMailbox, miTriggerEntity) == 0xF0, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, fnShortcut) == 0xE8, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, miShortcut) == 0xF0, "SimBridgeMailbox layout mismatch");
 static_assert(offsetof(SimBridgeMailbox, shortcutLinkedId) == 0xF8, "SimBridgeMailbox layout mismatch");
 static_assert(offsetof(SimBridgeMailbox, shortcutEntIndex) == 0x100, "SimBridgeMailbox layout mismatch");
 static_assert(offsetof(SimBridgeMailbox, shortcutEntVersion) == 0x104, "SimBridgeMailbox layout mismatch");
@@ -1605,12 +1634,13 @@ struct X64Emit {
 };
 
 extern "C" const uint8_t NrfwToggleUpdate[], NrfwToggleUpdateEnd[];
+extern "C" const uint8_t NrfwShortcutCheck[], NrfwShortcutCheckEnd[];
 
 std::vector<uint8_t> BuildSimBridgeStub() {
     X64Emit e;
-    X64Emit::Label lToggleUpdate, lCheckCommand;
+    X64Emit::Label lToggleUpdate, lCheckCommand, lShortcutCheck;
     constexpr auto toggleOff = static_cast<uint32_t>(offsetof(SimBridgeMailbox, toggles));
-    X64Emit::Label lTail, lSlow, lBail, lReleaseAndBail, lCheckGold, lCheckShortcut, lDoTrigger, lCheckRecipe, lUnknownOp;
+    X64Emit::Label lTail, lSlow, lBail, lReleaseAndBail, lCheckGold, lCheckShortcut, lValidateShortcut, lCheckRecipe, lUnknownOp;
     X64Emit::Label lErrCancelled, lErrInvalidEnt, lErrNotFound, lErrNotHeroItem, lErrGuid;
     X64Emit::Label lCountPos, lCountReady, lClampRarityMagic, lClampRarityWhite, lRarityOk;
     X64Emit::Label lDoAddGold, lGoldOk, lRecipeCntOk, lRecipeLoop, lRecipeNext, lRecipeDone, lDone;
@@ -1896,21 +1926,26 @@ std::vector<uint8_t> BuildSimBridgeStub() {
 
     // lCheckShortcut:
     e.Bind(lCheckShortcut);
-    e.EmitBytes({0x83, 0x7B, 0x48, 0x03}); // cmp dword ptr [rbx + 0x48], 3 (kSimOpTriggerShortcut)
+    e.EmitBytes({0x83, 0x7B, 0x48, kSimOpTriggerShortcut});
+    e.Jz(lValidateShortcut);
+    e.EmitBytes({0x83, 0x7B, 0x48, kSimOpUntriggerShortcut});
     e.Jne(lCheckRecipe);
 
-    // ---- OP_TRIGGER_SHORTCUT (3) ----
-    // Require fnTriggerEntity ([rbx + 0xE8]) != 0
-    e.EmitBytes({0x4C, 0x8B, 0x93});       // mov r10, qword ptr [rbx + 0xE8]
-    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnTriggerEntity)));
+    // Both native methods take (Frame, Int64, Boolean). Require a live target,
+    // including for Close, so a stale request cannot operate on unloaded save data.
+    e.Bind(lValidateShortcut);
+    e.EmitBytes({0x48, 0x8D, 0x8B});       // lea rcx, [rbx + shortcutChecks]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, shortcutChecks)));
+    e.EmitBytes({0x48, 0x89, 0xFA});       // mov rdx, rdi
+    e.Emit8(0xE8); e.EmitRel32Ref(lShortcutCheck);
+    e.EmitBytes({0x85, 0xC0});             // test eax, eax
+    e.Jz(lErrInvalidEnt);
+    e.EmitBytes({0x4C, 0x8B, 0x93});       // mov r10, [rbx + fnShortcut]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnShortcut)));
     e.EmitBytes({0x4D, 0x85, 0xD2});       // test r10, r10
     e.Jz(lUnknownOp);
-
-    // If shortcutEntIndex ([rbx + 0x100]) >= 0, validate targetEntity via Frame::Exists on rdi (Frame*)
     e.EmitBytes({0x8B, 0x83});             // mov eax, dword ptr [rbx + 0x100] (index)
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, shortcutEntIndex)));
-    e.EmitBytes({0x85, 0xC0});             // test eax, eax
-    e.Js(lDoTrigger);
     e.EmitBytes({0x8B, 0x8B});             // mov ecx, dword ptr [rbx + 0x104] (version)
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, shortcutEntVersion)));
     e.EmitBytes({0x85, 0xC9});             // test ecx, ecx
@@ -1929,18 +1964,15 @@ std::vector<uint8_t> BuildSimBridgeStub() {
     e.EmitBytes({0x39, 0x4C, 0x02, 0x04}); // cmp dword ptr [rdx + rax + 0x04], ecx
     e.Jne(lErrInvalidEnt);
 
-    // lDoTrigger: Quantum.TriggerEntityApi.TriggerEntity(rcx=frame, rdx=linkedEntityId,
-    //                                                    r8b=allowWhileTriggered, r9=miTriggerEntity)
-    e.Bind(lDoTrigger);
+    // rcx=frame, rdx=linkedEntityId, r8b=allowWhileTriggered, r9=MethodInfo
     e.EmitBytes({0x48, 0x89, 0xF9});       // mov rcx, rdi
     e.EmitBytes({0x48, 0x8B, 0x93});       // mov rdx, qword ptr [rbx + 0xF8]
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, shortcutLinkedId)));
     e.EmitBytes({0x44, 0x0F, 0xB6, 0x83}); // movzx r8d, byte ptr [rbx + 0x108]
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, shortcutAllowTriggered)));
     e.EmitBytes({0x4C, 0x8B, 0x8B});       // mov r9, qword ptr [rbx + 0xF0]
-    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, miTriggerEntity)));
-    e.EmitBytes({0xFF, 0x93});             // call qword ptr [rbx + 0xE8] (fnTriggerEntity)
-    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnTriggerEntity)));
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, miShortcut)));
+    e.EmitBytes({0x41, 0xFF, 0xD2});        // call r10
     e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResOk));
     e.Jmp(lDone);
 
@@ -2028,6 +2060,8 @@ std::vector<uint8_t> BuildSimBridgeStub() {
 
     e.Bind(lToggleUpdate);
     e.code.insert(e.code.end(), NrfwToggleUpdate, NrfwToggleUpdateEnd);
+    e.Bind(lShortcutCheck);
+    e.code.insert(e.code.end(), NrfwShortcutCheck, NrfwShortcutCheckEnd);
     return e.code;
 }
 
@@ -3077,8 +3111,7 @@ struct TrainerCommand {
     int32_t shortcutInstanceGuid = 0;
     int32_t shortcutEntIndex = -1;
     int32_t shortcutEntVersion = 0;
-    ShortcutKind shortcutKind = ShortcutKind::Unknown;
-    bool shortcutReusable = false;
+    ShortcutAction shortcutAction = ShortcutAction::Open;
 };
 
 struct TrainerEngine::Impl {
@@ -3173,6 +3206,8 @@ struct TrainerEngine::Impl {
         uintptr_t triggerApiClass = 0;
         uintptr_t fnTriggerEntity = 0;
         uintptr_t miTriggerEntity = 0;
+        uintptr_t fnUntriggerEntity = 0;
+        uintptr_t miUntriggerEntity = 0;
         bool targetsResolved = false;
         bool shortcutReady = false;
     } simTargets{};
@@ -3433,6 +3468,7 @@ struct TrainerEngine::Impl {
             compIds.linkedEntity      = LookupComponentId(idMap, "LinkedEntityComponent");
             compIds.entityInstData128 = LookupComponentId(idMap, "EntityInstanceData128Component");
             compIds.interactable      = LookupComponentId(idMap, "InteractableComponent");
+            compIds.movingPlatformComp = LookupComponentId(idMap, "MovingPlatformComponent");
 
             if (!compIds.AllCoreValid()) {
                 lastResolveStage = RuntimeResolveStage::ComponentIdsMap;
@@ -3495,16 +3531,22 @@ struct TrainerEngine::Impl {
                 simTargets.triggerApiClass = il2cpp.FindClass(proc, "", "Quantum", "TriggerEntityApi");
             }
         }
-        Il2CppMethodDesc trig{};
-        if (simTargets.triggerApiClass != 0 &&
-            il2cpp.FindMethod(proc, simTargets.triggerApiClass, "TriggerEntity", 3, trig) &&
-            ProcessMemory::IsValidUserAddress(trig.methodPointer)) {
-            simTargets.fnTriggerEntity = trig.methodPointer;
-            simTargets.miTriggerEntity = trig.methodInfo;
-            simTargets.shortcutReady = true;
-            return true;
-        }
-        return false;
+        if (simTargets.triggerApiClass == 0) return false;
+        // Both names also have EntityRef overloads. Never fall back to name + arity.
+        constexpr uint8_t classType = 0x12, int64Type = 0x0A, boolType = 0x02;
+        auto resolve = [&](const char* name, uintptr_t& fn, uintptr_t& mi) {
+            if (fn && mi) return;
+            Il2CppMethodDesc method{};
+            if (il2cpp.FindMethodWithParamType(proc, simTargets.triggerApiClass, name, 3,
+                    {classType, int64Type, boolType}, method)) {
+                fn = method.methodPointer;
+                mi = method.methodInfo;
+            }
+        };
+        resolve("TriggerEntity", simTargets.fnTriggerEntity, simTargets.miTriggerEntity);
+        resolve("UntriggerEntity", simTargets.fnUntriggerEntity, simTargets.miUntriggerEntity);
+        simTargets.shortcutReady = simTargets.fnTriggerEntity && simTargets.fnUntriggerEntity;
+        return simTargets.shortcutReady;
     }
 
     // Resolves Quantum simulation bridge targets dynamically (zero hardcoded RVAs).
@@ -3632,6 +3674,22 @@ struct TrainerEngine::Impl {
             return false;
         }
 
+        // An interrupted v6 trainer can still own flags while the game is paused.
+        // Keep its cleanup reachable if installing the replacement fails.
+        struct PreviousBridge {
+            ProcessMemory& proc;
+            uintptr_t slot;
+            uintptr_t original;
+            uintptr_t detached = 0;
+            ~PreviousBridge() {
+                uintptr_t current = 0;
+                if (detached && proc.ReadPointer(slot, current) && current == original) {
+                    proc.Write(slot, detached);
+                }
+            }
+        } previous{proc, simTargets.vtableSlotAddr, simTargets.origUpdate};
+        BridgeToggles cleanup{};
+
         // Crash / restart recovery: check if a previous trainer instance left a valid bridge in this vtable slot.
         if (curVtablePtr != simTargets.origUpdate) {
             SimBridgeMailbox oldMb{};
@@ -3663,8 +3721,6 @@ struct TrainerEngine::Impl {
                         !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnAddGold), simTargets.fnAddGold) ||
                         !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnRemoveGold), simTargets.fnRemoveGold) ||
                         !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, heroItemDataClass), simTargets.heroItemDataClass) ||
-                        !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnTriggerEntity), simTargets.fnTriggerEntity) ||
-                        !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miTriggerEntity), simTargets.miTriggerEntity) ||
                         !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnMarkItemKnown), simTargets.fnMarkItemKnown) ||
                         !proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), zeroCancel)) {
                         return false;
@@ -3677,10 +3733,14 @@ struct TrainerEngine::Impl {
                 // and wait for inHookCount == 0 (matching UninstallSimBridge) before installing fresh block.
                 const uintptr_t oldMbAddr = curVtablePtr + kSimBridgePageSz;
                 const uint32_t cancelFlag = 1;
-                proc.Write<uint32_t>(oldMbAddr + offsetof(SimBridgeMailbox, cancelled), cancelFlag);
-                if (!proc.Write<uintptr_t>(simTargets.vtableSlotAddr, simTargets.origUpdate)) {
+                const bool v6Toggles = oldMb.stubVersion == 6 && oldMb.toggles.binding.hero.IsActive();
+                const uintptr_t oldToggles = oldMbAddr + offsetof(SimBridgeMailbox, toggles);
+                if (!proc.Write<uint32_t>(oldMbAddr + offsetof(SimBridgeMailbox, cancelled), cancelFlag) ||
+                    (v6Toggles && !proc.Write<uint32_t>(oldToggles, 0)) ||
+                    !proc.Write<uintptr_t>(simTargets.vtableSlotAddr, simTargets.origUpdate)) {
                     return false;
                 }
+                previous.detached = curVtablePtr;
                 bool drained = false;
                 for (int attempt = 0; attempt < 15; ++attempt) {
                     uint32_t activeCount = 1;
@@ -3691,9 +3751,8 @@ struct TrainerEngine::Impl {
                     }
                     Sleep(20);
                 }
-                if (!drained) {
-                    return false;
-                }
+                if (!drained || (v6Toggles && !proc.Read(oldToggles, cleanup))) return false;
+                cleanup.requested = 0; // Transfer ownership for release only.
             } else {
                 return false;
             }
@@ -3715,6 +3774,7 @@ struct TrainerEngine::Impl {
         SimBridgeMailbox mb{};
         mb.magic = kSimBridgeMagic;
         mb.stubVersion = kSimBridgeVersion;
+        mb.toggles = cleanup;
         mb.origUpdate = simTargets.origUpdate;
         mb.fnFindAsset = simTargets.fnFindAsset;
         mb.findAssetSlot = simTargets.findAssetSlot;
@@ -3724,8 +3784,6 @@ struct TrainerEngine::Impl {
         mb.heroItemDataClass = simTargets.heroItemDataClass;
         mb.fnMarkItemKnown = simTargets.fnMarkItemKnown;
         mb.cancelled = 0;
-        mb.fnTriggerEntity = simTargets.fnTriggerEntity;
-        mb.miTriggerEntity = simTargets.miTriggerEntity;
 
         if (!proc.WriteBytes(remote, codePage.data(), codePage.size()) ||
             !proc.Write<SimBridgeMailbox>(remote + kSimBridgePageSz, mb) ||
@@ -3740,6 +3798,7 @@ struct TrainerEngine::Impl {
             return false;
         }
 
+        previous.detached = 0;
         simRemoteBase = remote;
         simBridgeInstalled = true;
         return true;
@@ -3817,13 +3876,6 @@ struct TrainerEngine::Impl {
                 return SimInvokeStatus::NotReady;
             }
         }
-        if (curMb.fnTriggerEntity != simTargets.fnTriggerEntity ||
-            curMb.miTriggerEntity != simTargets.miTriggerEntity) {
-            if (!proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnTriggerEntity), simTargets.fnTriggerEntity) ||
-                !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miTriggerEntity), simTargets.miTriggerEntity)) {
-                return SimInvokeStatus::NotReady;
-            }
-        }
         if (curMb.fnMarkItemKnown != simTargets.fnMarkItemKnown) {
             if (!proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnMarkItemKnown), simTargets.fnMarkItemKnown)) {
                 return SimInvokeStatus::NotReady;
@@ -3846,13 +3898,18 @@ struct TrainerEngine::Impl {
                 payloadSize)) {
             return SimInvokeStatus::NotReady;
         }
-        const size_t scPayloadOff = offsetof(SimBridgeMailbox, shortcutLinkedId);
-        const size_t scPayloadSize = offsetof(SimBridgeMailbox, fnMarkItemKnown) - scPayloadOff;
-        if (!proc.WriteBytes(
-                mbAddr + scPayloadOff,
-                reinterpret_cast<const uint8_t*>(&prepared) + scPayloadOff,
-                scPayloadSize)) {
-            return SimInvokeStatus::NotReady;
+        if (prepared.op == kSimOpTriggerShortcut || prepared.op == kSimOpUntriggerShortcut) {
+            const bool reset = prepared.op == kSimOpUntriggerShortcut;
+            SimBridgeMailbox sc = prepared;
+            sc.fnShortcut = reset ? simTargets.fnUntriggerEntity : simTargets.fnTriggerEntity;
+            sc.miShortcut = reset ? simTargets.miUntriggerEntity : simTargets.miTriggerEntity;
+            constexpr size_t start = offsetof(SimBridgeMailbox, fnShortcut);
+            constexpr size_t length = offsetof(SimBridgeMailbox, fnMarkItemKnown) - start;
+            if (!sc.fnShortcut || !sc.miShortcut ||
+                !proc.Write(mbAddr + offsetof(SimBridgeMailbox, shortcutChecks), sc.shortcutChecks) ||
+                !proc.WriteBytes(mbAddr + start, reinterpret_cast<const uint8_t*>(&sc) + start, length)) {
+                return SimInvokeStatus::NotReady;
+            }
         }
         if (prepared.op == kSimOpLearnRecipe) {
             const uint32_t safeCnt = static_cast<uint32_t>(
@@ -6421,44 +6478,49 @@ struct TrainerEngine::Impl {
                 kind = ShortcutStaticKind::Lever;
             } else if (clsName == "PushCogStaticInstanceData") {
                 kind = ShortcutStaticKind::PushCog;
+            } else if (clsName == "MovingPlatformStaticInstanceData") {
+                kind = ShortcutStaticKind::MovingPlatform;
+            } else if (clsName == "PuzzleStaticInstanceData") {
+                kind = ShortcutStaticKind::Puzzle;
             }
+            staticClassKindCache[klass] = kind;
         }
-        staticClassKindCache[klass] = kind;
         return kind;
     }
 
-    bool FindLiveLinkedEntity(
-        const FrameEcsCache& ecs,
-        int32_t targetInstanceGuid,
-        EntityRef hintEnt,
-        EntityRef& outEnt,
-        int32_t& outDataIndex) const {
-        outEnt = {};
-        outDataIndex = 0;
-        if (!ecs.valid || compIds.linkedEntity <= 0 || compIds.linkedEntity >= ecs.ssLen) {
+    struct ShortcutTarget {
+        int32_t guid;
+        EntityRef ent;
+        uintptr_t object;
+        ShortcutStaticKind kind;
+        int32_t dataIndex;
+        bool open = false;
+    };
+
+    struct ShortcutIndex {
+        uintptr_t storage = 0;
+        SparseSetReader instances, platforms;
+        std::unordered_map<int32_t, ShortcutTarget> targets;
+    };
+
+    // Build the same live index for display and for execution. A command never
+    // trusts a client-supplied kind, reuse flag, or a cached radar observation.
+    bool LoadShortcutIndex(const ActiveWorldContext& world, ShortcutIndex& index) {
+        const auto& ecs = world.verEcs;
+        uintptr_t storage = 0, holder = 0;
+        std::vector<uintptr_t> objects;
+        if (!compIds.ShortcutsValid() || compIds.linkedEntity >= ecs.ssLen ||
+            !proc.ReadPointer(world.verifiedFrame + kOffFrameInstanceDataStorage, storage) ||
+            !ProcessMemory::IsValidUserAddress(storage) ||
+            !proc.ReadPointer(storage + kOffStorageLinkedEntityData, holder) ||
+            !ReadManagedPointerList(proc, holder, objects, 65536) ||
+            !index.instances.Load(proc, ecs, compIds.entityInstData128, kEntityInstData128Size)) {
             return false;
         }
+        index.storage = storage;
+        index.platforms.Load(proc, ecs, compIds.movingPlatformComp, 0x20);
 
-        // Fast path: validate hint EntityRef directly
-        if (hintEnt.IsActive()) {
-            const ComponentLoc loc = GetEntityComponentLoc(proc, ecs, hintEnt, compIds.linkedEntity, 0x0C);
-            if (loc.Valid()) {
-                uint8_t buf[0x10]{};
-                if (proc.ReadBytes(loc.addr, buf, 0x0C)) {
-                    int64_t linkId = 0;
-                    int32_t dataIdx = 0;
-                    std::memcpy(&linkId, buf + kOffLinkedCompId, sizeof(linkId));
-                    std::memcpy(&dataIdx, buf + kOffLinkedCompDataIndex, sizeof(dataIdx));
-                    if (static_cast<int32_t>(linkId) == targetInstanceGuid) {
-                        outEnt = hintEnt;
-                        outDataIndex = dataIdx;
-                        return true;
-                    }
-                }
-            }
-        }
-
-        // Fallback: bulk scan LinkedEntityComponent SparseSet for matching InstanceGuid
+        // Scan the linked components once, including actuators that have no radar row.
         SparseSetRaw ss{};
         if (!proc.Read<SparseSetRaw>(
                 ecs.pSparseSets + static_cast<size_t>(compIds.linkedEntity) * kSparseSetStride, ss)) {
@@ -6487,285 +6549,268 @@ struct TrainerEngine::Impl {
             const int32_t slots = std::min<int32_t>(ss.denseBlockCapacity, remaining);
             remaining -= slots;
             if (!ProcessMemory::IsValidUserAddress(blk)) {
-                continue;
+                return false;
             }
             blockEnts.resize(static_cast<size_t>(slots));
             blockComps.resize(static_cast<size_t>(slots) * static_cast<size_t>(ss.componentStride));
             if (!proc.ReadBytes(blk, blockEnts.data(), blockEnts.size() * sizeof(EntityRef)) ||
                 !proc.ReadBytes(blk + static_cast<size_t>(ss.denseBlockOffset), blockComps.data(), blockComps.size())) {
-                continue;
+                return false;
             }
             for (int32_t s = 0; s < slots; ++s) {
-                if (!blockEnts[static_cast<size_t>(s)].IsActive()) {
-                    continue;
-                }
-                const uint8_t* comp = blockComps.data() + static_cast<size_t>(s) * static_cast<size_t>(ss.componentStride);
-                int64_t linkId = 0;
-                std::memcpy(&linkId, comp + kOffLinkedCompId, sizeof(linkId));
-                if (static_cast<int32_t>(linkId) == targetInstanceGuid) {
-                    int32_t dataIdx = 0;
-                    std::memcpy(&dataIdx, comp + kOffLinkedCompDataIndex, sizeof(dataIdx));
-                    outEnt = blockEnts[static_cast<size_t>(s)];
-                    outDataIndex = dataIdx;
-                    return true;
-                }
+                const EntityRef ent = blockEnts[s];
+                if (!ent.IsActive() || ent.index >= ecs.capacity) continue;
+                const auto* data = blockComps.data() + static_cast<size_t>(s) * ss.componentStride;
+                int64_t id = 0;
+                int32_t idx = 0;
+                std::memcpy(&id, data + kOffLinkedCompId, sizeof(id));
+                std::memcpy(&idx, data + kOffLinkedCompDataIndex, sizeof(idx));
+                if (!id || id != static_cast<int32_t>(id) || idx <= 0 ||
+                    static_cast<size_t>(idx) > objects.size()) continue;
+                const auto object = objects[idx - 1];
+                const auto guid = static_cast<int32_t>(id);
+                const ShortcutTarget target{guid, ent, object, ClassifyStaticObject(object), idx};
+                auto [it, unique] = index.targets.emplace(guid, target);
+                // A GUID-only native call cannot disambiguate two live instances.
+                if (!unique) it->second.kind = ShortcutStaticKind::Other;
             }
         }
-        return false;
+        return remaining == 0;
+    }
+
+    struct ShortcutState {
+        ShortcutSnapshot row;
+        bool startsOpen = false;
+        bool needsReset = false;
+        uint32_t leverState = 0;
+        uint8_t completed = 0;
+        std::vector<ShortcutTarget> linked;
+    };
+
+    bool ReadLinkedTarget(const ShortcutIndex& index, ShortcutTarget& link, bool startsOpen) {
+        if (link.kind == ShortcutStaticKind::MovingPlatform) {
+            const auto addr = index.platforms.ResolveCompAddr(proc, link.ent);
+            int32_t position = -1;
+            if (!addr || !proc.Read(addr + kOffMovingPlatformState, position) ||
+                position < 0 || position > 1) return false;
+            link.open = position == (startsOpen ? 0 : 1);
+        } else if (link.kind == ShortcutStaticKind::Door || link.kind == ShortcutStaticKind::Ladder) {
+            size_t offset = kOffDoorInstIsOpen;
+            if (link.kind == ShortcutStaticKind::Ladder) {
+                int32_t type = -1;
+                if (!proc.Read(link.object + kOffLadderStaticType, type)) return false;
+                if (type == 0) {
+                    link.kind = ShortcutStaticKind::Other; // RevertKickDown damages normal ladders.
+                    return true;
+                }
+                if (type != 1 && type != 2) return false;
+                offset = kOffLadderInstKickedDown;
+            }
+            const auto addr = index.instances.ResolveCompAddr(proc, link.ent);
+            uint8_t flag = 0;
+            if (!addr || !proc.Read(addr + offset, flag) || flag > 1) return false;
+            link.open = flag != 0;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    // A and B are stable positions. Moving platforms in either transition must
+    // never be flipped again. Only managed puzzle controllers and ordinary
+    // climbable ladders are deliberately ignored as linked targets.
+    bool ReadLeverLinks(const ShortcutIndex& index, uintptr_t object, ShortcutState& state) {
+        uintptr_t array = 0;
+        if (!proc.ReadPointer(object + kOffLeverStaticLinkedGuids, array)) return false;
+        if (!array) return true;
+        int32_t guids[kMaxShortcutLinks]{};
+        uint64_t count = 0;
+        if (!ProcessMemory::IsValidUserAddress(array) ||
+            !proc.Read(array + kOffIl2CppArrLength, count) || count > std::size(guids) ||
+            (count && !proc.ReadBytes(array + kOffIl2CppArrData, guids, count * sizeof(int32_t)))) {
+            return false;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            if (std::find(guids, guids + i, guids[i]) != guids + i) continue;
+            const auto it = index.targets.find(guids[i]);
+            if (it == index.targets.end()) return false;
+            auto link = it->second;
+            if (link.kind == ShortcutStaticKind::Puzzle) continue;
+            if (!ReadLinkedTarget(index, link, state.startsOpen)) return false;
+            if (link.kind == ShortcutStaticKind::Other) continue;
+            state.linked.push_back(link);
+        }
+        return true;
+    }
+
+    bool ReadShortcut(const ShortcutIndex& index, const ShortcutTarget& target,
+                      int64_t assetGuid, ShortcutState& state) {
+        const auto sKind = target.kind;
+        if (sKind == ShortcutStaticKind::Other || sKind == ShortcutStaticKind::Puzzle ||
+            sKind == ShortcutStaticKind::MovingPlatform) return false;
+        const uintptr_t staticObj = target.object;
+        const uintptr_t addr = index.instances.ResolveCompAddr(proc, target.ent);
+        uint8_t instBuf[kEntityInstData128Size]{};
+        if (!addr || !proc.ReadBytes(addr, instBuf, sizeof(instBuf))) return false;
+
+        // Position matches are useful for labels only. Puzzle variants can
+        // share a position while having opposite polarity.
+        const auto* cat = FindShortcutByGuid(target.guid);
+        auto& row = state.row;
+        row.instanceGuid = target.guid;
+        row.entityIndex = target.ent.index;
+        row.entityVersion = target.ent.version;
+        if (sKind == ShortcutStaticKind::Ladder) {
+            int32_t type = -1;
+            if (!proc.Read(staticObj + kOffLadderStaticType, type) || type != 1) return false;
+            row.isOpen = instBuf[kOffLadderInstKickedDown] != 0;
+            row.kind = assetGuid == kAssetGuidRopeData ? ShortcutKind::KickdownRope : ShortcutKind::KickdownLadder;
+        } else if (sKind == ShortcutStaticKind::Door) {
+            int64_t reqKey = 0;
+            int32_t mode = 0, side = 0;
+            if (!proc.Read(staticObj + kOffDoorStaticRequiredKey, reqKey) ||
+                !proc.Read(staticObj + kOffDoorStaticOpenMode, mode) ||
+                !proc.Read(staticObj + kOffDoorStaticInteractSide, side) ||
+                (!mode && !side && !reqKey && !cat)) return false;
+            row.isOpen = instBuf[kOffDoorInstIsOpen] != 0;
+            row.requiresKey = reqKey != 0;
+            row.isOneWay = side == 1 || side == 2;
+            if (mode == 2 || assetGuid == kAssetGuidBridgeData) row.kind = ShortcutKind::Drawbridge;
+            else if (row.isOneWay) row.kind = ShortcutKind::OneWayDoor;
+            else if (row.requiresKey) row.kind = ShortcutKind::KeyLockedDoor;
+            else row.kind = ShortcutKind::SpecialDoor;
+        } else if (sKind == ShortcutStaticKind::Lever) {
+            int32_t initial = 0, current = 0;
+            uint8_t singleUse = 0, disabled = 0;
+            std::memcpy(&current, instBuf + kOffLeverInstState, sizeof(current));
+            if (!proc.Read(staticObj + kOffLeverStaticInitialState, initial) ||
+                !proc.Read(staticObj + kOffLeverStaticSingleUse, singleUse) ||
+                !proc.Read(staticObj + kOffLeverStaticDisableInter, disabled) ||
+                (disabled && !cat) || (initial & ~1) || (current & ~1)) return false;
+            row.isReusable = singleUse == 0;
+            row.isDisabled = instBuf[kOffLeverInstIsDisabled] != 0;
+            row.kind = assetGuid == kAssetGuidTrapDoorData ? ShortcutKind::Trapdoor :
+                (row.isReusable ? ShortcutKind::ElevatorLever : ShortcutKind::GateLever);
+            state.startsOpen = cat && cat->startsOpen;
+            state.leverState = static_cast<uint32_t>(current);
+            state.completed = instBuf[kOffLeverInstHasCompleted];
+            state.needsReset = current != initial || state.completed != 0;
+            row.isOpen = state.startsOpen ? !state.needsReset : current != initial;
+            if (!ReadLeverLinks(index, staticObj, state)) {
+                row.isDisabled = true; // Incomplete or in motion. Never guess a toggle.
+                return true;
+            }
+            const bool anyOpen = std::any_of(state.linked.begin(), state.linked.end(),
+                [](const auto& link) { return link.open; });
+            if (!state.linked.empty()) {
+                row.isOpen = std::all_of(state.linked.begin(), state.linked.end(),
+                    [](const auto& link) { return link.open; });
+            }
+            row.canOpen = !row.isDisabled && (!row.isOpen || (state.startsOpen && state.needsReset));
+            row.canClose = !row.isDisabled && (anyOpen || (!state.startsOpen && state.needsReset));
+            return true;
+        } else if (sKind == ShortcutStaticKind::PushCog) {
+            int64_t start = 0, angle = 0;
+            if (!proc.Read(staticObj + kOffPushCogStaticStartRot, start)) return false;
+            std::memcpy(&angle, instBuf + kOffPushCogInstAngle, sizeof(angle));
+            row.isOpen = std::fabs(FpRawToFloat(angle) - FpRawToFloat(start) * 360.0f) > 15.0f;
+            row.isReusable = true;
+            row.isDisabled = instBuf[kOffPushCogInstLocked] != 0;
+            row.kind = ShortcutKind::PushCog;
+        }
+        row.canOpen = !row.isDisabled && (!row.isOpen || sKind == ShortcutStaticKind::PushCog);
+        row.canClose = !row.isDisabled && row.isOpen;
+        return true;
     }
 
     void RefreshShortcuts(const ActiveWorldContext& world, bool heroPosValid, float hx, float hy, float hz) {
-        if (!compIds.ShortcutsValid()) {
+        ShortcutIndex index;
+        SparseSetReader txReader, entReader;
+        if (!LoadShortcutIndex(world, index) ||
+            !txReader.Load(proc, world.verEcs, compIds.transformComp, 0x0C)) {
+            if (cachedShortcuts) {
+                cachedShortcuts.reset();
+                lastShortcutsHash = 0;
+                ++shortcutsRevision;
+            }
             return;
         }
-
-        uintptr_t storage = 0;
-        if (!proc.ReadPointer(world.verifiedFrame + kOffFrameInstanceDataStorage, storage) ||
-            !ProcessMemory::IsValidUserAddress(storage)) {
-            return;
-        }
-        uintptr_t linkHolder = 0;
-        if (!proc.ReadPointer(storage + kOffStorageLinkedEntityData, linkHolder)) {
-            return;
-        }
-        std::vector<uintptr_t> linkObjs;
-        if (!ReadManagedPointerList(proc, linkHolder, linkObjs, 65536)) {
-            return;
-        }
-
         std::vector<uintptr_t> edObjs;
-        uintptr_t edHolder = 0;
-        if (proc.ReadPointer(storage + kOffStorageEntityData, edHolder)) {
-            ReadManagedPointerList(proc, edHolder, edObjs, 32768);
-        }
-
-        SparseSetReader txReader;
-        SparseSetReader d128Reader;
-        SparseSetReader entReader;
-        if (!txReader.Load(proc, world.verEcs, compIds.transformComp, 0x0C) ||
-            !d128Reader.Load(proc, world.verEcs, compIds.entityInstData128, 0x70)) {
-            return;
-        }
-        if (compIds.entityComp > 0) {
+        uintptr_t storage = 0, edHolder = 0;
+        if (compIds.entityComp > 0 &&
+            proc.ReadPointer(world.verifiedFrame + kOffFrameInstanceDataStorage, storage) &&
+            proc.ReadPointer(storage + kOffStorageEntityData, edHolder) &&
+            ReadManagedPointerList(proc, edHolder, edObjs, 32768)) {
             entReader.Load(proc, world.verEcs, compIds.entityComp, 0x1C);
-        }
-
-        SparseSetRaw ssLink{};
-        if (!proc.Read<SparseSetRaw>(
-                world.verEcs.pSparseSets + static_cast<size_t>(compIds.linkedEntity) * kSparseSetStride,
-                ssLink)) {
-            return;
-        }
-        if (ssLink.componentId != compIds.linkedEntity || ssLink.componentStride < 0x0C || ssLink.componentStride > 4096 ||
-            ssLink.denseBlockCapacity <= 0 || ssLink.denseBlockCapacity > 4096 || ssLink.denseBlockOffset < 0 ||
-            ssLink.count <= 0 || ssLink.count > 262144 || ssLink.denseBlockArrayCount <= 0 || ssLink.denseBlockArrayCount > 8192 ||
-            !ProcessMemory::IsValidUserAddress(static_cast<uintptr_t>(ssLink.denseBlockArray))) {
-            return;
-        }
-
-        std::vector<uintptr_t> linkBlockPtrs(static_cast<size_t>(ssLink.denseBlockArrayCount));
-        if (!proc.ReadBytes(
-                static_cast<uintptr_t>(ssLink.denseBlockArray),
-                linkBlockPtrs.data(),
-                linkBlockPtrs.size() * sizeof(uintptr_t))) {
-            return;
         }
 
         auto listPtr = std::make_shared<std::vector<ShortcutSnapshot>>();
         listPtr->reserve(96);
-
-        std::vector<EntityRef> blockEnts;
-        std::vector<uint8_t> blockComps;
-        int32_t remaining = ssLink.count;
-        for (int32_t b = 0; b < ssLink.denseBlockArrayCount && remaining > 0; ++b) {
-            const uintptr_t blk = linkBlockPtrs[static_cast<size_t>(b)];
-            const int32_t slots = std::min<int32_t>(ssLink.denseBlockCapacity, remaining);
-            remaining -= slots;
-            if (!ProcessMemory::IsValidUserAddress(blk)) {
-                continue;
-            }
-            blockEnts.resize(static_cast<size_t>(slots));
-            blockComps.resize(static_cast<size_t>(slots) * static_cast<size_t>(ssLink.componentStride));
-            if (!proc.ReadBytes(blk, blockEnts.data(), blockEnts.size() * sizeof(EntityRef)) ||
-                !proc.ReadBytes(blk + static_cast<size_t>(ssLink.denseBlockOffset), blockComps.data(), blockComps.size())) {
-                continue;
+        for (const auto& [instGuid, target] : index.targets) {
+            if (target.kind == ShortcutStaticKind::Other || target.kind == ShortcutStaticKind::MovingPlatform ||
+                target.kind == ShortcutStaticKind::Puzzle) continue;
+            const auto ent = target.ent;
+            float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+            const uintptr_t txAddr = txReader.ResolveCompAddr(proc, ent);
+            if (txAddr != 0) {
+                int32_t lpos[3]{};
+                if (proc.ReadBytes(txAddr + kOffTransformLPosition, lpos, sizeof(lpos))) {
+                    sx = static_cast<float>(static_cast<double>(lpos[0]) / 65536.0);
+                    sy = static_cast<float>(static_cast<double>(lpos[1]) / 65536.0);
+                    sz = static_cast<float>(static_cast<double>(lpos[2]) / 65536.0);
+                }
             }
 
-            for (int32_t s = 0; s < slots; ++s) {
-                const EntityRef ent = blockEnts[static_cast<size_t>(s)];
-                if (!ent.IsActive()) {
-                    continue;
-                }
-                const uint8_t* lComp =
-                    blockComps.data() + static_cast<size_t>(s) * static_cast<size_t>(ssLink.componentStride);
-                int64_t linkId64 = 0;
-                int32_t dataIdx = 0;
-                std::memcpy(&linkId64, lComp + kOffLinkedCompId, sizeof(linkId64));
-                std::memcpy(&dataIdx, lComp + kOffLinkedCompDataIndex, sizeof(dataIdx));
-                if (dataIdx <= 0 || static_cast<size_t>(dataIdx) > linkObjs.size()) {
-                    continue;
-                }
-                const uintptr_t staticObj = linkObjs[static_cast<size_t>(dataIdx - 1)];
-                const ShortcutStaticKind sKind = ClassifyStaticObject(staticObj);
-                if (sKind == ShortcutStaticKind::Other) {
-                    continue;
-                }
-
-                const uintptr_t d128Addr = d128Reader.ResolveCompAddr(proc, ent);
-                if (d128Addr == 0) {
-                    continue;
-                }
-                uint8_t instBuf[kEntityInstData128Size]{};
-                if (!proc.ReadBytes(d128Addr, instBuf, sizeof(instBuf))) {
-                    continue;
-                }
-
-                float sx = 0.0f, sy = 0.0f, sz = 0.0f;
-                const uintptr_t txAddr = txReader.ResolveCompAddr(proc, ent);
-                if (txAddr != 0) {
-                    int32_t lpos[3]{};
-                    if (proc.ReadBytes(txAddr + kOffTransformLPosition, lpos, sizeof(lpos))) {
-                        sx = static_cast<float>(static_cast<double>(lpos[0]) / 65536.0);
-                        sy = static_cast<float>(static_cast<double>(lpos[1]) / 65536.0);
-                        sz = static_cast<float>(static_cast<double>(lpos[2]) / 65536.0);
+            int64_t assetGuid = 0;
+            if (entReader.valid && !edObjs.empty()) {
+                const uintptr_t entCompAddr = entReader.ResolveCompAddr(proc, ent);
+                int32_t edIdx = 0;
+                if (entCompAddr != 0 && proc.Read<int32_t>(entCompAddr + kOffEntityCompData, edIdx) &&
+                    edIdx > 0 && static_cast<size_t>(edIdx) <= edObjs.size()) {
+                    const uintptr_t edObj = edObjs[static_cast<size_t>(edIdx - 1)];
+                    if (ProcessMemory::IsValidUserAddress(edObj)) {
+                        proc.Read<int64_t>(edObj + kOffAssetObjectGuid, assetGuid);
                     }
                 }
-
-                int64_t assetGuid = 0;
-                if (entReader.valid && !edObjs.empty()) {
-                    const uintptr_t entCompAddr = entReader.ResolveCompAddr(proc, ent);
-                    int32_t edIdx = 0;
-                    if (entCompAddr != 0 && proc.Read<int32_t>(entCompAddr + kOffEntityCompData, edIdx) &&
-                        edIdx > 0 && static_cast<size_t>(edIdx) <= edObjs.size()) {
-                        const uintptr_t edObj = edObjs[static_cast<size_t>(edIdx - 1)];
-                        if (ProcessMemory::IsValidUserAddress(edObj)) {
-                            proc.Read<int64_t>(edObj + kOffAssetObjectGuid, assetGuid);
-                        }
-                    }
-                }
-
-                const int32_t instGuid = static_cast<int32_t>(linkId64);
-                const ShortcutCatalogEntry* cat = FindShortcutByGuid(instGuid);
-
-                bool isOpen = false;
-                bool isReusable = false;
-                bool isDisabled = false;
-                bool requiresKey = false;
-                bool isOneWay = false;
-                ShortcutKind kindHint = ShortcutKind::Unknown;
-
-                if (sKind == ShortcutStaticKind::Ladder) {
-                    int32_t ladderType = 0;
-                    if (!proc.Read<int32_t>(staticObj + kOffLadderStaticType, ladderType) || ladderType != 1) {
-                        continue; // Skip normal climbable ladders (0) and closed trapdoor sub-ladders (2)
-                    }
-                    isOpen = (instBuf[kOffLadderInstKickedDown] != 0);
-                    kindHint = (assetGuid == kAssetGuidRopeData)
-                                   ? ShortcutKind::KickdownRope
-                                   : ShortcutKind::KickdownLadder;
-                } else if (sKind == ShortcutStaticKind::Door) {
-                    int64_t reqKey = 0;
-                    int32_t openMode = 0;
-                    int32_t interactSide = 0;
-                    proc.Read<int64_t>(staticObj + kOffDoorStaticRequiredKey, reqKey);
-                    proc.Read<int32_t>(staticObj + kOffDoorStaticOpenMode, openMode);
-                    proc.Read<int32_t>(staticObj + kOffDoorStaticInteractSide, interactSide);
-                    if (openMode == 0 && interactSide == 0 && reqKey == 0 && cat == nullptr) {
-                        continue; // Skip mundane unlocked two-way doors
-                    }
-                    isOpen = (instBuf[kOffDoorInstIsOpen] != 0);
-                    requiresKey = (reqKey != 0);
-                    isOneWay = (interactSide == 1 || interactSide == 2);
-                    if (openMode == 2 || assetGuid == kAssetGuidBridgeData) {
-                        kindHint = ShortcutKind::Drawbridge;
-                    } else if (isOneWay) {
-                        kindHint = ShortcutKind::OneWayDoor;
-                    } else if (requiresKey) {
-                        kindHint = ShortcutKind::KeyLockedDoor;
-                    } else {
-                        kindHint = ShortcutKind::SpecialDoor;
-                    }
-                } else if (sKind == ShortcutStaticKind::Lever) {
-                    int32_t initState = 0;
-                    uint8_t singleUse = 0;
-                    uint8_t staticDisable = 0;
-                    proc.Read<int32_t>(staticObj + kOffLeverStaticInitialState, initState);
-                    proc.Read<uint8_t>(staticObj + kOffLeverStaticSingleUse, singleUse);
-                    proc.Read<uint8_t>(staticObj + kOffLeverStaticDisableInter, staticDisable);
-                    if (staticDisable != 0 && cat == nullptr) {
-                        continue;
-                    }
-                    int32_t curState = 0;
-                    std::memcpy(&curState, instBuf + kOffLeverInstState, sizeof(curState));
-                    isOpen = (curState != initState);
-                    isReusable = (singleUse == 0);
-                    isDisabled = (instBuf[kOffLeverInstIsDisabled] != 0);
-                    if (assetGuid == kAssetGuidTrapDoorData) {
-                        kindHint = ShortcutKind::Trapdoor;
-                    } else if (isReusable) {
-                        kindHint = ShortcutKind::ElevatorLever;
-                    } else {
-                        kindHint = ShortcutKind::GateLever;
-                    }
-                } else if (sKind == ShortcutStaticKind::PushCog) {
-                    int64_t startRotFp = 0;
-                    proc.Read<int64_t>(staticObj + kOffPushCogStaticStartRot, startRotFp);
-                    int64_t curAngleFp = 0;
-                    std::memcpy(&curAngleFp, instBuf + kOffPushCogInstAngle, sizeof(curAngleFp));
-                    const float curDeg = FpRawToFloat(curAngleFp);
-                    const float startDeg = FpRawToFloat(startRotFp) * 360.0f;
-                    isOpen = (std::fabs(curDeg - startDeg) > 15.0f);
-                    isReusable = true;
-                    isDisabled = (instBuf[kOffPushCogInstLocked] != 0);
-                    kindHint = ShortcutKind::PushCog;
-                }
-
-                // Tier 2: nearest world-position catalog fallback
-                if (cat == nullptr && txAddr != 0) {
-                    cat = FindShortcutByPos(sx, sy, sz, kindHint, 3.0f, 1.5f);
-                }
-
-                ShortcutSnapshot snap{};
-                snap.entityIndex = ent.index;
-                snap.entityVersion = ent.version;
-                snap.instanceGuid = instGuid;
-                snap.isOpen = isOpen;
-                snap.isReusable = isReusable;
-                snap.isDisabled = isDisabled;
-                snap.requiresKey = requiresKey;
-                snap.isOneWay = isOneWay;
-                snap.x = sx;
-                snap.y = sy;
-                snap.z = sz;
-                if (heroPosValid) {
-                    snap.dx = sx - hx;
-                    snap.dy = sy - hy;
-                    snap.dz = sz - hz;
-                    snap.distance = std::sqrt(snap.dx * snap.dx + snap.dy * snap.dy + snap.dz * snap.dz);
-                }
-
-                if (cat != nullptr) {
-                    snap.isMatchedCatalog = true;
-                    snap.kind = cat->kind;
-                    snap.isCore = cat->isCore;
-                    snap.zoneZh = (cat->zoneZh != nullptr) ? cat->zoneZh : L"";
-                    snap.zoneEn = (cat->zoneEn != nullptr) ? cat->zoneEn : L"";
-                    snap.descZh = (cat->nameZh != nullptr) ? cat->nameZh : ShortcutKindFallbackZh(cat->kind);
-                    snap.descEn = (cat->nameEn != nullptr) ? cat->nameEn : ShortcutKindFallbackEn(cat->kind);
-                } else {
-                    // Tier 3: dynamic zone AABB + kind fallback
-                    snap.isMatchedCatalog = false;
-                    snap.kind = kindHint;
-                    snap.isCore = IsCoreShortcutKind(kindHint);
-                    const ZoneBoxEntry* zb = FindZoneByPos(sx, sy, sz);
-                    snap.zoneZh = (zb && zb->zoneZh) ? zb->zoneZh : L"未知区域";
-                    snap.zoneEn = (zb && zb->zoneEn) ? zb->zoneEn : L"Unknown Area";
-                    snap.descZh = snap.zoneZh + L" · " + ShortcutKindFallbackZh(kindHint);
-                    snap.descEn = snap.zoneEn + L" · " + ShortcutKindFallbackEn(kindHint);
-                }
-
-                listPtr->push_back(std::move(snap));
             }
+
+            ShortcutState state{};
+            if (!ReadShortcut(index, target, assetGuid, state)) continue;
+            auto& snap = state.row;
+            const auto kindHint = snap.kind;
+            const auto* cat = FindShortcutByGuid(instGuid);
+            if (!cat && txAddr) cat = FindShortcutByPos(sx, sy, sz, kindHint, 3.0f, 1.5f);
+            snap.x = sx;
+            snap.y = sy;
+            snap.z = sz;
+            if (heroPosValid) {
+                snap.dx = sx - hx;
+                snap.dy = sy - hy;
+                snap.dz = sz - hz;
+                snap.distance = std::sqrt(snap.dx * snap.dx + snap.dy * snap.dy + snap.dz * snap.dz);
+            }
+
+            if (cat != nullptr) {
+                snap.isMatchedCatalog = true;
+                snap.kind = cat->kind;
+                snap.isCore = cat->isCore;
+                snap.zoneZh = (cat->zoneZh != nullptr) ? cat->zoneZh : L"";
+                snap.zoneEn = (cat->zoneEn != nullptr) ? cat->zoneEn : L"";
+                snap.descZh = (cat->nameZh != nullptr) ? cat->nameZh : ShortcutKindFallbackZh(cat->kind);
+                snap.descEn = (cat->nameEn != nullptr) ? cat->nameEn : ShortcutKindFallbackEn(cat->kind);
+            } else {
+                // Tier 3: dynamic zone AABB + kind fallback
+                snap.isMatchedCatalog = false;
+                snap.kind = kindHint;
+                snap.isCore = IsCoreShortcutKind(kindHint);
+                const ZoneBoxEntry* zb = FindZoneByPos(sx, sy, sz);
+                snap.zoneZh = (zb && zb->zoneZh) ? zb->zoneZh : L"未知区域";
+                snap.zoneEn = (zb && zb->zoneEn) ? zb->zoneEn : L"Unknown Area";
+                snap.descZh = snap.zoneZh + L" · " + ShortcutKindFallbackZh(kindHint);
+                snap.descEn = snap.zoneEn + L" · " + ShortcutKindFallbackEn(kindHint);
+            }
+
+            listPtr->push_back(std::move(snap));
         }
 
         std::sort(listPtr->begin(), listPtr->end(), [](const ShortcutSnapshot& a, const ShortcutSnapshot& b) {
@@ -6784,6 +6829,8 @@ struct TrainerEngine::Impl {
         uint64_t h = Fnv1a64(&qhx, sizeof(qhx));
         h = Fnv1a64(&qhy, sizeof(qhy), h);
         h = Fnv1a64(&qhz, sizeof(qhz), h);
+        const bool bridgeReady = simBridgeInstalled && simTargets.shortcutReady;
+        h = Fnv1a64(&bridgeReady, sizeof(bridgeReady), h);
         const size_t cnt = listPtr->size();
         h = Fnv1a64(&cnt, sizeof(cnt), h);
         for (const auto& s : *listPtr) {
@@ -6796,6 +6843,8 @@ struct TrainerEngine::Impl {
                 (s.isReusable ? 4u : 0u) |
                 (static_cast<uint8_t>(s.kind) << 3));
             h = Fnv1a64(&bits, sizeof(bits), h);
+            h = Fnv1a64(&s.canOpen, sizeof(s.canOpen), h);
+            h = Fnv1a64(&s.canClose, sizeof(s.canClose), h);
         }
 
         if (h != lastShortcutsHash || shortcutsRevision == 0) {
@@ -6805,52 +6854,123 @@ struct TrainerEngine::Impl {
         }
     }
 
+    bool ShortcutStillLive(const ActiveWorldContext& world, const ShortcutTarget& target) const {
+        const auto loc = GetEntityComponentLoc(proc, world.verEcs, target.ent, compIds.linkedEntity, 0x0C);
+        int64_t id = 0;
+        return loc.Valid() && proc.Read(loc.addr + kOffLinkedCompId, id) && id == target.guid;
+    }
+
+    bool InvokeShortcut(const ActiveWorldContext& world, const ShortcutIndex& index,
+                        const ShortcutState& state, const ShortcutTarget& target, bool reset) {
+        if (!ShortcutStillLive(world, target)) {
+            PublishActionFeedback(false, Tr(L"捷径已变化，请刷新重试", L"Shortcut changed. Refresh and retry."));
+            return false;
+        }
+        SimBridgeMailbox request{}, result{};
+        request.op = reset ? kSimOpUntriggerShortcut : kSimOpTriggerShortcut;
+        std::memcpy(&request.heroEntity, &world.hero, sizeof(world.hero));
+        request.shortcutLinkedId = target.guid;
+        request.shortcutEntIndex = target.ent.index;
+        request.shortcutEntVersion = target.ent.version;
+        const bool linked = target.guid != state.row.instanceGuid;
+        request.shortcutAllowTriggered = reset || linked || state.row.isReusable;
+        auto& checks = request.shortcutChecks;
+        checks.storage = index.storage;
+        auto checkIdentity = [&](const ShortcutTarget& entity) {
+            const auto id = static_cast<uint64_t>(entity.guid);
+            checks.fields[checks.count++] = {entity.ent, compIds.linkedEntity, kOffLinkedCompId,
+                                             static_cast<uint32_t>(id), UINT32_MAX};
+            checks.fields[checks.count++] = {entity.ent, compIds.linkedEntity, kOffLinkedCompId + 4,
+                                             static_cast<uint32_t>(id >> 32), UINT32_MAX};
+            checks.fields[checks.count++] = {entity.ent, compIds.linkedEntity, kOffLinkedCompDataIndex,
+                                             static_cast<uint32_t>(entity.dataIndex), UINT32_MAX};
+        };
+        checkIdentity(target);
+        auto checkOutput = [&](const ShortcutTarget& output, bool open) {
+            if (output.kind == ShortcutStaticKind::MovingPlatform) {
+                const uint32_t position = open != state.startsOpen;
+                checks.fields[checks.count++] = {output.ent, compIds.movingPlatformComp,
+                                                 kOffMovingPlatformState, position, UINT32_MAX};
+            } else {
+                const uint32_t offset = output.kind == ShortcutStaticKind::Door
+                    ? kOffDoorInstIsOpen : kOffLadderInstKickedDown;
+                checks.fields[checks.count++] = {output.ent, compIds.entityInstData128, offset, open, 0xFF};
+            }
+        };
+        const auto& parent = index.targets.at(state.row.instanceGuid);
+        if (linked) checkIdentity(parent);
+        if (parent.kind == ShortcutStaticKind::Lever) {
+            checks.fields[checks.count++] = {parent.ent, compIds.entityInstData128,
+                                             kOffLeverInstState, state.leverState, UINT32_MAX};
+            // HasCompleted and IsDisabled (must still be zero) are adjacent bytes.
+            checks.fields[checks.count++] = {parent.ent, compIds.entityInstData128,
+                                             kOffLeverInstHasCompleted, state.completed, 0xFFFF};
+        }
+        if (target.kind == ShortcutStaticKind::Lever) {
+            for (const auto& output : state.linked) {
+                checkIdentity(output);
+                checkOutput(output, output.open);
+            }
+        } else {
+            checkOutput(target, linked ? target.open : state.row.isOpen);
+        }
+        const auto status = InvokeSimBridge(request, result);
+        if (status == SimInvokeStatus::Completed && result.resultCode == kSimResOk) return true;
+        if (status == SimInvokeStatus::TimedOut) {
+            PublishActionFeedback(false, Tr(L"捷径操作超时，请检查游戏是否暂停或正在加载",
+                                             L"Shortcut timed out. Check for pause or loading."));
+        } else if (status == SimInvokeStatus::Busy) {
+            PublishActionFeedback(false, Tr(L"模拟桥忙碌，请稍后重试", L"Simulation bridge busy. Retry shortly."));
+        } else if (status == SimInvokeStatus::Completed && result.resultCode == kSimResInvalidEnt) {
+            PublishActionFeedback(false, Tr(L"捷径或联动状态已变化，已停止操作，请刷新检查",
+                                             L"Shortcut state changed. Action stopped. Refresh and check."));
+        } else {
+            PublishActionFeedback(false, Tr(L"捷径操作未完成，请刷新后检查状态",
+                                             L"Shortcut action incomplete. Refresh and check its state."));
+        }
+        return false;
+    }
+
     void ExecuteTriggerShortcut(const ActiveWorldContext& world, const TrainerCommand& cmd) {
-        if (cmd.shortcutInstanceGuid == 0) {
-            PublishActionFeedback(false, Tr(L"无效的捷径 ID", L"Invalid shortcut ID"));
+        forceShortcutRefresh.store(true);
+        const bool close = cmd.shortcutAction == ShortcutAction::Close;
+        ShortcutIndex index;
+        ShortcutState state{};
+        if (!cmd.shortcutInstanceGuid || !LoadShortcutIndex(world, index)) {
+            PublishActionFeedback(false, Tr(L"无法读取捷径，请刷新重试", L"Unable to read shortcuts. Refresh and retry."));
+            return;
+        }
+        const auto it = index.targets.find(cmd.shortcutInstanceGuid);
+        const EntityRef hint{cmd.shortcutEntIndex, cmd.shortcutEntVersion};
+        if (it == index.targets.end() || ((hint.index != -1 || hint.version) && hint != it->second.ent) ||
+            !ShortcutStillLive(world, it->second) || !ReadShortcut(index, it->second, 0, state)) {
+            PublishActionFeedback(false, Tr(L"捷径已卸载或不可操作，请刷新列表", L"Shortcut unloaded or unavailable. Refresh the list."));
+            return;
+        }
+        const auto& target = it->second;
+        const auto& row = state.row;
+        const auto* cat = FindShortcutByGuid(target.guid);
+        const std::wstring label = IsEnglish()
+            ? (cat ? cat->nameEn : ShortcutKindFallbackEn(row.kind))
+            : (cat ? cat->nameZh : ShortcutKindFallbackZh(row.kind));
+        if (row.isDisabled) {
+            PublishActionFeedback(false, Tr(L"机关已锁定、移动中或联动状态未知", L"Mechanism locked, moving or unavailable."));
+            return;
+        }
+        if (close && state.startsOpen && state.linked.empty()) {
+            PublishActionFeedback(false, Tr(L"此剧情捷径没有可安全关闭的机关", L"This puzzle has no reversible mechanism."));
+            return;
+        }
+        if (close ? !row.canClose : !row.canOpen) {
+            PublishActionFeedback(true, (close ? Tr(L"已关闭：", L"Already closed: ") :
+                                                 Tr(L"已开启：", L"Already open: ")) + label);
             return;
         }
 
-        // Resolve label for crisp action feedback
-        const ShortcutCatalogEntry* cat = FindShortcutByGuid(cmd.shortcutInstanceGuid);
-        const std::wstring label = IsEnglish()
-            ? ((cat && cat->nameEn) ? std::wstring(cat->nameEn) : std::wstring(ShortcutKindFallbackEn(cmd.shortcutKind)))
-            : ((cat && cat->nameZh) ? std::wstring(cat->nameZh) : std::wstring(ShortcutKindFallbackZh(cmd.shortcutKind)));
-
-        const EntityRef hintEnt{cmd.shortcutEntIndex, cmd.shortcutEntVersion};
-        EntityRef liveEnt{};
-        int32_t dataIdx = 0;
-        const bool foundLive = FindLiveLinkedEntity(world.verEcs, cmd.shortcutInstanceGuid, hintEnt, liveEnt, dataIdx);
-
-        uintptr_t staticObj = 0;
-        ShortcutStaticKind sKind = ShortcutStaticKind::Other;
-        bool needClearLeverCompleted = false;
-        if (foundLive && dataIdx > 0) {
-            uintptr_t storage = 0;
-            uintptr_t linkHolder = 0;
-            std::vector<uintptr_t> linkObjs;
-            if (proc.ReadPointer(world.verifiedFrame + kOffFrameInstanceDataStorage, storage) &&
-                ProcessMemory::IsValidUserAddress(storage) &&
-                proc.ReadPointer(storage + kOffStorageLinkedEntityData, linkHolder) &&
-                ReadManagedPointerList(proc, linkHolder, linkObjs, 65536) &&
-                static_cast<size_t>(dataIdx) <= linkObjs.size()) {
-                staticObj = linkObjs[static_cast<size_t>(dataIdx - 1)];
-                sKind = ClassifyStaticObject(staticObj);
-            }
-        }
-
-        // Branch 1: PushCog native autopilot (sets NullableFP TargetAngle on Verified + Predicted frames;
-        // PushCogData.OnUpdateEntityInstance smoothly turns wheel, plays SFX, and drives linked platforms).
-        if (sKind == ShortcutStaticKind::PushCog ||
-            (sKind == ShortcutStaticKind::Other && cmd.shortcutKind == ShortcutKind::PushCog)) {
-            if (!foundLive || !ProcessMemory::IsValidUserAddress(staticObj)) {
-                PublishActionFeedback(
-                    false,
-                    IsEnglish()
-                        ? (L"Crank not currently loaded: " + label)
-                        : (L"该舵轮当前未加载：" + label));
-                return;
-            }
+        shortcutFollowUpRefreshMs = GetTickCount64() + 350;
+        if (target.kind == ShortcutStaticKind::PushCog) {
+            const uintptr_t staticObj = target.object;
+            const auto liveEnt = target.ent;
             const ComponentLoc verD128 = GetEntityComponentLoc(proc, world.verEcs, liveEnt, compIds.entityInstData128, 0x70);
             if (!verD128.Valid()) {
                 PublishActionFeedback(false, Tr(L"无法读取舵轮实例状态", L"Failed to read PushCog instance state"));
@@ -6873,12 +6993,16 @@ struct TrainerEngine::Impl {
 
             uint8_t isConstrained = 0;
             int64_t minRotFp = 0, maxRotFp = 0;
-            proc.Read<uint8_t>(staticObj + kOffPushCogStaticConstrained, isConstrained);
-            proc.Read<int64_t>(staticObj + kOffPushCogStaticMinRot, minRotFp);
-            proc.Read<int64_t>(staticObj + kOffPushCogStaticMaxRot, maxRotFp);
-
-            float targetDeg = curDeg + 90.0f;
-            if (isConstrained != 0) {
+            int64_t startRotFp = 0;
+            if (!proc.Read(staticObj + kOffPushCogStaticStartRot, startRotFp) ||
+                !proc.Read(staticObj + kOffPushCogStaticConstrained, isConstrained) ||
+                (isConstrained && (!proc.Read(staticObj + kOffPushCogStaticMinRot, minRotFp) ||
+                                   !proc.Read(staticObj + kOffPushCogStaticMaxRot, maxRotFp)))) {
+                PublishActionFeedback(false, Tr(L"无法读取舵轮范围", L"Cannot read crank limits."));
+                return;
+            }
+            float targetDeg = close ? FpRawToFloat(startRotFp) * 360.0f : curDeg + 90.0f;
+            if (!close && isConstrained != 0) {
                 const float minDeg = FpRawToFloat(minRotFp) * 360.0f;
                 const float maxDeg = FpRawToFloat(maxRotFp) * 360.0f;
                 targetDeg = (std::fabs(curDeg - minDeg) < std::fabs(curDeg - maxDeg)) ? maxDeg : minDeg;
@@ -6904,132 +7028,55 @@ struct TrainerEngine::Impl {
                 PublishActionFeedback(
                     true,
                     IsEnglish()
-                        ? (L"Turning crank: " + label)
-                        : (L"已驱动转动舵轮：" + label));
+                        ? ((close ? L"Resetting crank: " : L"Turning crank: ") + label)
+                        : ((close ? L"正在复位舵轮：" : L"正在转动舵轮：") + label));
             } else {
                 PublishActionFeedback(false, Tr(L"写入舵轮目标角度失败", L"Failed to set PushCog target angle"));
             }
             return;
         }
 
-        // Branch 2: Native Quantum.TriggerEntityApi.TriggerEntity(Frame, Int64, Boolean) via W^X SimBridge
-        bool liveReusable = cmd.shortcutReusable;
-        if (foundLive && ProcessMemory::IsValidUserAddress(staticObj)) {
-            const ComponentLoc verD128 = GetEntityComponentLoc(proc, world.verEcs, liveEnt, compIds.entityInstData128, 0x70);
-            uint8_t instBuf[kEntityInstData128Size]{};
-            const bool haveInst = verD128.Valid() && proc.ReadBytes(verD128.addr, instBuf, sizeof(instBuf));
-
-            if (haveInst) {
-                if (sKind == ShortcutStaticKind::Ladder) {
-                    if (instBuf[kOffLadderInstKickedDown] != 0) {
-                        PublishActionFeedback(
-                            true,
-                            IsEnglish() ? (L"Already lowered: " + label) : (L"该梯子/绳索已放下：" + label));
-                        forceShortcutRefresh.store(true);
-                        return;
-                    }
-                    liveReusable = false;
-                } else if (sKind == ShortcutStaticKind::Door) {
-                    if (instBuf[kOffDoorInstIsOpen] != 0) {
-                        PublishActionFeedback(
-                            true,
-                            IsEnglish() ? (L"Already open: " + label) : (L"该吊桥/门已开启：" + label));
-                        forceShortcutRefresh.store(true);
-                        return;
-                    }
-                    liveReusable = false;
-                } else if (sKind == ShortcutStaticKind::Lever) {
-                    int32_t initState = 0;
-                    uint8_t singleUse = 1;
-                    proc.Read<int32_t>(staticObj + kOffLeverStaticInitialState, initState);
-                    proc.Read<uint8_t>(staticObj + kOffLeverStaticSingleUse, singleUse);
-                    liveReusable = (singleUse == 0);
-                    if (instBuf[kOffLeverInstIsDisabled] != 0) {
-                        PublishActionFeedback(
-                            false,
-                            IsEnglish() ? (L"Mechanism is disabled: " + label) : (L"该机关当前已禁用：" + label));
-                        return;
-                    }
-                    int32_t curState = 0;
-                    std::memcpy(&curState, instBuf + kOffLeverInstState, sizeof(curState));
-                    const bool isAlreadyTriggered = (curState != initState);
-                    if (!liveReusable && isAlreadyTriggered) {
-                        PublishActionFeedback(
-                            true,
-                            IsEnglish() ? (L"Already triggered: " + label) : (L"该拉杆/活板门已触发：" + label));
-                        forceShortcutRefresh.store(true);
-                        return;
-                    }
-                    // Defer clearing HasCompleted (+0x24) until simTargets.shortcutReady is confirmed
-                    // so a failed resolve never mutates live lever state.
-                    needClearLeverCompleted = (liveReusable && instBuf[kOffLeverInstHasCompleted] != 0);
-                }
-            }
-        }
-
-        if (!simTargets.shortcutReady) {
-            ResolveSimTargets();
-        }
-        if (!simTargets.shortcutReady) {
-            PublishActionFeedback(
-                false,
-                Tr(L"捷径交互桥未就绪（未解析到 TriggerEntityApi）",
-                   L"Shortcut bridge not ready (TriggerEntityApi unresolved)"));
+        if (!simTargets.shortcutReady && !ResolveShortcutTriggerTarget()) {
+            PublishActionFeedback(false, Tr(L"捷径开关桥尚未就绪", L"Shortcut bridge not ready."));
             return;
         }
 
-        // CRITICAL (verified in LeverData.CompleteInteraction @ RVA 0x37F47C0 +0xEF):
-        // Clear HasCompleted (+0x24) = 0 on reusable levers before TriggerEntity so
-        // OnLeverToggled & LinkedEntitiesInstanceGuids execute on every toggle!
-        if (needClearLeverCompleted) {
-            const uint8_t zero = 0;
-            const FrameEcsCache* frames[2] = {&world.verEcs, &world.predEcs};
-            for (const FrameEcsCache* ecs : frames) {
-                const ComponentLoc loc = GetEntityComponentLoc(proc, *ecs, liveEnt, compIds.entityInstData128, 0x70);
-                if (loc.Valid()) {
-                    WriteComponentField<uint8_t>(proc, loc, kOffLeverInstHasCompleted, zero);
+        if (target.kind != ShortcutStaticKind::Lever) {
+            if (!InvokeShortcut(world, index, state, target, close)) return;
+        } else {
+            // Reset via the game, never by clearing HasCompleted in process memory.
+            // In particular, triggering a startsOpen lever would CLOSE the puzzle.
+            if (state.needsReset) {
+                if (!InvokeShortcut(world, index, state, target, true)) return;
+                ShortcutState refreshed{};
+                if (!ReadShortcut(index, target, 0, refreshed) || refreshed.row.isDisabled || refreshed.needsReset) {
+                    PublishActionFeedback(false, Tr(L"拉杆尚未复位，请刷新检查", L"Lever reset not confirmed. Refresh and check."));
+                    return;
+                }
+                state = std::move(refreshed);
+            }
+
+            const bool anyOpen = std::any_of(state.linked.begin(), state.linked.end(),
+                [](const auto& link) { return link.open; });
+            if (!close && !state.startsOpen && !anyOpen) {
+                // Ordinary lever, all outputs closed. Preserve native puzzle events.
+                if (!InvokeShortcut(world, index, state, target, false)) return;
+            } else {
+                // Mixed groups must not be flipped as a whole. A previous native
+                // call may already have changed another output, so re-read each.
+                for (auto link : state.linked) {
+                    if (!ReadLinkedTarget(index, link, state.startsOpen) || !ShortcutStillLive(world, target)) {
+                        PublishActionFeedback(false, Tr(L"联动状态已变化，请刷新检查", L"Linked state changed. Refresh and check."));
+                        return;
+                    }
+                    if (link.kind == ShortcutStaticKind::Other || link.open != close) continue;
+                    const bool reset = close && link.kind != ShortcutStaticKind::MovingPlatform;
+                    if (!InvokeShortcut(world, index, state, link, reset)) return;
                 }
             }
         }
-
-        SimBridgeMailbox prepared{};
-        prepared.op = kSimOpTriggerShortcut;
-        std::memcpy(&prepared.heroEntity, &world.hero, sizeof(world.hero));
-        prepared.shortcutLinkedId = static_cast<int64_t>(cmd.shortcutInstanceGuid);
-        prepared.shortcutEntIndex = foundLive ? liveEnt.index : -1;
-        prepared.shortcutEntVersion = foundLive ? liveEnt.version : 0;
-        prepared.shortcutAllowTriggered = liveReusable ? 1u : 0u;
-
-        SimBridgeMailbox outMb{};
-        const SimInvokeStatus invokeStatus = InvokeSimBridge(prepared, outMb);
-        if (invokeStatus == SimInvokeStatus::Completed && outMb.resultCode == kSimResOk) {
-            forceShortcutRefresh.store(true);
-            shortcutFollowUpRefreshMs = GetTickCount64() + 250;
-            PublishActionFeedback(
-                true,
-                IsEnglish()
-                    ? (L"Triggered shortcut: " + label)
-                    : (L"已触发捷径交互：" + label));
-        } else if (invokeStatus == SimInvokeStatus::TimedOut) {
-            PublishActionFeedback(
-                false,
-                Tr(L"触发超时（游戏可能处于暂停/加载状态）",
-                   L"Trigger timed out (game may be paused or loading)"));
-        } else if (invokeStatus == SimInvokeStatus::Busy) {
-            PublishActionFeedback(
-                false,
-                Tr(L"模拟桥忙碌，请稍后重试", L"Simulation bridge busy; please retry"));
-        } else if (invokeStatus == SimInvokeStatus::Completed && outMb.resultCode == kSimResInvalidEnt) {
-            forceShortcutRefresh.store(true);
-            PublishActionFeedback(
-                false,
-                Tr(L"目标捷径实体已卸载，请刷新列表重试",
-                   L"Target shortcut entity unloaded; refresh list and retry"));
-        } else {
-            PublishActionFeedback(
-                false,
-                Tr(L"触发捷径交互失败（模拟桥未就绪）", L"Failed to trigger shortcut (simulation bridge not ready)"));
-        }
+        PublishActionFeedback(true, (close ? Tr(L"已请求关闭/还原：", L"Close requested: ") :
+                                             Tr(L"已请求开启/修复：", L"Open requested: ")) + label);
     }
 
     void RefreshBagAndCurrency(const ActiveWorldContext& world) {
@@ -7323,7 +7370,7 @@ struct TrainerEngine::Impl {
         }
 
         // Phase 3: Nearby Shortcuts Radar (throttled ~5Hz when Shortcuts tab active, 0Hz when inactive)
-        if (shortcutsScanEnabled.load() || forceShortcutRefresh.load()) {
+        if (shortcutsScanEnabled.load() || forceShortcutRefresh.load() || shortcutFollowUpRefreshMs) {
             const ULONGLONG now = GetTickCount64();
             const bool forced = forceShortcutRefresh.exchange(false);
             const bool followUpDue = (shortcutFollowUpRefreshMs != 0 && now >= shortcutFollowUpRefreshMs);
@@ -7976,23 +8023,25 @@ void TrainerEngine::RequestRefreshShortcuts() {
     impl_->WakeWorker();
 }
 
-void TrainerEngine::RequestTriggerShortcut(
+bool TrainerEngine::RequestTriggerShortcut(
     int32_t instanceGuid,
     int32_t entityIndex,
     int32_t entityVersion,
-    ShortcutKind kind,
-    bool isReusable) {
-    if (!impl_->running.load() || instanceGuid == 0) {
-        return;
+    ShortcutAction action) {
+    const EntityRef hint{entityIndex, entityVersion};
+    if (!impl_->running.load() || instanceGuid == 0 ||
+        ((entityIndex != -1 || entityVersion) && !hint.IsActive()) ||
+        (action != ShortcutAction::Open && action != ShortcutAction::Close)) {
+        return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::TriggerShortcut;
     cmd.shortcutInstanceGuid = instanceGuid;
     cmd.shortcutEntIndex = entityIndex;
     cmd.shortcutEntVersion = entityVersion;
-    cmd.shortcutKind = kind;
-    cmd.shortcutReusable = isReusable;
+    cmd.shortcutAction = action;
     impl_->EnqueueCommand(std::move(cmd));
+    return true;
 }
 
 bool TrainerEngine::RequestUnlockAllScribeRecipes() {

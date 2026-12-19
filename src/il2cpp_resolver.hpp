@@ -15,6 +15,7 @@
 #include "moonknight_venompool_provenance.hpp"
 
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <unordered_map>
 
@@ -64,6 +65,15 @@ public:
         uintptr_t klass,
         const char* methodName,
         int32_t expectedParamCount,
+        Il2CppMethodDesc& out) const;
+
+    // Match non-generic overloads by ordered IL2CPP type codes, in addition to arity.
+    bool FindMethodWithParamType(
+        const ProcessMemory& proc,
+        uintptr_t klass,
+        const char* methodName,
+        int32_t expectedParamCount,
+        std::initializer_list<uint8_t> paramTypes,
         Il2CppMethodDesc& out) const;
 
     // Computes an Il2CppClass vtable slot address (+0x138 + slot * 0x10) and reads its current pointer.

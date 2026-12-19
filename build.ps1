@@ -15,7 +15,8 @@ param(
     [switch]$RebuildWeb,
     [switch]$TestUpgradeCosts,
     [string]$OutputPath = "",
-    [switch]$TestToggles
+    [switch]$TestToggles,
+    [switch]$TestShortcuts
 )
 
 $ErrorActionPreference = "Stop"
@@ -89,16 +90,22 @@ $NodeExe = Resolve-NodeExe
 New-Item -ItemType Directory -Force -Path $ObjDir  | Out-Null
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
-# Both fixtures include memory_engine.cpp and operate only on test memory.
+# All fixtures include memory_engine.cpp and operate only on test memory.
 function Invoke-TrainerFixture([string]$FixtureName) {
     $TestExe = Join-Path $ObjDir "$FixtureName.exe"
     $TestSources = @(
         (Join-Path $RootDir "tests\$FixtureName.cpp"),
         (Join-Path $SrcDir "toggle_update.S"),
+        (Join-Path $SrcDir "shortcut_check.S"),
         (Join-Path $SrcDir "il2cpp_resolver.cpp"),
         (Join-Path $SrcDir "item_catalog.cpp"),
         (Join-Path $SrcDir "shortcut_catalog.cpp")
     )
+    if ($FixtureName -eq "shortcuts") {
+        # The shortcut fixture also exercises the LAN request handler.
+        $TestSources += @((Join-Path $SrcDir "updater.cpp"), (Join-Path $SrcDir "asset_manifest.cpp"),
+                          "-lwinhttp", "-lshell32", "-lws2_32", "-liphlpapi", "-lbcrypt", "-lole32")
+    }
     & $ZigExe c++ -target x86_64-windows-gnu -std=c++20 -O2 -s -static -Wall -Wextra `
         -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -fno-access-control `
         "-I$SrcDir" @TestSources -o $TestExe -luser32 -ladvapi32
@@ -107,9 +114,15 @@ function Invoke-TrainerFixture([string]$FixtureName) {
     if ($LASTEXITCODE -ne 0) { throw "$FixtureName failed ($LASTEXITCODE)" }
 }
 
-if ($TestUpgradeCosts -or $TestToggles) {
+if ($TestUpgradeCosts -or $TestToggles -or $TestShortcuts) {
     if ($TestUpgradeCosts) { Invoke-TrainerFixture "upgrade_costs" }
     if ($TestToggles) { Invoke-TrainerFixture "toggle_lifetime" }
+    if ($TestShortcuts) {
+        Invoke-TrainerFixture "shortcuts"
+        if (!$NodeExe) { throw "Node.js is required to test the shortcut client" }
+        & $NodeExe (Join-Path $RootDir "tests\shortcut_api.mjs")
+        if ($LASTEXITCODE -ne 0) { throw "Shortcut client tests failed ($LASTEXITCODE)" }
+    }
     return
 }
 
@@ -168,6 +181,7 @@ foreach ($optional in @(
     "il2cpp_resolver.cpp",
     "memory_engine.cpp",
     "toggle_update.S",
+    "shortcut_check.S",
     "updater.cpp",
     "item_catalog.cpp",
     "shortcut_catalog.cpp",
@@ -179,7 +193,7 @@ foreach ($optional in @(
     $full = Join-Path $SrcDir $optional
     if (Test-Path $full) {
         $Sources += $full
-    } elseif ($optional -in @("memory_engine.cpp", "toggle_update.S", "ui_main.cpp")) {
+    } elseif ($optional -in @("memory_engine.cpp", "toggle_update.S", "shortcut_check.S", "ui_main.cpp")) {
         throw "Missing required source file: $full"
     }
 }

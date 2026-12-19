@@ -525,6 +525,9 @@ function main() {
         return arr ? arr.map(a => a.name.split('/').slice(-2).join('/')).join('+') : String(tid);
       }).join('; ');
       const pz = puzzleOf.get(o.id);
+      // InitialState alone is ambiguous (e.g. drawBridgeWest also starts at 0).
+      const startsOpen = f.InitialState === 0 &&
+        /^(open|knockeddown|finalknockeddown|raised|finalraised)$/i.test(pz?.stateName ?? '');
       const combo = `${o.name} ${targetNames}`;
       let kindKey = 'MechanismLever';
       if (proto === 'TrapDoorData') kindKey = 'Trapdoor';
@@ -535,6 +538,7 @@ function main() {
         id: Number(o.id),
         idStr: o.id,
         kindKey,
+        startsOpen,
         zoneKey: getZoneKey(o),
         x: o.x, y: o.y, z: o.z,
         puzzleId: pz?.puzzleId || '',
@@ -569,6 +573,7 @@ function main() {
       kindKey: e.kindKey,
       kindEnum: km.enumName,
       isCore: km.isCore,
+      startsOpen: Boolean(e.startsOpen),
       x: e.x, y: e.y, z: e.z,
       zoneZh: zm.zh,
       zoneEn: zm.en,
@@ -675,6 +680,7 @@ struct ShortcutCatalogEntry {
     const wchar_t* zoneEn;
     const wchar_t* nameZh;
     const wchar_t* nameEn;
+    bool startsOpen = false; // Pre-opened puzzle variant. Platform A is open.
 };
 
 struct ZoneBoxEntry {
@@ -694,7 +700,7 @@ const ShortcutCatalogEntry* GetShortcutCatalog(size_t* outCount);
 
   // 8. Emit src/shortcut_catalog.cpp
   const entryLines = entries.map(e =>
-    `    {${e.instanceGuid}, ${e.kindEnum}, ${e.isCore ? 'true' : 'false'}, ${fmtFloat(e.x)}, ${fmtFloat(e.y)}, ${fmtFloat(e.z)}, L"${escapeWStr(e.zoneZh)}", L"${escapeWStr(e.zoneEn)}", L"${escapeWStr(e.nameZh)}", L"${escapeWStr(e.nameEn)}"},`
+    `    {${e.instanceGuid}, ${e.kindEnum}, ${e.isCore ? 'true' : 'false'}, ${fmtFloat(e.x)}, ${fmtFloat(e.y)}, ${fmtFloat(e.z)}, L"${escapeWStr(e.zoneZh)}", L"${escapeWStr(e.zoneEn)}", L"${escapeWStr(e.nameZh)}", L"${escapeWStr(e.nameEn)}"${e.startsOpen ? ', true' : ''}},`
   ).join('\n');
 
   const zoneLines = zoneBoxes.map(z =>

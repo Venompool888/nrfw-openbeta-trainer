@@ -47,6 +47,7 @@ struct ShortcutCatalogEntry {
     const wchar_t* zoneEn;
     const wchar_t* nameZh;
     const wchar_t* nameEn;
+    bool startsOpen = false; // Pre-opened puzzle variant. Platform A is open.
 };
 
 struct ZoneBoxEntry {

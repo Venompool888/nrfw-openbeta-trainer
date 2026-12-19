@@ -46,6 +46,13 @@ function readInitialPin() {
   }
 }
 
+// Only a host that reports explicit capabilities understands directional actions.
+export function canUseShortcut(snapshot, shortcut, action) {
+  if (!snapshot?.inWorld || !shortcut || shortcut.isDisabled ||
+      (!snapshot.shortcutBridgeReady && shortcut.kind !== 10)) return false;
+  return action === 'open' ? shortcut.canOpen === true : action === 'close' && shortcut.canClose === true;
+}
+
 export class TrainerApiClient {
   constructor(options = {}) {
     const win = typeof window !== 'undefined' ? window : {};
@@ -491,6 +498,7 @@ export class TrainerApiClient {
     this._stopPolling();
     this._clearSseRetry();
     this._stopShortcutsHeartbeat();
+    this._shortcutsActive = false;
   }
 
   // ---- Core & Progression ----
@@ -661,8 +669,12 @@ export class TrainerApiClient {
     return this._postAction('/api/shortcuts/refresh', {});
   }
 
-  triggerShortcut(req) {
-    return this._postAction('/api/shortcuts/trigger', {
+  async triggerShortcut(req, action = 'open') {
+    if (action !== 'open' && action !== 'close') throw new TypeError('Invalid shortcut action');
+    // Older hosts ignore the action field on /trigger. Use a distinct route for Close.
+    const path = action === 'close' ? '/api/shortcuts/close' : '/api/shortcuts/trigger';
+    return this._postAction(path, {
+      action,
       instanceGuid: Number(req.instanceGuid) || 0,
       entityIndex: Number(req.entityIndex ?? -1),
       entityVersion: Number(req.entityVersion) || 0,
