@@ -16,6 +16,9 @@
 #include "scribe_recipe_catalog.hpp"
 #include "shortcut_catalog.hpp"
 #include "trainer_api.hpp"
+#include "coop_assist.hpp"
+#include <bit>
+#include <cwctype>
 
 static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
               "MoonKnight / Venompool888 copyright provenance integrity check failed");
@@ -465,7 +468,7 @@ struct ComponentIds {
     }
 };
 
-enum class WorldAccess { Unavailable, Local, Multiplayer, Unverified };
+enum class WorldAccess { Unavailable, Local, Multiplayer, Unverified, Coop };
 
 // Frame pointers may rotate within a session. Entity indices alone can be recycled
 // across characters, realms and reconnects.
@@ -482,6 +485,7 @@ struct WorldIdentity {
 
 struct ActiveWorldContext : WorldIdentity {
     WorldAccess access = WorldAccess::Unavailable;
+    int32_t playerCount = 0;
     uintptr_t verifiedFrame = 0;
     uintptr_t predictedFrame = 0;
     FrameEcsCache verEcs{};
@@ -496,6 +500,8 @@ struct ResolvedInventory {
     int32_t count = 0;
     int32_t capacity = 0;
     uint32_t versionDirty = 0;
+    uint32_t inventoryVersion = 0;
+    bool operator==(const ResolvedInventory&) const = default;
 
     bool Valid() const noexcept {
         return ProcessMemory::IsValidUserAddress(invPtr) &&
@@ -1030,6 +1036,7 @@ bool ResolveHeroInventory(
     out.count = count;
     out.capacity = capacity;
     out.versionDirty = versionDirty;
+    out.inventoryVersion = invRef.version;
     return out.Valid();
 }
 
@@ -2373,6 +2380,55 @@ struct TrainerEngine::Impl {
 
     SRWLOCK commandLock = SRWLOCK_INIT;
     std::deque<TrainerCommand> commandQueue;
+    uint64_t coopRevision = 0; // protected by commandLock
+    std::atomic<uint32_t> coopMask{0};
+    std::atomic<uint64_t> sneakUntil{0};
+    CoopMonitor coopMonitor{};
+    std::wstring coopKeys = LoadCoopKeys();
+    static std::wstring LoadCoopKeys() {
+        std::wstring keys = L"FQC";
+        wchar_t exe[MAX_PATH]{};
+        const auto n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (!n || n >= MAX_PATH) return keys;
+        std::wstring path(exe, n);
+        path.resize(path.find_last_of(L"\\/") + 1);
+        path += L"nrfw_coop.ini";
+        int i = 0;
+        for (const auto* name : {L"Food", L"QuickItem", L"Sneak"}) {
+            wchar_t value[8]{};
+            const auto length = GetPrivateProfileStringW(L"Controls", name, L"", value, 8, path.c_str());
+            if (length) {
+                const auto c = static_cast<wchar_t>(towupper(value[0]));
+                keys[i] = length == 1 && c >= L'A' && c <= L'Z' ? c : L'-';
+            }
+            ++i;
+        }
+        return keys;
+    }
+
+    static bool ForegroundGameKey(uint32_t pid, wchar_t key) {
+        // Never activate or target another window, and never hold a key
+        // across ticks. Only the locally configured game bindings are used.
+        if (!pid || key < L'A' || key > L'Z') return false;
+        const HWND window = GetForegroundWindow();
+        DWORD owner = 0;
+        if (!window || IsIconic(window) || !GetWindowThreadProcessId(window, &owner) || owner != pid) return false;
+        for (int vk : {VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, int(key)}) {
+            if (GetAsyncKeyState(vk) & 0x8000) return false;
+        }
+        INPUT events[2]{};
+        events[0].type = INPUT_KEYBOARD;
+        events[0].ki.wVk = WORD(key);
+        events[0].ki.wScan = WORD(MapVirtualKeyW(key, MAPVK_VK_TO_VSC));
+        events[1] = events[0];
+        events[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        if (GetForegroundWindow() != window) return false;
+        const auto n = SendInput(2, events, sizeof(INPUT));
+        if (n == 1) SendInput(1, &events[1], sizeof(INPUT));
+        return n == 2;
+    }
+    bool (*sendCoopKey)(uint32_t, wchar_t) = ForegroundGameKey;
+
     uint64_t writableRevision = 0; // protected by commandLock; zero closes admission
     uint64_t worldRevision = GetTickCount64(); // worker only
     WorldIdentity activeWorld{};
@@ -2564,6 +2620,66 @@ struct TrainerEngine::Impl {
         return true;
     }
 
+    bool SetCoopAssist(uint64_t revision, CoopAssist action, bool enabled) {
+        SrwExclusiveLock guard(commandLock);
+        if (!running || stopRequested || !revision || revision != coopRevision || action >= CoopAssist::Count) return false;
+        const auto bit = CoopBit(action);
+        if (action == CoopAssist::Sneak) {
+            if (!enabled) return false;
+            sneakUntil = GetTickCount64() + 250;
+        } else {
+            if (enabled) coopMask.fetch_or(bit);
+            else coopMask.fetch_and(~bit);
+            PublishActionFeedback(true, !enabled ? Tr(L"联机辅助已关闭", L"Co-op assist off")
+                : action == CoopAssist::Warning ? Tr(L"生命降至 20% 时提醒", L"Low HP alert at 20%")
+                : Tr(L"已开启，需装备对应补给并保持游戏在前台", L"Enabled. Equip the matching supply and keep the game in front."));
+        }
+        WakeWorker();
+        return true;
+    }
+
+    bool SupplyStillEquipped(const ActiveWorldContext& world, const BagItemSnapshot& supply) const {
+        for (const auto* ecs : {&world.verEcs, &world.predEcs}) {
+            std::array<ItemRefHandle, kEquipSlotCount> slots{};
+            if (!ReadEquipmentSlots(proc, *ecs, compIds.equipment, slots) ||
+                slots[supply.equipSlotIndex] != supply.itemRef) return false;
+        }
+        ResolvedInventory inv{};
+        if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, inv)) return false;
+        const auto addr = FindInventoryItemAddrByRef(proc, inv, supply.itemRef);
+        int64_t guid = 0;
+        uint16_t count = 0;
+        return addr && proc.Read(addr + kOffItemDataGuid, guid) && guid == supply.itemGuid &&
+               proc.Read(addr + kOffItemCount, count) && count && VerifyItemSlotUnchanged(proc, addr, supply.itemRef);
+    }
+
+    void UpdateCoopAssists(LiveSnapshot& snap) {
+        const auto now = GetTickCount64();
+        const auto manual = sneakUntil.exchange(0);
+        const auto decision = coopMonitor.Update(snap, coopMask.load(), now);
+        const bool sneak = manual && manual >= now && snap.hp > 0;
+        const auto action = sneak ? CoopAssist::Sneak : decision.action;
+        if (action != CoopAssist::Count) {
+            const auto* supply = EquippedSupply(snap, action);
+            ActiveWorldContext fresh{};
+            bool ver = false, pred = false;
+            const auto key = coopKeys[sneak ? 2 : action == CoopAssist::Food ? 0 : 1];
+            if (!stopRequested && ResolveActiveWorld(fresh, ver, pred) &&
+                fresh.access == WorldAccess::Coop && fresh == activeWorld &&
+                (sneak || (supply && SupplyStillEquipped(fresh, *supply) && (coopMask & CoopBit(action))))) {
+                const bool sent = sendCoopKey(proc.Pid(), key);
+                PublishActionFeedback(sent, sent
+                    ? Tr(L"已发送游戏按键，实际效果以游戏为准", L"Key sent. Check the effect in game.")
+                    : Tr(L"未发送按键，请检查游戏焦点和键位", L"Input skipped. Check focus and controls."));
+                if (sent) forceBagRefresh = true;
+            }
+        }
+        if (decision.warn && (coopMask & CoopBit(CoopAssist::Warning))) {
+            MessageBeep(MB_ICONEXCLAMATION);
+            PublishActionFeedback(false, Tr(L"生命值已降至 20% 或以下", L"HP at or below 20%"));
+        }
+    }
+
     bool EnqueueCommand(uint64_t revision, TrainerCommand cmd) {
         SrwExclusiveLock guard(commandLock);
         if (!AcceptsEdits(revision)) {
@@ -2604,7 +2720,10 @@ struct TrainerEngine::Impl {
         // races this block either gets drained or fails the revision check.
         {
             SrwExclusiveLock guard(commandLock);
-            writableRevision = 0;
+            writableRevision = coopRevision = 0;
+            coopMask = 0;
+            coopMonitor = {};
+            sneakUntil = 0;
             if (!commandQueue.empty() || lockHp || lockStamina || infiniteFocus ||
                 invincible || invisible || infiniteDurability) {
                 PublishActionFeedback(false, Tr(L"会话已变化，已取消排队操作并关闭保护",
@@ -3271,6 +3390,14 @@ struct TrainerEngine::Impl {
         }
         // A shared realm can have just one player. The startup connectivity
         // flag and presence of a network object are both true even in solo.
+        // Recognized live network simulation. Shared by itself is insufficient
+        // during replay, reconnection and incomplete startup.
+        if (mode == 0 && (type == 0 || type == 2 || type == 5 || type == 6) &&
+            proc.ReadPointer(id.quantum + kOffQuantumNetwork, network) &&
+            ProcessMemory::IsValidUserAddress(network) && proc.ReadPointer(network, networkClass) &&
+            ProcessMemory::IsValidUserAddress(networkClass) && networkClass != localNetworkClass) {
+            return WorldAccess::Coop;
+        }
         if (mode == 0 || type == 2 || type == 7 || online != 0 || !solePlayer) {
             return WorldAccess::Multiplayer;
         }
@@ -3435,6 +3562,7 @@ struct TrainerEngine::Impl {
                 return false;
             }
         }
+        out.playerCount = std::popcount(activePlayers & predictedPlayers);
         out.access = DetectAccess(out, solePlayer);
 
         // Gate 7: Resolve & cache HealthComponent on BOTH frames (reused by toggles & snapshot)
@@ -3898,7 +4026,7 @@ struct TrainerEngine::Impl {
             return false;
         }
         int32_t charRef = 0;
-        if (!proc.Read<int32_t>(heroLoc.addr + kOffHeroCharacterRef, charRef) || charRef == 0) {
+        if (!proc.Read<int32_t>(heroLoc.addr + kOffHeroCharacterRef, charRef) || charRef <= 0 || charRef != world.characterRef) {
             return false;
         }
 
@@ -3911,22 +4039,18 @@ struct TrainerEngine::Impl {
         uintptr_t defCont = 0;
         uintptr_t defArr = 0;
         uint64_t defLen = 0;
-        if (proc.ReadPointer(world.verifiedFrame + kOffFrameRuntimeConfig, rtCfg) &&
-            ProcessMemory::IsValidUserAddress(rtCfg) &&
-            proc.ReadPointer(rtCfg + kOffRuntimeCfgDefaultRecipes, defCont) &&
-            ProcessMemory::IsValidUserAddress(defCont) &&
-            proc.ReadPointer(defCont + 0x10, defArr) &&
-            ProcessMemory::IsValidUserAddress(defArr) &&
-            proc.Read<uint64_t>(defArr + kOffIl2CppArrLength, defLen) &&
-            defLen > 0 && defLen <= 2048) {
-            std::vector<int64_t> defGuids(static_cast<size_t>(defLen));
-            if (proc.ReadBytes(defArr + kOffIl2CppArrData, defGuids.data(), defGuids.size() * sizeof(int64_t))) {
-                for (int64_t g : defGuids) {
-                    if (g != 0 && IsScribeRecipeGuid(g)) {
-                        matched.push_back(g);
-                    }
-                }
-            }
+        if (!proc.ReadPointer(world.verifiedFrame + kOffFrameRuntimeConfig, rtCfg) ||
+            !ProcessMemory::IsValidUserAddress(rtCfg) ||
+            !proc.ReadPointer(rtCfg + kOffRuntimeCfgDefaultRecipes, defCont) ||
+            !ProcessMemory::IsValidUserAddress(defCont) ||
+            !proc.ReadPointer(defCont + 0x10, defArr) ||
+            !ProcessMemory::IsValidUserAddress(defArr) ||
+            !proc.Read(defArr + kOffIl2CppArrLength, defLen) || defLen > 2048) return false;
+        std::vector<int64_t> defGuids(static_cast<size_t>(defLen));
+        if (defLen && !proc.ReadBytes(defArr + kOffIl2CppArrData, defGuids.data(),
+                                      defGuids.size() * sizeof(int64_t))) return false;
+        for (int64_t g : defGuids) {
+            if (g && IsScribeRecipeGuid(g)) matched.push_back(g);
         }
 
         // 2. Character KnownItemsCollection via VerifiedData (+0x198 -> +0x1F0).
@@ -3942,62 +4066,51 @@ struct TrainerEngine::Impl {
             return false;
         }
 
-        uintptr_t knownItems = 0;
-        if (listCount > 0) {
-            uint64_t listArrLen = 0;
-            if (!proc.Read<uint64_t>(listArr + kOffIl2CppArrLength, listArrLen) ||
-                listArrLen < static_cast<uint64_t>(listCount)) {
-                return false;
-            }
-            std::vector<uintptr_t> charEntries(static_cast<size_t>(listCount));
-            if (!proc.ReadBytes(listArr + kOffIl2CppArrData, charEntries.data(), charEntries.size() * sizeof(uintptr_t))) {
-                return false;
-            }
-            for (uintptr_t entryPtr : charEntries) {
-                if (!ProcessMemory::IsValidUserAddress(entryPtr)) {
-                    continue;
-                }
-                int32_t eRef = 0;
-                if (proc.Read<int32_t>(entryPtr + kOffCharEntryRef, eRef) && eRef == charRef) {
-                    uintptr_t contents = 0;
-                    if (proc.ReadPointer(entryPtr + kOffCharEntryContents, contents) &&
-                        ProcessMemory::IsValidUserAddress(contents)) {
-                        proc.ReadPointer(contents + kOffCharContentsKnownItems, knownItems);
-                    }
-                    break;
-                }
+        // In co-op, the remote character can arrive first or be the only
+        // populated entry while local data is loading. Never count defaults alone.
+        uint64_t listArrLen = 0;
+        if (!listCount || !proc.Read(listArr + kOffIl2CppArrLength, listArrLen) ||
+            listArrLen < static_cast<uint64_t>(listCount)) return false;
+        std::vector<uintptr_t> charEntries(static_cast<size_t>(listCount));
+        if (!proc.ReadBytes(listArr + kOffIl2CppArrData, charEntries.data(),
+                            charEntries.size() * sizeof(uintptr_t))) return false;
+        uintptr_t mine = 0;
+        for (uintptr_t entry : charEntries) {
+            if (!entry) continue;
+            int32_t ref = 0;
+            if (!ProcessMemory::IsValidUserAddress(entry) || !proc.Read(entry + kOffCharEntryRef, ref)) return false;
+            if (ref != charRef) continue;
+            if (mine) return false;
+            mine = entry;
+        }
+        uintptr_t contents = 0, knownItems = 0, entriesList = 0, itemsArr = 0;
+        int32_t size = 0;
+        if (!mine || !proc.ReadPointer(mine + kOffCharEntryContents, contents) ||
+            !ProcessMemory::IsValidUserAddress(contents) ||
+            !proc.ReadPointer(contents + kOffCharContentsKnownItems, knownItems) ||
+            !ProcessMemory::IsValidUserAddress(knownItems) ||
+            !proc.ReadPointer(knownItems + kOffKnownItemsList, entriesList) ||
+            !ProcessMemory::IsValidUserAddress(entriesList) ||
+            !proc.Read(entriesList + kOffListSize, size) || size < 0 || size > 8192) return false;
+        if (size) {
+            uint64_t itemsArrLen = 0;
+            std::vector<uint8_t> raw(static_cast<size_t>(size) * kSerializedKnownItemStride);
+            if (!proc.ReadPointer(entriesList + kOffListItems, itemsArr) ||
+                !ProcessMemory::IsValidUserAddress(itemsArr) ||
+                !proc.Read(itemsArr + kOffIl2CppArrLength, itemsArrLen) ||
+                itemsArrLen < static_cast<uint64_t>(size) ||
+                !proc.ReadBytes(itemsArr + kOffIl2CppArrData, raw.data(), raw.size())) return false;
+            for (int32_t i = 0; i < size; ++i) {
+                const uint8_t* p = raw.data() + static_cast<size_t>(i) * kSerializedKnownItemStride;
+                int64_t guid = 0;
+                std::memcpy(&guid, p, sizeof(guid));
+                if ((p[8] & kKnownItemFlagRecipeLearned) && IsScribeRecipeGuid(guid)) matched.push_back(guid);
             }
         }
-
-        if (ProcessMemory::IsValidUserAddress(knownItems)) {
-            uintptr_t entriesList = 0;
-            uintptr_t itemsArr = 0;
-            int32_t size = 0;
-            if (proc.ReadPointer(knownItems + kOffKnownItemsList, entriesList) &&
-                ProcessMemory::IsValidUserAddress(entriesList) &&
-                proc.ReadPointer(entriesList + kOffListItems, itemsArr) &&
-                proc.Read<int32_t>(entriesList + kOffListSize, size) &&
-                size >= 0 && size <= 8192) {
-                if (size > 0 && ProcessMemory::IsValidUserAddress(itemsArr)) {
-                    uint64_t itemsArrLen = 0;
-                    if (proc.Read<uint64_t>(itemsArr + kOffIl2CppArrLength, itemsArrLen) &&
-                        itemsArrLen >= static_cast<uint64_t>(size)) {
-                        std::vector<uint8_t> raw(static_cast<size_t>(size) * kSerializedKnownItemStride);
-                        if (proc.ReadBytes(itemsArr + kOffIl2CppArrData, raw.data(), raw.size())) {
-                            for (int32_t i = 0; i < size; ++i) {
-                                const uint8_t* p = raw.data() + static_cast<size_t>(i) * kSerializedKnownItemStride;
-                                int64_t g = 0;
-                                std::memcpy(&g, p, sizeof(g));
-                                const uint8_t flags = p[8];
-                                if ((flags & kKnownItemFlagRecipeLearned) != 0 && IsScribeRecipeGuid(g)) {
-                                    matched.push_back(g);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        int32_t current = 0;
+        if (!proc.Read(entriesList + kOffListSize, current) || current != size ||
+            !proc.Read(mine + kOffCharEntryRef, current) || current != charRef ||
+            !proc.Read(heroLoc.addr + kOffHeroCharacterRef, current) || current != charRef) return false;
 
         std::sort(matched.begin(), matched.end());
         matched.erase(std::unique(matched.begin(), matched.end()), matched.end());
@@ -6385,8 +6498,9 @@ struct TrainerEngine::Impl {
         if (hi.Valid()) {
             int32_t currencies[2]{};
             if (proc.ReadBytes(hi.addr + kOffHeroInvCrucible, currencies, sizeof(currencies))) {
-                crucible = currencies[0];
-                gold = currencies[1];
+                // Trade can update the wallet before the inventory is readable.
+                cachedCrucible = crucible = currencies[0];
+                cachedGold = gold = currencies[1];
             }
         }
 
@@ -6404,6 +6518,14 @@ struct TrainerEngine::Impl {
             if (!proc.ReadBytes(inv.itemsPtr, rawItems.data(), rawItems.size())) {
                 return;
             }
+        }
+
+        // Check for concurrent loot, equipment and trade changes. A torn
+        // snapshot must not be used to select a consumable.
+        ResolvedInventory after{};
+        if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, after) || after != inv) {
+            forceBagRefresh = true;
+            return;
         }
 
         uint64_t h = Fnv1a64(&gold, sizeof(gold));
@@ -6633,10 +6755,8 @@ struct TrainerEngine::Impl {
             lastRecipeReadMs = recipeNow;
             int32_t learned = 0;
             lastRecipeReadOk = ReadRecipeProgress(world, learned);
-            if (lastRecipeReadOk) {
-                cachedLearnedRecipes = learned;
-                cachedHasRecipeProgress = true;
-            }
+            cachedLearnedRecipes = lastRecipeReadOk ? learned : 0;
+            cachedHasRecipeProgress = lastRecipeReadOk;
         }
         out.gold = cachedGold;
         out.crucibleCurrency = cachedCrucible;
@@ -6768,6 +6888,18 @@ struct TrainerEngine::Impl {
         next.statusMessage = Tr(L"已连接游戏", L"Connected");
 
         TransitionTo(world, world.access);
+        next.localPlayer = world.playerRef;
+        next.playerCount = world.playerCount;
+        if (world.access == WorldAccess::Coop) {
+            next.coopAvailable = true;
+            next.coopKeys = coopKeys;
+            next.statusMessage = Tr(L"联机辅助", L"Co-op") + std::wstring(L" · P") +
+                std::to_wstring(world.playerRef) + L" · " + std::to_wstring(world.playerCount) + Tr(L" 人", L" active");
+            ReadHeroSnapshot(world, next);
+            UpdateCoopAssists(next);
+            CommitSnapshot(next);
+            return;
+        }
         if (world.access != WorldAccess::Local) {
             next.statusMessage = world.access == WorldAccess::Multiplayer
                 ? Tr(L"联机 · 只读", L"Multiplayer · Read only")
@@ -6821,6 +6953,8 @@ struct TrainerEngine::Impl {
         next.shortcutsRevision = shortcutsRevision;
         next.writeAllowed = next.inWorld && activeAccess == WorldAccess::Local && !stopRequested;
         writableRevision = next.writeAllowed ? worldRevision : 0;
+        coopRevision = next.coopAvailable && !stopRequested ? worldRevision : 0;
+        next.coopMask = coopRevision ? coopMask.load() : 0;
         next.lockHp = lockHp.load();
         next.lockStamina = lockStamina.load();
         next.infiniteFocus = infiniteFocus.load();
@@ -6879,6 +7013,10 @@ void TrainerEngine::SetEnglishUi(bool english) {
 LiveSnapshot TrainerEngine::GetSnapshot() const {
     SrwSharedLock guard(impl_->snapshotLock);
     return impl_->snapshot;
+}
+
+bool TrainerEngine::SetCoopAssist(uint64_t revision, CoopAssist action, bool enabled) {
+    return impl_->SetCoopAssist(revision, action, enabled);
 }
 
 bool TrainerEngine::SetLockHp(uint64_t revision, bool enabled) {

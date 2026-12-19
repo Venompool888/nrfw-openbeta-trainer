@@ -101,6 +101,7 @@ struct ClassInsightEntry {
     bool discovered = false;
     int32_t currentPoints = 0;
     int32_t totalPoints = 0;
+    bool operator==(const ClassInsightEntry&) const = default;
 };
 
 struct ItemRefHandle {
@@ -264,10 +265,20 @@ struct EditItemAffixesRequest {
     EditAffixSpec facet{};              // guid == 0 clears facet
 };
 
+// These are ordinary in-game controls. They are deliberately independent
+// of the single-player flags and cannot request a memory edit.
+enum class CoopAssist : uint8_t { Food, Stamina, Focus, Warning, Sneak, Repair, Count };
+constexpr uint32_t CoopBit(CoopAssist action) { return 1u << static_cast<unsigned>(action); }
+
 struct LiveSnapshot {
     // Connection & frame state
     bool connected = false;
     bool inWorld = false;
+    bool coopAvailable = false;
+    int32_t localPlayer = 0;
+    int32_t playerCount = 0;
+    uint32_t coopMask = 0;
+    std::wstring coopKeys = L"FQC"; // Food, quick item, sneak
     bool writeAllowed = false; // Only a positively identified local solo session
     uint64_t worldRevision = 0; // Bind edits to the snapshot that populated the controls
     bool hasVerifiedFrame = false;
@@ -372,6 +383,7 @@ public:
     // rejects stale or read-only submissions before queueing anything.
     // Real-time toggles (applied continuously on Verified + Predicted frames;
     // original flags are cleanly restored on toggle-off and Stop())
+    bool SetCoopAssist(uint64_t revision, CoopAssist action, bool enabled);
     bool SetLockHp(uint64_t revision, bool enabled);
     bool SetLockStamina(uint64_t revision, bool enabled);
     bool SetInfiniteFocus(uint64_t revision, bool enabled);

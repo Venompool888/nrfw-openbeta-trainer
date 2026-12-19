@@ -18,6 +18,24 @@ const NON_GAME_ACTIONS = new Set([
   '/api/updater/check', '/api/zh-patch/hot-reload', '/api/lang',
 ]);
 
+// Co-op uses separate commands and state. Keep the desktop F-key ordering.
+const assistTiles = [
+  ['lockHp', '自动进食 40%', 'Food 40%'],
+  ['lockStamina', '体力药 25%', 'Stamina vial 25%'],
+  ['infiniteFocus', '专注药 20%', 'Focus vial 20%'],
+  ['invincible', '危血警报 20%', 'HP alert 20%'],
+  ['invisible', '潜行一次', 'Sneak once'],
+  ['infiniteDurability', '修复粉 20%', 'Repair powder 20%'],
+];
+
+export function coopTile(snap, key, translate) {
+  if (!snap?.coopAvailable) return null;
+  const action = assistTiles.findIndex(row => row[0] === key);
+  if (action < 0) return null;
+  const [, zh, en] = assistTiles[action];
+  return { action, label: translate(zh, en), active: Boolean(snap.coopMask & (1 << action)) };
+}
+
 function stripTrailingSlash(url) {
   return String(url || '').replace(/\/+$/, '');
 }
@@ -214,8 +232,11 @@ export class TrainerApiClient {
     try {
       if (!NON_GAME_ACTIONS.has(path)) {
         const snap = this.lastSnapshot;
-        if (!snap?.writeAllowed || !Number.isSafeInteger(snap.worldRevision)) {
-          const err = new Error(snap?.writeAllowed === false
+        const assist = path === '/api/coop/assist';
+        const allowed = assist ? snap?.coopAvailable : snap?.writeAllowed;
+        if (!allowed || !Number.isSafeInteger(snap.worldRevision)) {
+          const err = new Error(snap?.coopAvailable && !assist ? '此项仅支持单人模式 / Solo only'
+            : snap?.writeAllowed === false
             ? snap.statusMessage : 'Read only · 请连接新版修改器 / Connect to an updated trainer');
           err.status = 409;
           throw err;
@@ -496,6 +517,10 @@ export class TrainerApiClient {
   }
 
   // ---- Core & Progression ----
+
+  setCoopAssist(action, enabled, worldRevision) {
+    return this._postAction('/api/coop/assist', { action, enabled, worldRevision });
+  }
 
   setToggles(patch) {
     return this._postAction('/api/toggles', patch || {});

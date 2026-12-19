@@ -1369,12 +1369,7 @@ private:
         setBtn(ID_TAB_UPDATES,   hTabUpdates_,   T(L"检测升级",   L"Updates"));
 
         // Tab 0
-        setBtn(ID_TOGGLE_HP,         hToggleHp_,         T(L"实时锁血",   L"Lock HP"));
-        setBtn(ID_TOGGLE_STAMINA,    hToggleStamina_,    T(L"实时锁体力", L"Lock Stamina"));
-        setBtn(ID_TOGGLE_FOCUS,      hToggleFocus_,      T(L"无限专注",   L"Infinite Focus"));
-        setBtn(ID_TOGGLE_INVINCIBLE, hToggleInvincible_, T(L"无敌防死",   L"Invincible / No Death"));
-        setBtn(ID_TOGGLE_INVISIBLE,  hToggleInvisible_,  T(L"隐身模式",   L"Invisibility"));
-        setBtn(ID_TOGGLE_DURABILITY, hToggleDurability_, T(L"无限耐久",   L"Infinite Durability"));
+        SyncAssistLabels(snapshot_);
 
         setBtn(ID_BTN_LEVEL_APPLY, hBtnLevelApply_, T(L"应用等级", L"Apply Level"));
         setBtn(ID_BTN_LEVEL_MAX,   hBtnLevelMax_,   T(L"设为 60",  L"Set 60"));
@@ -3730,8 +3725,28 @@ private:
         }
     }
 
+    void SyncAssistLabels(const nrfw::LiveSnapshot& snap) {
+        const wchar_t* solo[] = {
+            T(L"实时锁血", L"Lock HP"), T(L"实时锁体力", L"Lock Stamina"),
+            T(L"无限专注", L"Infinite Focus"), T(L"无敌防死", L"Invincible / No Death"),
+            T(L"隐身模式", L"Invisibility"), T(L"无限耐久", L"Infinite Durability")
+        };
+        const wchar_t* coop[] = {
+            T(L"自动进食 40%", L"Auto food 40%"), T(L"体力药 25%", L"Stamina vial 25%"),
+            T(L"专注药 20%", L"Focus vial 20%"), T(L"危血警报 20%", L"HP alert 20%"),
+            T(L"潜行一次", L"Sneak once"), T(L"修复粉 20%", L"Repair powder 20%")
+        };
+        static_assert(ID_TOGGLE_DURABILITY - ID_TOGGLE_HP + 1 == int(nrfw::CoopAssist::Count));
+        for (int i = 0; i < int(nrfw::CoopAssist::Count); ++i) {
+            const int id = ID_TOGGLE_HP + i;
+            SetButtonTitleAndEnabled(id, GetDlgItem(hwnd_, id), snap.coopAvailable ? coop[i] : solo[i],
+                                     snap.writeAllowed || snap.coopAvailable);
+        }
+    }
+
     void SyncToggleButtonStates(const nrfw::LiveSnapshot& snap) {
         auto updateToggle = [&](int id, HWND hBtn, bool on) {
+            if (snap.coopAvailable) on = (snap.coopMask & (1u << (id - ID_TOGGLE_HP))) != 0;
             auto& meta = buttonMeta_[id];
             if (meta.active != on) {
                 meta.active = on;
@@ -3900,7 +3915,7 @@ private:
         // Strict per-region diffing so idle frames trigger ZERO repaints!
         auto q10 = [](float v) -> int { return static_cast<int>(std::lround(v * 10.0f)); };
         const bool simBridgeChanged = (next.simBridgeReady != snapshot_.simBridgeReady);
-        const bool statusChanged = worldChanged ||
+        const bool statusChanged = worldChanged || next.statusMessage != snapshot_.statusMessage ||
             (next.connected != snapshot_.connected) ||
             (next.inWorld != snapshot_.inWorld) ||
             (next.pid != snapshot_.pid) ||
@@ -3954,7 +3969,11 @@ private:
                                    (next.learnedRecipeCount != snapshot_.learnedRecipeCount) ||
                                    (next.totalScribeRecipeCount != snapshot_.totalScribeRecipeCount);
         snapshot_ = std::move(next);
-        if (worldChanged) SyncEditPermissions();
+        if (worldChanged) {
+            SyncEditPermissions();
+            SyncAssistLabels(snapshot_);
+            InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
+        }
 
         if (bagChanged) {
             const nrfw::ItemRefHandle prevSelected = selectedBagRef_;
@@ -4040,8 +4059,7 @@ private:
 
     void SyncEditPermissions() {
         // Leave selection, filters, refresh, LAN and updater actions available.
-        for (int id : {ID_TOGGLE_HP, ID_TOGGLE_STAMINA, ID_TOGGLE_FOCUS, ID_TOGGLE_INVINCIBLE,
-                       ID_TOGGLE_INVISIBLE, ID_TOGGLE_DURABILITY, ID_BTN_LEVEL_APPLY, ID_BTN_LEVEL_DEC1,
+        for (int id : {ID_BTN_LEVEL_APPLY, ID_BTN_LEVEL_DEC1,
                        ID_BTN_LEVEL_INC1, ID_BTN_LEVEL_INC5, ID_BTN_LEVEL_MAX, ID_BTN_CERIM_APPLY,
                        ID_BTN_CERIM_DEC1, ID_BTN_CERIM_INC1, ID_BTN_CERIM_INC5, ID_BTN_CERIM_INC10,
                        ID_BTN_ACTIVE_SET, ID_BTN_ACTIVE_ADD1K, ID_BTN_ACTIVE_ADD10K, ID_BTN_ACTIVE_MAX,
@@ -4057,11 +4075,18 @@ private:
 
     bool CanEditWorld() {
         if (snapshot_.writeAllowed) return true;
-        SetToast(snapshot_.statusMessage, false);
+        SetToast(snapshot_.coopAvailable ? T(L"此项仅支持单人模式", L"Solo only") : snapshot_.statusMessage, false);
         return false;
     }
 
     void ToggleFeature(int controlId) {
+        if (snapshot_.coopAvailable && controlId >= ID_TOGGLE_HP && controlId <= ID_TOGGLE_DURABILITY) {
+            const auto action = static_cast<nrfw::CoopAssist>(controlId - ID_TOGGLE_HP);
+            const bool enabled = !(snapshot_.coopMask & nrfw::CoopBit(action));
+            if (!moonknightEngine_.SetCoopAssist(snapshot_.worldRevision, action, enabled))
+                SetToast(T(L"会话已变化，请重新确认", L"Session changed. Check again."), false);
+            return;
+        }
         if (!CanEditWorld()) return;
         switch (controlId) {
             case ID_TOGGLE_HP: {
@@ -5185,12 +5210,19 @@ private:
     void PaintTogglesCard(HDC hdc) {
         const RECT& rc = layout_.togglesCard;
         RECT subRc = { rc.left + S(168), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"实时保护开关", L"Real-Time Toggles"), venompoolFonts_, dpi_, subRc.left - S(8));
-        DrawTextStyled(hdc, T(L"全局热键 F1–F6 · 避让 F8/F9", L"Global Hotkeys F1–F6 · Avoids F8/F9"),
+        DrawCardPanel(hdc, rc, snapshot_.coopAvailable ? T(L"联机辅助", L"Co-op assists")
+            : T(L"实时保护开关", L"Real-Time Toggles"), venompoolFonts_, dpi_, subRc.left - S(8));
+        const auto& keys = snapshot_.coopKeys;
+        const auto bindings = std::wstring(T(L"食物 ", L"Food ")) + keys[0] +
+            T(L" · 道具 ", L" · Item ") + keys[1] + T(L" · 潜行 ", L" · Sneak ") + keys[2];
+        DrawTextStyled(hdc, snapshot_.coopAvailable ? bindings.c_str()
+            : T(L"全局热键 F1–F6 · 避让 F8/F9", L"Global Hotkeys F1–F6 · Avoids F8/F9"),
                        subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         RECT footRc = { rc.left + S(14), rc.bottom - S(22), rc.right - S(14), rc.bottom - S(4) };
-        DrawTextStyled(hdc, T(L"关闭开关或退出时自动恢复默认状态与原始标记",
+        DrawTextStyled(hdc, snapshot_.coopAvailable
+            ? T(L"仅游戏前台 · 低于阈值使用已装备补给，会消耗物品", L"Game in front · Uses equipped supplies at threshold")
+            : T(L"关闭开关或退出时自动恢复默认状态与原始标记",
                               L"Original flags & default behavior restored on toggle-off/exit"),
                        footRc, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
@@ -5345,8 +5377,8 @@ private:
                        L" / " + std::to_wstring(snapshot_.totalScribeRecipeCount));
                 scribeCol = allDone ? kAccentGold : kTextPrimary;
             } else {
-                scribeLabel = isEn_
-                    ? L"Scribe Recipes: Enter world"
+                scribeLabel = snapshot_.inWorld ? T(L"抄写台配方 · 等待角色数据", L"Recipes · Waiting for character")
+                    : isEn_ ? L"Scribe Recipes: Enter world"
                     : L"抄写台配方：进图后显示";
             }
             DrawTextStyled(hdc, scribeLabel.c_str(), layout_.scribeTextRc, venompoolFonts_.small,
@@ -5668,7 +5700,9 @@ private:
             const RECT& rc = layout_.shortcutListCard;
             RECT subRc = { rc.left + S(252), rc.top + S(9), rc.right - padX, rc.top + S(28) };
             DrawCardPanel(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Shortcuts"), venompoolFonts_, dpi_, subRc.left - S(8));
-            DrawTextStyled(hdc, T(L"按距离升序 · 双击条目直接触发游戏原生交互", L"Sorted by distance · Double-click any row to trigger"),
+            DrawTextStyled(hdc, !snapshot_.writeAllowed
+                ? T(L"按距离升序 · 请在游戏内靠近互动", L"Sorted by distance · Interact in game")
+                : T(L"按距离升序 · 双击条目直接触发游戏原生交互", L"Sorted by distance · Double-click any row to trigger"),
                            subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             const RECT& ch = layout_.shortcutColHeader;
@@ -5729,7 +5763,9 @@ private:
                                venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
                 std::wstring hintLine;
-                if (sel->isDisabled) {
+                if (!snapshot_.writeAllowed) {
+                    hintLine = T(L"根据方位和高差到达机关，再按游戏内互动键。", L"Follow the bearing and height, then interact in game.");
+                } else if (sel->isDisabled) {
                     hintLine = T(L"⚠ 该机关受剧情或前置条件锁定，游戏当前禁止互动。",
                                  L"⚠ This mechanism is currently disabled by quest/prerequisite state.");
                 } else if (sel->kind == nrfw::ShortcutKind::PushCog) {

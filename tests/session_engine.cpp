@@ -30,8 +30,65 @@ struct Block {
 constexpr EntityRef localHero{2, -2147483647};
 constexpr EntityRef peerHero{3, -2147483647};
 
+uint32_t sentCount = 0;
+wchar_t lastKey = 0;
+bool CaptureKey(uint32_t pid, wchar_t key) {
+    assert(pid == GetCurrentProcessId());
+    ++sentCount;
+    lastKey = key;
+    return true;
+}
+
+void TestSupplies() {
+    LiveSnapshot snap{};
+    snap.coopAvailable = true;
+    auto bag = std::make_shared<std::vector<BagItemSnapshot>>(2);
+    auto& item = (*bag)[0];
+    auto& armour = (*bag)[1];
+    armour.equipped = armour.hasDurability = true;
+    armour.maxDurability = 100;
+    item.equipped = true;
+    item.itemRef = {4, 1};
+    snap.bagItems = SharedBagList(bag);
+    for (auto action : {CoopAssist::Food, CoopAssist::Stamina, CoopAssist::Focus, CoopAssist::Repair}) {
+        item.itemGuid = action == CoopAssist::Food ? 4447920109930538643LL :
+                        action == CoopAssist::Repair ? 1754380645514164126LL :
+                        action == CoopAssist::Focus ? 3723253211931617654LL : 1252932541833073159LL;
+        item.equipSlotIndex = action == CoopAssist::Food ? kFoodSlot : kQuickSlot;
+        assert(MatchesSupply(action, item));
+        CoopMonitor monitor;
+        auto sample = [&](int value, uint64_t time) {
+            snap.hp = snap.focus = snap.stamina = float(value);
+            snap.maxHp = snap.maxFocus = snap.maxStamina = 100;
+            armour.durability = value;
+            return monitor.Update(snap, CoopBit(action), time).action;
+        };
+        assert(sample(10, 1) == CoopAssist::Count); // no instant consumption when turning on
+        sample(90, 2);
+        assert(sample(10, 3) == action);
+        assert(sample(8, 4) == CoopAssist::Count);
+        sample(80, 5);
+        assert(sample(10, 100) == CoopAssist::Count); // cooldown
+        sample(80, 31000);
+        item.equipSlotIndex = 23; // inactive quick slot
+        assert(sample(10, 32000) == CoopAssist::Count);
+        item.equipSlotIndex = kQuickSlot;
+        item.itemGuid = 1; // wrong consumable
+        sample(80, 33000);
+        assert(sample(10, 34000) == CoopAssist::Count);
+    }
+    CoopMonitor alarm;
+    snap.hp = 50;
+    const auto warn = CoopBit(CoopAssist::Warning);
+    assert(!alarm.Update(snap, warn, 1).warn);
+    snap.hp = 10;
+    assert(alarm.Update(snap, warn, 2).warn);
+    assert(!alarm.Update(snap, warn, 7000).warn);
+}
+
 struct FrameFixture {
     Block frame, info, masks, sets, lookup, blocks, controllers, hero, health, level;
+    Block inventory, wallet, equipment, shared, inventories, entries, items;
     FrameFixture(bool verified) {
         frame.put(kOffFrameVerified, uint8_t(verified));
         frame.put(kOffFrameNumber, 10);
@@ -39,11 +96,11 @@ struct FrameFixture {
         frame.link(kOffFrameInfo, info);
         frame.link(kOffFrameComponentMasks, masks);
         frame.link(kOffFrameSparseSets, sets);
-        frame.put(kOffFrameSparseSetsLength, 5);
+        frame.put(kOffFrameSparseSetsLength, 8);
         frame.put(kOffFrameActivePlayers, 1);
         for (auto ref : {localHero, peerHero}) {
             info.put(ref.index * kEntityInfoStride, ref);
-            masks.put(ref.index * 8, 0x1e);
+            masks.put(ref.index * 8, 0xfe);
         }
         auto component = [&](int id, Block& storage, int stride) {
             SparseSetRaw ss{};
@@ -63,6 +120,20 @@ struct FrameFixture {
         component(2, hero, 0xd00);
         component(3, health, 0x80);
         component(4, level, 0x30);
+        component(5, inventory, 0x30);
+        component(6, wallet, 0x30);
+        component(7, equipment, 0x140);
+        frame.link(kOffFrameSharedPredictedData, shared);
+        shared.link(0x18, inventories);
+        inventories.link(0x10, entries);
+        entries.put(kOffIl2CppArrLength, uint64_t{1});
+        entries.link(kOffIl2CppArrData + 0x10, items);
+        entries.put(kOffIl2CppArrData + 0x18, 1);
+        entries.put(kOffIl2CppArrData + 0x1c, 1);
+        items.put(kOffItemRef, ItemRefHandle{5, 1});
+        items.put(kOffItemDataGuid, int64_t{4447920109930538643LL});
+        items.put(kOffItemCount, uint16_t{2});
+        equipment.put(32 + kOffEquipCompItems + kFoodSlot * 8, ItemRefHandle{5, 1});
         controllers.put(0, EntityRef{1, -2147483647});
         controllers.put(32 + kOffPlayerCtrlHero, localHero);
         controllers.put(32 + kOffPlayerCtrlPlayerRef, 1);
@@ -86,6 +157,8 @@ struct EngineFixture {
         assert(worker.proc.IsProcessAlive());
         worker.gameAssembly.base = 1;
         worker.running = true;
+        worker.sendCoopKey = CaptureKey;
+        worker.coopKeys = L"FQC";
         worker.runtimeResolved = true;
         worker.compIds.playerController = 1;
         worker.compIds.hero = 2;
@@ -173,6 +246,113 @@ struct EngineFixture {
         assert(!snap.invisible && !snap.infiniteDurability && !snap.unlockRecipesInFlight);
     }
 
+    void recipeOwnership() {
+        Block defaults, defaultList, starter, verifiedData, entries, peer, local, contents, known, listData, items;
+        verified.frame.link(kOffFrameRuntimeConfig, defaults);
+        defaults.link(kOffRuntimeCfgDefaultRecipes, defaultList);
+        defaultList.link(0x10, starter);
+        starter.put(kOffIl2CppArrLength, uint64_t{1});
+        starter.put(kOffIl2CppArrData, kScribeRecipeGuids[0]);
+        verified.frame.link(kOffFrameVerifiedData, verifiedData);
+        verifiedData.link(kOffVerifiedDataCharList, entries);
+        verifiedData.put(kOffVerifiedDataCharList + 8, 1);
+        entries.put(kOffIl2CppArrLength, uint64_t{2});
+        entries.link(kOffIl2CppArrData, peer);
+        entries.link(kOffIl2CppArrData + 8, local);
+        peer.put(kOffCharEntryRef, 9);
+        local.put(kOffCharEntryRef, 7);
+        local.link(kOffCharEntryContents, contents);
+        contents.link(kOffCharContentsKnownItems, known);
+        known.link(kOffKnownItemsList, listData);
+        listData.link(kOffListItems, items);
+        listData.put(kOffListSize, 2);
+        items.put(kOffIl2CppArrLength, uint64_t{2});
+        for (int i = 0; i < 2; ++i) {
+            const auto off = kOffIl2CppArrData + i * kSerializedKnownItemStride;
+            items.put(off, kScribeRecipeGuids[i]);
+            items.put(off + 8, uint8_t{kKnownItemFlagRecipeLearned});
+        }
+        auto read = [&] { worker.forceRecipeRefresh = true; return tick(); };
+        assert(!read().hasRecipeProgress); // peer only, no personal list yet
+        verifiedData.put(kOffVerifiedDataCharList + 8, 2);
+        auto ok = read();
+        assert(ok.hasRecipeProgress && ok.learnedRecipeCount == 2);
+        peer.put(kOffCharEntryRef, 7);
+        assert(!read().hasRecipeProgress); // duplicate
+        peer.put(kOffCharEntryRef, 9);
+        items.put(kOffIl2CppArrLength, uint64_t{1});
+        auto bad = read();
+        assert(!bad.hasRecipeProgress && bad.learnedRecipeCount == 0);
+        verified.frame.put(kOffFrameVerifiedData, uintptr_t{});
+        verified.frame.put(kOffFrameRuntimeConfig, uintptr_t{});
+    }
+
+    void cooperativeControls() {
+        session.put(0x2b4, 2);
+        quantum.put(0x90, 0);
+        net.link(0, view);
+        worker.compIds.inventory = 5;
+        worker.compIds.heroInventory = 6;
+        worker.compIds.equipment = 7;
+        verified.health.put(32 + kOffHealthAmount, int64_t{90 * kFpOne});
+        auto online = tick();
+        assert(online.coopAvailable && !online.writeAllowed && online.inWorld);
+        assert(online.localPlayer == 1 && online.playerCount == 1);
+        assert(!online.simBridgeReady && !online.shortcutBridgeReady);
+        auto rev = online.worldRevision;
+        CheckHttp(engine);
+        for (auto a : {CoopAssist::Food, CoopAssist::Stamina, CoopAssist::Focus,
+                       CoopAssist::Warning, CoopAssist::Repair}) {
+            assert(engine.SetCoopAssist(rev, a, true));
+            assert(tick().coopMask & CoopBit(a));
+        }
+        assert(online.bagItems.size() == 1 && online.bagItems[0].equipped);
+        assert(!sentCount);
+        verified.health.put(32 + kOffHealthAmount, int64_t{35 * kFpOne});
+        tick();
+        assert(sentCount == 1 && lastKey == L'F');
+        assert(verified.health.number(32 + kOffHealthAmount) == 35 * kFpOne);
+        assert(verified.items.number(kOffItemCount) == 2); // no item or HP writes
+        verified.health.put(32 + kOffHealthAmount, int64_t{90 * kFpOne});
+        tick();
+        worker.coopMonitor.nextSupply = 0;
+        predicted.equipment.put(32 + kOffEquipCompItems + kFoodSlot * 8, ItemRefHandle{77, 1});
+        verified.health.put(32 + kOffHealthAmount, int64_t{35 * kFpOne});
+        tick();
+        assert(sentCount == 1); // slot changed on the predicted frame
+        assert(engine.SetCoopAssist(rev, CoopAssist::Sneak, true));
+        tick();
+        tick();
+        assert(sentCount == 2 && lastKey == L'C'); // single request
+        verified.wallet.put(32 + kOffHeroInvGold, 447);
+        verified.entries.put(kOffIl2CppArrData + 0x18, 2); // temporary count > capacity
+        engine.RequestRefreshBag();
+        assert(tick().gold == 447);
+        verified.wallet.put(32 + kOffHeroInvGold, 0);
+        verified.entries.put(kOffIl2CppArrData + 0x18, 1);
+        worker.compIds.inventory = worker.compIds.heroInventory = worker.compIds.equipment = 0;
+        assert(!engine.SetCoopAssist(rev, CoopAssist::Count, true));
+        assert(!engine.SetCoopAssist(rev - 1, CoopAssist::Food, true));
+        checkRejected(rev); // game mutations remain separate
+        assert(worker.commandQueue.empty());
+        for (auto* f : {&verified, &predicted}) f->frame.put(kOffFrameActivePlayers, 3);
+        online = tick();
+        assert(online.playerCount == 2 && online.coopAvailable);
+        // Membership changes do not change local identity.
+        assert(online.worldRevision == rev && online.coopMask);
+        quantum.put(0x90, 2); // replay even when realm type remains shared
+        auto replay = tick();
+        assert(!replay.coopAvailable && !replay.coopMask && !replay.writeAllowed);
+        assert(!engine.SetCoopAssist(rev, CoopAssist::Food, true));
+        for (auto* f : {&verified, &predicted}) f->frame.put(kOffFrameActivePlayers, 1);
+        session.put(0x2b4, 1);
+        quantum.put(0x90, 1);
+        net.link(0, localClass);
+        auto back = tick();
+        assert(!back.coopAvailable && !back.coopMask && back.writeAllowed);
+        assert(!engine.SetCoopAssist(back.worldRevision, CoopAssist::Warning, true));
+    }
+
     void run() {
         checkRejected(0);
         auto solo = tick();
@@ -246,6 +426,9 @@ struct EngineFixture {
         checkReadOnly();
         predicted.frame.put(kOffFrameActivePlayers, 1);
         solo = tick();
+        recipeOwnership();
+        cooperativeControls();
+        solo = tick();
         auto rev = solo.worldRevision;
         assert(solo.writeAllowed && engine.SetLockHp(rev, true));
         assert(tick().lockHp && verified.health.number(32 + kOffHealthAmount) == 100 * kFpOne);
@@ -315,6 +498,7 @@ struct EngineFixture {
 }
 
 int main() {
+    nrfw::TestSupplies();
     nrfw::EngineFixture fixture;
     fixture.run();
     std::puts("session tests passed");

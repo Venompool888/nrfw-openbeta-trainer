@@ -44,7 +44,7 @@ import {
   BAG_FILTER_TABS,
   matchesBagFilter,
 } from '../shared/i18n.js';
-import { TrainerApiClient } from '../shared/api.js';
+import { TrainerApiClient, coopTile } from '../shared/api.js';
 
 // ==================== CONSTANTS & HELPERS ====================
 const HOST_STORAGE_KEY = 'nrfw_host_override';
@@ -357,13 +357,7 @@ function applyTranslations() {
   $('lbl-hp').textContent = t('生命 HP', 'HP');
   $('lbl-stamina').textContent = t('耐力 STAM', 'Stamina');
   $('lbl-focus').textContent = t('专注 FOCUS', 'Focus');
-  $('title-toggles').textContent = t('实时保护', 'Protections');
-  $('lbl-tgl-hp').textContent = t('锁血', 'Lock HP');
-  $('lbl-tgl-stam').textContent = t('无限耐力', 'Inf Stamina');
-  $('lbl-tgl-focus').textContent = t('无限专注', 'Inf Focus');
-  $('lbl-tgl-invinc').textContent = t('无敌', 'Invincible');
-  $('lbl-tgl-invis').textContent = t('隐身', 'Invisible');
-  $('lbl-tgl-dura').textContent = t('无限耐久', 'Inf Durability');
+  setSoloLabels();
   $('title-level').textContent = t('角色等级', 'Character Level');
   $('btn-lvl-apply').textContent = t('应用', 'Set');
   $('title-cerim').textContent = t('圣灵核心', 'Cerim Core');
@@ -384,7 +378,7 @@ function applyTranslations() {
   $('btn-cur-crucible-set').textContent = t('设', 'Set');
   $('input-bag-search').placeholder = t('搜索背包物品…', 'Search bag items…');
   $('btn-unlock-recipes').textContent = t('一键全解锁', 'Unlock All');
-  $('lbl-fab-spawn').textContent = t('刷装备', 'Spawn');
+  $('lbl-fab-spawn').textContent = api.lastSnapshot?.writeAllowed ? t('刷装备', 'Spawn') : t('物品图鉴', 'Item catalog');
   $('inv-empty').textContent = t('暂无匹配的背包物品', 'No matching bag items');
 
   // Tab 3
@@ -523,8 +517,9 @@ function updateStatusPill() {
   } else if (api.connectionState === 'offline') {
     txt.textContent = t('离线', 'Offline');
   } else if (snap && snap.connected && snap.inWorld) {
-    txt.textContent = snap.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
-    pill.classList.add(snap.writeAllowed ? 'is-online' : 'is-waiting');
+    txt.textContent = snap.coopAvailable ? t('联机', 'Co-op') + ' · P' + snap.localPlayer + ' / ' + snap.playerCount
+      : snap.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
+    pill.classList.add(snap.writeAllowed || snap.coopAvailable ? 'is-online' : 'is-waiting');
   } else if (snap && snap.connected) {
     txt.textContent = t('加载中', 'Loading');
     pill.classList.add('is-waiting');
@@ -669,6 +664,16 @@ function updateBarFill(clipId, fallbackId, val, max) {
   if (fb) fb.style.width = `${pct}%`;
 }
 
+function setSoloLabels() {
+  $('title-toggles').textContent = t('实时保护', 'Protections');
+  $('lbl-tgl-hp').textContent = t('锁血', 'Lock HP');
+  $('lbl-tgl-stam').textContent = t('无限耐力', 'Inf Stamina');
+  $('lbl-tgl-focus').textContent = t('无限专注', 'Inf Focus');
+  $('lbl-tgl-invinc').textContent = t('无敌', 'Invincible');
+  $('lbl-tgl-invis').textContent = t('隐身', 'Invisible');
+  $('lbl-tgl-dura').textContent = t('无限耐久', 'Inf Durability');
+}
+
 function renderVitals(snap) {
   if (!snap) return;
   updateStatusPill();
@@ -696,11 +701,20 @@ function renderVitals(snap) {
   for (const k of keys) {
     const input = $(`tgl-${k}`);
     if (!input) continue;
-    input.disabled = !snap.writeAllowed;
-    const on = Boolean(tgl[k]);
+    const assist = coopTile(snap, k, t);
+    input.disabled = !snap.writeAllowed && !assist;
+    const on = assist ? assist.active : Boolean(tgl[k]);
     if (input.checked !== on) input.checked = on;
     const tile = input.closest('.m3-toggle-tile');
-    if (tile) tile.classList.toggle('is-on', on);
+    if (tile) {
+      tile.classList.toggle('is-on', on);
+      const label = tile.querySelector('.toggle-label');
+      if (label && assist) label.textContent = assist.label;
+    }
+  }
+  if (snap.coopAvailable) {
+    const bindings = snap.coopKeys || 'FQC';
+    $('title-toggles').textContent = t('联机辅助 · 消耗补给 ', 'Co-op · Uses items ') + bindings[0] + '/' + bindings[1];
   }
 
   // Level & Cerim badges (don't overwrite focused inputs)
@@ -724,7 +738,7 @@ function renderVitals(snap) {
   $('val-cur-crucible').textContent = String(snap.crucibleCurrency ?? 0);
 
   // Scribe recipes
-  const learned = snap.learnedRecipeCount ?? 0;
+  const learned = snap.hasRecipeProgress ? snap.learnedRecipeCount : '—';
   const total = snap.totalScribeRecipeCount || 943;
   $('scribe-progress-text').textContent = snap.unlockRecipesInFlight
     ? t(`抄写台配方解锁中… (${learned}/${total})`, `Unlocking recipes… (${learned}/${total})`)
@@ -1082,7 +1096,7 @@ function openItemInspector(bagItem) {
     renderInspectorAffixes();
   }
 
-  openSheet('sheet-item');
+  if (!$('sheet-item').open) openSheet('sheet-item');
 }
 
 function affixDisplayName(guid) {
@@ -1197,7 +1211,9 @@ function openSpawner(mode = 'give') {
   state.spawnerSelectedGuid = '';
 
   const isTx = mode === 'transform' && state.inspItem;
-  $('sheet-spawner-title').textContent = isTx
+  const canEdit = !!api.lastSnapshot?.writeAllowed;
+  $('sheet-spawner').querySelector('footer').hidden = !canEdit;
+  $('sheet-spawner-title').textContent = !canEdit ? t('物品图鉴', 'Item catalog') : isTx
     ? t('幻化目标物品', 'Transform Target')
     : t(`物品刷取 (${api.items.length || 2246})`, `Item Spawner (${api.items.length || 2246})`);
 
@@ -1684,7 +1700,12 @@ function bindEvents() {
       const tile = input.closest('.m3-toggle-tile');
       if (tile) tile.classList.toggle('is-on', next);
       haptic('toggle');
-      api.setToggles({ [k]: next }).catch(() => {
+      const snap = api.lastSnapshot;
+      const assist = coopTile(snap, k, t);
+      if (assist?.action === 4) input.checked = false;
+      const request = assist ? api.setCoopAssist(assist.action, next, snap.worldRevision)
+        : api.setToggles({ [k]: next });
+      request.catch(() => {
         input.checked = !next;
         if (tile) tile.classList.toggle('is-on', !next);
       });
@@ -2072,6 +2093,9 @@ function bindEvents() {
   api.on('snapshot', (snap) => {
     if (snap.worldRevision !== state.worldRevision) {
       state.worldRevision = snap.worldRevision;
+      if (!snap.coopAvailable) setSoloLabels();
+      $('lbl-fab-spawn').textContent = snap.writeAllowed ? t('刷装备', 'Spawn') : t('物品图鉴', 'Item catalog');
+      $('btn-fab-spawn').setAttribute('aria-label', $('lbl-fab-spawn').textContent);
       state.lastBagRevRendered = state.lastShortcutsRevRendered = -1;
       for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item']) closeSheet(id);
       state.selectedBagRef = state.inspItem = state.affixTarget = null;
@@ -2086,7 +2110,7 @@ function bindEvents() {
         '[id^="btn-lvl-"]', '[data-lvl-add]', '[data-lvl-set]', '[id^="btn-cerim-"]',
         '[data-cerim-add]', '[data-cerim-set]', '#btn-classes-add-all', '#btn-classes-unlock-all',
         '#btn-gold-10g', '#btn-gold-100g', '#btn-crucible-1k', '#btn-toggle-currency-edit',
-        '#btn-cur-gold-set', '#btn-cur-crucible-set', '#btn-unlock-recipes', '#btn-fab-spawn',
+        '#btn-cur-gold-set', '#btn-cur-crucible-set', '#btn-unlock-recipes',
         '#btn-trigger-nearest', '#btn-insp-save-stats', '#btn-insp-repair', '#btn-insp-transform',
         '#btn-insp-save-pot', '#btn-insp-save-affixes',
       ].join(','))) control.disabled = !snap.writeAllowed;
@@ -2100,7 +2124,8 @@ function bindEvents() {
       const updated = snap.bagItems.find(
         (b) => b.refIndex === state.inspItem.refIndex && b.refVersion === state.inspItem.refVersion
       );
-      if (updated) state.inspItem = updated;
+      if (updated && !snap.writeAllowed && updated !== state.inspItem) openItemInspector(updated);
+      else if (updated) state.inspItem = updated;
       else {
         state.inspItem = null;
         for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item']) closeSheet(id);

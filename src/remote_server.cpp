@@ -995,6 +995,16 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.inWorld);
     out += ",\"writeAllowed\":";
     AppendJsonBool(out, snap.writeAllowed);
+    out += ",\"coopAvailable\":";
+    AppendJsonBool(out, snap.coopAvailable);
+    out += ",\"coopMask\":";
+    AppendJsonU64(out, snap.coopMask);
+    out += ",\"coopKeys\":";
+    AppendJsonWide(out, snap.coopKeys);
+    out += ",\"localPlayer\":";
+    AppendJsonU64(out, snap.localPlayer);
+    out += ",\"playerCount\":";
+    AppendJsonU64(out, snap.playerCount);
     out += ",\"worldRevision\":";
     AppendJsonU64(out, snap.worldRevision);
     out += ",\"hasVerifiedFrame\":";
@@ -2093,8 +2103,15 @@ struct RemoteServer::Impl {
                 break;
             }
 
+            auto previous = std::move(snap);
             snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
-            if (snap.bagRevision != lastBagRev || snap.shortcutsRevision != lastShortRev ||
+            // Co-op rewards need not change the bag or originate in this trainer.
+            const bool progressChanged = previous.activeClassId != snap.activeClassId ||
+                previous.classInsights != snap.classInsights || previous.hasRecipeProgress != snap.hasRecipeProgress ||
+                previous.learnedRecipeCount != snap.learnedRecipeCount || previous.playerCount != snap.playerCount ||
+                previous.coopMask != snap.coopMask || previous.gold != snap.gold ||
+                previous.crucibleCurrency != snap.crucibleCurrency;
+            if (progressChanged || snap.bagRevision != lastBagRev || snap.shortcutsRevision != lastShortRev ||
                 snap.worldRevision != lastWorldRev || snap.lastActionSeq != lastAction) {
                 lastWorldRev = snap.worldRevision;
                 lastAction = snap.lastActionSeq;
@@ -2307,8 +2324,11 @@ struct RemoteServer::Impl {
             path != "/api/zh-patch/hot-reload" && path != "/api/lang";
         if (editsGame) {
             const LiveSnapshot snap = engine->GetSnapshot();
-            if (!snap.writeAllowed) {
-                SendJsonError(s, 409, "Conflict", WideToUtf8(snap.statusMessage));
+            const bool coopRequest = path == "/api/coop/assist";
+            if (coopRequest ? !snap.coopAvailable : !snap.writeAllowed) {
+                SendJsonError(s, 409, "Conflict", snap.coopAvailable
+                    ? (englishUi.load() ? "This edit requires solo mode" : "此修改仅支持单人模式")
+                    : WideToUtf8(snap.statusMessage));
                 return;
             }
             revision = snap.worldRevision;
@@ -2323,6 +2343,18 @@ struct RemoteServer::Impl {
             }
         }
 
+        if (path == "/api/coop/assist") {
+            int32_t action = -1;
+            bool enabled = false;
+            if (!TryGetInt32(root, "action", action) || action < 0 ||
+                action >= static_cast<int32_t>(CoopAssist::Count) || !TryGetBool(root, "enabled", enabled)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_assist");
+                return;
+            }
+            if (engine->SetCoopAssist(revision, static_cast<CoopAssist>(action), enabled)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
         if (path == "/api/toggles") {
             bool ok = true;
             bool b = false;

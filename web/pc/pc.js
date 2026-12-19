@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-import { TrainerApiClient } from '../shared/api.js';
+import { TrainerApiClient, coopTile } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
   affixTypeName,
@@ -498,8 +498,8 @@ function renderConnectionPill() {
   }
 
   if (s.connected && s.inWorld) {
-    pill.classList.add(s.writeAllowed ? 'conn-online' : 'conn-waiting');
-    label.textContent = s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
+    pill.classList.add(s.writeAllowed || s.coopAvailable ? 'conn-online' : 'conn-waiting');
+    label.textContent = s.coopAvailable ? t('联机', 'Co-op') : s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
     if (!s.writeAllowed && s.statusMessage) tags.unshift(s.statusMessage);
     if (s.pid) tags.unshift(`PID ${s.pid}`);
     if (s.hasVerifiedFrame && s.hasPredictedFrame) tags.push('V+P');
@@ -591,10 +591,18 @@ function renderVitalsAndToggles() {
   }
 
   const toggles = s.toggles || {};
+  const heading = document.querySelector('[data-i18n="secToggles"]');
+  const keys = s.coopKeys || 'FQC';
+  if (heading) heading.textContent = s.coopAvailable
+    ? t('联机辅助 · 消耗已装备补给 ', 'Co-op · Uses equipped supplies ') + keys[0] + '/' + keys[1]
+    : t(...I18N_DICT.secToggles);
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
-    btn.disabled = !s.writeAllowed;
     const key = btn.dataset.toggle;
-    btn.setAttribute('aria-pressed', toggles[key] ? 'true' : 'false');
+    const assist = coopTile(s, key, t);
+    btn.disabled = !s.writeAllowed && !assist;
+    const label = btn.querySelector('.toggle-text');
+    if (label) label.textContent = assist ? assist.label : t(...I18N_DICT[label.dataset.i18n]);
+    btn.setAttribute('aria-pressed', (assist ? assist.active : toggles[key]) ? 'true' : 'false');
   }
 
   if (!state.dirtyInputs.has('inputLevel') && Number.isFinite(s.level) && s.level > 0) {
@@ -708,7 +716,7 @@ function renderCurrencyAndRecipes() {
     $('inputCrucible').value = String(Math.max(0, Number(s.crucibleCurrency) || 0));
   }
 
-  const learned = Number(s.learnedRecipeCount) || 0;
+  const learned = s.hasRecipeProgress ? Number(s.learnedRecipeCount) : '—';
   const total = Number(s.totalScribeRecipeCount) || 943;
   $('recipeProgress').textContent = `${learned} / ${total}`;
   $('btnUnlockRecipes').disabled = !s.writeAllowed || Boolean(s.unlockRecipesInFlight);
@@ -1542,6 +1550,11 @@ function bindEvents() {
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
     btn.addEventListener('click', () => {
       const key = btn.dataset.toggle;
+      const assist = coopTile(state.snapshot, key, t);
+      if (assist) {
+        api.setCoopAssist(assist.action, !assist.active, state.snapshot.worldRevision).catch(() => {});
+        return;
+      }
       const cur = btn.getAttribute('aria-pressed') === 'true';
       btn.setAttribute('aria-pressed', cur ? 'false' : 'true');
       api.setToggles({ [key]: !cur }).catch(() => {});
@@ -1957,7 +1970,7 @@ function wireApiEvents() {
     if (snap.bagRevision !== state.lastBagRev) {
       state.lastBagRev = snap.bagRevision;
       renderBagGrid();
-      syncDraftFromSelectedBagItem(false);
+      syncDraftFromSelectedBagItem(!snap.writeAllowed);
       renderInspector();
       renderActiveAffixes();
     }
