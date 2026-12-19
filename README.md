@@ -110,7 +110,7 @@ Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Tr
 
 ## License / 许可协议
 
-**Non-Commercial Attribution License (BY-NC-SA Freeware)** — **允许免费传播与非商业二次开发（须保留完整署名并保持同等免费无偿）；严禁任何形式的盈利、倒卖、收费打包及去除作者署名。**
+**Non-Commercial Attribution License (Freeware)** — **允许免费传播与非商业二次开发（须保留完整署名并保持同等免费无偿）；严禁任何形式的盈利、倒卖、收费打包及去除作者署名。**
 
 Copyright (c) 2026 **MoonKnight (`Venompool888` / `venompool`)**. All Rights Reserved.
 See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full terms. This license applies from this commit and all subsequent versions forward.

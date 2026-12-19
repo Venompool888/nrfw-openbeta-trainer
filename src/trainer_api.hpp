@@ -298,6 +298,7 @@ struct LiveSnapshot {
     bool hasRecipeProgress = false;
     int32_t learnedRecipeCount = 0;
     int32_t totalScribeRecipeCount = 0;
+    bool unlockRecipesInFlight = false;
     bool itemTablesReady = false;
     bool simBridgeReady = false;
     uint64_t bagRevision = 0;

@@ -1,7 +1,7 @@
 # No Rest for the Wicked (Open Beta) — External Quantum & IL2CPP Memory Specification
 
 > **Scope**: Pure external Windows process memory (`OpenProcess` + `ReadProcessMemory` / `WriteProcessMemory`; **zero** DLL injection, **zero** remote threads, **zero** files modified or dropped in the game folder).
-> **Target Build**: Live Steam Open Beta install (`D:\SteamLibrary\steamapps\common\NoRestForTheWicked`), Unity 6, IL2CPP metadata v39 — **Build `27503322` / BuildID `36823` / SVN `184862`** (`GameAssembly.dll` size `119,484,416` bytes / `SizeOfImage = 0x74C6000`). Note: the trainer resolves all `Il2CppClass*` pointers, `ComponentTypeId`s, and method pointers dynamically via PE export parsing with **zero hardcoded game RVAs**.
+> **Target Build**: Live Steam Open Beta install (`<SteamLibrary>\steamapps\common\NoRestForTheWicked`), Unity 6, IL2CPP metadata v39 — **Build `27503322` / BuildID `36823` / SVN `184862`** (`GameAssembly.dll` size `119,484,416` bytes / `SizeOfImage = 0x74C6000`). Note: the trainer resolves all `Il2CppClass*` pointers, `ComponentTypeId`s, and method pointers dynamically via PE export parsing with **zero hardcoded game RVAs**.
 > **Verification Status**: Pointer chains, struct offsets, bitmasks, and gameplay mechanics were verified via x86-64 disassembly (`Iced.dll`) of `GameAssembly.dll` (matching `moon.quantum.forsaken.dll` = `43,700` methods) **and** live read-only `ReadProcessMemory` probing.
 
 ---

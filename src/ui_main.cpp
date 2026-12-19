@@ -1261,7 +1261,10 @@ private:
         setBtn(ID_BTN_GOLD_ADD100G, hBtnGoldAdd100G_, T(L"+100金", L"+100G"));
         setBtn(ID_BTN_CRUCIBLE_SET, hBtnCrucibleSet_, T(L"设",     L"Set"));
         setBtn(ID_BTN_BAG_REFRESH,  hBtnBagRefresh_,  T(L"刷新",   L"Sync"));
-        setBtn(ID_BTN_UNLOCK_RECIPES, hBtnUnlockRecipes_, T(L"抄写台配方全解锁", L"Unlock All Scribe Recipes"));
+        setBtn(ID_BTN_UNLOCK_RECIPES, hBtnUnlockRecipes_,
+               snapshot_.unlockRecipesInFlight
+                   ? T(L"正在解锁配方…", L"Unlocking Recipes…")
+                   : T(L"抄写台配方全解锁", L"Unlock All Scribe Recipes"));
 
         setBtn(ID_BAG_CAT_ALL,   hBagCatBtns_[0], T(L"全部", L"All"));
         setBtn(ID_BAG_CAT_GEAR,  hBagCatBtns_[1], T(L"装备", L"Gear"));
@@ -2311,7 +2314,7 @@ private:
         MoveWindow(hBtnLang_, rightX - langBtnW, hdrMidY, langBtnW, topBtnH, TRUE);
         rightX -= langBtnW + S(6);
 
-        const int statusW = S(222);
+        const int statusW = S(232);
         layout_.statusPill = { rightX - statusW, hdrMidY, rightX, hdrMidY + topBtnH };
 
         // 4 Navigation Tabs centered cleanly between Logo and Status Pill
@@ -2339,7 +2342,7 @@ private:
         // Bottom Toast Bar with right-side persistent author stamp
         const int toastH = S(26);
         layout_.toastBar = { M, ch - S(10) - toastH, cw - M, ch - S(10) };
-        const int stampW = std::min<int>(S(300), (cw - 2 * M) * 38 / 100);
+        const int stampW = std::min<int>(S(336), (cw - 2 * M) * 38 / 100);
         layout_.venompoolStampRc = { layout_.toastBar.right - stampW - S(8), layout_.toastBar.top, layout_.toastBar.right - S(8), layout_.toastBar.bottom };
 
         const int contentTop = layout_.moonknightFreewareBannerRc.bottom + S(6);
@@ -3247,9 +3250,13 @@ private:
                                      T(L"添加到背包", L"Give Item"), allowGive);
         }
         if (hBtnUnlockRecipes_) {
-            const bool allowUnlock = !snapshot_.inWorld || snapshot_.simBridgeReady;
-            SetButtonTitleAndEnabled(ID_BTN_UNLOCK_RECIPES, hBtnUnlockRecipes_,
-                                     T(L"抄写台配方全解锁", L"Unlock All Scribe Recipes"), allowUnlock);
+            const bool busy = snapshot_.unlockRecipesInFlight;
+            const bool allowUnlock = !busy && (!snapshot_.inWorld || snapshot_.simBridgeReady);
+            SetButtonTitleAndEnabled(
+                ID_BTN_UNLOCK_RECIPES, hBtnUnlockRecipes_,
+                busy ? T(L"正在解锁配方…", L"Unlocking Recipes…")
+                     : T(L"抄写台配方全解锁", L"Unlock All Scribe Recipes"),
+                allowUnlock);
         }
         if (hEditGiveCount_ && item) {
             if (!isStackable && lastSpawnerItemStackable_) {
@@ -3734,7 +3741,8 @@ private:
             (next.shortcutsRevision != snapshot_.shortcutsRevision) ||
             (next.shortcutBridgeReady != snapshot_.shortcutBridgeReady) ||
             inWorldChanged || heroPosChanged;
-        const bool recipeChanged = inWorldChanged ||
+        const bool recipeBusyChanged = (next.unlockRecipesInFlight != snapshot_.unlockRecipesInFlight);
+        const bool recipeChanged = inWorldChanged || recipeBusyChanged ||
                                    (next.hasRecipeProgress != snapshot_.hasRecipeProgress) ||
                                    (next.learnedRecipeCount != snapshot_.learnedRecipeCount) ||
                                    (next.totalScribeRecipeCount != snapshot_.totalScribeRecipeCount);
@@ -3750,7 +3758,7 @@ private:
         if (shortcutsChanged && activeTab_ == ActiveTab::Shortcuts) {
             RebuildShortcutFilter();
         }
-        if (simBridgeChanged || inWorldChanged) {
+        if (simBridgeChanged || inWorldChanged || recipeBusyChanged) {
             UpdateSpawnerControlsForSelection();
         }
 
@@ -3881,6 +3889,7 @@ private:
         amount = std::clamp(amount, 0, nrfw::kMaxCerimCoreCurrency);
         std::wstring valStr = std::to_wstring(amount);
         SetWindowTextW(hEditCerimCore_, valStr.c_str());
+        lastSyncedCerimCore_ = -1;
 
         if (!snapshot_.inWorld) {
             SetToast(T(L"请先进入游戏世界后再修改塞利姆核心", L"Enter the game world before editing Cerim Cores"), false);
@@ -4258,7 +4267,15 @@ private:
                     SetToast(T(L"原生模拟桥尚未就绪，暂无法解锁配方", L"Native simulation bridge not ready yet"), false);
                     return;
                 }
-                moonknightEngine_.RequestUnlockAllScribeRecipes();
+                if (snapshot_.unlockRecipesInFlight) {
+                    return;
+                }
+                if (!moonknightEngine_.RequestUnlockAllScribeRecipes()) {
+                    SetToast(T(L"正在解锁配方中，请稍候…", L"Recipe unlock already in progress…"), false);
+                    return;
+                }
+                snapshot_.unlockRecipesInFlight = true;
+                UpdateSpawnerControlsForSelection();
                 SetToast(T(L"正在批量解锁抄写台配方，请勿暂停游戏…", L"Unlocking Scribe Table recipes (do not pause)…"), true);
                 break;
             }
@@ -4838,7 +4855,7 @@ private:
         if (snapshot_.pid > 0) {
             statusStr += L" · PID " + std::to_wstring(snapshot_.pid);
             if (snapshot_.inWorld) {
-                if (snapshot_.hasVerifiedFrame && snapshot_.hasPredictedFrame) {
+                if (snapshot_.simBridgeReady && snapshot_.hasVerifiedFrame && snapshot_.hasPredictedFrame) {
                     statusStr += L" · V+P";
                 }
                 statusStr += snapshot_.simBridgeReady
@@ -4918,7 +4935,7 @@ private:
 
     void PaintTogglesCard(HDC hdc) {
         const RECT& rc = layout_.togglesCard;
-        RECT subRc = { rc.left + S(120), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
+        RECT subRc = { rc.left + S(168), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
         DrawCardPanel(hdc, rc, T(L"实时保护开关", L"Real-Time Toggles"), venompoolFonts_, dpi_, subRc.left - S(8));
         DrawTextStyled(hdc, T(L"全局热键 F1–F6 · 避让 F8/F9", L"Global Hotkeys F1–F6 · Avoids F8/F9"),
                        subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -4931,12 +4948,12 @@ private:
 
     void PaintLevelCard(HDC hdc) {
         const RECT& rc = layout_.levelCard;
-        RECT liveRc = { rc.left + S(128), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
+        RECT liveRc = { rc.left + S(136), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
         DrawCardPanel(hdc, rc, T(L"等级与核心", L"Level & Cores"), venompoolFonts_, dpi_, liveRc.left - S(6));
 
         std::wstring liveLv = (snapshot_.inWorld && snapshot_.level > 0)
-            ? (std::wstring(T(L"当前 Lv.", L"Lv.")) + std::to_wstring(snapshot_.level) + L"  ·  XP: " + FormatNumberWithCommas(snapshot_.experience))
-            : T(L"当前 Lv.—  ·  XP: —", L"Lv.—  ·  XP: —");
+            ? (std::wstring(L"Lv.") + std::to_wstring(snapshot_.level) + L"  ·  XP: " + FormatNumberWithCommas(snapshot_.experience))
+            : L"Lv.—  ·  XP: —";
         DrawTextStyled(hdc, liveLv.c_str(), liveRc, venompoolFonts_.monoBold,
                        snapshot_.inWorld ? kTextPrimary : kTextMuted,
                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -5344,8 +5361,8 @@ private:
         // 1. Top Filter & Hero Status Card
         {
             const RECT& rc = layout_.shortcutFilterCard;
-            RECT subRc = { rc.left + S(252), rc.top + S(9), rc.right - padX, rc.top + S(28) };
-            DrawCardPanel(hdc, rc, T(L"附近捷径雷达 · 原生互动", L"Nearby Shortcuts · Native Trigger"), venompoolFonts_, dpi_, subRc.left - S(8));
+            RECT subRc = { rc.left + S(264), rc.top + S(9), rc.right - padX, rc.top + S(28) };
+            DrawCardPanel(hdc, rc, T(L"附近捷径雷达 · 原生互动", L"Nearby Shortcuts · Trigger"), venompoolFonts_, dpi_, subRc.left - S(8));
 
             std::wstring subText;
             COLORREF subCol = kTextSecondary;
@@ -5400,8 +5417,8 @@ private:
         // 2. Middle Proximity List Card
         {
             const RECT& rc = layout_.shortcutListCard;
-            RECT subRc = { rc.left + S(236), rc.top + S(9), rc.right - padX, rc.top + S(28) };
-            DrawCardPanel(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Interactable Shortcuts"), venompoolFonts_, dpi_, subRc.left - S(8));
+            RECT subRc = { rc.left + S(252), rc.top + S(9), rc.right - padX, rc.top + S(28) };
+            DrawCardPanel(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Shortcuts"), venompoolFonts_, dpi_, subRc.left - S(8));
             DrawTextStyled(hdc, T(L"按距离升序 · 双击条目直接触发游戏原生交互", L"Sorted by distance · Double-click any row to trigger"),
                            subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 

@@ -2432,6 +2432,7 @@ struct TrainerEngine::Impl {
     int32_t cachedLearnedRecipes = 0;
     ULONGLONG lastRecipeReadMs = 0;
     std::atomic<bool> forceRecipeRefresh{true};
+    std::atomic<bool> unlockRecipesInFlight{false};
     uint64_t lastBagHash = 0;
     uint64_t bagRevision = 0;
     uint32_t tickCounter = 0;
@@ -2564,6 +2565,7 @@ struct TrainerEngine::Impl {
         cachedLearnedRecipes = 0;
         lastRecipeReadMs = 0;
         forceRecipeRefresh.store(true);
+        unlockRecipesInFlight.store(false);
         lastBagHash = 0;
         durabilityScanBuf.clear();
         forceBagRefresh.store(true);
@@ -2889,21 +2891,26 @@ struct TrainerEngine::Impl {
                     simBridgeInstalled = true;
                     return true;
                 }
-                // Different stub version: restore original vtable pointer, cancel pending op,
+                // Different stub version: cancel pending op, restore original vtable pointer,
                 // and wait for inHookCount == 0 (matching UninstallSimBridge) before installing fresh block.
-                if (!proc.Write<uintptr_t>(simTargets.vtableSlotAddr, simTargets.origUpdate)) {
-                    return false;
-                }
                 const uintptr_t oldMbAddr = curVtablePtr + kSimBridgePageSz;
                 const uint32_t cancelFlag = 1;
                 proc.Write<uint32_t>(oldMbAddr + offsetof(SimBridgeMailbox, cancelled), cancelFlag);
+                if (!proc.Write<uintptr_t>(simTargets.vtableSlotAddr, simTargets.origUpdate)) {
+                    return false;
+                }
+                bool drained = false;
                 for (int attempt = 0; attempt < 15; ++attempt) {
                     uint32_t activeCount = 1;
                     if (proc.Read<uint32_t>(oldMbAddr + offsetof(SimBridgeMailbox, inHookCount), activeCount) &&
                         activeCount == 0) {
+                        drained = true;
                         break;
                     }
                     Sleep(20);
+                }
+                if (!drained) {
+                    return false;
                 }
             } else {
                 return false;
@@ -3780,6 +3787,11 @@ struct TrainerEngine::Impl {
 
         uintptr_t knownItems = 0;
         if (listCount > 0) {
+            uint64_t listArrLen = 0;
+            if (!proc.Read<uint64_t>(listArr + kOffIl2CppArrLength, listArrLen) ||
+                listArrLen < static_cast<uint64_t>(listCount)) {
+                return false;
+            }
             std::vector<uintptr_t> charEntries(static_cast<size_t>(listCount));
             if (!proc.ReadBytes(listArr + kOffIl2CppArrData, charEntries.data(), charEntries.size() * sizeof(uintptr_t))) {
                 return false;
@@ -3810,15 +3822,19 @@ struct TrainerEngine::Impl {
                 proc.Read<int32_t>(entriesList + kOffListSize, size) &&
                 size >= 0 && size <= 8192) {
                 if (size > 0 && ProcessMemory::IsValidUserAddress(itemsArr)) {
-                    std::vector<uint8_t> raw(static_cast<size_t>(size) * kSerializedKnownItemStride);
-                    if (proc.ReadBytes(itemsArr + kOffIl2CppArrData, raw.data(), raw.size())) {
-                        for (int32_t i = 0; i < size; ++i) {
-                            const uint8_t* p = raw.data() + static_cast<size_t>(i) * kSerializedKnownItemStride;
-                            int64_t g = 0;
-                            std::memcpy(&g, p, sizeof(g));
-                            const uint8_t flags = p[8];
-                            if ((flags & kKnownItemFlagRecipeLearned) != 0 && IsScribeRecipeGuid(g)) {
-                                matched.push_back(g);
+                    uint64_t itemsArrLen = 0;
+                    if (proc.Read<uint64_t>(itemsArr + kOffIl2CppArrLength, itemsArrLen) &&
+                        itemsArrLen >= static_cast<uint64_t>(size)) {
+                        std::vector<uint8_t> raw(static_cast<size_t>(size) * kSerializedKnownItemStride);
+                        if (proc.ReadBytes(itemsArr + kOffIl2CppArrData, raw.data(), raw.size())) {
+                            for (int32_t i = 0; i < size; ++i) {
+                                const uint8_t* p = raw.data() + static_cast<size_t>(i) * kSerializedKnownItemStride;
+                                int64_t g = 0;
+                                std::memcpy(&g, p, sizeof(g));
+                                const uint8_t flags = p[8];
+                                if ((flags & kKnownItemFlagRecipeLearned) != 0 && IsScribeRecipeGuid(g)) {
+                                    matched.push_back(g);
+                                }
                             }
                         }
                     }
@@ -3833,6 +3849,11 @@ struct TrainerEngine::Impl {
     }
 
     void ExecuteUnlockAllScribeRecipes(const ActiveWorldContext& world) {
+        struct InFlightGuard {
+            std::atomic<bool>& flag;
+            ~InFlightGuard() { flag.store(false); }
+        } inFlightGuard{unlockRecipesInFlight};
+
         if (!EnsureMarkItemKnownResolved()) {
             PublishActionFeedback(
                 false,
@@ -3840,6 +3861,36 @@ struct TrainerEngine::Impl {
                    L"Unlock recipes failed: RuntimeCharacterDataAPI::MarkItemKnown not resolved"));
             return;
         }
+
+        auto readCharRef = [&](const ActiveWorldContext& ctx) -> int32_t {
+            if (compIds.hero <= 0) {
+                return 0;
+            }
+            const ComponentLoc heroLoc = GetHeroComponentLoc(proc, ctx.verEcs, compIds.hero, kOffHeroCharacterRef + 4);
+            if (!heroLoc.Valid()) {
+                return 0;
+            }
+            int32_t ref = 0;
+            return proc.Read<int32_t>(heroLoc.addr + kOffHeroCharacterRef, ref) ? ref : 0;
+        };
+
+        const EntityRef initialHero = world.hero;
+        const int32_t initialCharRef = readCharRef(world);
+
+        auto revalidateWorld = [&](ActiveWorldContext& outCtx) -> bool {
+            bool hasVer = false;
+            bool hasPred = false;
+            if (!ResolveActiveWorld(outCtx, hasVer, hasPred)) {
+                return false;
+            }
+            if (outCtx.game != world.game || outCtx.hero != initialHero) {
+                return false;
+            }
+            if (initialCharRef != 0 && readCharRef(outCtx) != initialCharRef) {
+                return false;
+            }
+            return true;
+        };
 
         uint32_t totalNewlyUnlocked = 0;
         uint32_t totalProcessed = 0;
@@ -3849,12 +3900,35 @@ struct TrainerEngine::Impl {
             if (stopRequested.load()) {
                 return;
             }
+            if (offset > 0) {
+                ActiveWorldContext checkWorld{};
+                if (!revalidateWorld(checkWorld)) {
+                    forceRecipeRefresh.store(true);
+                    if (totalNewlyUnlocked > 0) {
+                        PublishActionFeedback(
+                            false,
+                            IsEnglish()
+                                ? (L"Recipe unlock stopped (scene or character changed): +" +
+                                   std::to_wstring(totalNewlyUnlocked) + L" unlocked so far (" +
+                                   std::to_wstring(offset) + L"/" + std::to_wstring(kScribeRecipeCount) + L" checked)")
+                                : (L"解锁配方中断（场景或角色已切换）：已新解锁 " +
+                                   std::to_wstring(totalNewlyUnlocked) + L" 项（已检查 " +
+                                   std::to_wstring(offset) + L"/" + std::to_wstring(kScribeRecipeCount) + L"）"));
+                    } else {
+                        PublishActionFeedback(
+                            false,
+                            Tr(L"解锁配方中断：场景或角色已切换",
+                               L"Recipe unlock aborted: scene or character changed"));
+                    }
+                    return;
+                }
+            }
             const size_t batchCount = std::min<size_t>(kSimBridgeMaxRecipeBatch, kScribeRecipeCount - offset);
 
             SimBridgeMailbox req{};
             req.op = kSimOpLearnRecipe;
             req.count = static_cast<int32_t>(batchCount);
-            std::memcpy(&req.heroEntity, &world.hero, sizeof(EntityRef));
+            std::memcpy(&req.heroEntity, &initialHero, sizeof(EntityRef));
             req.recipeFlags = kKnownItemFlagRecipeLearned;
             for (size_t i = 0; i < batchCount; ++i) {
                 req.recipeGuids[i] = kScribeRecipeGuids[offset + i];
@@ -3902,7 +3976,9 @@ struct TrainerEngine::Impl {
         }
 
         int32_t learnedAfter = 0;
-        const bool postReadOk = ReadRecipeProgress(world, learnedAfter);
+        ActiveWorldContext postWorld{};
+        const bool postWorldValid = revalidateWorld(postWorld);
+        const bool postReadOk = postWorldValid && ReadRecipeProgress(postWorld, learnedAfter);
         if (postReadOk) {
             cachedLearnedRecipes = learnedAfter;
             cachedHasRecipeProgress = true;
@@ -5585,9 +5661,9 @@ struct TrainerEngine::Impl {
                 ecs.pSparseSets + static_cast<size_t>(compIds.linkedEntity) * kSparseSetStride, ss)) {
             return false;
         }
-        if (ss.componentId != compIds.linkedEntity || ss.componentStride < 0x0C ||
-            ss.denseBlockCapacity <= 0 || ss.denseBlockOffset < 0 ||
-            ss.count <= 0 || ss.denseBlockArrayCount <= 0 || ss.denseBlockArrayCount > 8192 ||
+        if (ss.componentId != compIds.linkedEntity || ss.componentStride < 0x0C || ss.componentStride > 4096 ||
+            ss.denseBlockCapacity <= 0 || ss.denseBlockCapacity > 4096 || ss.denseBlockOffset < 0 ||
+            ss.count <= 0 || ss.count > 262144 || ss.denseBlockArrayCount <= 0 || ss.denseBlockArrayCount > 8192 ||
             !ProcessMemory::IsValidUserAddress(static_cast<uintptr_t>(ss.denseBlockArray))) {
             return false;
         }
@@ -5677,9 +5753,9 @@ struct TrainerEngine::Impl {
                 ssLink)) {
             return;
         }
-        if (ssLink.componentId != compIds.linkedEntity || ssLink.componentStride < 0x0C ||
-            ssLink.denseBlockCapacity <= 0 || ssLink.denseBlockOffset < 0 ||
-            ssLink.count <= 0 || ssLink.denseBlockArrayCount <= 0 || ssLink.denseBlockArrayCount > 8192 ||
+        if (ssLink.componentId != compIds.linkedEntity || ssLink.componentStride < 0x0C || ssLink.componentStride > 4096 ||
+            ssLink.denseBlockCapacity <= 0 || ssLink.denseBlockCapacity > 4096 || ssLink.denseBlockOffset < 0 ||
+            ssLink.count <= 0 || ssLink.count > 262144 || ssLink.denseBlockArrayCount <= 0 || ssLink.denseBlockArrayCount > 8192 ||
             !ProcessMemory::IsValidUserAddress(static_cast<uintptr_t>(ssLink.denseBlockArray))) {
             return;
         }
@@ -5945,6 +6021,7 @@ struct TrainerEngine::Impl {
 
         uintptr_t staticObj = 0;
         ShortcutStaticKind sKind = ShortcutStaticKind::Other;
+        bool needClearLeverCompleted = false;
         if (foundLive && dataIdx > 0) {
             uintptr_t storage = 0;
             uintptr_t linkHolder = 0;
@@ -6080,19 +6157,9 @@ struct TrainerEngine::Impl {
                         forceShortcutRefresh.store(true);
                         return;
                     }
-                    // CRITICAL (verified in LeverData.CompleteInteraction @ RVA 0x37F47C0 +0xEF):
-                    // Clear HasCompleted (+0x24) = 0 on reusable levers before TriggerEntity so
-                    // OnLeverToggled & LinkedEntitiesInstanceGuids execute on every toggle!
-                    if (liveReusable && instBuf[kOffLeverInstHasCompleted] != 0) {
-                        const uint8_t zero = 0;
-                        const FrameEcsCache* frames[2] = {&world.verEcs, &world.predEcs};
-                        for (const FrameEcsCache* ecs : frames) {
-                            const ComponentLoc loc = GetEntityComponentLoc(proc, *ecs, liveEnt, compIds.entityInstData128, 0x70);
-                            if (loc.Valid()) {
-                                WriteComponentField<uint8_t>(proc, loc, kOffLeverInstHasCompleted, zero);
-                            }
-                        }
-                    }
+                    // Defer clearing HasCompleted (+0x24) until simTargets.shortcutReady is confirmed
+                    // so a failed resolve never mutates live lever state.
+                    needClearLeverCompleted = (liveReusable && instBuf[kOffLeverInstHasCompleted] != 0);
                 }
             }
         }
@@ -6106,6 +6173,20 @@ struct TrainerEngine::Impl {
                 Tr(L"捷径交互桥未就绪（未解析到 TriggerEntityApi）",
                    L"Shortcut bridge not ready (TriggerEntityApi unresolved)"));
             return;
+        }
+
+        // CRITICAL (verified in LeverData.CompleteInteraction @ RVA 0x37F47C0 +0xEF):
+        // Clear HasCompleted (+0x24) = 0 on reusable levers before TriggerEntity so
+        // OnLeverToggled & LinkedEntitiesInstanceGuids execute on every toggle!
+        if (needClearLeverCompleted) {
+            const uint8_t zero = 0;
+            const FrameEcsCache* frames[2] = {&world.verEcs, &world.predEcs};
+            for (const FrameEcsCache* ecs : frames) {
+                const ComponentLoc loc = GetEntityComponentLoc(proc, *ecs, liveEnt, compIds.entityInstData128, 0x70);
+                if (loc.Valid()) {
+                    WriteComponentField<uint8_t>(proc, loc, kOffLeverInstHasCompleted, zero);
+                }
+            }
         }
 
         SimBridgeMailbox prepared{};
@@ -6418,6 +6499,7 @@ struct TrainerEngine::Impl {
         out.hasRecipeProgress = cachedHasRecipeProgress;
         out.learnedRecipeCount = cachedLearnedRecipes;
         out.totalScribeRecipeCount = static_cast<int32_t>(kScribeRecipeCount);
+        out.unlockRecipesInFlight = unlockRecipesInFlight.load();
         out.itemTablesReady = itemTables.ready;
         out.simBridgeReady = simBridgeInstalled;
         out.bagRevision = bagRevision;
@@ -6483,6 +6565,7 @@ struct TrainerEngine::Impl {
         next.invincible = invincible.load();
         next.invisible = invisible.load();
         next.infiniteDurability = infiniteDurability.load();
+        next.unlockRecipesInFlight = unlockRecipesInFlight.load();
 
         if (proc.IsAttached() && !proc.IsProcessAlive()) {
             proc.Detach();
@@ -6599,6 +6682,11 @@ struct TrainerEngine::Impl {
             pending.swap(commandQueue);
         }
         if (!pending.empty()) {
+            for (const auto& c : pending) {
+                if (c.type == TrainerCommand::Type::UnlockAllScribeRecipes) {
+                    unlockRecipesInFlight.store(false);
+                }
+            }
             PublishActionFeedback(false, Tr(L"尚未进入游戏世界，无法应用修改", L"Not in game world yet; cannot apply changes"));
         }
     }
@@ -6937,6 +7025,10 @@ void TrainerEngine::RequestTriggerShortcut(
 
 bool TrainerEngine::RequestUnlockAllScribeRecipes() {
     if (!impl_->running.load()) {
+        return false;
+    }
+    bool expected = false;
+    if (!impl_->unlockRecipesInFlight.compare_exchange_strong(expected, true)) {
         return false;
     }
     TrainerCommand cmd{};
