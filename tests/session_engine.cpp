@@ -391,6 +391,17 @@ struct EngineFixture {
         predicted.items.put(kOffItemLastTransfer, int64_t{85});
         predicted.items.put(kOffItemInventoryOwner, peerHero);
         reject();
+        // Both copies can still list the item during handover even after
+        // the explicit owner in both has changed to another controller.
+        verified.items.put(kOffItemInventoryOwner, peerHero);
+        reject();
+        assert(engine.SetInfiniteDurability(rev, true));
+        engine.RequestRefreshBag();
+        const auto handover = tick();
+        assert(handover.bagItems.empty() && (handover.pendingToggleMask & 32));
+        assert(verified.items.number(kOffItemDurability) == 11 && predicted.items.number(kOffItemDurability) == 11);
+        assert(engine.SetInfiniteDurability(rev, false));
+        verified.items.put(kOffItemInventoryOwner, localHero);
         predicted.items.put(kOffItemInventoryOwner, localHero);
         predicted.items.put(kOffItemPotentialGemSlots, uint8_t{2});
         reject();

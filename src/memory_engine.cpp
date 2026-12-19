@@ -443,6 +443,7 @@ struct FrameEcsCache {
     int32_t ssLen = 0;
 
     EntityRef hero{};
+    std::array<EntityRef, 32> controlledHeroes{};
     uint64_t heroMaskWords[8]{};
     size_t heroMaskWordCount = 0;
     bool valid = false;
@@ -521,6 +522,17 @@ struct ActiveWorldContext : WorldIdentity {
     FrameEcsCache predEcs{};
     ComponentLoc verHealthLoc{};
     ComponentLoc predHealthLoc{};
+
+    // An inventory owner may also be a container. Only reject a positively
+    // identified other player's hero, in either local frame.
+    bool IsPeerHero(EntityRef owner) const {
+        if (!owner.IsActive() || owner == hero) return false;
+        for (const auto* frame : {&verEcs, &predEcs}) {
+            const auto& refs = frame->controlledHeroes;
+            if (std::find(refs.begin(), refs.end(), owner) != refs.end()) return true;
+        }
+        return false;
+    }
 };
 
 struct ResolvedInventory {
@@ -4214,7 +4226,8 @@ struct TrainerEngine::Impl {
             return false;
         }
         solePlayer = solePlayer && ss.count == 1;
-        std::array<EntityRef, 32> controlled{};
+        auto& controlled = ecs.controlledHeroes;
+        controlled.fill(EntityRef{});
         bool found = false;
         for (int32_t i = 0; i < ss.count; ++i) {
             const int32_t block = i / ss.denseBlockCapacity;
@@ -4720,10 +4733,12 @@ struct TrainerEngine::Impl {
     }
 
     bool InventoryPairStillCurrent(const ActiveWorldContext& bound,
-                                   const ResolvedInventory& verified, const ResolvedInventory& predicted) {
+                                   const ResolvedInventory& verified, const ResolvedInventory& predicted,
+                                   EntityRef itemOwner = {}) {
         ActiveWorldContext current{};
         if (!RefreshWritableWorld(current) || current.verifiedFrame != bound.verifiedFrame ||
-            current.predictedFrame != bound.predictedFrame) return false;
+            current.predictedFrame != bound.predictedFrame || bound.IsPeerHero(itemOwner) ||
+            current.IsPeerHero(itemOwner)) return false;
         ResolvedInventory a{}, b{};
         return ResolveHeroInventory(proc, current.verEcs, compIds.inventory, a) && a == verified &&
                ResolveHeroInventory(proc, current.predEcs, compIds.inventory, b) && b == predicted &&
@@ -4743,7 +4758,7 @@ struct TrainerEngine::Impl {
         forceBagRefresh = true;
         const auto source = ItemIdentity::From(original.data());
         if (!targets[0] || !targets[1] || !source.guid || (expectedGuid && source.guid != expectedGuid) ||
-            (w.access == WorldAccess::Coop && !expectedGuid) || !InventoryPairStillCurrent(w, ver, pred)) return RejectStaleItem();
+            (w.access == WorldAccess::Coop && !expectedGuid) || !InventoryPairStillCurrent(w, ver, pred, source.owner)) return RejectStaleItem();
         // Decisions about sockets, enchants, rarity and repairs depend on the
         // original layout. Durability itself may differ during prediction.
         auto unchanged = [&](int k) {
@@ -4770,10 +4785,10 @@ struct TrainerEngine::Impl {
         };
         for (int k = 0; k < 2; ++k) {
             if (k && targets[1] == targets[0]) break;
-            if (!InventoryPairStillCurrent(w, ver, pred) || !unchanged(k) ||
+            if (!InventoryPairStillCurrent(w, ver, pred, source.owner) || !unchanged(k) ||
                 !edit.Apply(proc, targets[k])) return unconfirmed();
         }
-        if (!InventoryPairStillCurrent(w, ver, pred) || !edit.Confirm(proc, targets[0], source) ||
+        if (!InventoryPairStillCurrent(w, ver, pred, source.owner) || !edit.Confirm(proc, targets[0], source) ||
             !edit.Confirm(proc, targets[1], source)) return unconfirmed();
         FinalizeItemMutation(w, ver, pred, source.ref, equipped);
         return true;
@@ -4830,6 +4845,7 @@ struct TrainerEngine::Impl {
             const ItemIdentity source = ItemIdentity::From(a);
             const int32_t limit = ReadSlot<int32_t>(a, kOffItemMaxDurability);
             if (source != ItemIdentity::From(b) || !source.ref.Valid() || limit <= 0 ||
+                world.IsPeerHero(source.owner) || (world.access == WorldAccess::Coop && !source.guid) ||
                 limit != ReadSlot<int32_t>(b, kOffItemMaxDurability)) {
                 ready = false;
                 continue;
@@ -4840,7 +4856,7 @@ struct TrainerEngine::Impl {
                 inv[0].itemsPtr + (a - durabilityScanBuf[0].data()),
                 inv[1].itemsPtr + (b - durabilityScanBuf[1].data())
             };
-            if (!InventoryPairStillCurrent(world, inv[0], inv[1]) ||
+            if (!InventoryPairStillCurrent(world, inv[0], inv[1], source.owner) ||
                 !VerifyItemIdentity(proc, addr[0], source) || !VerifyItemIdentity(proc, addr[1], source)) {
                 ready = false;
                 break;
@@ -5435,7 +5451,8 @@ struct TrainerEngine::Impl {
         for (size_t offset = 0; offset < data.size(); offset += kInventoryItemStride) {
             const auto* slot = data.data() + offset;
             if (slot[kOffItemPendingDestroy] || ReadSlot<int64_t>(slot, kOffItemDataGuid) != guid) continue;
-            if (!ReadSlot<ItemRefHandle>(slot, kOffItemRef).Valid()) return false;
+            const auto item = ItemIdentity::From(slot);
+            if (!item.ref.Valid() || w.IsPeerHero(item.owner)) return false;
             count += ReadSlot<uint16_t>(slot, kOffItemCount);
         }
         return InventoryPairStillCurrent(w, bag, pred);
@@ -7244,13 +7261,21 @@ struct TrainerEngine::Impl {
         }
 
         // Check for concurrent loot, equipment and trade changes. A torn
-        // snapshot must not be used to select a consumable.
+        // snapshot must not be used for a later edit.
         ResolvedInventory after{};
         if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, after) || after != inv) {
             forceBagRefresh = true;
             return false;
         }
 
+        // Suppress stale traded slots in this private snapshot only. Include
+        // visibility in the cache key even if only the controller set changed.
+        if (world.access == WorldAccess::Coop) {
+            for (size_t offset = 0; offset < rawItems.size(); offset += kInventoryItemStride) {
+                auto* slot = rawItems.data() + offset;
+                if (world.IsPeerHero(ItemIdentity::From(slot).owner)) slot[kOffItemPendingDestroy] = 1;
+            }
+        }
         uint64_t h = Fnv1a64(&gold, sizeof(gold));
         h = Fnv1a64(&crucible, sizeof(crucible), h);
         h = Fnv1a64(eqSlots.data(), sizeof(eqSlots), h);
