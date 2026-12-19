@@ -132,7 +132,7 @@ Il2CppClass("__forsaken.dll", "Moon.TheLoop", "ViewFrame")
 6. `*(uint8_t*)(Verified + 0x18) == 1`, `*(uint8_t*)(Predicted + 0x18) == 0`, `*(int32_t*)(Verified + 0x28) > 0`, `*(uint32_t*)(Verified + 0x354) != 0`.
 7. Resolve the local player as described in section 3. Both frames must have an active matching Hero, CharacterRef and HealthComponent. Verified maximum HP must exceed 1.0 and pass the sanity check.
 
-On failure, report `inWorld = false` and discard pending edits. The [multiplayer checks](multiplayer.md) are a separate requirement for all gameplay writes, including simulation bridge registration. In verified solo play, direct changes generally need both frame copies. Writing both local frames cannot synchronize other clients. Re-read frame pointers because travel and reload can replace them.
+On failure, report `inWorld = false` and discard pending edits. The [multiplayer checks](multiplayer.md) are a separate requirement for all gameplay writes, including simulation bridge registration. Direct personal changes generally need both local frame copies. Writing both local frames cannot synchronize other clients. Re-read frame pointers because travel and reload can replace them.
 
 ---
 
@@ -147,12 +147,14 @@ struct EntityRef {
 
 ### Ownership and access for build 36823
 
-The local edit gate and co-op controls have separate capabilities. A validated live Multiplayer simulation can opt into [ordinary foreground game inputs](multiplayer.md) without installing the simulation bridge or editing gameplay memory. Reconnection, replay, spectating and ambiguous ownership do not enable those inputs.
+There are two scopes. `writeAllowed` covers original personal controls and edits. `realmWriteAllowed` covers process-wide fees and world triggers. Both require a [validated local hero](multiplayer.md). Only the latter needs a local solo simulation. The trainer does not synthesize player input. Reconnection, replay, spectating and uncertain ownership allow neither scope.
 
 1. Follow `Session + 0x450` to DeterministicSession. Its `_game` at `+0x108` and PlayerViewsAPI.Game must equal Session.Game. Read the local player map at `+0x10`, then its Players list at `+0x10`. Require exactly one 1-based PlayerRef in 1..32.
 2. On **each** frame require the corresponding ActivePlayers bit. Scan the PlayerControllerComponent sparse set for exactly one match at `+0x248`. Its Hero at `+0x1E8` must be active in that frame, with an in-bounds index and matching entity version. Both frames must agree on Hero and the positive HeroComponent.CharacterRef at `+0xCAC`. A single controller may still belong to someone else.
 3. PlayerViewsAPI.m_localPlayerState may be null in solo play. When present, require its Player at `+0x20` and Hero at `+0x18` to agree with the map and frames. A mismatch invalidates the snapshot.
-4. Grant writes only for a sole active player and sole controller in both frames, Local mode (`+0x90 == 1`), a DeterministicNetworkLocal instance (`+0x48`, owner at `+0x18`), no Session.OnlineHandler (`+0x3D0`) and an allowed realm type (`Session + 0x2B4` in 1, 3, 5, 6). Bind requests to the current session, handle, game and character revision. The startup connectivity flag is insufficient.
+4. Personal co-op access requires Multiplayer mode, a resolved local network class, a live network object of a different class, and Quickplay, Shared, Encounter or Crucible type. Membership can decline to one without changing access. Require the local network object and its owner, Local mode, one active player, one controller in each frame, no online handler and Private, Prologue, Encounter or Crucible type for solo access.
+5. Bind each request to the current session, transport, handle, game, realm type, player, hero and character revision. Revalidate before dispatch and while waiting. The worker stops outstanding edits on a change. A temporary change in frame addresses requires fresh component lookups.
+6. Read back requested effects in each local frame. The pending mask uses UI order F1 through F6. Resource confirmation uses the capped amounts even if the native flag is unavailable. F4 requires both reasons and F5 requires its own targeting reason. Only the two local frame images are observed. [Quantum prediction and rollback](https://doc.photonengine.com/quantum/v3/manual/frames) can replace either local result on a later update.
 
 ---
 

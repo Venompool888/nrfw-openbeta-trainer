@@ -28,14 +28,14 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - **Level Editor (1–60)** + **Cerim Core Currency Editor (0–99,999)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
 - **Tab 2 — Visual Inventory & Affixes**:
   - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
-  - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and **automatically drops overflow onto the ground at your feet** when the bag is full), or transform an existing slot in place + **1,010-Affix Search & Editor** (`834` Chinese-localized; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
+  - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and drops overflow at your feet in local solo play only), or transform an existing slot in place + **1,010-Affix Search & Editor** (`834` Chinese-localized; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
   - **Open Beta Potential System Editor**: Dedicated controls for **Gem Sockets** (`1–4` White / `0–3` Enchanted / `+0–3` Unique Extra), **Fusion Links** (`0–2`, White non-offhand Potential gear requiring `sockets >= links * 2`), and **Stored Potential** (`0–999`), with capability-aware guardrails (Pipes forced White-only for Build `27503322` safety; Rings/Quivers capped at Magic).
   - **1-Click Scribe Table Recipe Unlock (`943` Craftable Recipes)**: Live learned-recipe progress counter + idempotent, toast-free batch unlock via `RuntimeCharacterDataAPI::MarkItemKnown` inside the W^X SimBridge (v6, 64 items/tick, immediately updates the Scribe Table UI via `KnownItemsViewAPI`).
   - **Keyboard Shortcuts**: `Ctrl+F` focuses the catalog/affix search box (`Shift+Ctrl+F` focuses bag search), `Esc` clears search text or closes the quantity popover, and `Up`/`Down` navigate search results directly from the search box.
 - **Tab 3 — Nearby Shortcuts Radar & Native Trigger**:
   - Real-time proximity scanner (active only while viewing the Shortcuts tab; paused automatically when away or minimized) detecting nearby **kick-down ladders/ropes, drawbridges, one-way shortcut doors, gate/bridge/elevator levers, trapdoors, key doors, and turnable push-cog cranks** with live Hero `(X, Y, Z)` + zone name, exact distance, 8-way compass direction, height delta (`ΔY`), and live **Closed / Open / Reusable / Locked** state badges.
   - Built-in bilingual catalog covering **182 physical Open Beta shortcuts** (`235` runtime `InstanceGuid`s across all zones & multi-state puzzle swaps) with Core-Only, Closed-Only, Type, Radius (`20m / 50m / 100m / All Loaded`), and `Ctrl+F` keyword filters.
-  - **Genuine Native Trigger**: Calls the game's own `Quantum.TriggerEntityApi.TriggerEntity` via the W^X simulation bridge (`SimBridge v6`) — or drives `PushCogData`'s native autopilot for cranks — playing full drop/open animations & Wwise SFX, updating physics/navmesh collision, and persisting to the realm save with zero Hero soft-lock (works from any distance or the blocked side; supports double-click / `Enter` or 1-click **Trigger Nearest Closed**).
+  - **Native Trigger (local solo)**: Calls the game's own `Quantum.TriggerEntityApi.TriggerEntity` via the W^X simulation bridge (`SimBridge v6`) — or drives `PushCogData`'s native autopilot for cranks — playing full drop/open animations & Wwise SFX, updating physics/navmesh collision, and persisting to the realm save with zero Hero soft-lock (works from any distance or the blocked side; supports double-click / `Enter` or 1-click **Trigger Nearest Closed**).
 - **Tab 4 — Updates**:
   - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
   - Always displays & provides 1-click access to the permanent **Quark Drive** links (`https://pan.quark.cn/s/1815c6081126` & `https://pan.quark.cn/s/41f4b68413eb`) plus **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
@@ -113,7 +113,7 @@ The filenames below match this source revision. Check the download page for the 
 | [免费升级与建造](docs/free-upgrades.md) | `F7` 装备升级、附魔与达诺斯建造免费 | 限 Open Beta 36823 本地单人王国。进入商人菜单前开启，已有材料和金钱不扣除。保留装备等级上限、项目条件及施工时间。关闭后重新打开菜单恢复原费用。 |
 | 实时状态 | 原版手绘 HP / 体力 / 专注条 | 20Hz 实时监控当前值与上限 |
 | 实时保护开关 | `F1` 实时锁血 / `F2` 实时锁体力 / `F3` 无限专注 / `F4` 无敌防死 / `F5` 隐身模式 / `F6` 无限耐久 | `F6` 实时将已装备装备、工具、火把、鱼竿及背包内受损物品保持满耐久，使所有 `*ScalesWithDurability` 词条始终保持最高加成（开启 `F6` 前已归 `0` 损坏的物品如需恢复词条加成请卸下重装） |
-| 角色等级与塞利姆核心 | 等级修改（1–60）与核心货币（0–99,999） | 实时显示当前等级、经验与未花费塞利姆核心，支持手动输入或等级（`-1` / `+1` / `+5` / `设为 60`）与核心（`-1` / `+1` / `+5` / `+10`）（双帧直写持久化，重开核心界面刷新显示） |
+| 角色等级与塞利姆核心 | 等级修改（1–60）与核心货币（0–99,999） | 实时显示当前等级、经验与未花费塞利姆核心，支持手动输入或等级（`-1` / `+1` / `+5` / `设为 60`）与核心（`-1` / `+1` / `+5` / `+10`）（双帧写入，重开核心界面刷新显示，联机存档另待核对） |
 | 职业洞察编辑 | 当前装备职业快捷栏 + 全部 24 职业完整列表 | 含实景职业徽章，上限 `60000`，支持单项修改、`全部职业 +10000 洞察`、`解锁全部职业发现` |
 
 #### 2. 物品栏与词条页签 (`Inventory & Affixes`)
@@ -122,7 +122,7 @@ The filenames below match this source revision. Check the download page for the 
 | 原版风格可视化物品栏 | 6 大手绘分类标签 + 5 列实景图标网格 | 顶部手绘分类图标配金色光环选中效果；每格显示真实物品图标、稀有度手绘底纹、已装备角标与数量；支持按名称或词条搜索背包，并通过原生游戏逻辑修改 **金/银/铜金钱（含 `+10金` / `+100金` 快捷按钮）与坩埚货币** |
 | | **点击格子快捷改数量浮层** | 点击任意可堆叠物品格子即弹出内联浮动数量条，输入数字回车（或点 `×10` / `×99`）即时生效；装备/工具类自动防误堆叠 |
 | 物品详情与潜能编辑 | 大图预览 + 双行属性/潜能编辑 | 上行一键修改等级（1–40）、稀有度（白/蓝/紫/金）、数量与满耐久；下行直接编辑 **潜能宝石槽（白装 1–4 孔 / 附魔 0–3 孔 / 独特外孔 0–3）、融合链（0–2，白装非副手且 `孔位≥链×2`）与已存潜能（0–999）**，并按游戏规则自动拦截不合法组合 |
-| 刷装备 · 凭空添加 / 原地替换 | 内置 **2,246** 项 Open Beta 全量物品库（**2,234** 个内嵌图标） | 支持**直接凭空添加到背包**（调用游戏原生 `InventoryAPI::CreateInto` 逻辑，自动堆叠/开新格/触发拾取提示，**背包装不下超出部分自动掉落在脚下地面**；烟斗自动锁定普通白品质防止断言崩溃，戒指/箭袋最高魔法蓝品质）；亦支持原地安全替换选中槽位并触发即时属性重算 |
+| 刷装备 · 凭空添加 / 原地替换 | 内置 **2,246** 项 Open Beta 全量物品库（**2,234** 个内嵌图标） | 支持**直接凭空添加到背包**（调用游戏原生 `InventoryAPI::CreateInto` 逻辑，自动堆叠/开新格/触发拾取提示，本地单人满包时溢出物品掉在脚下，联机只请求入包；烟斗自动锁定普通白品质防止断言崩溃，戒指/箭袋最高魔法蓝品质）；亦支持原地安全替换选中槽位并触发即时属性重算 |
 | 装备词条搜索与编辑 | 内置 **1,010** 条词条库（**834** 条中文汉化）+ 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（支持 `Ctrl+F` 快捷搜索、`Esc` 清空、上下方向键选结果），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并遵循潜能孔数校验（非紫词条+孔位≤4，允许 4 常规+2 紫顶配）立即写入重算 |
 | 抄写台配方全解锁 | **943** 项可制作非独特配方（Build `27503322` 校验） | 底部实时显示 `抄写台配方：X / 943`，一键通过 W^X 模拟桥（v6）调用原生 `RuntimeCharacterDataAPI::MarkItemKnown` 分批静默解锁（64 项/帧，无弹窗轰炸、幂等跳过已学配方并即时刷新游戏抄写台 UI） |
 
@@ -131,7 +131,7 @@ The filenames below match this source revision. Check the download page for the 
 | --- | --- | --- |
 | 实时捷径雷达 | 距离 / 8 向方位 / 高度差 (`ΔY`) + 实时开关状态 | 仅在切入本页签且窗口未最小化时以 ~5Hz 扫描周围 **踢落梯子/绳索、吊桥、单向捷径门、闸门/桥梁/升降梯拉杆、活板门、钥匙门与转动舵轮**；内置 Open Beta 全图 **182 处物理捷径（235 个 `InstanceGuid`）** 中英文地标描述与 56 个区域坐标框 |
 | 多维筛选与搜索 | 核心捷径 / 未开启 / 类型 / 半径 (`20m–全图`) / `Ctrl+F` 搜索 | 默认开启「仅核心捷径」并保留「包含已开启」状态，便于实时观察捷径由「未开启」切换为「已开启」；支持 `↑/↓` 切换、`Enter`/双击直接触发 |
-| 游戏原生互动触发 | `TriggerEntity` 模拟桥 (`SimBridge v6`) + 舵轮原生平滑驱动 | 通过 W^X 模拟桥在 Verified 帧调用游戏自身 `Quantum.TriggerEntityApi.TriggerEntity`（舵轮则写入内置 `TargetAngle` 自动驾驶），完整触发放下/开启粒子动画、音效、物理/寻路碰撞更新与王国存档持久化，不卡角色动作，支持隔墙/反侧一键开启及 **开启最近未开捷径** |
+| 游戏原生互动触发（本地单人） | `TriggerEntity` 模拟桥 (`SimBridge v6`) + 舵轮原生平滑驱动 | 通过 W^X 模拟桥在 Verified 帧调用游戏自身 `Quantum.TriggerEntityApi.TriggerEntity`（舵轮则写入内置 `TargetAngle` 自动驾驶），完整触发放下/开启粒子动画、音效、物理/寻路碰撞更新与王国存档持久化，不卡角色动作，支持隔墙/反侧一键开启及 **开启最近未开捷径** |
 
 #### 4. 检测升级页签 (`Updates`)
 - **直连 GitHub Releases 检测 + 条件显示更新按钮**：启动时自动探测 GitHub Releases API，**仅当 GitHub 可连通时显示「更新 (GitHub)」按钮**，点击直接在浏览器打开最新 Release 页面；无多余中转服务器依赖。
@@ -140,9 +140,13 @@ The filenames below match this source revision. Check the download page for the 
 
 ## 联机会话 / Multiplayer sessions
 
-桌面、网页和安卓端保留原热键含义。使用配套版本并刷新网页。各项联机效果及验证范围见[联机核查](docs/multiplayer.md)。
+这是基于 v0.3.8 的联机测试分支。**目前只用本机日志和模拟会话验证**。把配套的 Windows 程序和安卓伴侣一起更新，浏览器重新加载页面。状态栏显示「联机 · 仅本人 · P编号」后，确认编号再操作。
 
-Hotkeys retain their original functions on desktop, web and Android. Update both applications and refresh the web client. See [multiplayer verification](docs/multiplayer.md) for coverage.
+- F1 持续按本人当前上限补满生命，F4 独立控制无敌与防死。F2、F3、F5 和 F6 分别对应锁体力、无限专注、AI 不选定本人和持续修复本人耐久。省略号表示尚未在本机确认。
+- 等级、核心、职业、金钱、坩埚货币、个人背包和配方沿用原功能。联机添加物品只请求放进本人背包，请预留空位。F7 和直接触发场景机关仍限本地单人。联机可以查看捷径雷达。
+- 其他玩家的客户端独立模拟。回滚、不同步、仇恨转移和重连后数值丢失仍可能发生。使用可丢弃的测试角色，避免在重要的共享王国试用。详见[每项实测范围与限制](docs/multiplayer.md)。
+
+This experimental branch preserves F1–F6 and personal editing for the identified local player in co-op. F7 and world triggers require a local solo realm. Install the matching desktop and companion builds and reload the web client. Results cover local logs and simulated sessions only. Peer agreement, combat outcomes and persistence after reconnect remain unverified. See [multiplayer verification](docs/multiplayer.md).
 
 ## Build From Source / 从源码构建
 
@@ -164,7 +168,7 @@ powershell -ExecutionPolicy Bypass -File .\build-android.ps1
 
 ## Safety Notes / 免责与提示
 
-- Intended for single-player / offline save testing and experimentation; back up your character and realm saves before editing progression or gear.
+- Use disposable test characters and realms. Back up local saves before editing progression or gear. A local backup cannot guarantee recovery of shared progress.
 - If the inventory or class screen is open during external edits, close and reopen the panel (or switch tabs) to refresh Unity UI tooltips/icons; simulation stats recalculate automatically on the next tick.
 
 ## License / 许可协议
