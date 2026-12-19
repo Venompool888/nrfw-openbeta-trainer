@@ -26,8 +26,16 @@ $ResDir = Join-Path $AndroidDir "app\src\main\res"
 $PakPath = Join-Path $RepoRoot "src\nrfw_assets.pak"
 $WebDir = Join-Path $RepoRoot "web"
 $DistDir = Join-Path $RepoRoot "dist"
+$TrainerVersion = "0.3.7"
+$UpdaterApiPath = Join-Path $RepoRoot "src\updater_api.hpp"
+if (Test-Path $UpdaterApiPath) {
+    $apiText = Get-Content -LiteralPath $UpdaterApiPath -Raw -Encoding UTF8
+    if ($apiText -match 'kTrainerVersion\s*=\s*L"([^"]+)"') {
+        $TrainerVersion = $Matches[1]
+    }
+}
 if (-not $OutputApk) {
-    $OutputApk = Join-Path $DistDir "NRFW_OpenBeta_Companion_v0.3.6.apk"
+    $OutputApk = Join-Path $DistDir "NRFW_OpenBeta_Companion_v$TrainerVersion.apk"
 }
 
 function Write-Step([string]$msg) {

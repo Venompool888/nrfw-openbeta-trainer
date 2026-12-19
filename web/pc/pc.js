@@ -324,7 +324,7 @@ function applyStaticI18n() {
     'NRFW Open Beta Trainer [100% FREE] — MoonKnight (Venompool888)'
   );
   $('appTitle').textContent = t('恶意不息 Open Beta 修改器', 'NRFW Open Beta Trainer');
-  const ver = state.info?.version || state.snapshot?.version || '0.3.6';
+  const ver = state.info?.version || state.snapshot?.version || '0.3.7';
   $('appSubtitle').textContent = t(`LAN Web 控制端 · v${ver}`, `LAN Web Companion · v${ver}`);
   $('btnLang').textContent = lang === 'en' ? '中文' : 'EN';
   $('freewareBanner').textContent = lang === 'en' ? FREEWARE_BANNER_EN : FREEWARE_BANNER_ZH;
@@ -1361,7 +1361,7 @@ function renderUpdatesAndLan() {
   if (upd) {
     const tr = upd.trainer || {};
     const zh = upd.zhPatch || {};
-    $('trainerVerBadge').textContent = `v${tr.localVersion || state.info?.version || '0.3.6'}`;
+    $('trainerVerBadge').textContent = `v${tr.localVersion || state.info?.version || '0.3.7'}`;
     $('updTrainerLocal').textContent = tr.localVersion || '—';
     $('updTrainerRemote').textContent = tr.remoteVersion || '—';
     $('updTrainerStatus').textContent = tr.statusMessage || (tr.updateAvailable ? t('有新版本可用', 'Update available') : t('已是最新', 'Up to date'));

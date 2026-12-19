@@ -23,8 +23,8 @@ android {
         applicationId = "com.moonknight.nrfwtrainer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "0.3.6"
+        versionCode = 37
+        versionName = "0.3.7"
 
         buildConfigField("String", "AUTHOR_DISPLAY", "\"MoonKnight (Venompool888)\"")
         buildConfigField("String", "GITHUB_URL", "\"https://github.com/Venompool888/nrfw-openbeta-trainer\"")

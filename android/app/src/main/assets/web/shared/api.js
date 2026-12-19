@@ -241,12 +241,12 @@ export class TrainerApiClient {
   }
 
   async loadCatalogs() {
-    const assetRoot = this.assetBase || this.apiBase;
+    const spritesRoot = this.apiBase || this.assetBase;
     const [itemsRes, affixesRes, classesRes, spritesRes] = await Promise.all([
       this._fetchJson('/api/catalog/items'),
       this._fetchJson('/api/catalog/affixes'),
       this._fetchJson('/api/catalog/classes'),
-      fetch(`${assetRoot}/api/assets/sprites.json`, { cache: 'default' })
+      fetch(`${spritesRoot}/api/assets/sprites.json`, { cache: 'default' })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
     ]);

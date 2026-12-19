@@ -24,7 +24,7 @@ $ScriptsDir = Join-Path $RootDir "scripts"
 $ObjDir     = Join-Path $RootDir "obj"
 $DistDir    = Join-Path $RootDir "dist"
 
-$TrainerVersion = "0.3.6"
+$TrainerVersion = "0.3.7"
 $UpdaterApiPath = Join-Path $SrcDir "updater_api.hpp"
 if (Test-Path $UpdaterApiPath) {
     $apiText = Get-Content -LiteralPath $UpdaterApiPath -Raw -Encoding UTF8
