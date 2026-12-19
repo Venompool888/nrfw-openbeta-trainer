@@ -14,7 +14,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#12100e" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#131211" />
   <title>NRFW Open Beta Trainer — MoonKnight (Venompool888)</title>
   <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="../icons/apple-touch-icon.png" />
@@ -31,7 +32,7 @@
           <img id="logoImg" class="brand-logo" alt="No Rest for the Wicked" />
           <div class="brand-titles">
             <h1 id="appTitle" class="brand-title">恶意不息 Open Beta 修改器</h1>
-            <span id="appSubtitle" class="brand-subtitle">LAN Web 控制端 · v0.3.7</span>
+            <span id="appSubtitle" class="brand-subtitle">LAN Web 控制端 · v0.3.8</span>
           </div>
         </div>
 
@@ -42,6 +43,16 @@
             <span id="connMeta" class="conn-meta"></span>
           </div>
           <div class="header-actions">
+            <button id="btnSfx" type="button" class="btn btn-sm btn-sfx-toggle" data-sfx="none" aria-pressed="true" aria-label="音效开 (点击静音)" title="音效开 (点击静音)">
+              <svg class="ui-svg sfx-icon-on" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M11 5 6.5 9H3.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3L11 19V5Z" />
+                <path d="M15.2 9.2a4.3 4.3 0 0 1 0 5.6M18.1 6.7a8 8 0 0 1 0 10.6" />
+              </svg>
+              <svg class="ui-svg sfx-icon-off" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M11 5 6.5 9H3.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3L11 19V5Z" />
+                <path d="m15.5 9.5 5 5M20.5 9.5l-5 5" />
+              </svg>
+            </button>
             <button id="btnPinModal" type="button" class="btn btn-sm" title="PIN">
               <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
               <span data-i18n="pinBtn">PIN</span>
@@ -95,6 +106,7 @@
                 <h2 class="card-title" data-i18n="secVitals">实时状态</h2>
                 <span id="frameBadge" class="badge badge-muted">—</span>
               </div>
+              <div id="attachDiagBanner" class="attach-diag-banner" role="status" hidden></div>
               <div class="vitals-stack">
                 <div class="vital-row">
                   <div class="vital-meta">
@@ -186,14 +198,14 @@
                   <button type="button" class="btn" data-level-delta="-1">-1</button>
                   <button type="button" class="btn" data-level-delta="1">+1</button>
                   <button type="button" class="btn" data-level-delta="5">+5</button>
-                  <button id="btnLevelMax" type="button" class="btn btn-gold-outline" data-i18n="max60">满级 60</button>
+                  <button id="btnLevelMax" type="button" class="btn btn-tonal-gold" data-i18n="max60">满级 60</button>
                 </div>
               </div>
               <div class="prog-row">
                 <label class="field-label" for="inputCerim" data-i18n="lblCerim">塞利姆核心 (0–99,999)</label>
                 <div class="inline-controls">
                   <input id="inputCerim" type="number" min="0" max="99999" value="0" class="input input-num mono" />
-                  <button id="btnCerimApply" type="button" class="btn btn-primary" data-i18n="apply">应用</button>
+                  <button id="btnCerimApply" type="button" class="btn btn-tonal-gold" data-i18n="apply">应用</button>
                   <button type="button" class="btn" data-cerim-delta="-1">-1</button>
                   <button type="button" class="btn" data-cerim-delta="1">+1</button>
                   <button type="button" class="btn" data-cerim-delta="5">+5</button>
@@ -227,10 +239,10 @@
                 </div>
                 <div class="inline-controls">
                   <input id="inputActiveInsight" type="number" min="0" max="60000" value="10000" class="input input-num mono" aria-label="Active class insight" />
-                  <button id="btnActiveSet" type="button" class="btn btn-sm btn-primary" data-i18n="set">设置</button>
+                  <button id="btnActiveSet" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="set">设置</button>
                   <button type="button" class="btn btn-sm" data-active-delta="1000">+1k</button>
                   <button type="button" class="btn btn-sm" data-active-delta="10000">+10k</button>
-                  <button id="btnActiveMax" type="button" class="btn btn-sm btn-gold-outline" data-i18n="max">满值</button>
+                  <button id="btnActiveMax" type="button" class="btn btn-sm" data-i18n="max">满值</button>
                 </div>
               </div>
             </div>
@@ -245,10 +257,10 @@
               </div>
               <div class="inline-controls">
                 <input id="inputClassInsight" type="number" min="0" max="60000" value="10000" class="input input-num mono" aria-label="Selected class insight" />
-                <button id="btnClassSet" type="button" class="btn btn-sm btn-primary" data-i18n="set">设置</button>
+                <button id="btnClassSet" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="set">设置</button>
                 <button type="button" class="btn btn-sm" data-class-delta="1000">+1k</button>
                 <button type="button" class="btn btn-sm" data-class-delta="10000">+10k</button>
-                <button id="btnClassMax" type="button" class="btn btn-sm btn-gold-outline">60k</button>
+                <button id="btnClassMax" type="button" class="btn btn-sm">60k</button>
                 <button id="btnSelectActiveClass" type="button" class="btn btn-sm" data-i18n="selectActive">选当前</button>
               </div>
             </div>
@@ -271,10 +283,10 @@
           <div class="currency-sep"></div>
           <div class="currency-group">
             <span class="curr-chip"><img data-sprite="CurrencyCrucible" alt="" /><span data-i18n="gloamseed">微光种子</span><input id="inputCrucible" type="number" min="0" max="999999" value="0" class="input input-curr mono" aria-label="Gloamseed" /></span>
-            <button id="btnCrucibleSet" type="button" class="btn btn-sm btn-primary" data-i18n="set">设置</button>
+            <button id="btnCrucibleSet" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="set">设置</button>
           </div>
           <div class="currency-sep"></div>
-          <button id="btnUnlockRecipes" type="button" class="btn btn-sm btn-gold-outline">
+          <button id="btnUnlockRecipes" type="button" class="btn btn-sm btn-tonal-gold">
             <span data-i18n="unlockRecipes">解锁全部配方</span>
             <span id="recipeProgress" class="mono">0 / 943</span>
           </button>
@@ -372,7 +384,7 @@
                   <input id="inputStoredPot" type="number" min="0" max="999" value="0" class="input input-sm mono" />
                 </div>
                 <div class="field-cell field-actions">
-                  <button id="btnPotentialApply" type="button" class="btn btn-sm btn-gold-outline" data-i18n="applyPotential">应用潜能</button>
+                  <button id="btnPotentialApply" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="applyPotential">应用潜能</button>
                 </div>
               </div>
             </section>
@@ -408,7 +420,7 @@
                 </div>
                 <div class="spawn-actions">
                   <button id="btnGiveItem" type="button" class="btn btn-primary flex-1" data-i18n="giveItem">刷入背包 (Grant)</button>
-                  <button id="btnTransformItem" type="button" class="btn btn-gold-outline flex-1" data-i18n="transformItem">原地替换所选物品 (Transform)</button>
+                  <button id="btnTransformItem" type="button" class="btn btn-tonal-gold flex-1" data-i18n="transformItem">原地替换所选物品 (Transform)</button>
                 </div>
               </div>
 
@@ -449,9 +461,9 @@
                   <button id="btnAffixMore" type="button" class="btn btn-sm" hidden data-i18n="loadMore">加载更多</button>
                 </div>
                 <div class="spawn-actions">
-                  <button id="btnAffixAdd" type="button" class="btn btn-sm btn-primary flex-1" data-i18n="addAffix">添加到词条栏</button>
+                  <button id="btnAffixAdd" type="button" class="btn btn-sm btn-tonal-gold flex-1" data-i18n="addAffix">添加到词条栏</button>
                   <button id="btnAffixReplace" type="button" class="btn btn-sm flex-1" data-i18n="replaceAffix">替换选中槽位</button>
-                  <button id="btnAffixSetFacet" type="button" class="btn btn-sm btn-gold-outline" data-i18n="setFacet">设为刻面</button>
+                  <button id="btnAffixSetFacet" type="button" class="btn btn-sm" data-i18n="setFacet">设为刻面</button>
                 </div>
               </div>
             </section>
@@ -484,7 +496,7 @@
             </div>
             <button id="btnScRefresh" type="button" class="btn btn-sm" data-i18n="refresh">刷新</button>
             <button id="btnScTriggerSel" type="button" class="btn btn-sm btn-primary" data-i18n="triggerSelected">触发选中</button>
-            <button id="btnScTriggerNearest" type="button" class="btn btn-sm btn-gold-outline" data-i18n="triggerNearest">触发最近未开</button>
+            <button id="btnScTriggerNearest" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="triggerNearest">触发最近未开</button>
           </div>
 
           <div class="sc-summary-row">
@@ -518,7 +530,7 @@
           <section class="card">
             <div class="card-header">
               <h2 class="card-title" data-i18n="secTrainerUpdate">修改器版本与更新</h2>
-              <span id="trainerVerBadge" class="badge badge-gold mono">v0.3.7</span>
+              <span id="trainerVerBadge" class="badge badge-gold mono">v0.3.8</span>
             </div>
             <div class="kv-list">
               <div class="kv-row"><span data-i18n="localVer">本地版本</span><strong id="updTrainerLocal" class="mono">—</strong></div>
@@ -544,7 +556,7 @@
               <div class="kv-row"><span data-i18n="updateState">状态</span><span id="updZhStatus">—</span></div>
             </div>
             <div class="btn-row">
-              <button id="btnHotReload" type="button" class="btn btn-gold-outline" data-i18n="hotReload">F9 热重载汉化</button>
+              <button id="btnHotReload" type="button" class="btn btn-primary" data-i18n="hotReload">F9 热重载汉化</button>
               <a id="linkQuarkZh" class="btn btn-link" target="_blank" rel="noopener noreferrer" data-i18n="quarkZh">汉化夸克网盘</a>
             </div>
           </section>
@@ -559,6 +571,7 @@
               <div class="kv-row"><span data-i18n="port">动态端口</span><strong id="infoPort" class="mono">—</strong></div>
               <div class="kv-row"><span data-i18n="mdnsService">mDNS 服务</span><span id="infoMdns" class="mono truncate">—</span></div>
               <div class="kv-row"><span data-i18n="pinAuth">PIN 验证</span><span id="infoPinState">—</span></div>
+              <div id="updAttachDiagRow" class="kv-row kv-row-diag" hidden><span data-i18n="attachDiag">进程附加诊断</span><span id="infoAttachDiag" class="mono">—</span></div>
             </div>
             <div class="endpoint-section">
               <div class="field-label-sm" data-i18n="lanEndpoints">局域网 / VPN 地址</div>
@@ -620,6 +633,7 @@
     </form>
   </dialog>
 
+  <script src="../shared/sfx.js"></script>
   <script type="module" src="./pc.js"></script>
 </body>
 </html>

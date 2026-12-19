@@ -811,7 +811,44 @@ inline constexpr SpriteNamePair kAllUiSprites[static_cast<size_t>(UiSprite::Coun
     { "IconSearch",               UiSprite::IconSearch },
     { "IconIchor",                UiSprite::IconIchor },
     { "IconPlagueSkull",          UiSprite::IconPlagueSkull },
+    { "CanvasWashUmber",          UiSprite::CanvasWashUmber },
+    { "CanvasWashMist",           UiSprite::CanvasWashMist },
+    { "NavTabShortcuts",          UiSprite::NavTabShortcuts },
+    { "IconShortcutDoor",         UiSprite::IconShortcutDoor },
+    { "IconWhisperSwirl",         UiSprite::IconWhisperSwirl },
+    { "IconLanOnline",            UiSprite::IconLanOnline },
+    { "IconLanOffline",           UiSprite::IconLanOffline },
+    { "IconRealmGlobe",           UiSprite::IconRealmGlobe },
+    { "TabActiveWash",            UiSprite::TabActiveWash },
+    { "RowSelectedLines",         UiSprite::RowSelectedLines },
+    { "HeaderBannerEmber",        UiSprite::HeaderBannerEmber },
+    { "DividerFiligreeGold",      UiSprite::DividerFiligreeGold },
+    { "DividerTitleDiamond",      UiSprite::DividerTitleDiamond },
+    { "OrnamentTabFleur",         UiSprite::OrnamentTabFleur },
+    { "ToggleDiamondOff",         UiSprite::ToggleDiamondOff },
+    { "ToggleDiamondOn",          UiSprite::ToggleDiamondOn },
+    { "PipDiamondOff",            UiSprite::PipDiamondOff },
+    { "PipDiamondOn",             UiSprite::PipDiamondOn },
+    { "IconArrowChevron",         UiSprite::IconArrowChevron },
+    { "IconVitalHealth",          UiSprite::IconVitalHealth },
+    { "IconVitalStamina",         UiSprite::IconVitalStamina },
+    { "IconVitalFocus",           UiSprite::IconVitalFocus },
 };
+
+constexpr bool ValidateAllUiSpritesTable() noexcept {
+    constexpr size_t kCount = static_cast<size_t>(UiSprite::Count);
+    for (size_t i = 0; i < kCount; ++i) {
+        if (kAllUiSprites[i].name == nullptr || kAllUiSprites[i].name[0] == '\0') {
+            return false;
+        }
+        if (static_cast<size_t>(kAllUiSprites[i].sprite) != i) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(ValidateAllUiSpritesTable(),
+              "kAllUiSprites must contain a non-empty name and exact index-matching UiSprite for every UiSprite::Count entry");
 
 // ============================================================================
 // Socket helpers
@@ -1001,6 +1038,24 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonU64(out, snap.pid);
     out += ",\"statusMessage\":";
     AppendJsonWide(out, snap.statusMessage);
+    out += ",\"attachError\":";
+    AppendJsonI64(out, static_cast<uint8_t>(snap.attachError));
+    out += ",\"lastAttachWin32Error\":";
+    AppendJsonU64(out, snap.lastAttachWin32Error);
+    out += ",\"candidatePidCount\":";
+    AppendJsonU64(out, snap.candidatePidCount);
+    out += ",\"blockedPid\":";
+    AppendJsonU64(out, snap.blockedPid);
+    out += ",\"processElevated\":";
+    AppendJsonBool(out, snap.processElevated);
+    out += ",\"seDebugEnabled\":";
+    AppendJsonBool(out, snap.seDebugEnabled);
+    out += ",\"unityWindowFound\":";
+    AppendJsonBool(out, snap.unityWindowFound);
+    out += ",\"discoveredExeName\":";
+    AppendJsonWide(out, snap.discoveredExeName);
+    out += ",\"attachDiagnosticDetail\":";
+    AppendJsonWide(out, snap.attachDiagnosticDetail);
 
     out += ",\"hp\":";
     AppendJsonFloatExact(out, snap.hp);
@@ -1408,13 +1463,17 @@ std::string BuildClassesCatalogJson() {
 
 std::string BuildSpritesManifestJson(uint32_t entryCount) {
     std::string out;
-    out.reserve(2048);
+    out.reserve(2560);
     out += "{\"sprites\":{";
+    bool firstSprite = true;
     for (size_t i = 0; i < std::size(kAllUiSprites); ++i) {
-        if (i > 0) out.push_back(',');
-        AppendJsonEscaped(out, kAllUiSprites[i].name);
+        const auto& entry = kAllUiSprites[i];
+        if (!entry.name || !entry.name[0]) continue;
+        if (!firstSprite) out.push_back(',');
+        firstSprite = false;
+        AppendJsonEscaped(out, entry.name);
         out.push_back(':');
-        AppendJsonU64(out, GetUiSpriteAssetIndex(kAllUiSprites[i].sprite));
+        AppendJsonU64(out, GetUiSpriteAssetIndex(entry.sprite));
     }
     out += "},\"classIcons\":{";
     bool first = true;
@@ -2183,10 +2242,12 @@ struct RemoteServer::Impl {
         }
 
         const bool isHtml = (std::strstr(view.contentType, "text/html") != nullptr);
+        const bool isAudio = (std::strstr(view.contentType, "audio/") != nullptr);
         const char* cacheHdr = isHtml ? "Cache-Control: no-cache\r\n"
-                                      : "Cache-Control: public, max-age=300\r\n";
+                                      : (isAudio ? "Cache-Control: public, max-age=86400\r\n"
+                                                 : "Cache-Control: public, max-age=300\r\n");
         SendHttpResponse(s, 200, "OK", view.contentType,
-                         reinterpret_cast<const char*>(view.data), view.size, false, cacheHdr);
+                         reinterpret_cast<const char*>(view.data), view.size, isAudio, cacheHdr);
     }
 
     void HandleApiAssets(SOCKET s, const HttpRequest& req) {

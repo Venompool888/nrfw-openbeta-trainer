@@ -675,6 +675,10 @@ function mimeTypeIdFor(relPath) {
       return 6;
     case '.ico':
       return 7;
+    case '.mp3':
+      return 9;
+    case '.wav':
+      return 10;
     default:
       return 0;
   }
@@ -692,6 +696,7 @@ function collectFiles(dir, baseDir, out = []) {
       if (rel.includes('..') || rel.startsWith('/')) {
         throw new Error(`Unsafe relative path: ${rel}`);
       }
+      if (rel === 'shared/sfx/manifest.json') continue;
       out.push({ rel, full });
     }
   }

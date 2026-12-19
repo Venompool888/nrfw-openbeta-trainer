@@ -13,117 +13,145 @@
 :root {
   color-scheme: dark;
 
-  /* Torchlit Dark Painterly Palette — exact match to src/theme.hpp */
-  --bg-window: #12100e;
-  --bg-card: #1a1714;
-  --bg-card-elevated: #231f1a;
-  --bg-input: #100e0c;
-  --bg-row-alt: #161311;
-  --bg-row-selected: #2e261a;
-  --bg-popover: #201b16;
+  /* Calm Sacrament Obsidian/Umber Palette — exact v0.3.8 sync with src/theme.hpp */
+  --bg-window: #131211;
+  --bg-card: #1a1816;
+  --bg-card-elevated: #211e1b;
+  --bg-input: #141210;
+  --bg-row-alt: #171513;
+  --bg-row-selected: #292319;
+  --bg-popover: #221e1a;
+  --bg-subtle-strip: #171513;
 
-  --border-subtle: #362f27;
-  --border-hover: #574b3b;
-  --border-gold: #967a48;
+  /* Ultra-subtle tonal hairlines (border-light grouping) */
+  --border-subtle: rgba(232, 224, 210, 0.06);
+  --border-hairline: rgba(232, 224, 210, 0.05);
+  --border-hover: rgba(232, 224, 210, 0.14);
+  --border-gold: rgba(207, 166, 91, 0.42);
+  --border-gold-strong: #8c7244;
 
-  --accent-gold: #debe78;
-  --accent-gold-hover: #eed292;
-  --accent-gold-dim: #3b301e;
+  /* Burnished Sacrament Brass & Calm Ivory Text */
+  --accent-gold: #cfa65b;
+  --accent-gold-hover: #dfb96f;
+  --accent-gold-dim: #2b2317;
 
-  --text-primary: #f0ece2;
-  --text-secondary: #a99f90;
-  --text-muted: #736a5e;
-  --text-dark: #14110e;
+  --text-primary: #e8e0d2;
+  --text-section: #dcd2c1;
+  --text-secondary: #a39889;
+  --text-muted: #7c7266;
+  --text-dark: #16130f;
+  --text-alert: #df8080;
 
-  /* Vitals Colors */
-  --bar-track: #0e0c0a;
-  --hp-color: #ba3a3a;
-  --hp-highlight: #d85652;
-  --stamina-color: #539e5c;
-  --stamina-highlight: #72ba7a;
-  --focus-color: #d29a3f;
-  --focus-highlight: #eab860;
+  /* Vitals Colors (calm long-session tones) */
+  --bar-track: #12100e;
+  --hp-color: #b44242;
+  --hp-highlight: #ce5b58;
+  --stamina-color: #559b61;
+  --stamina-highlight: #70b47b;
+  --focus-color: #c99744;
+  --focus-highlight: #dfb262;
 
   /* Status Indicators */
-  --status-connected: #58b06e;
-  --status-waiting: #deac50;
-  --status-offline: #c04d4d;
+  --status-connected: #63ad77;
+  --status-waiting: #d4a454;
+  --status-offline: #c25a5a;
 
-  /* MoonKnight / Venompool888 Freeware Banner Palette */
-  --freeware-bg: #281f12;
-  --freeware-border: #b88f42;
-  --freeware-text: #f8df9c;
-  --freeware-stamp: #dfbc70;
+  /* MoonKnight / Venompool888 Freeware Quiet Whisper Strip Palette */
+  --freeware-bg: #171512;
+  --freeware-border: rgba(207, 166, 91, 0.16);
+  --freeware-text: #bfa475;
+  --freeware-stamp: #b89c6a;
 
-  /* Toggles & Switches */
-  --toggle-off-bg: #211d19;
-  --toggle-off-hover: #2b2620;
-  --toggle-on-bg: #302619;
-  --toggle-on-hover: #3c301f;
-  --switch-track-off: #3a332b;
-  --switch-track-on: #d8b46c;
-  --switch-knob: #f5f1e6;
+  /* Toggles & Switches (borderless tonal rows) */
+  --toggle-off-bg: #161412;
+  --toggle-off-hover: #211e1a;
+  --toggle-on-bg: #252017;
+  --toggle-on-hover: #2e271c;
+  --switch-track-off: #2e2a25;
+  --switch-track-on: #ba944e;
+  --switch-knob: #ece5d8;
 
-  /* Buttons */
-  --btn-bg: #24201b;
-  --btn-hover: #312b24;
-  --btn-pressed: #181512;
-  --btn-primary-bg: #bd9750;
-  --btn-primary-hover: #debe78;
-  --btn-primary-press: #9a793d;
+  /* Buttons (quiet tonal at rest, burnished brass gradient for single primary CTA) */
+  --btn-bg: #23201c;
+  --btn-hover: #2e2923;
+  --btn-pressed: #191714;
+  --btn-primary-bg: #b6904c;
+  --btn-primary-hover: #caa45e;
+  --btn-primary-press: #96753b;
+  --btn-primary-gradient: linear-gradient(180deg, #c9a45a 0%, #9f7d3e 100%);
+  --btn-primary-gradient-hover: linear-gradient(180deg, #d7b268 0%, #ae8b49 100%);
+  --btn-primary-gradient-press: linear-gradient(180deg, #a78442 0%, #866731 100%);
 
   /* Item Rarity Colors */
-  --rarity-common: #c8c1b4;
-  --rarity-common-bg: #24201c;
-  --rarity-magic: #6daeff;
-  --rarity-magic-bg: #172438;
-  --rarity-plagued: #c47cff;
-  --rarity-plagued-bg: #2a1833;
-  --rarity-unique: #f2b74c;
-  --rarity-unique-bg: #332510;
+  --rarity-common: #cbc3b6;
+  --rarity-common-bg: #221f1b;
+  --rarity-magic: #74b2fa;
+  --rarity-magic-bg: #172233;
+  --rarity-plagued: #c484f8;
+  --rarity-plagued-bg: #271830;
+  --rarity-unique: #e6b458;
+  --rarity-unique-bg: #2e2312;
 
-  /* Material 3 Tonal Obsidian-Gold Tokens */
-  --md-sys-color-primary: #debe78;
-  --md-sys-color-on-primary: #14110e;
-  --md-sys-color-primary-container: #3b301e;
-  --md-sys-color-on-primary-container: #f8df9c;
-  --md-sys-color-secondary: #c9b796;
-  --md-sys-color-on-secondary: #1e1913;
-  --md-sys-color-secondary-container: #2e261a;
-  --md-sys-color-on-secondary-container: #f0ece2;
-  --md-sys-color-tertiary: #d29a3f;
-  --md-sys-color-error: #c04d4d;
+  /* Material 3 Tonal Obsidian-Umber Tokens (synced to v0.3.8) */
+  --md-sys-color-primary: #cfa65b;
+  --md-sys-color-on-primary: #16130f;
+  --md-sys-color-primary-container: #2c2418;
+  --md-sys-color-on-primary-container: #e8d3a6;
+  --md-sys-color-secondary: #bfb096;
+  --md-sys-color-on-secondary: #1c1813;
+  --md-sys-color-secondary-container: #282219;
+  --md-sys-color-on-secondary-container: #e8e0d2;
+  --md-sys-color-tertiary: #c99744;
+  --md-sys-color-error: #c25a5a;
   --md-sys-color-on-error: #fff5f5;
-  --md-sys-color-error-container: #451c1c;
-  --md-sys-color-background: #12100e;
-  --md-sys-color-on-background: #f0ece2;
-  --md-sys-color-surface: #12100e;
-  --md-sys-color-on-surface: #f0ece2;
-  --md-sys-color-surface-variant: #231f1a;
-  --md-sys-color-on-surface-variant: #a99f90;
-  --md-sys-color-surface-container-lowest: #0e0c0a;
-  --md-sys-color-surface-container-low: #171411;
-  --md-sys-color-surface-container: #1d1915;
-  --md-sys-color-surface-container-high: #26211b;
-  --md-sys-color-surface-container-highest: #302921;
-  --md-sys-color-outline: #574b3b;
-  --md-sys-color-outline-variant: #362f27;
+  --md-sys-color-error-container: #3d1c1c;
+  --md-sys-color-background: #131211;
+  --md-sys-color-on-background: #e8e0d2;
+  --md-sys-color-surface: #131211;
+  --md-sys-color-on-surface: #e8e0d2;
+  --md-sys-color-surface-variant: #211e1b;
+  --md-sys-color-on-surface-variant: #a39889;
+  --md-sys-color-surface-container-lowest: #141210;
+  --md-sys-color-surface-container-low: #171513;
+  --md-sys-color-surface-container: #1a1816;
+  --md-sys-color-surface-container-high: #211e1b;
+  --md-sys-color-surface-container-highest: #2a2621;
+  --md-sys-color-outline: rgba(232, 224, 210, 0.14);
+  --md-sys-color-outline-variant: rgba(232, 224, 210, 0.06);
 
-  /* Typography */
+  /* Typography — single versatile sans family with tabular-nums for numeric telemetry */
   --font-ui: 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --font-mono: 'Consolas', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono: var(--font-ui);
+
+  --text-heading: 0.9375rem;
+  --text-body: 0.84375rem;
+  --text-sm: 0.78125rem;
+
+  /* Scrollbar Colors (>= 3:1 non-text contrast against #141210 and #1A1816) */
+  --scrollbar-thumb: #786c5e;
+  --scrollbar-thumb-hover: #9a8870;
+  --scrollbar-track: #141210;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-fast: 150ms;
+  --motion-med: 210ms;
 
   /* Radii & Elevation */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 20px;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
   --radius-pill: 999px;
 
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.48);
-  --shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.65);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.62);
+
+  /* Native browser UI accent & root scrollbar color */
+  accent-color: var(--accent-gold);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 /* Shared Base Reset */
@@ -140,9 +168,25 @@ body {
   background-color: var(--bg-window);
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+::selection {
+  background-color: rgba(207, 166, 91, 0.32);
+  color: var(--text-primary);
 }
 
 button,
@@ -153,47 +197,58 @@ textarea {
   color: inherit;
 }
 
+select,
+input,
+textarea {
+  color-scheme: dark;
+}
+
 button {
   cursor: pointer;
 }
 
 button:disabled {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: 0.42;
 }
 
 a {
   color: var(--accent-gold);
 }
 
-:focus-visible {
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--accent-gold);
   outline-offset: 2px;
 }
 
-/* Dark Painterly Scrollbars */
+/* Modern Scrollbar Styling (standard properties first; legacy WebKit guarded) */
 * {
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-hover) var(--bg-input);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
-*::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
 
-*::-webkit-scrollbar-track {
-  background: var(--bg-input);
-}
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
 
-*::-webkit-scrollbar-thumb {
-  background-color: var(--border-hover);
-  border-radius: var(--radius-pill);
-  border: 2px solid var(--bg-input);
-}
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
 
-*::-webkit-scrollbar-thumb:hover {
-  background-color: var(--border-gold);
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: var(--radius-pill);
+    border: 2px solid var(--scrollbar-track);
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
 }
 
 /* Mandatory top-layer scroll containment for modal dialogs */
@@ -204,8 +259,8 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background: rgba(8, 6, 5, 0.72);
-  backdrop-filter: blur(3px);
+  background: rgba(10, 9, 8, 0.72);
+  backdrop-filter: blur(4px);
 }
 
 /* Reduced motion */

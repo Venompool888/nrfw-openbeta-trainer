@@ -66,6 +66,12 @@ public:
     bool DrawSpriteCover(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
                          BYTE alpha = 255, bool pin = true);
 
+    bool DrawSpriteRoundedCover(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
+                                int radius, BYTE alpha = 255, bool pin = true);
+
+    bool DrawSpriteStretchRounded(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
+                                  int radius, BYTE alpha = 255, bool pin = true);
+
     bool DrawSpriteBarFill(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
                            float ratio, BYTE alpha = 255, bool pin = true);
 

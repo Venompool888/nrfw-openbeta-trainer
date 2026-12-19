@@ -264,6 +264,18 @@ struct EditItemAffixesRequest {
     EditAffixSpec facet{};              // guid == 0 clears facet
 };
 
+enum class AttachError : uint8_t {
+    None = 0,
+    ProcessNotFound = 1,
+    SnapshotFailed = 2,
+    OpenProcessAccessDenied = 3,
+    OpenProcessFailed = 4,
+    HandleStripped = 5,
+    ModuleNotFound = 6,
+    RuntimeResolveFailed = 7,
+    WaitingForWorld = 8,
+};
+
 struct LiveSnapshot {
     // Connection & frame state
     bool connected = false;
@@ -272,6 +284,17 @@ struct LiveSnapshot {
     bool hasPredictedFrame = false;
     uint32_t pid = 0;
     std::wstring statusMessage = L"未检测到游戏";
+
+    // Attach diagnostics
+    AttachError attachError = AttachError::ProcessNotFound;
+    uint32_t lastAttachWin32Error = 0;
+    uint32_t candidatePidCount = 0;
+    uint32_t blockedPid = 0;
+    bool processElevated = false;
+    bool seDebugEnabled = false;
+    bool unityWindowFound = false;
+    std::wstring discoveredExeName;
+    std::wstring attachDiagnosticDetail;
 
     // Real-time vitals (Quantum FP converted to float)
     float hp = 0.0f;
@@ -357,7 +380,7 @@ public:
     TrainerEngine& operator=(const TrainerEngine&) = delete;
 
     // Lifecycle
-    bool Start();
+    bool Start(uintptr_t ownerWindow);
     void Stop();
 
     // Language switch for live statusMessage & action toast messages (thread-safe)

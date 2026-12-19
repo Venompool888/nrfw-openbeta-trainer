@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var store: ConnectionStore
     private lateinit var lanDiscovery: LanDiscovery
     private lateinit var npakReader: NpakReader
+    private lateinit var uiSfx: UiSfx
 
     private lateinit var hubContainer: View
     private lateinit var hubContent: View
@@ -107,6 +108,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         store = ConnectionStore(this)
+        uiSfx = UiSfx(this, store)
         npakReader = NpakReader(this)
         lanDiscovery = LanDiscovery(this)
 
@@ -204,7 +206,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupHubLists() {
         val rvDiscovered = findViewById<RecyclerView>(R.id.rvDiscovered)
-        discoveredAdapter = DiscoveredAdapter { pc ->
+        discoveredAdapter = DiscoveredAdapter(uiSfx) { pc ->
             val pin = if (pc.pinRequired) {
                 store.getRecentConnections().firstOrNull {
                     (it.host == pc.ip || pc.altIps.contains(it.host)) && it.port == pc.port
@@ -223,6 +225,7 @@ class MainActivity : AppCompatActivity() {
 
         val rvRecent = findViewById<RecyclerView>(R.id.rvRecent)
         recentAdapter = RecentAdapter(
+            uiSfx = uiSfx,
             onSelect = { conn -> connectTo(conn.host, conn.port, conn.pin, conn.label) },
             onDelete = { conn ->
                 store.removeConnection(conn)
@@ -234,39 +237,49 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupActions() {
-        findViewById<MaterialButton>(R.id.btnScanQr).setOnClickListener {
+        findViewById<MaterialButton>(R.id.btnScanQr).setOnClickListener { view ->
+            uiSfx.playPrimary(view)
             qrLauncher.launch(Intent(this, QrScanActivity::class.java))
         }
 
-        findViewById<MaterialButton>(R.id.btnRescan).setOnClickListener {
+        findViewById<MaterialButton>(R.id.btnRescan).setOnClickListener { view ->
+            uiSfx.playTap(view)
             lanDiscovery.triggerScan()
         }
 
-        swAutoConnect.setOnCheckedChangeListener { _, checked ->
+        swAutoConnect.setOnCheckedChangeListener { buttonView, checked ->
+            if (buttonView.isPressed) {
+                uiSfx.playToggle(buttonView, checked)
+            }
             store.autoConnect = checked
         }
 
-        findViewById<MaterialButton>(R.id.btnConnectManual).setOnClickListener {
+        findViewById<MaterialButton>(R.id.btnConnectManual).setOnClickListener { view ->
             val host = etHost.text?.toString()?.trim().orEmpty()
             val portRaw = etPort.text?.toString()?.trim().orEmpty()
             val pin = etPin.text?.toString()?.trim().orEmpty()
             if (host.isEmpty()) {
+                uiSfx.playError(view)
                 Toast.makeText(this, R.string.err_invalid_host, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             val port = portRaw.toIntOrNull()
             if (port == null || port !in 1..65535) {
+                uiSfx.playError(view)
                 Toast.makeText(this, R.string.err_invalid_port, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
+            uiSfx.playPrimary(view)
             connectTo(host, port, pin, host)
         }
 
-        findViewById<MaterialButton>(R.id.btnWebBackHub).setOnClickListener {
+        findViewById<MaterialButton>(R.id.btnWebBackHub).setOnClickListener { view ->
+            uiSfx.playTap(view)
             showConnectionHub()
         }
 
-        findViewById<MaterialButton>(R.id.btnWebRetry).setOnClickListener {
+        findViewById<MaterialButton>(R.id.btnWebRetry).setOnClickListener { view ->
+            uiSfx.playPrimary(view)
             webErrorOverlay.visibility = View.GONE
             loadTrainerWebView()
         }
@@ -428,6 +441,7 @@ class MainActivity : AppCompatActivity() {
         webViewInitialized = true
 
         webView.setBackgroundColor(Color.parseColor("#12100E"))
+        webView.isHapticFeedbackEnabled = true
         with(webView.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -454,6 +468,15 @@ class MainActivity : AppCompatActivity() {
                 connectedHostProvider = { activeHostLabel }
             ),
             "AndroidBridge"
+        )
+
+        webView.addJavascriptInterface(
+            AndroidSfxBridge(
+                activity = this,
+                hapticTargetView = webView,
+                uiSfx = uiSfx
+            ),
+            "AndroidSfx"
         )
 
         webView.webViewClient = TrainerWebViewClient(
@@ -514,6 +537,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         lanDiscovery.release()
+        uiSfx.release()
         probeExecutor.shutdownNow()
         if (webViewInitialized) {
             webView.destroy()
@@ -530,6 +554,7 @@ class MainActivity : AppCompatActivity() {
     // ==================== Adapters ====================
 
     private class DiscoveredAdapter(
+        private val uiSfx: UiSfx,
         private val onConnect: (DiscoveredPc) -> Unit
     ) : RecyclerView.Adapter<DiscoveredAdapter.Holder>() {
 
@@ -571,8 +596,14 @@ class MainActivity : AppCompatActivity() {
             } else {
                 ctx.getString(R.string.badge_open)
             }
-            holder.itemView.setOnClickListener { onConnect(pc) }
-            holder.btnConnect.setOnClickListener { onConnect(pc) }
+            holder.itemView.setOnClickListener { view ->
+                uiSfx.playTap(view)
+                onConnect(pc)
+            }
+            holder.btnConnect.setOnClickListener { view ->
+                uiSfx.playPrimary(view)
+                onConnect(pc)
+            }
         }
 
         override fun getItemCount(): Int = items.size
@@ -590,6 +621,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private class RecentAdapter(
+        private val uiSfx: UiSfx,
         private val onSelect: (SavedConnection) -> Unit,
         private val onDelete: (SavedConnection) -> Unit
     ) : RecyclerView.Adapter<RecentAdapter.Holder>() {
@@ -616,8 +648,14 @@ class MainActivity : AppCompatActivity() {
             }
             holder.tvLabel.text = title
             holder.tvMeta.text = if (item.pin.isNotEmpty()) "PIN 已保存" else "免 PIN / 运行时输入"
-            holder.itemView.setOnClickListener { onSelect(item) }
-            holder.btnDelete.setOnClickListener { onDelete(item) }
+            holder.itemView.setOnClickListener { view ->
+                uiSfx.playTap(view)
+                onSelect(item)
+            }
+            holder.btnDelete.setOnClickListener { view ->
+                uiSfx.playTap(view)
+                onDelete(item)
+            }
         }
 
         override fun getItemCount(): Int = items.size

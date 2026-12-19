@@ -258,3 +258,21 @@ export function matchesBagFilter(cat, filterId) {
       return true;
   }
 }
+
+export function soundToggleLabel(enabled) {
+  return enabled
+    ? t('音效开 (点击静音)', 'UI Sound On (click to mute)')
+    : t('音效关 (点击开启)', 'UI Sound Off (click to unmute)');
+}
+
+export function soundToggleShort(enabled) {
+  return enabled
+    ? t('音效开', 'Sound On')
+    : t('音效关', 'Sound Off');
+}
+
+export function soundToggleToast(enabled) {
+  return enabled
+    ? t('已开启界面音效', 'UI sound effects enabled')
+    : t('已关闭界面音效', 'UI sound effects muted');
+}
