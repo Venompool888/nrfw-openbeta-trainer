@@ -51,6 +51,7 @@ const HOST_STORAGE_KEY = 'nrfw_host_override';
 const KEEP_SCREEN_KEY = 'nrfw_keep_screen_on';
 const PAGE_SIZE = 60;
 const MAX_AFFIXES = 6;
+const TOGGLE_KEYS = ['lockHp', 'lockStamina', 'infiniteFocus', 'invincible', 'invisible', 'infiniteDurability', 'freeUpgrades'];
 
 const RARITY_COLORS = ['#F0ECE2', '#6CB4FF', '#C88AFF', '#EEC264'];
 const RARITY_BG_SPRITES = ['SlotBgNormal', 'SlotBgMagical', 'SlotBgPlagued', 'SlotBgUnique'];
@@ -356,13 +357,15 @@ function applyTranslations() {
   $('lbl-hp').textContent = t('生命 HP', 'HP');
   $('lbl-stamina').textContent = t('耐力 STAM', 'Stamina');
   $('lbl-focus').textContent = t('专注 FOCUS', 'Focus');
-  $('title-toggles').textContent = t('实时保护', 'Protections');
+  $('title-toggles').textContent = t('实时开关', 'Live Toggles');
   $('lbl-tgl-hp').textContent = t('锁血', 'Lock HP');
   $('lbl-tgl-stam').textContent = t('无限耐力', 'Inf Stamina');
   $('lbl-tgl-focus').textContent = t('无限专注', 'Inf Focus');
   $('lbl-tgl-invinc').textContent = t('无敌', 'Invincible');
   $('lbl-tgl-invis').textContent = t('隐身', 'Invisible');
   $('lbl-tgl-dura').textContent = t('无限耐久', 'Inf Durability');
+  $('lbl-tgl-free-upgrades').textContent = t('装备升级、附魔与达诺斯建造免费', 'Free gear upgrades, enchants & Danos projects');
+  $('hint-tgl-free-upgrades').textContent = t('F7 · 免材料和金钱 · 仅限离线单人', 'F7 · No materials or coins · Offline single-player only');
   $('title-level').textContent = t('角色等级', 'Character Level');
   $('btn-lvl-apply').textContent = t('应用', 'Set');
   $('title-cerim').textContent = t('圣灵核心', 'Cerim Core');
@@ -691,11 +694,11 @@ function renderVitals(snap) {
 
   // Sync toggles
   const tgl = snap.toggles || {};
-  const keys = ['lockHp', 'lockStamina', 'infiniteFocus', 'invincible', 'invisible', 'infiniteDurability'];
-  for (const k of keys) {
+  for (const k of TOGGLE_KEYS) {
     const input = $(`tgl-${k}`);
     if (!input) continue;
     const on = Boolean(tgl[k]);
+    if (k === 'freeUpgrades') input.disabled = !api.canSetFreeUpgrades;
     if (input.checked !== on) input.checked = on;
     const tile = input.closest('.m3-toggle-tile');
     if (tile) tile.classList.toggle('is-on', on);
@@ -730,7 +733,7 @@ function renderVitals(snap) {
 
   // Action feedback toast
   const seq = Number(snap.lastActionSeq);
-  if (Number.isFinite(seq) && seq > 0) {
+  if (Number.isFinite(seq) && seq >= 0) {
     if (state.lastActionSeqSeen === -1) {
       state.lastActionSeqSeen = seq;
     } else if (seq !== state.lastActionSeqSeen) {
@@ -1668,13 +1671,18 @@ function bindEvents() {
     btn.addEventListener('click', () => setTab(btn.dataset.tab));
   }
 
-  // 2x3 Protection switches
-  const toggleKeys = ['lockHp', 'lockStamina', 'infiniteFocus', 'invincible', 'invisible', 'infiniteDurability'];
-  for (const k of toggleKeys) {
+  // Real-time switches
+  for (const k of TOGGLE_KEYS) {
     const input = $(`tgl-${k}`);
     if (!input) continue;
     input.addEventListener('change', () => {
       const next = input.checked;
+      if (k === 'freeUpgrades') {
+        // Only a confirmed engine snapshot may change this switch.
+        input.checked = Boolean(api.lastSnapshot?.toggles?.freeUpgrades);
+        api.setToggles({ [k]: next }).catch(() => {});
+        return;
+      }
       const tile = input.closest('.m3-toggle-tile');
       if (tile) tile.classList.toggle('is-on', next);
       haptic('toggle');
@@ -2059,6 +2067,7 @@ function bindEvents() {
   api.on('status', () => {
     updateStatusPill();
     renderConnectionInfo();
+    $('tgl-freeUpgrades').disabled = !api.canSetFreeUpgrades;
   });
   api.on('vitals', (snap) => {
     renderVitals(snap);

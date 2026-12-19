@@ -609,7 +609,17 @@ body {
   transition: background-color 140ms ease, border-color 140ms ease;
 }
 
-.toggle-tile:hover {
+.toggle-tile[data-toggle="freeUpgrades"] {
+  grid-column: 1 / -1;
+}
+
+.toggle-text .hint {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
+}
+
+.toggle-tile:hover:not(:disabled) {
   background: var(--toggle-off-hover);
   border-color: var(--border-hover);
 }

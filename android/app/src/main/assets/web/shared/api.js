@@ -11,6 +11,7 @@
  * ============================================================================ */
 
 import { initSprites, setSpriteMap } from './sprites.js';
+import { t } from './i18n.js';
 
 const PIN_STORAGE_KEY = 'nrfw_pin';
 
@@ -216,7 +217,10 @@ export class TrainerApiClient {
     } catch (err) {
       if (!err.authRequired) {
         this._emit('error', err);
-        this._emit('toast', { ok: false, message: err.message || 'Request failed', path });
+        const message = err.message === 'free_upgrades_unavailable'
+          ? t('F7 暂不可用，请进入受支持的离线单人王国', 'F7 unavailable. Enter a supported offline realm.')
+          : err.message || 'Request failed';
+        this._emit('toast', { ok: false, message, path });
       }
       throw err;
     }
@@ -472,6 +476,12 @@ export class TrainerApiClient {
   }
 
   // ---- Core & Progression ----
+
+  get canSetFreeUpgrades() {
+    const connected = this.connectionState === 'sse' || this.connectionState === 'polling';
+    const s = this.lastSnapshot;
+    return connected && Boolean(s?.freeUpgradesAvailable || s?.toggles?.freeUpgrades);
+  }
 
   setToggles(patch) {
     return this._postAction('/api/toggles', patch || {});

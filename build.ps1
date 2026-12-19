@@ -13,6 +13,7 @@ param(
     [switch]$Debug,
     [switch]$RebuildAssets,
     [switch]$RebuildWeb,
+    [switch]$TestUpgradeCosts,
     [string]$OutputPath = ""
 )
 
@@ -86,6 +87,23 @@ $NodeExe = Resolve-NodeExe
 
 New-Item -ItemType Directory -Force -Path $ObjDir  | Out-Null
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+
+if ($TestUpgradeCosts) {
+    $TestExe = Join-Path $ObjDir "upgrade_costs.exe"
+    $TestSources = @(
+        (Join-Path $RootDir "tests\upgrade_costs.cpp"),
+        (Join-Path $SrcDir "il2cpp_resolver.cpp"),
+        (Join-Path $SrcDir "item_catalog.cpp"),
+        (Join-Path $SrcDir "shortcut_catalog.cpp")
+    )
+    & $ZigExe c++ -target x86_64-windows-gnu -std=c++20 -O2 -s -static -Wall -Wextra `
+        -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -fno-access-control `
+        "-I$SrcDir" @TestSources -o $TestExe -luser32 -ladvapi32
+    if ($LASTEXITCODE -ne 0) { throw "Upgrade cost test build failed ($LASTEXITCODE)" }
+    & $TestExe
+    if ($LASTEXITCODE -ne 0) { throw "Upgrade cost test failed ($LASTEXITCODE)" }
+    return
+}
 
 # Clean up any previously parked old running binaries that have since exited
 Get-ChildItem -Path $ObjDir -Filter "NRFW_OpenBeta_Trainer.*.bak" -ErrorAction SilentlyContinue | ForEach-Object {

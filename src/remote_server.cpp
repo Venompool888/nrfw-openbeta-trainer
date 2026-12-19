@@ -1230,7 +1230,11 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.invisible);
     out += ",\"infiniteDurability\":";
     AppendJsonBool(out, snap.infiniteDurability);
+    out += ",\"freeUpgrades\":";
+    AppendJsonBool(out, snap.freeUpgrades);
     out += "}";
+    out += ",\"freeUpgradesAvailable\":";
+    AppendJsonBool(out, snap.freeUpgradesAvailable);
 
     out += ",\"lastActionSeq\":";
     AppendJsonU64(out, snap.lastActionSeq);
@@ -2293,6 +2297,19 @@ struct RemoteServer::Impl {
         const std::string_view path = req.path;
 
         if (path == "/api/toggles") {
+            // Validate the new toggle before applying any part of a batched request.
+            if (root.Find("freeUpgrades")) {
+                bool enabled = false;
+                if (!TryGetBool(root, "freeUpgrades", enabled)) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_free_upgrades");
+                    return;
+                }
+                if (enabled && !engine->GetSnapshot().freeUpgradesAvailable) {
+                    SendJsonError(s, 409, "Conflict", "free_upgrades_unavailable");
+                    return;
+                }
+                engine->SetFreeUpgrades(enabled);
+            }
             bool b = false;
             if (TryGetBool(root, "lockHp", b)) engine->SetLockHp(b);
             if (TryGetBool(root, "lockStamina", b)) engine->SetLockStamina(b);

@@ -23,6 +23,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 - **Tab 1 — Core & Classes**:
   - Real-time 20Hz painterly **HP / Stamina / Focus** bars.
   - Global hotkeys (**F1–F6**, avoiding F8/F9): **Lock HP**, **Lock Stamina**, **Infinite Focus**, **Invincible / Prevent Death**, **Invisibility**, **Infinite Durability** — all cleanly restored on toggle-off or exit. **Infinite Durability (F6)** continuously keeps equipped gear, tools, torches, fishing rods, and damaged bag items at max durability so all active `*ScalesWithDurability` affixes stay at maximum bonus (items already broken at `0` durability before enabling F6 may need to be unequipped and re-equipped to refresh modifiers).
+  - **[F7 · Free gear upgrades, enchants and Danos projects](docs/free-upgrades.md)** on Open Beta 36823, in a local solo realm. Switch it on before opening the vendor menu. No coins or materials are required for those services. Gem insertion still uses the selected gem. Progression gates, construction time and shop prices stay in effect.
   - **Level Editor (1–60)** + **Cerim Core Currency Editor (0–99,999)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
 - **Tab 2 — Visual Inventory & Affixes**:
   - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
@@ -95,7 +96,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 - **零外部运行库依赖**：Zig C++20 静态编译，仅依赖 Windows 系统 DLL，无 `libstdc++` / `libgcc` / `winpthread` / `vcruntime` 外部依赖。
 - **游戏原版暗黑手绘视觉风格**：内置官方 Open Beta UI 套件、**2,234 个物品实景图标**与 **25 个职业徽章**（通过 Windows 原生 WIC + `AlphaBlend` + 256 项有界 LRU 缓存渲染），高 DPI 自适应（支持 100%–250% 缩放），闲置 CPU 占用 `< 1%`。
 - **双帧同步与安全还原**：后台自适应内存引擎同时同步 Quantum **Verified + Predicted** 帧；关闭保护开关或退出修改器时自动恢复游戏原始标记。
-- **完全兼容汉化补丁（`nrfw_zh`）**：全局热键使用 `F1–F6` 避让 `F8/F9`，并支持一键 **F9 零重启热重载汉化** 与游戏运行中词库 JSON 实时热更新。
+- **完全兼容汉化补丁（`nrfw_zh`）**：全局热键使用 `F1–F7` 避让 `F8/F9`，并支持一键 **F9 零重启热重载汉化** 与游戏运行中词库 JSON 实时热更新。
 
 ### 功能总览
 
@@ -103,6 +104,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 | 模块 | 功能 | 说明 |
 | --- | --- | --- |
 | 顶部状态栏 | 连接状态 / PID / 语言切换 / 窗口置顶 | 自动检测并附加 `NoRestForTheWicked.exe`，支持 `EN/中文` 一键切换与置顶显示 |
+| [免费升级与建造](docs/free-upgrades.md) | `F7` 装备升级、附魔与达诺斯建造免费 | 限 Open Beta 36823 本地单人王国。进入商人菜单前开启，已有材料和金钱不扣除。保留装备等级上限、项目条件及施工时间。关闭后重新打开菜单恢复原费用。 |
 | 实时状态 | 原版手绘 HP / 体力 / 专注条 | 20Hz 实时监控当前值与上限 |
 | 实时保护开关 | `F1` 实时锁血 / `F2` 实时锁体力 / `F3` 无限专注 / `F4` 无敌防死 / `F5` 隐身模式 / `F6` 无限耐久 | 关闭开关或退出修改器时自动恢复默认状态与游戏原始标记；`F6` 实时将已装备装备、工具、火把、鱼竿及背包内受损物品保持满耐久，使所有 `*ScalesWithDurability` 词条始终保持最高加成（开启 `F6` 前已归 `0` 损坏的物品如需恢复词条加成请卸下重装） |
 | 角色等级与塞利姆核心 | 等级修改（1–60）与核心货币（0–99,999） | 实时显示当前等级、经验与未花费塞利姆核心，支持手动输入或等级（`-1` / `+1` / `+5` / `设为 60`）与核心（`-1` / `+1` / `+5` / `+10`）（双帧直写持久化，重开核心界面刷新显示） |

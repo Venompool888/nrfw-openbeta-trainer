@@ -488,8 +488,8 @@ button, input, select, a {
 .bar-stam-fallback { background: linear-gradient(180deg, #72BA7A 0%, #539E5C 100%); }
 .bar-focus-fallback { background: linear-gradient(180deg, #EAB860 0%, #D29A3F 100%); }
 
-/* ==================== 2x3 M3 SWITCHES ==================== */
-.toggle-grid-2x3 {
+/* ==================== M3 SWITCHES ==================== */
+.toggle-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
@@ -508,6 +508,15 @@ button, input, select, a {
   cursor: pointer;
   user-select: none;
   transition: background-color 150ms ease, border-color 150ms ease, transform 90ms ease;
+}
+
+.m3-toggle-tile[data-toggle="freeUpgrades"] {
+  grid-column: 1 / -1;
+}
+
+.m3-toggle-tile:has(.m3-switch:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .m3-toggle-tile:active {
@@ -2249,7 +2258,7 @@ dialog.bottom-sheet::backdrop {
     padding: 10px 12px;
   }
 
-  .toggle-grid-2x3 {
+  .toggle-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 

@@ -125,13 +125,15 @@ const I18N_DICT = {
   hp: ['生命 HP', 'HP'],
   stamina: ['体力 Stamina', 'Stamina'],
   focus: ['专注 Focus', 'Focus'],
-  secToggles: ['实时保护开关 (F1–F6)', 'Live Toggles (F1–F6)'],
+  secToggles: ['实时开关 (F1–F7)', 'Live Toggles (F1–F7)'],
   tgHp: ['实时锁血', 'Lock HP'],
   tgStamina: ['实时锁体力', 'Lock Stamina'],
   tgFocus: ['无限专注', 'Infinite Focus'],
   tgInvincible: ['无敌防死', 'Invincible'],
   tgInvisible: ['隐身模式', 'Invisibility'],
   tgDurability: ['无限耐久', 'Inf Durability'],
+  tgFreeUpgrades: ['装备升级、附魔与达诺斯建造免费', 'Free gear upgrades, enchants & Danos projects'],
+  tgFreeUpgradesHint: ['免材料和金钱 · 仅限离线单人', 'No materials or coins · Offline single-player only'],
   secProgression: ['角色等级与塞利姆核心', 'Level & Cerim Core'],
   lblLevel: ['等级 (1–60)', 'Level (1–60)'],
   lblCerim: ['塞利姆核心 (0–99,999)', 'Cerim Core (0–99,999)'],
@@ -593,6 +595,16 @@ function renderVitalsAndToggles() {
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
     const key = btn.dataset.toggle;
     btn.setAttribute('aria-pressed', toggles[key] ? 'true' : 'false');
+    if (key === 'freeUpgrades') btn.disabled = !api.canSetFreeUpgrades;
+  }
+
+  // SSE can report a completed toggle on a vitals-only update.
+  if (s.lastActionSeq && s.lastActionSeq !== state.lastActionSeq) {
+    state.lastActionSeq = s.lastActionSeq;
+    if (s.lastActionMessage) {
+      $('lastActionStatus').textContent = s.lastActionMessage;
+      showToast(s.lastActionMessage, s.lastActionSuccess !== false);
+    }
   }
 
   if (!state.dirtyInputs.has('inputLevel') && Number.isFinite(s.level) && s.level > 0) {
@@ -1533,12 +1545,12 @@ function bindEvents() {
   trackDirty('inputCopper', 'currencySplit');
   trackDirty('inputCrucible');
 
-  // Toggles (F1-F6)
+  // Toggles (F1-F7)
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
     btn.addEventListener('click', () => {
       const key = btn.dataset.toggle;
       const cur = btn.getAttribute('aria-pressed') === 'true';
-      btn.setAttribute('aria-pressed', cur ? 'false' : 'true');
+      if (key !== 'freeUpgrades') btn.setAttribute('aria-pressed', cur ? 'false' : 'true');
       api.setToggles({ [key]: !cur }).catch(() => {});
     });
   }
@@ -1907,7 +1919,10 @@ function bindEvents() {
 
 // ---- API Event Wiring & Bootstrap ----
 function wireApiEvents() {
-  api.on('status', () => renderConnectionPill());
+  api.on('status', () => {
+    renderConnectionPill();
+    $('btnFreeUpgrades').disabled = !api.canSetFreeUpgrades;
+  });
 
   api.on('auth-required', () => {
     renderConnectionPill();
@@ -1920,13 +1935,6 @@ function wireApiEvents() {
 
   api.on('snapshot', (snap) => {
     state.snapshot = snap;
-    if (snap.lastActionSeq && snap.lastActionSeq !== state.lastActionSeq) {
-      state.lastActionSeq = snap.lastActionSeq;
-      if (snap.lastActionMessage) {
-        $('lastActionStatus').textContent = snap.lastActionMessage;
-        showToast(snap.lastActionMessage, snap.lastActionSuccess !== false);
-      }
-    }
     renderConnectionPill();
     renderVitalsAndToggles();
     renderClasses();
