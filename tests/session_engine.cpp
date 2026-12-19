@@ -632,6 +632,7 @@ struct EngineFixture {
         std::puts("PASS co-op P2 radar, peer-opened ladder, target movement, missing positions and trigger scope");
     }
 
+    void commandCancellation(uint64_t rev);
     void personalCommands(uint64_t rev);
 
     // Two independent player slots and two separate frame images. P1 is
@@ -767,6 +768,8 @@ struct EngineFixture {
         assert(engine.RequestSetLevel(snap.worldRevision, 50));
         session.put(kOffSessionDefinitionType, 7);
         assert(!tick().writeAllowed && verified.currentLevel() == 24);
+        session.put(kOffSessionDefinitionType, 2);
+        commandCancellation(tick().worldRevision);
         std::puts("PASS co-op P2 F1/F2/F3/F6 repeated costs, two frames, peer isolation and stale edits");
     }
 

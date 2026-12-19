@@ -69,6 +69,39 @@ struct SessionReplies {
     }
 };
 
+void EngineFixture::commandCancellation(uint64_t rev) {
+    // A delayed acknowledgement from an obsolete session must not cause
+    // a fallback credit or allow the rest of the old queue to execute.
+    SessionReplies replies(*this);
+    auto& proc = worker.proc;
+    const auto balance = verified.wallet.number(32 + kOffHeroInvGold);
+    const auto level = verified.currentLevel();
+    assert(engine.RequestAddGold(rev, 11));
+    assert(engine.RequestSetLevel(rev, 42));
+    auto disconnected = replies.run(1, [&](const auto& req, auto& out, int) {
+        assert(req.op == kSimOpGold && req.goldDelta == 11);
+        assert(proc.Write(session.addr() + kOffSessionDefinitionType, 7)); // reconnecting
+        const auto start = GetTickCount64();
+        uint32_t cancelled = 0;
+        while (GetTickCount64() - start < 600) {
+            assert(proc.Read(replies.mailbox + offsetof(SimBridgeMailbox, cancelled), cancelled));
+            if (cancelled) break;
+            Sleep(2);
+        }
+        assert(cancelled);
+        out.goldResult = 1;
+    });
+    assert(!disconnected.writeAllowed && !disconnected.lastActionSuccess);
+    assert(verified.wallet.number(32 + kOffHeroInvGold) == balance && predicted.wallet.number(32 + kOffHeroInvGold) == balance);
+    assert(verified.currentLevel() == level && predicted.currentLevel() == level);
+    assert(worker.commandQueue.empty());
+    session.put(kOffSessionDefinitionType, 2);
+    auto back = tick();
+    assert(back.writeAllowed && back.worldRevision != rev && !engine.RequestAddGold(rev, 11));
+    assert(back.gold == balance && back.level == level);
+    std::puts("PASS co-op reconnect cancels an in-flight acknowledgement, no fallback credit or stale batch replay");
+}
+
 void EngineFixture::personalCommands(uint64_t rev) {
     SessionReplies replies(*this);
     constexpr size_t balance = 32 + kOffHeroInvGold;
