@@ -309,6 +309,8 @@ struct UiLayout {
     RECT heroTileRc{};
     RECT itemLevelFrame{};
     RECT itemCountFrame{};
+    RECT potSockRect{};
+    RECT potLinkRect{};
     RECT potStoredFrame{};
 
     RECT rightDetailCard{};
@@ -2321,16 +2323,18 @@ private:
                     MoveWindow(hBtnItemStatsApply_, brx - wApp, rRow1, wApp, rowH, TRUE);
 
                     // Row 2: Potential Sockets / Fusion Links / Stored Potential  |  Set Pot / Max Sock
-                    int px = inL + S(30);
-                    const int wSock = S(48);
+                    int px = inL + S(32);
+                    const int wSock = S(52);
+                    layout_.potSockRect = { px, rRow2, px + wSock, rRow2 + rowH };
                     MoveWindow(hComboPotSockets_, px, rRow2, wSock, S(140), TRUE);
                     px += wSock + S(34);
 
-                    const int wLink = S(42);
+                    const int wLink = S(46);
+                    layout_.potLinkRect = { px, rRow2, px + wLink, rRow2 + rowH };
                     MoveWindow(hComboFusionLinks_, px, rRow2, wLink, S(120), TRUE);
                     px += wLink + S(34);
 
-                    const int wPts = S(46);
+                    const int wPts = S(44);
                     layout_.potStoredFrame = { px, rRow2, px + wPts, rRow2 + rowH };
                     MoveWindow(hEditStoredPot_, px + S(2), rRow2 + S(5), wPts - S(4), rowH - S(8), TRUE);
 
@@ -4422,11 +4426,11 @@ private:
             const bool linkEn = hComboFusionLinks_ && IsWindowEnabled(hComboFusionLinks_);
             const bool ptsEn  = hEditStoredPot_ && IsWindowEnabled(hEditStoredPot_);
             const wchar_t* sockLbl = (potSocketsComboMode_ == 3) ? T(L"外孔:", L"Ext:") : T(L"孔位:", L"Sock:");
-            DrawTextStyled(hdc, sockLbl, { rc.left + S(14), layout_.potStoredFrame.top, rc.left + S(42), layout_.potStoredFrame.bottom },
-                           fonts_.small, sockEn ? kTextSecondary : kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawTextStyled(hdc, T(L"融合:", L"Link:"), { rc.left + S(92), layout_.potStoredFrame.top, rc.left + S(124), layout_.potStoredFrame.bottom },
+            DrawTextStyled(hdc, sockLbl, { rc.left + S(12), layout_.potSockRect.top, layout_.potSockRect.left - S(2), layout_.potSockRect.bottom },
+                           fonts_.small, sockEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"融合:", L"Link:"), { layout_.potSockRect.right + S(2), layout_.potLinkRect.top, layout_.potLinkRect.left - S(2), layout_.potLinkRect.bottom },
                            fonts_.small, linkEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            DrawTextStyled(hdc, T(L"潜能:", L"Pts:"), { layout_.potStoredFrame.left - S(32), layout_.potStoredFrame.top, layout_.potStoredFrame.left - S(2), layout_.potStoredFrame.bottom },
+            DrawTextStyled(hdc, T(L"潜能:", L"Pts:"), { layout_.potLinkRect.right + S(2), layout_.potStoredFrame.top, layout_.potStoredFrame.left - S(2), layout_.potStoredFrame.bottom },
                            fonts_.small, ptsEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.potStoredFrame, S(4), kBgInput, (ptsEn && GetFocus() == hEditStoredPot_) ? kAccentGold : kBorderSubtle, 1);
         }
@@ -4708,6 +4712,8 @@ private:
             case ID_LIST_CUR_AFFIXES:     DrawCurAffixListItem(dis);     return;
             case ID_LIST_CATALOG_AFFIXES: DrawCatalogAffixListItem(dis); return;
             case ID_COMBO_ITEM_RARITY:
+            case ID_COMBO_POT_SOCKETS:
+            case ID_COMBO_FUSION_LINKS:
             case ID_COMBO_GIVE_RARITY:
             case ID_COMBO_CATALOG_CAT:
             case ID_COMBO_AFFIX_TYPE:     DrawDarkComboItem(dis);        return;
@@ -5240,6 +5246,8 @@ private:
                         case ID_LIST_CUR_AFFIXES:
                         case ID_LIST_CATALOG_AFFIXES: mis->itemHeight = static_cast<UINT>(S(24)); return TRUE;
                         case ID_COMBO_ITEM_RARITY:
+                        case ID_COMBO_POT_SOCKETS:
+                        case ID_COMBO_FUSION_LINKS:
                         case ID_COMBO_GIVE_RARITY:
                         case ID_COMBO_CATALOG_CAT:
                         case ID_COMBO_AFFIX_TYPE:     mis->itemHeight = static_cast<UINT>(S(22)); return TRUE;

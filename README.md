@@ -1,4 +1,4 @@
-# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.2`)
+# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.3`)
 
 A standalone, zero-dependency, pure-external Windows desktop trainer for **No Rest for the Wicked — Open Beta** (Unity 6 / IL2CPP / Photon Quantum), with automatic **Chinese / English** OS language detection and instant 1-click live UI switching.
 
