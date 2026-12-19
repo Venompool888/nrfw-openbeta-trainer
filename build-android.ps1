@@ -193,6 +193,19 @@ function Generate-LauncherIcons([string]$pakFile, [string]$resRoot) {
             $fg.Dispose()
             $fgBmp.Dispose()
         }
+
+        # Extract additional official painterly UI PNGs for native Android Connection Hub
+        $extraSprites = @{
+            "img_logo_horizontal.png"    = 42
+            "img_divider_wicked.png"     = 36
+            "img_ornament_top.png"       = 38
+            "img_header_banner_gold.png" = 35
+        }
+        foreach ($name in $extraSprites.Keys) {
+            $idx = $extraSprites[$name]
+            $raw = Extract-NpakEntry -pakFile $pakFile -entryIndex $idx
+            [System.IO.File]::WriteAllBytes((Join-Path $fgDir $name), $raw)
+        }
     } finally {
         $srcImg.Dispose()
         $ms.Dispose()
@@ -312,6 +325,11 @@ New-Item -ItemType Directory -Force -Path (Join-Path $webDst "shared") | Out-Nul
 Copy-Item -Force $PakPath (Join-Path $AssetsDir "nrfw_assets.pak")
 Copy-Item -Recurse -Force (Join-Path $mobileSrc "*") (Join-Path $webDst "mobile")
 Copy-Item -Recurse -Force (Join-Path $sharedSrc "*") (Join-Path $webDst "shared")
+$iconsSrc = Join-Path $WebDir "icons"
+if (Test-Path $iconsSrc) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $webDst "icons") | Out-Null
+    Copy-Item -Recurse -Force (Join-Path $iconsSrc "*") (Join-Path $webDst "icons")
+}
 if (Test-Path $manifestSrc) {
     Copy-Item -Force $manifestSrc (Join-Path $webDst "manifest.json")
 }

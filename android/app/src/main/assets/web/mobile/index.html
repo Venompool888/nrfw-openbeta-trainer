@@ -15,13 +15,15 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#12100E">
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>NRFW Open Beta Trainer — Mobile Companion</title>
   <link rel="manifest" href="../manifest.json">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
   <link rel="stylesheet" href="../shared/tokens.css">
   <link rel="stylesheet" href="./mobile.css">
 </head>
@@ -39,14 +41,23 @@
       <div class="top-bar-actions">
         <button type="button" class="icon-chip-btn" id="btn-lang-toggle" aria-label="Switch language">EN</button>
         <a class="icon-chip-btn link-btn" id="btn-pc-link" href="/pc" aria-label="Desktop view">
-          <span aria-hidden="true">🖥</span>
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.9"/>
+            <path d="M8 20h8M12 16v4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+          </svg>
           <span class="btn-label-sm" id="label-pc-link">PC</span>
         </a>
         <button type="button" class="icon-chip-btn android-only" id="btn-android-hub" hidden aria-label="Connection Hub">
-          <span aria-hidden="true">📡</span>
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
+            <path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13M18.5 5.5a9.2 9.2 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
         </button>
         <button type="button" class="icon-chip-btn android-only" id="btn-android-wake" hidden aria-pressed="false" aria-label="Keep screen on">
-          <span aria-hidden="true">☀</span>
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.9"/>
+            <path d="M12 2.8v2.4M12 18.8v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.8 12h2.4M18.8 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
         </button>
       </div>
     </header>
@@ -369,6 +380,14 @@
               <span class="kv-v" id="val-conn-host">--</span>
             </div>
             <div class="kv-row">
+              <span class="kv-k" id="lbl-conn-port">动态端口</span>
+              <code class="kv-v" id="val-conn-port">--</code>
+            </div>
+            <div class="kv-row">
+              <span class="kv-k" id="lbl-conn-mdns">mDNS 发现</span>
+              <code class="kv-v" id="val-conn-mdns">_nrfw-trainer._tcp.local.</code>
+            </div>
+            <div class="kv-row">
               <span class="kv-k" id="lbl-conn-pin">PIN 验证</span>
               <span class="kv-v" id="val-conn-pin">--</span>
             </div>
@@ -376,6 +395,10 @@
               <span class="kv-k" id="lbl-conn-ver">服务端版本</span>
               <span class="kv-v" id="val-conn-ver">--</span>
             </div>
+          </div>
+          <div class="endpoints-box" id="conn-endpoints-box" hidden>
+            <div class="endpoints-title" id="lbl-conn-endpoints">局域网 / VPN 端点</div>
+            <div class="endpoints-list" id="conn-endpoints-list"></div>
           </div>
           <div class="android-only android-settings-block" id="android-settings-block" hidden>
             <label class="m3-switch-row">
@@ -416,11 +439,13 @@
         </article>
 
         <article class="m3-card attribution-card">
+          <img class="attr-ornament" id="img-attr-ornament" alt="" aria-hidden="true">
           <div class="card-head">
             <h2 class="card-title" id="title-attr">作者与免费声明</h2>
             <img class="attr-emblem" id="img-attr-emblem" alt="" aria-hidden="true">
           </div>
           <p class="attr-author" id="attr-author">MoonKnight (Venompool888)</p>
+          <img class="painterly-divider" id="img-attr-divider" alt="" aria-hidden="true">
           <p class="attr-banner" id="attr-banner"></p>
           <p class="attr-copy" id="attr-copy"></p>
           <p class="attr-stamp" id="attr-stamp"></p>
@@ -512,7 +537,10 @@
 
       <!-- Potential / Gem Sockets Card -->
       <section class="sheet-section" id="sec-insp-potential" hidden>
-        <h2 class="sheet-sec-title" id="lbl-insp-potential">潜能与镶孔</h2>
+        <div class="sheet-sec-head">
+          <h2 class="sheet-sec-title" id="lbl-insp-potential">潜能与镶孔</h2>
+          <img class="sec-gem-icon" id="img-gem-socket" alt="" aria-hidden="true">
+        </div>
         <div class="insp-stats-grid">
           <label class="field-box" id="wrap-pot-sockets">
             <span id="lbl-pot-sockets">潜能孔</span>

@@ -22,11 +22,11 @@ import java.nio.charset.StandardCharsets
 
 /**
  * Intercepts requests to virtual origin https://nrfw.local:
- *   - /mobile/, /shared/, /manifest.json   -> served from APK assets/web/...
- *   - /api/assets/{index}.png             -> served directly from bundled NpakReader (zero LAN round-trips)
+ *   - /mobile/, /shared/, /icons/, /manifest.json -> served from APK assets/web/...
+ *   - /api/assets/{index}.png                     -> served directly from bundled NpakReader (zero LAN round-trips)
  *
- * Injects window.NRFW_API_BASE, window.NRFW_ASSET_BASE, and window.NRFW_PIN
- * directly into HTML <head> before any ES module script executes.
+ * Injects window.NRFW_API_BASE, window.NRFW_ASSET_BASE, window.NRFW_PIN,
+ * and android-native-insets flag so WebView avoids double-padding with native cutout/bar insets.
  */
 class TrainerWebViewClient(
     private val context: Context,
@@ -108,6 +108,15 @@ class TrainerWebViewClient(
         }
     }
 
+    override fun onPageFinished(view: WebView, url: String?) {
+        super.onPageFinished(view, url)
+        view.evaluateJavascript(
+            "document.documentElement.classList.add('android-native-insets');" +
+                "window.__nrfwSetNativeInsets?.(true,0,0,0,0);",
+            null
+        )
+    }
+
     private fun injectRuntimeGlobals(htmlBytes: ByteArray): ByteArray {
         val html = String(htmlBytes, StandardCharsets.UTF_8)
         val apiBaseJson = JSONObject.quote(apiBaseProvider())
@@ -115,6 +124,7 @@ class TrainerWebViewClient(
         val pinJson = JSONObject.quote(pinProvider())
         val scriptTag = buildString {
             append("<script>")
+            append("document.documentElement.classList.add('android-native-insets');")
             append("window.NRFW_API_BASE=").append(apiBaseJson).append(';')
             append("window.NRFW_ASSET_BASE=").append(assetBaseJson).append(';')
             append("window.NRFW_PIN=").append(pinJson).append(';')
@@ -142,7 +152,7 @@ class TrainerWebViewClient(
                 if (path == "/pc" || path.startsWith("/pc/")) {
                     val base = apiBaseProvider().trimEnd('/')
                     val pin = pinProvider()
-                    val pcUrl = if (pin.isNotEmpty()) "$base/pc?pin=${Uri.encode(pin)}" else "$base/pc"
+                    val pcUrl = if (pin.isNotEmpty()) "$base/pc/?pin=${Uri.encode(pin)}" else "$base/pc/"
                     return try {
                         val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(pcUrl))
                         intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)

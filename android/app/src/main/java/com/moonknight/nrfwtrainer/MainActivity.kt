@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.ImageButton
@@ -36,10 +37,16 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Main entry activity hosting both:
- *   1. Native Material Design 3 + Dark Painterly LAN Connection Hub
+ *   1. Native Material Design 3 + Dark Painterly LAN / VPN Connection Hub (dual mDNS)
  *   2. Embedded Trainer WebView serving bundled web/mobile and NPAK assets locally
  */
 class MainActivity : AppCompatActivity() {
@@ -68,12 +75,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var discoveredAdapter: DiscoveredAdapter
     private lateinit var recentAdapter: RecentAdapter
 
+    private val probeExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "nrfw-probe").apply { isDaemon = true }
+    }
+
     private var activeApiBase: String = ""
     private var activePin: String = ""
     private var activeHostLabel: String = ""
     private var inWebViewMode: Boolean = false
     private var autoConnectAttempted: Boolean = false
     private var webViewInitialized: Boolean = false
+    private var probingInFlight: Boolean = false
 
     private val qrLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -82,8 +94,9 @@ class MainActivity : AppCompatActivity() {
             val host = result.data!!.getStringExtra(QrScanActivity.EXTRA_HOST).orEmpty()
             val port = result.data!!.getIntExtra(QrScanActivity.EXTRA_PORT, Provenance.DEFAULT_PORT)
             val pin = result.data!!.getStringExtra(QrScanActivity.EXTRA_PIN).orEmpty()
+            val alts = result.data!!.getStringArrayListExtra(QrScanActivity.EXTRA_ALT_HOSTS).orEmpty()
             if (host.isNotBlank()) {
-                connectTo(host, port, pin, host)
+                probeAndConnect(host, alts, port, pin, host)
             }
         }
     }
@@ -110,7 +123,7 @@ class MainActivity : AppCompatActivity() {
             tvScanStatus.text = if (isScanning) {
                 getString(R.string.scanning_lan)
             } else {
-                "UDP ${Provenance.DISCOVERY_PORT}"
+                "mDNS · _nrfw-trainer._tcp"
             }
         }
 
@@ -153,7 +166,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupInsets() {
         val basePadH = dpToPx(18)
-        val basePadTop = dpToPx(18)
+        val basePadTop = dpToPx(14)
         val basePadBottom = dpToPx(28)
 
         ViewCompat.setOnApplyWindowInsetsListener(hubContent) { v, insets ->
@@ -166,15 +179,26 @@ class MainActivity : AppCompatActivity() {
                 basePadH + bars.right,
                 basePadBottom + bars.bottom
             )
-            insets
+            WindowInsetsCompat.CONSUMED
         }
 
+        // Pad webContainer natively and consume insets so WebView never double-pads
+        // or overlaps Samsung SM-S948B punch-hole camera, status bar, or gesture bar.
         ViewCompat.setOnApplyWindowInsetsListener(webContainer) { v, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+            WindowInsetsCompat.CONSUMED
+        }
+
+        val errPad = dpToPx(28)
+        ViewCompat.setOnApplyWindowInsetsListener(webErrorOverlay) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            v.setPadding(errPad + bars.left, errPad + bars.top, errPad + bars.right, errPad + bars.bottom)
+            WindowInsetsCompat.CONSUMED
         }
     }
 
@@ -182,12 +206,17 @@ class MainActivity : AppCompatActivity() {
         val rvDiscovered = findViewById<RecyclerView>(R.id.rvDiscovered)
         discoveredAdapter = DiscoveredAdapter { pc ->
             val pin = if (pc.pinRequired) {
-                store.getRecentConnections().firstOrNull { it.host == pc.ip && it.port == pc.port }?.pin
-                    ?: etPin.text?.toString()?.trim().orEmpty()
+                store.getRecentConnections().firstOrNull {
+                    (it.host == pc.ip || pc.altIps.contains(it.host)) && it.port == pc.port
+                }?.pin ?: etPin.text?.toString()?.trim().orEmpty()
             } else {
                 ""
             }
-            connectTo(pc.ip, pc.port, pin, pc.hostName)
+            if (pc.altIps.isNotEmpty()) {
+                probeAndConnect(pc.ip, pc.altIps, pc.port, pin, pc.hostName)
+            } else {
+                connectTo(pc.ip, pc.port, pin, pc.hostName)
+            }
         }
         rvDiscovered.layoutManager = LinearLayoutManager(this)
         rvDiscovered.adapter = discoveredAdapter
@@ -277,20 +306,116 @@ class MainActivity : AppCompatActivity() {
         if (!store.autoConnect || autoConnectAttempted || inWebViewMode || pcs.isEmpty()) return
         val first = pcs.first()
         autoConnectAttempted = true
-        connectTo(first.ip, first.port, "", first.hostName)
+        if (first.altIps.isNotEmpty()) {
+            probeAndConnect(first.ip, first.altIps, first.port, "", first.hostName)
+        } else {
+            connectTo(first.ip, first.port, "", first.hostName)
+        }
+    }
+
+    /**
+     * Probes primary + alternate LAN/VPN IPs in parallel (2.5s timeout) and connects
+     * immediately to the fastest reachable endpoint.
+     */
+    private fun probeAndConnect(
+        primaryHost: String,
+        altHosts: List<String>,
+        port: Int,
+        pin: String,
+        label: String
+    ) {
+        val candidates = LinkedHashSet<String>()
+        val cleanPrimary = cleanHost(primaryHost)
+        if (cleanPrimary.isNotEmpty()) candidates.add(cleanPrimary)
+        for (alt in altHosts) {
+            val cleaned = cleanHost(alt)
+            if (cleaned.isNotEmpty()) candidates.add(cleaned)
+        }
+        if (candidates.isEmpty()) return
+        if (candidates.size == 1) {
+            connectTo(candidates.first(), port, pin, label)
+            return
+        }
+        if (probingInFlight) return
+        probingInFlight = true
+        Toast.makeText(this, R.string.probing_endpoints, Toast.LENGTH_SHORT).show()
+
+        probeExecutor.execute {
+            val winner = AtomicReference<String?>(null)
+            val latch = CountDownLatch(1)
+            val remaining = java.util.concurrent.atomic.AtomicInteger(candidates.size)
+
+            for (ip in candidates) {
+                probeExecutor.execute {
+                    val reachable = probeApiInfo(ip, port, PROBE_TIMEOUT_MS)
+                    if (reachable && winner.compareAndSet(null, ip)) {
+                        latch.countDown()
+                    } else if (remaining.decrementAndGet() == 0) {
+                        latch.countDown()
+                    }
+                }
+            }
+
+            try {
+                latch.await(PROBE_TIMEOUT_MS + 200L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+            }
+
+            val chosen = winner.get()
+            runOnUiThread {
+                probingInFlight = false
+                if (!isFinishing && !isDestroyed) {
+                    if (chosen != null) {
+                        connectTo(chosen, port, pin, label)
+                    } else {
+                        Toast.makeText(this, R.string.probe_fallback, Toast.LENGTH_SHORT).show()
+                        connectTo(candidates.first(), port, pin, label)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun probeApiInfo(host: String, port: Int, timeoutMs: Int): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("http://$host:$port/api/info")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                useCaches = false
+            }
+            conn.responseCode in 200..299
+        } catch (_: Exception) {
+            false
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun cleanHost(raw: String): String {
+        return raw.removePrefix("http://")
+            .removePrefix("https://")
+            .substringBefore('/')
+            .substringBefore('?')
+            .trim()
     }
 
     private fun connectTo(host: String, port: Int, pin: String, label: String) {
-        val cleanHost = host.removePrefix("http://").removePrefix("https://").substringBefore('/').trim()
-        if (cleanHost.isEmpty()) return
-        activeApiBase = "http://$cleanHost:$port"
+        val cleaned = cleanHost(host)
+        if (cleaned.isEmpty()) return
+        activeApiBase = "http://$cleaned:$port"
         activePin = pin
-        activeHostLabel = "$cleanHost:$port"
+        activeHostLabel = "$cleaned:$port"
 
-        store.recordConnection(SavedConnection(cleanHost, port, pin, label.ifBlank { cleanHost }))
+        store.recordConnection(SavedConnection(cleaned, port, pin, label.ifBlank { cleaned }))
         refreshRecentList()
 
-        etHost.setText(cleanHost)
+        etHost.setText(cleaned)
         etPort.setText(port.toString())
         etPin.setText(pin)
 
@@ -306,6 +431,7 @@ class MainActivity : AppCompatActivity() {
         with(webView.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
+            @Suppress("DEPRECATION")
             databaseEnabled = true
             allowFileAccess = false
             allowContentAccess = false
@@ -365,7 +491,7 @@ class MainActivity : AppCompatActivity() {
         webErrorOverlay.visibility = View.GONE
         webContainer.visibility = View.GONE
         hubContainer.visibility = View.VISIBLE
-        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         lanDiscovery.startPeriodicScan()
     }
 
@@ -388,6 +514,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         lanDiscovery.release()
+        probeExecutor.shutdownNow()
         if (webViewInitialized) {
             webView.destroy()
         }
@@ -395,6 +522,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val PROBE_TIMEOUT_MS = 2500
+    }
 
     // ==================== Adapters ====================
 
@@ -419,7 +550,12 @@ class MainActivity : AppCompatActivity() {
             val pc = items[position]
             val ctx = holder.itemView.context
             holder.tvHost.text = pc.hostName
-            holder.tvEndpoint.text = "${pc.ip}:${pc.port} · v${pc.version}"
+            val extraCount = pc.altIps.size
+            holder.tvEndpoint.text = if (extraCount > 0) {
+                "${pc.ip}:${pc.port} (+$extraCount) · v${pc.version}"
+            } else {
+                "${pc.ip}:${pc.port} · v${pc.version}"
+            }
             holder.viewDot.setBackgroundResource(
                 if (pc.connected) R.drawable.bg_status_dot_online else R.drawable.bg_status_dot_waiting
             )
@@ -428,6 +564,8 @@ class MainActivity : AppCompatActivity() {
             } else {
                 ctx.getString(R.string.badge_waiting)
             }
+            holder.tvLan.visibility = if (pc.hasLan || !pc.hasVpn) View.VISIBLE else View.GONE
+            holder.tvVpn.visibility = if (pc.hasVpn) View.VISIBLE else View.GONE
             holder.tvPin.text = if (pc.pinRequired) {
                 ctx.getString(R.string.badge_pin)
             } else {
@@ -444,6 +582,8 @@ class MainActivity : AppCompatActivity() {
             val tvEndpoint: TextView = v.findViewById(R.id.tvPcEndpoint)
             val viewDot: View = v.findViewById(R.id.viewStatusDot)
             val tvStatus: TextView = v.findViewById(R.id.tvStatusBadge)
+            val tvLan: TextView = v.findViewById(R.id.tvLanBadge)
+            val tvVpn: TextView = v.findViewById(R.id.tvVpnBadge)
             val tvPin: TextView = v.findViewById(R.id.tvPinBadge)
             val btnConnect: MaterialButton = v.findViewById(R.id.btnCardConnect)
         }

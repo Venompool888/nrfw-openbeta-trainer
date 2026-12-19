@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ============================================================================
+  Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+  NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+  See LICENSE and NOTICE in the repository root.
+  ============================================================================
+-->
+<resources>
+    <style name="Theme.NRFWTrainer" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/nrfw_gold</item>
+        <item name="colorOnPrimary">@color/nrfw_on_gold</item>
+        <item name="colorPrimaryContainer">@color/nrfw_gold_container</item>
+        <item name="colorOnPrimaryContainer">@color/nrfw_gold</item>
+
+        <item name="colorSecondary">@color/nrfw_gold_dim</item>
+        <item name="colorOnSecondary">@color/nrfw_text</item>
+        <item name="colorSecondaryContainer">@color/nrfw_surface_high</item>
+        <item name="colorOnSecondaryContainer">@color/nrfw_gold</item>
+
+        <item name="android:colorBackground">@color/nrfw_bg</item>
+        <item name="colorSurface">@color/nrfw_surface</item>
+        <item name="colorOnSurface">@color/nrfw_text</item>
+        <item name="colorSurfaceVariant">@color/nrfw_surface_high</item>
+        <item name="colorOnSurfaceVariant">@color/nrfw_text_muted</item>
+        <item name="colorOutline">@color/nrfw_outline</item>
+        <item name="colorError">@color/nrfw_danger</item>
+
+        <item name="android:windowBackground">@color/nrfw_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

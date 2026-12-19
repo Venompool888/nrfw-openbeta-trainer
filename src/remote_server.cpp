@@ -899,6 +899,7 @@ bool IsPublicRoute(std::string_view method, std::string_view path) noexcept {
     if (path.rfind("/pc/", 0) == 0 ||
         path.rfind("/mobile/", 0) == 0 ||
         path.rfind("/shared/", 0) == 0 ||
+        path.rfind("/icons/", 0) == 0 ||
         path.rfind("/api/assets/", 0) == 0) {
         return true;
     }
@@ -1440,36 +1441,51 @@ std::string BuildSpritesManifestJson(uint32_t entryCount) {
 }
 
 // ============================================================================
-// LAN IP Enumeration
+// LAN / VPN Endpoint Enumeration & mDNS Helpers
 // ============================================================================
 
-struct LanIpCandidate {
-    std::string ip;
-    int score = 0; // higher is better
-};
-
-bool IsVirtualAdapterName(const wchar_t* name) noexcept {
-    if (!name) return false;
-    std::wstring lower;
-    for (size_t i = 0; name[i] != L'\0'; ++i) {
-        lower.push_back(static_cast<wchar_t>(std::towlower(static_cast<wint_t>(name[i]))));
-    }
-    static constexpr const wchar_t* kVirtualTokens[] = {
-        L"wsl", L"hyper-v", L"vethernet", L"docker", L"vmware", L"virtualbox",
-        L"vbox", L"loopback", L"teredo", L"isatap", L"tap-", L"tun",
-        L"zerotier", L"tailscale", L"hamachi", L"radmin", L"vpn", L"npcap",
-        L"bluetooth", L"pseudo"
-    };
-    for (const wchar_t* tok : kVirtualTokens) {
-        if (lower.find(tok) != std::wstring::npos) {
+bool ContainsAnyTokenWide(const std::wstring& lower, const wchar_t* const* tokens, size_t count) noexcept {
+    for (size_t i = 0; i < count; ++i) {
+        if (lower.find(tokens[i]) != std::wstring::npos) {
             return true;
         }
     }
     return false;
 }
 
-std::vector<LanIpCandidate> EnumerateLanCandidates() {
-    std::vector<LanIpCandidate> results;
+std::wstring ToLowerWideLocal(const wchar_t* s) {
+    if (!s) return {};
+    std::wstring out;
+    for (size_t i = 0; s[i] != L'\0'; ++i) {
+        out.push_back(static_cast<wchar_t>(std::towlower(static_cast<wint_t>(s[i]))));
+    }
+    return out;
+}
+
+std::string MakeSafeDnsHost(std::string_view raw) {
+    std::string out;
+    out.reserve(std::min<size_t>(raw.size(), 48));
+    bool prevDash = false;
+    for (unsigned char c : raw) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            out.push_back(static_cast<char>(c));
+            prevDash = false;
+        } else if (!out.empty() && !prevDash) {
+            out.push_back('-');
+            prevDash = true;
+        }
+        if (out.size() >= 48) {
+            break;
+        }
+    }
+    while (!out.empty() && out.back() == '-') {
+        out.pop_back();
+    }
+    return out.empty() ? std::string("NRFW-PC") : out;
+}
+
+std::vector<NetworkEndpoint> EnumerateNetworkEndpoints() {
+    std::vector<NetworkEndpoint> results;
 
     ULONG bufLen = 16384;
     std::vector<uint8_t> buf(bufLen);
@@ -1485,6 +1501,15 @@ std::vector<LanIpCandidate> EnumerateLanCandidates() {
         return results;
     }
 
+    static constexpr const wchar_t* kVpnTokens[] = {
+        L"tailscale", L"zerotier", L"wireguard", L"wintun", L"tap",
+        L"openvpn", L"radmin", L"hamachi", L"clash", L"mihomo", L"vpn", L"utun"
+    };
+    static constexpr const wchar_t* kVirtualExcludeTokens[] = {
+        L"wsl", L"hyper-v", L"vethernet", L"docker", L"vmware", L"virtualbox",
+        L"vbox", L"loopback", L"teredo", L"isatap", L"npcap", L"bluetooth", L"pseudo"
+    };
+
     for (auto* aa = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()); aa != nullptr; aa = aa->Next) {
         if (aa->OperStatus != IfOperStatusUp) {
             continue;
@@ -1492,10 +1517,20 @@ std::vector<LanIpCandidate> EnumerateLanCandidates() {
         if (aa->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
             continue;
         }
-        const bool isVirtual = IsVirtualAdapterName(aa->FriendlyName) ||
-                               IsVirtualAdapterName(aa->Description);
-        const bool isPhysicalPreferred = (aa->IfType == IF_TYPE_ETHERNET_CSMACD ||
-                                          aa->IfType == IF_TYPE_IEEE80211);
+        const std::wstring friendlyLower = ToLowerWideLocal(aa->FriendlyName);
+        const std::wstring descLower = ToLowerWideLocal(aa->Description);
+        const std::string adapterName = aa->FriendlyName ? WidePtrToUtf8(aa->FriendlyName)
+                                                         : WidePtrToUtf8(aa->Description);
+
+        const bool nameIsVpn = ContainsAnyTokenWide(friendlyLower, kVpnTokens, std::size(kVpnTokens)) ||
+                               ContainsAnyTokenWide(descLower, kVpnTokens, std::size(kVpnTokens));
+        const bool typeIsVpn = (aa->IfType == IF_TYPE_TUNNEL ||
+                                aa->IfType == IF_TYPE_PROP_VIRTUAL ||
+                                aa->IfType == IF_TYPE_PPP);
+        const bool isVirtualExclude = ContainsAnyTokenWide(friendlyLower, kVirtualExcludeTokens, std::size(kVirtualExcludeTokens)) ||
+                                      ContainsAnyTokenWide(descLower, kVirtualExcludeTokens, std::size(kVirtualExcludeTokens));
+        const bool isPhysicalLanType = (aa->IfType == IF_TYPE_ETHERNET_CSMACD ||
+                                        aa->IfType == IF_TYPE_IEEE80211);
 
         for (auto* ua = aa->FirstUnicastAddress; ua != nullptr; ua = ua->Next) {
             if (!ua->Address.lpSockaddr || ua->Address.lpSockaddr->sa_family != AF_INET) {
@@ -1516,21 +1551,27 @@ std::vector<LanIpCandidate> EnumerateLanCandidates() {
                 continue;
             }
 
-            int score = 0;
-            if (b0 == 192 && b1 == 168) {
-                score += 100;
-            } else if (b0 == 10) {
-                score += 80;
-            } else if (b0 == 172 && b1 >= 16 && b1 <= 31) {
-                score += 60;
+            const bool isCgnat = (b0 == 100 && b1 >= 64 && b1 <= 127);
+            std::string kind = "other";
+            int priority = 20;
+
+            if (isCgnat || typeIsVpn || nameIsVpn) {
+                kind = "vpn";
+                priority = isCgnat ? 80 : 70;
+            } else if (isPhysicalLanType && !isVirtualExclude) {
+                kind = "lan";
+                if (b0 == 192 && b1 == 168) {
+                    priority = 150;
+                } else if (b0 == 10) {
+                    priority = 130;
+                } else if (b0 == 172 && b1 >= 16 && b1 <= 31) {
+                    priority = 110;
+                } else {
+                    priority = 90;
+                }
             } else {
-                score += 20;
-            }
-            if (isPhysicalPreferred) {
-                score += 30;
-            }
-            if (isVirtual) {
-                score -= 50;
+                kind = "other";
+                priority = 20;
             }
 
             bool dup = false;
@@ -1541,16 +1582,204 @@ std::vector<LanIpCandidate> EnumerateLanCandidates() {
                 }
             }
             if (!dup) {
-                results.push_back(LanIpCandidate{ ipBuf, score });
+                results.push_back(NetworkEndpoint{ ipBuf, adapterName, std::move(kind), priority });
             }
         }
     }
 
-    std::sort(results.begin(), results.end(), [](const LanIpCandidate& a, const LanIpCandidate& b) {
-        if (a.score != b.score) return a.score > b.score;
+    std::sort(results.begin(), results.end(), [](const NetworkEndpoint& a, const NetworkEndpoint& b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
         return a.ip < b.ip;
     });
     return results;
+}
+
+std::vector<NetworkEndpoint> OrderEndpointsWithPreferred(std::vector<NetworkEndpoint> eps,
+                                                         std::string_view preferredIp) {
+    if (!preferredIp.empty()) {
+        for (size_t i = 0; i < eps.size(); ++i) {
+            if (eps[i].ip == preferredIp) {
+                if (i > 0) {
+                    NetworkEndpoint chosen = std::move(eps[i]);
+                    eps.erase(eps.begin() + static_cast<ptrdiff_t>(i));
+                    eps.insert(eps.begin(), std::move(chosen));
+                }
+                break;
+            }
+        }
+    }
+    return eps;
+}
+
+// ============================================================================
+// Minimal RFC 6762 / RFC 6763 DNS-SD / mDNS Wire Codec
+// ============================================================================
+
+inline constexpr const char* kMdnsMulticastIp = "224.0.0.251";
+inline constexpr const char* kMdnsServicesPtr = "_services._dns-sd._udp.local.";
+inline constexpr uint16_t kDnsTypeA   = 1;
+inline constexpr uint16_t kDnsTypePTR = 12;
+inline constexpr uint16_t kDnsTypeTXT = 16;
+inline constexpr uint16_t kDnsTypeSRV = 33;
+inline constexpr uint16_t kDnsTypeANY = 255;
+inline constexpr uint16_t kDnsClassIN = 0x0001;
+inline constexpr uint16_t kDnsClassINFlush = 0x8001;
+inline constexpr uint32_t kMdnsDefaultTtl = 120;
+
+void WriteU16BE(std::vector<uint8_t>& buf, uint16_t v) {
+    buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    buf.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+void WriteU32BE(std::vector<uint8_t>& buf, uint32_t v) {
+    buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+    buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    buf.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+uint16_t ReadU16BE(const uint8_t* p) noexcept {
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+}
+
+void WriteDnsName(std::vector<uint8_t>& buf, std::string_view name) {
+    while (!name.empty() && name.back() == '.') {
+        name.remove_suffix(1);
+    }
+    size_t pos = 0;
+    while (pos < name.size()) {
+        const size_t dot = name.find('.', pos);
+        const std::string_view label = (dot == std::string_view::npos)
+                                           ? name.substr(pos)
+                                           : name.substr(pos, dot - pos);
+        if (!label.empty()) {
+            const size_t len = std::min<size_t>(label.size(), 63u);
+            buf.push_back(static_cast<uint8_t>(len));
+            buf.insert(buf.end(), label.data(), label.data() + len);
+        }
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        pos = dot + 1;
+    }
+    buf.push_back(0u);
+}
+
+void AppendDnsRR(std::vector<uint8_t>& buf, std::string_view name,
+                 uint16_t type, uint16_t cls, uint32_t ttl,
+                 const std::vector<uint8_t>& rdata) {
+    WriteDnsName(buf, name);
+    WriteU16BE(buf, type);
+    WriteU16BE(buf, cls);
+    WriteU32BE(buf, ttl);
+    WriteU16BE(buf, static_cast<uint16_t>(rdata.size()));
+    buf.insert(buf.end(), rdata.begin(), rdata.end());
+}
+
+void AppendDnsPtrRR(std::vector<uint8_t>& buf, std::string_view owner,
+                    std::string_view target, uint32_t ttl) {
+    std::vector<uint8_t> rdata;
+    WriteDnsName(rdata, target);
+    // Shared PTR records MUST NOT set cache-flush bit.
+    AppendDnsRR(buf, owner, kDnsTypePTR, kDnsClassIN, ttl, rdata);
+}
+
+void AppendDnsSrvRR(std::vector<uint8_t>& buf, std::string_view owner,
+                    uint16_t port, std::string_view targetHost, uint32_t ttl) {
+    std::vector<uint8_t> rdata;
+    WriteU16BE(rdata, 0); // priority
+    WriteU16BE(rdata, 0); // weight
+    WriteU16BE(rdata, port);
+    WriteDnsName(rdata, targetHost);
+    AppendDnsRR(buf, owner, kDnsTypeSRV, kDnsClassINFlush, ttl, rdata);
+}
+
+void AppendTxtPair(std::vector<uint8_t>& rdata, std::string_view kv) {
+    if (kv.empty()) return;
+    const size_t len = std::min<size_t>(kv.size(), 255u);
+    rdata.push_back(static_cast<uint8_t>(len));
+    rdata.insert(rdata.end(), kv.data(), kv.data() + len);
+}
+
+void AppendDnsTxtRR(std::vector<uint8_t>& buf, std::string_view owner,
+                    const std::vector<std::string>& pairs, uint32_t ttl) {
+    std::vector<uint8_t> rdata;
+    for (const auto& kv : pairs) {
+        AppendTxtPair(rdata, kv);
+    }
+    if (rdata.empty()) {
+        rdata.push_back(0u);
+    }
+    AppendDnsRR(buf, owner, kDnsTypeTXT, kDnsClassINFlush, ttl, rdata);
+}
+
+void AppendDnsARRs(std::vector<uint8_t>& buf, std::string_view owner,
+                   const std::vector<NetworkEndpoint>& eps, uint32_t ttl) {
+    size_t added = 0;
+    for (const auto& ep : eps) {
+        if (added >= 6) break;
+        in_addr ina{};
+        if (inet_pton(AF_INET, ep.ip.c_str(), &ina) != 1) {
+            continue;
+        }
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&ina.S_un.S_addr);
+        std::vector<uint8_t> rdata(bytes, bytes + 4);
+        AppendDnsRR(buf, owner, kDnsTypeA, kDnsClassINFlush, ttl, rdata);
+        ++added;
+    }
+}
+
+bool ReadDnsName(const uint8_t* pkt, size_t pktLen, size_t offset,
+                 std::string& outName, size_t& outNextOffset) {
+    outName.clear();
+    outNextOffset = offset;
+    bool jumped = false;
+    size_t cur = offset;
+    int jumps = 0;
+
+    while (cur < pktLen) {
+        const uint8_t len = pkt[cur];
+        if (len == 0) {
+            if (!jumped) {
+                outNextOffset = cur + 1;
+            }
+            return true;
+        }
+        if ((len & 0xC0u) == 0xC0u) {
+            if (cur + 1 >= pktLen || ++jumps > 16) {
+                return false;
+            }
+            const size_t ptr = ((static_cast<size_t>(len) & 0x3Fu) << 8) | pkt[cur + 1];
+            if (ptr >= pktLen) {
+                return false;
+            }
+            if (!jumped) {
+                outNextOffset = cur + 2;
+                jumped = true;
+            }
+            cur = ptr;
+            continue;
+        }
+        if ((len & 0xC0u) != 0) {
+            return false; // reserved label type
+        }
+        if (cur + 1 + len > pktLen) {
+            return false;
+        }
+        if (!outName.empty()) {
+            outName.push_back('.');
+        }
+        outName.append(reinterpret_cast<const char*>(pkt + cur + 1), len);
+        cur += 1 + len;
+    }
+    return false;
+}
+
+std::string NormalizeDnsName(std::string_view n) {
+    while (!n.empty() && n.back() == '.') {
+        n.remove_suffix(1);
+    }
+    return ToLowerAscii(n);
 }
 
 } // namespace
@@ -1564,6 +1793,7 @@ struct RemoteServer::Impl {
     UpdateManager* updater = nullptr;
 
     std::atomic<bool> running{false};
+    std::atomic<bool> mdnsRunning{false};
     std::atomic<bool> stop{false};
     std::atomic<uint16_t> port{kDefaultPort};
     std::atomic<bool> englishUi{false};
@@ -1572,13 +1802,17 @@ struct RemoteServer::Impl {
 
     mutable std::mutex stateMu;
     std::string pin;
+    std::string preferredIp;
     std::function<void(bool)> langCallback;
+
+    std::mutex mdnsMu;
+    std::vector<uint32_t> mdnsJoinedIfaces; // network byte order IPv4 addresses
 
     bool wsaStarted = false;
     SOCKET listenSock = INVALID_SOCKET;
-    SOCKET udpSock = INVALID_SOCKET;
+    SOCKET mdnsSock = INVALID_SOCKET;
     std::thread acceptThread;
-    std::thread udpThread;
+    std::thread mdnsThread;
 
     std::mutex clientsMu;
     std::condition_variable clientsCv;
@@ -1587,6 +1821,7 @@ struct RemoteServer::Impl {
     WebAssetsLoader webAssets;
     RawNpakView npak;
     std::string hostName;
+    std::string mdnsSafeHost;
 
     std::once_flag itemsOnce;
     std::string itemsJson;
@@ -1599,6 +1834,21 @@ struct RemoteServer::Impl {
 
     Impl(TrainerEngine* e, UpdateManager* u) : engine(e), updater(u) {
         hostName = GetComputerNameUtf8();
+        mdnsSafeHost = MakeSafeDnsHost(hostName);
+    }
+
+    std::string GetPreferredIpCopy() const {
+        std::lock_guard<std::mutex> lock(stateMu);
+        return preferredIp;
+    }
+
+    void SetPreferredIpValue(const std::string& ip) {
+        std::lock_guard<std::mutex> lock(stateMu);
+        preferredIp = ip;
+    }
+
+    std::vector<NetworkEndpoint> GetOrderedEndpoints() const {
+        return OrderEndpointsWithPreferred(EnumerateNetworkEndpoints(), GetPreferredIpCopy());
     }
 
     std::string GetPinCopy() const {
@@ -1967,14 +2217,14 @@ struct RemoteServer::Impl {
     }
 
     void HandleApiInfo(SOCKET s, const HttpRequest& req) {
-        const auto candidates = EnumerateLanCandidates();
+        const auto endpoints = GetOrderedEndpoints();
         const std::string expectedPin = GetPinCopy();
         const bool pinRequired = !expectedPin.empty();
         const bool pinValid = CheckRequestPin(req);
         const std::string device = DetectDevice(req);
 
         std::string out;
-        out.reserve(1024);
+        out.reserve(1536);
         out += "{\"version\":";
         AppendJsonWidePtr(out, kTrainerVersion);
         out += ",\"author\":";
@@ -1988,11 +2238,25 @@ struct RemoteServer::Impl {
         out += ",\"port\":";
         AppendJsonU64(out, port.load(std::memory_order_relaxed));
         out += ",\"lanIps\":[";
-        for (size_t i = 0; i < candidates.size(); ++i) {
+        for (size_t i = 0; i < endpoints.size(); ++i) {
             if (i > 0) out.push_back(',');
-            AppendJsonEscaped(out, candidates[i].ip);
+            AppendJsonEscaped(out, endpoints[i].ip);
         }
-        out += "],\"pinRequired\":";
+        out += "],\"endpoints\":[";
+        for (size_t i = 0; i < endpoints.size(); ++i) {
+            if (i > 0) out.push_back(',');
+            out += "{\"ip\":";
+            AppendJsonEscaped(out, endpoints[i].ip);
+            out += ",\"adapterName\":";
+            AppendJsonEscaped(out, endpoints[i].adapterName);
+            out += ",\"kind\":";
+            AppendJsonEscaped(out, endpoints[i].kind);
+            out.push_back('}');
+        }
+        out += "],\"mdnsService\":";
+        AppendJsonEscaped(out, kMdnsServiceType);
+        out += ",\"discoveryMode\":\"mdns\"";
+        out += ",\"pinRequired\":";
         AppendJsonBool(out, pinRequired);
         out += ",\"pinValid\":";
         AppendJsonBool(out, pinValid);
@@ -2558,14 +2822,290 @@ struct RemoteServer::Impl {
         }
     }
 
-    void UdpDiscoveryLoop() {
-        static constexpr std::string_view kMagicReq = "NRFW_DISCOVER_V1";
-        char rxBuf[512];
+    std::string GetMdnsInstanceName() const {
+        return mdnsSafeHost + "." + kMdnsServiceType;
+    }
 
+    std::string GetMdnsHostFqdn() const {
+        return mdnsSafeHost + ".local.";
+    }
+
+    std::vector<std::string> BuildMdnsTxtPairs(const std::vector<NetworkEndpoint>& eps) const {
+        const bool pinReq = !GetPinCopy().empty();
+        const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
+        const char* gameState = snap.inWorld ? "online" : (snap.connected ? "waiting" : "offline");
+
+        std::string ipsCsv;
+        const size_t maxIps = std::min<size_t>(eps.size(), 4u);
+        for (size_t i = 0; i < maxIps; ++i) {
+            if (i > 0) ipsCsv.push_back(',');
+            ipsCsv += eps[i].ip;
+        }
+
+        std::vector<std::string> txt;
+        txt.push_back("v=1");
+        txt.push_back("ver=" + WidePtrToUtf8(kTrainerVersion));
+        txt.push_back(pinReq ? "pin=1" : "pin=0");
+        txt.push_back(std::string("game=") + gameState);
+        txt.push_back("host=" + hostName);
+        txt.push_back("author=MoonKnight");
+        if (!ipsCsv.empty()) {
+            txt.push_back("ips=" + ipsCsv);
+        }
+        return txt;
+    }
+
+    void SendMdnsMulticastPacket(const std::vector<uint8_t>& pkt) {
+        if (pkt.empty()) return;
+        std::lock_guard<std::mutex> lock(mdnsMu);
+        if (mdnsSock == INVALID_SOCKET) return;
+
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(kMdnsPort);
+        inet_pton(AF_INET, kMdnsMulticastIp, &dst.sin_addr);
+
+        if (mdnsJoinedIfaces.empty()) {
+            ::sendto(mdnsSock, reinterpret_cast<const char*>(pkt.data()),
+                     static_cast<int>(pkt.size()), 0,
+                     reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+            return;
+        }
+        for (uint32_t ifaceNet : mdnsJoinedIfaces) {
+            in_addr ifAddr{};
+            ifAddr.S_un.S_addr = ifaceNet;
+            ::setsockopt(mdnsSock, IPPROTO_IP, IP_MULTICAST_IF,
+                         reinterpret_cast<const char*>(&ifAddr), sizeof(ifAddr));
+            ::sendto(mdnsSock, reinterpret_cast<const char*>(pkt.data()),
+                     static_cast<int>(pkt.size()), 0,
+                     reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+        }
+    }
+
+    void SendMdnsUnicastPacket(const std::vector<uint8_t>& pkt, const sockaddr_in& dst) {
+        if (pkt.empty()) return;
+        std::lock_guard<std::mutex> lock(mdnsMu);
+        if (mdnsSock == INVALID_SOCKET) return;
+        ::sendto(mdnsSock, reinterpret_cast<const char*>(pkt.data()),
+                 static_cast<int>(pkt.size()), 0,
+                 reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+    }
+
+    void SendMdnsAnnouncement(uint32_t ttl) {
+        const uint16_t boundPort = port.load(std::memory_order_acquire);
+        if (boundPort == 0) return;
+
+        const auto eps = GetOrderedEndpoints();
+        const std::string instanceName = GetMdnsInstanceName();
+        const std::string hostFqdn = GetMdnsHostFqdn();
+        const auto txtPairs = BuildMdnsTxtPairs(eps);
+
+        std::vector<uint8_t> answers;
+        if (ttl > 0) {
+            AppendDnsPtrRR(answers, kMdnsServicesPtr, kMdnsServiceType, ttl);
+        }
+        AppendDnsPtrRR(answers, kMdnsServiceType, instanceName, ttl);
+        AppendDnsSrvRR(answers, instanceName, boundPort, hostFqdn, ttl);
+        AppendDnsTxtRR(answers, instanceName, txtPairs, ttl);
+        const size_t beforeA = answers.size();
+        AppendDnsARRs(answers, hostFqdn, eps, ttl);
+
+        uint16_t anCount = static_cast<uint16_t>((ttl > 0 ? 4 : 3));
+        // Count actual A records appended (6 bytes header overhead + 4 bytes data + encoded name)
+        if (answers.size() > beforeA) {
+            size_t aCount = 0;
+            size_t added = 0;
+            for (const auto& ep : eps) {
+                if (added >= 6) break;
+                in_addr ina{};
+                if (inet_pton(AF_INET, ep.ip.c_str(), &ina) == 1) {
+                    ++aCount;
+                    ++added;
+                }
+            }
+            anCount = static_cast<uint16_t>(anCount + aCount);
+        }
+
+        std::vector<uint8_t> pkt;
+        pkt.reserve(12 + answers.size());
+        WriteU16BE(pkt, 0x0000); // ID
+        WriteU16BE(pkt, 0x8400); // QR=1, AA=1
+        WriteU16BE(pkt, 0);      // QDCOUNT
+        WriteU16BE(pkt, anCount);// ANCOUNT
+        WriteU16BE(pkt, 0);      // NSCOUNT
+        WriteU16BE(pkt, 0);      // ARCOUNT
+        pkt.insert(pkt.end(), answers.begin(), answers.end());
+        SendMdnsMulticastPacket(pkt);
+    }
+
+    void HandleMdnsQuery(const uint8_t* data, size_t len, const sockaddr_in& sender) {
+        if (len < 12) return;
+        const uint16_t flags = ReadU16BE(data + 2);
+        if ((flags & 0x8000u) != 0) return; // Ignore responses (QR == 1)
+        const uint16_t qdCount = ReadU16BE(data + 4);
+        if (qdCount == 0 || qdCount > 32) return;
+
+        const std::string servicesNorm = NormalizeDnsName(kMdnsServicesPtr);
+        const std::string typeNorm = NormalizeDnsName(kMdnsServiceType);
+        const std::string instName = GetMdnsInstanceName();
+        const std::string instNorm = NormalizeDnsName(instName);
+        const std::string hostFqdn = GetMdnsHostFqdn();
+        const std::string hostNorm = NormalizeDnsName(hostFqdn);
+
+        bool wantServicesPtr = false;
+        bool wantServicePtr = false;
+        bool wantSrv = false;
+        bool wantTxt = false;
+        bool wantA = false;
+        bool unicastReply = false;
+
+        size_t off = 12;
+        for (uint16_t q = 0; q < qdCount; ++q) {
+            std::string qname;
+            size_t nextOff = off;
+            if (!ReadDnsName(data, len, off, qname, nextOff) || nextOff + 4 > len) {
+                return;
+            }
+            const uint16_t qtype = ReadU16BE(data + nextOff);
+            const uint16_t qclassRaw = ReadU16BE(data + nextOff + 2);
+            const bool qu = (qclassRaw & 0x8000u) != 0;
+            const uint16_t qclass = static_cast<uint16_t>(qclassRaw & 0x7FFFu);
+            off = nextOff + 4;
+
+            if (qclass != kDnsClassIN && qclass != kDnsTypeANY) {
+                continue;
+            }
+            const std::string qNorm = NormalizeDnsName(qname);
+            if (qNorm == servicesNorm && (qtype == kDnsTypePTR || qtype == kDnsTypeANY)) {
+                wantServicesPtr = true;
+                if (qu) unicastReply = true;
+            } else if (qNorm == typeNorm && (qtype == kDnsTypePTR || qtype == kDnsTypeANY)) {
+                wantServicePtr = true;
+                if (qu) unicastReply = true;
+            } else if (qNorm == instNorm) {
+                if (qtype == kDnsTypeSRV || qtype == kDnsTypeANY) wantSrv = true;
+                if (qtype == kDnsTypeTXT || qtype == kDnsTypeANY) wantTxt = true;
+                if (qu && (wantSrv || wantTxt)) unicastReply = true;
+            } else if (qNorm == hostNorm && (qtype == kDnsTypeA || qtype == kDnsTypeANY)) {
+                wantA = true;
+                if (qu) unicastReply = true;
+            }
+        }
+
+        if (!wantServicesPtr && !wantServicePtr && !wantSrv && !wantTxt && !wantA) {
+            return;
+        }
+
+        const uint16_t boundPort = port.load(std::memory_order_acquire);
+        if (boundPort == 0) return;
+
+        const auto eps = GetOrderedEndpoints();
+        const auto txtPairs = BuildMdnsTxtPairs(eps);
+
+        std::vector<uint8_t> answers;
+        std::vector<uint8_t> additionals;
+        uint16_t anCount = 0;
+        uint16_t arCount = 0;
+
+        auto countValidA = [&]() -> uint16_t {
+            uint16_t c = 0;
+            for (const auto& ep : eps) {
+                if (c >= 6) break;
+                in_addr ina{};
+                if (inet_pton(AF_INET, ep.ip.c_str(), &ina) == 1) ++c;
+            }
+            return c;
+        };
+        const uint16_t aCount = countValidA();
+
+        if (wantServicesPtr) {
+            AppendDnsPtrRR(answers, kMdnsServicesPtr, kMdnsServiceType, kMdnsDefaultTtl);
+            ++anCount;
+        }
+        if (wantServicePtr) {
+            AppendDnsPtrRR(answers, kMdnsServiceType, instName, kMdnsDefaultTtl);
+            ++anCount;
+        }
+        if (wantSrv) {
+            AppendDnsSrvRR(answers, instName, boundPort, hostFqdn, kMdnsDefaultTtl);
+            ++anCount;
+        }
+        if (wantTxt) {
+            AppendDnsTxtRR(answers, instName, txtPairs, kMdnsDefaultTtl);
+            ++anCount;
+        }
+        if (wantA && aCount > 0) {
+            AppendDnsARRs(answers, hostFqdn, eps, kMdnsDefaultTtl);
+            anCount = static_cast<uint16_t>(anCount + aCount);
+        }
+
+        // Attach companion SRV/TXT/A as additionals per RFC 6763 §12.
+        if (wantServicePtr) {
+            if (!wantSrv) {
+                AppendDnsSrvRR(additionals, instName, boundPort, hostFqdn, kMdnsDefaultTtl);
+                ++arCount;
+            }
+            if (!wantTxt) {
+                AppendDnsTxtRR(additionals, instName, txtPairs, kMdnsDefaultTtl);
+                ++arCount;
+            }
+            if (!wantA && aCount > 0) {
+                AppendDnsARRs(additionals, hostFqdn, eps, kMdnsDefaultTtl);
+                arCount = static_cast<uint16_t>(arCount + aCount);
+            }
+        } else if ((wantSrv || wantTxt) && !wantA && aCount > 0) {
+            AppendDnsARRs(additionals, hostFqdn, eps, kMdnsDefaultTtl);
+            arCount = static_cast<uint16_t>(arCount + aCount);
+        }
+
+        std::vector<uint8_t> pkt;
+        pkt.reserve(12 + answers.size() + additionals.size());
+        WriteU16BE(pkt, 0x0000);
+        WriteU16BE(pkt, 0x8400); // QR=1, AA=1
+        WriteU16BE(pkt, 0);
+        WriteU16BE(pkt, anCount);
+        WriteU16BE(pkt, 0);
+        WriteU16BE(pkt, arCount);
+        pkt.insert(pkt.end(), answers.begin(), answers.end());
+        pkt.insert(pkt.end(), additionals.begin(), additionals.end());
+
+        if (unicastReply) {
+            SendMdnsUnicastPacket(pkt, sender);
+        } else {
+            SendMdnsMulticastPacket(pkt);
+        }
+    }
+
+    void SleepInterruptibleMs(int totalMs) const {
+        int remaining = totalMs;
+        while (remaining > 0 && !stop.load(std::memory_order_relaxed)) {
+            const int slice = std::min(remaining, 50);
+            std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+            remaining -= slice;
+        }
+    }
+
+    void MdnsLoop() {
+        // Send 3 unsolicited announcements on start: 0ms, 400ms, 1200ms.
+        SendMdnsAnnouncement(kMdnsDefaultTtl);
+        SleepInterruptibleMs(400);
+        if (!stop.load(std::memory_order_relaxed)) {
+            SendMdnsAnnouncement(kMdnsDefaultTtl);
+        }
+        SleepInterruptibleMs(800);
+        if (!stop.load(std::memory_order_relaxed)) {
+            SendMdnsAnnouncement(kMdnsDefaultTtl);
+        }
+
+        uint8_t rxBuf[1500];
         while (!stop.load(std::memory_order_relaxed)) {
             sockaddr_in sender{};
             int senderLen = sizeof(sender);
-            const int n = ::recvfrom(udpSock, rxBuf, sizeof(rxBuf), 0,
+            const SOCKET s = mdnsSock;
+            if (s == INVALID_SOCKET) {
+                break;
+            }
+            const int n = ::recvfrom(s, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf), 0,
                                      reinterpret_cast<sockaddr*>(&sender), &senderLen);
             if (n <= 0) {
                 if (stop.load(std::memory_order_relaxed)) {
@@ -2573,35 +3113,7 @@ struct RemoteServer::Impl {
                 }
                 continue;
             }
-            const std::string_view payload(rxBuf, static_cast<size_t>(n));
-            if (payload.size() < kMagicReq.size() ||
-                payload.substr(0, kMagicReq.size()) != kMagicReq) {
-                continue;
-            }
-
-            const bool pinRequired = !GetPinCopy().empty();
-            const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
-
-            std::string reply;
-            reply.reserve(256);
-            reply += "{\"magic\":\"NRFW_TRAINER_V1\",\"version\":";
-            AppendJsonWidePtr(reply, kTrainerVersion);
-            reply += ",\"host\":";
-            AppendJsonEscaped(reply, hostName);
-            reply += ",\"port\":";
-            AppendJsonU64(reply, port.load(std::memory_order_relaxed));
-            reply += ",\"pinRequired\":";
-            AppendJsonBool(reply, pinRequired);
-            reply += ",\"connected\":";
-            AppendJsonBool(reply, snap.connected);
-            reply += ",\"inWorld\":";
-            AppendJsonBool(reply, snap.inWorld);
-            reply += ",\"author\":";
-            AppendJsonEscaped(reply, moonknight_venompool::provenance::kAuthorDisplayA);
-            reply.push_back('}');
-
-            ::sendto(udpSock, reply.data(), static_cast<int>(reply.size()), 0,
-                     reinterpret_cast<const sockaddr*>(&sender), senderLen);
+            HandleMdnsQuery(rxBuf, static_cast<size_t>(n), sender);
         }
     }
 };
@@ -2653,31 +3165,71 @@ bool RemoteServer::Start(uint16_t port, const std::string& pin) {
         return false;
     }
 
+    sockaddr_in boundAddr{};
+    int boundLen = sizeof(boundAddr);
+    if (::getsockname(ls, reinterpret_cast<sockaddr*>(&boundAddr), &boundLen) == SOCKET_ERROR) {
+        ::closesocket(ls);
+        Stop();
+        return false;
+    }
+    const uint16_t actualPort = ntohs(boundAddr.sin_port);
+
     impl_->listenSock = ls;
-    impl_->port.store(port, std::memory_order_release);
+    impl_->port.store(actualPort, std::memory_order_release);
     impl_->SetPinValue(pin);
     impl_->stop.store(false, std::memory_order_release);
     impl_->running.store(true, std::memory_order_release);
 
-    // Optional UDP LAN discovery socket on port 27589 (best-effort; does not fail HTTP start)
-    SOCKET us = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (us != INVALID_SOCKET) {
-        ::setsockopt(us, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-        ApplySocketTimeouts(us, kUdpRecvTimeoutMs);
-        sockaddr_in uaddr{};
-        uaddr.sin_family = AF_INET;
-        uaddr.sin_addr.S_un.S_addr = htonl(INADDR_ANY);
-        uaddr.sin_port = htons(kDiscoveryPort);
-        if (::bind(us, reinterpret_cast<const sockaddr*>(&uaddr), sizeof(uaddr)) == SOCKET_ERROR) {
-            ::closesocket(us);
+    // Best-effort mDNS / DNS-SD responder on UDP 5353 (224.0.0.251).
+    impl_->mdnsJoinedIfaces.clear();
+    SOCKET ms = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (ms != INVALID_SOCKET) {
+        ::setsockopt(ms, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+        ApplySocketTimeouts(ms, kUdpRecvTimeoutMs);
+
+        sockaddr_in maddr{};
+        maddr.sin_family = AF_INET;
+        maddr.sin_addr.S_un.S_addr = htonl(INADDR_ANY);
+        maddr.sin_port = htons(kMdnsPort);
+
+        if (::bind(ms, reinterpret_cast<const sockaddr*>(&maddr), sizeof(maddr)) == SOCKET_ERROR) {
+            ::closesocket(ms);
+            impl_->mdnsRunning.store(false, std::memory_order_release);
         } else {
-            impl_->udpSock = us;
+            DWORD ttl = 255;
+            DWORD loop = 1;
+            ::setsockopt(ms, IPPROTO_IP, IP_MULTICAST_TTL, reinterpret_cast<const char*>(&ttl), sizeof(ttl));
+            ::setsockopt(ms, IPPROTO_IP, IP_MULTICAST_LOOP, reinterpret_cast<const char*>(&loop), sizeof(loop));
+
+            const auto eps = impl_->GetOrderedEndpoints();
+            for (const auto& ep : eps) {
+                ip_mreq mreq{};
+                inet_pton(AF_INET, kMdnsMulticastIp, &mreq.imr_multiaddr);
+                if (inet_pton(AF_INET, ep.ip.c_str(), &mreq.imr_interface) != 1) {
+                    continue;
+                }
+                if (::setsockopt(ms, IPPROTO_IP, IP_ADD_MEMBERSHIP,
+                                 reinterpret_cast<const char*>(&mreq), sizeof(mreq)) == 0) {
+                    impl_->mdnsJoinedIfaces.push_back(mreq.imr_interface.S_un.S_addr);
+                }
+            }
+            if (impl_->mdnsJoinedIfaces.empty()) {
+                ip_mreq mreq{};
+                inet_pton(AF_INET, kMdnsMulticastIp, &mreq.imr_multiaddr);
+                mreq.imr_interface.S_un.S_addr = htonl(INADDR_ANY);
+                ::setsockopt(ms, IPPROTO_IP, IP_ADD_MEMBERSHIP,
+                             reinterpret_cast<const char*>(&mreq), sizeof(mreq));
+            }
+
+            std::lock_guard<std::mutex> lock(impl_->mdnsMu);
+            impl_->mdnsSock = ms;
+            impl_->mdnsRunning.store(true, std::memory_order_release);
         }
     }
 
     impl_->acceptThread = std::thread([this]() { impl_->AcceptLoop(); });
-    if (impl_->udpSock != INVALID_SOCKET) {
-        impl_->udpThread = std::thread([this]() { impl_->UdpDiscoveryLoop(); });
+    if (impl_->mdnsRunning.load(std::memory_order_acquire)) {
+        impl_->mdnsThread = std::thread([this]() { impl_->MdnsLoop(); });
     }
     return true;
 }
@@ -2687,14 +3239,24 @@ void RemoteServer::Stop() {
     impl_->running.store(false, std::memory_order_release);
     impl_->shortcutsLeaseUntilMs.store(0, std::memory_order_release);
 
+    // Send mDNS Goodbye (TTL=0) before tearing down the socket.
+    if (impl_->mdnsRunning.load(std::memory_order_acquire)) {
+        impl_->SendMdnsAnnouncement(0);
+    }
+    impl_->mdnsRunning.store(false, std::memory_order_release);
+
     if (impl_->listenSock != INVALID_SOCKET) {
         ::shutdown(impl_->listenSock, SD_BOTH);
         ::closesocket(impl_->listenSock);
         impl_->listenSock = INVALID_SOCKET;
     }
-    if (impl_->udpSock != INVALID_SOCKET) {
-        ::closesocket(impl_->udpSock);
-        impl_->udpSock = INVALID_SOCKET;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mdnsMu);
+        if (impl_->mdnsSock != INVALID_SOCKET) {
+            ::closesocket(impl_->mdnsSock);
+            impl_->mdnsSock = INVALID_SOCKET;
+        }
+        impl_->mdnsJoinedIfaces.clear();
     }
 
     impl_->CloseAllClientSockets();
@@ -2702,8 +3264,8 @@ void RemoteServer::Stop() {
     if (impl_->acceptThread.joinable()) {
         impl_->acceptThread.join();
     }
-    if (impl_->udpThread.joinable()) {
-        impl_->udpThread.join();
+    if (impl_->mdnsThread.joinable()) {
+        impl_->mdnsThread.join();
     }
 
     {
@@ -2723,6 +3285,10 @@ bool RemoteServer::IsRunning() const noexcept {
     return impl_->running.load(std::memory_order_acquire);
 }
 
+bool RemoteServer::IsMdnsRunning() const noexcept {
+    return impl_->mdnsRunning.load(std::memory_order_acquire);
+}
+
 uint16_t RemoteServer::GetPort() const noexcept {
     return impl_->port.load(std::memory_order_acquire);
 }
@@ -2735,34 +3301,73 @@ void RemoteServer::SetPin(const std::string& pin) {
     impl_->SetPinValue(pin);
 }
 
+std::vector<NetworkEndpoint> RemoteServer::GetNetworkEndpoints() const {
+    return impl_->GetOrderedEndpoints();
+}
+
 std::vector<std::string> RemoteServer::GetLanIps() const {
-    const auto cands = EnumerateLanCandidates();
+    const auto eps = impl_->GetOrderedEndpoints();
     std::vector<std::string> ips;
-    ips.reserve(cands.size());
-    for (const auto& c : cands) {
-        ips.push_back(c.ip);
+    ips.reserve(eps.size());
+    for (const auto& ep : eps) {
+        ips.push_back(ep.ip);
     }
     return ips;
 }
 
 std::string RemoteServer::GetBestLanIp() const {
-    const auto cands = EnumerateLanCandidates();
-    if (!cands.empty()) {
-        return cands.front().ip;
+    const auto eps = impl_->GetOrderedEndpoints();
+    if (!eps.empty()) {
+        return eps.front().ip;
     }
     return "127.0.0.1";
 }
 
+void RemoteServer::SetPreferredIp(const std::string& ip) {
+    impl_->SetPreferredIpValue(ip);
+}
+
+std::string RemoteServer::GetPreferredIp() const {
+    return impl_->GetPreferredIpCopy();
+}
+
 std::string RemoteServer::GetConnectUrl() const {
-    const std::string ip = GetBestLanIp();
+    const auto eps = impl_->GetOrderedEndpoints();
+    const std::string primary = eps.empty() ? std::string("127.0.0.1") : eps.front().ip;
     const uint16_t p = impl_->port.load(std::memory_order_acquire);
     const std::string curPin = impl_->GetPinCopy();
 
-    std::string url = "http://" + ip + ":" + std::to_string(p) + "/";
+    std::string url = "http://" + primary + ":" + std::to_string(p) + "/";
+    std::vector<std::string> params;
     if (!curPin.empty()) {
-        url += "?pin=" + UrlEncodePin(curPin);
+        params.push_back("pin=" + UrlEncodePin(curPin));
+    }
+
+    std::string altIps;
+    size_t altCount = 0;
+    for (const auto& ep : eps) {
+        if (ep.ip == primary) continue;
+        if (ep.kind != "lan" && ep.kind != "vpn") continue;
+        if (altCount >= 3) break;
+        if (!altIps.empty()) altIps.push_back(',');
+        altIps += ep.ip;
+        ++altCount;
+    }
+    if (!altIps.empty()) {
+        params.push_back("ips=" + altIps);
+    }
+
+    for (size_t i = 0; i < params.size(); ++i) {
+        url += (i == 0 ? "?" : "&");
+        url += params[i];
     }
     return url;
+}
+
+void RemoteServer::AnnounceMdnsNow() {
+    if (impl_->mdnsRunning.load(std::memory_order_acquire)) {
+        impl_->SendMdnsAnnouncement(kMdnsDefaultTtl);
+    }
 }
 
 bool RemoteServer::IsRemoteShortcutsActive() const noexcept {

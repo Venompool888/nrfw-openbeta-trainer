@@ -57,10 +57,21 @@
   --topbar-h: 54px;
   --ribbon-h: 26px;
   --bottomnav-h: 66px;
-  --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bot: env(safe-area-inset-bottom, 0px);
-  --safe-left: env(safe-area-inset-left, 0px);
-  --safe-right: env(safe-area-inset-right, 0px);
+  --native-safe-top: 0px;
+  --native-safe-bot: 0px;
+  --native-safe-left: 0px;
+  --native-safe-right: 0px;
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--native-safe-top, 0px));
+  --safe-bot: max(env(safe-area-inset-bottom, 0px), var(--native-safe-bot, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--native-safe-left, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--native-safe-right, 0px));
+}
+
+html.android-native-insets {
+  --safe-top: 0px;
+  --safe-bot: 0px;
+  --safe-left: 0px;
+  --safe-right: 0px;
 }
 
 *, *::before, *::after {
@@ -243,6 +254,13 @@ button, input, select, a {
   background: var(--m3-primary-container);
   border-color: var(--m3-gold-border);
   color: var(--m3-on-primary-container);
+}
+
+.ui-svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+  flex-shrink: 0;
 }
 
 @media (max-width: 390px) {
@@ -1218,6 +1236,16 @@ button, input, select, a {
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
 }
 
+.tile-exalted {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  opacity: 0.9;
+}
+
 .tile-lvl {
   position: absolute;
   top: 3px;
@@ -1493,9 +1521,115 @@ button, input, select, a {
   gap: 8px;
 }
 
+.endpoints-box {
+  margin: 0 0 12px;
+  padding: 10px;
+  border-radius: var(--m3-r-md);
+  background: var(--m3-surf-lowest);
+  border: 1px solid var(--m3-outline-var);
+}
+
+.endpoints-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--m3-primary);
+  margin-bottom: 7px;
+}
+
+.endpoints-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.endpoint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--m3-surf-low);
+  border: 1px solid rgba(54, 47, 39, 0.7);
+}
+
+.endpoint-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.endpoint-kind {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: var(--m3-r-pill);
+  border: 1px solid var(--m3-outline);
+  background: var(--m3-surf-high);
+  color: var(--m3-text-2);
+  flex-shrink: 0;
+}
+
+.endpoint-kind.kind-lan {
+  border-color: rgba(88, 176, 110, 0.55);
+  color: #B4E5BF;
+  background: rgba(88, 176, 110, 0.14);
+}
+
+.endpoint-kind.kind-vpn {
+  border-color: rgba(108, 180, 255, 0.55);
+  color: #AED5FF;
+  background: rgba(108, 180, 255, 0.14);
+}
+
+.endpoint-ip {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--m3-text);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.endpoint-adapter {
+  font-size: 11px;
+  color: var(--m3-text-2);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 46%;
+}
+
 .attribution-card {
   background: linear-gradient(160deg, #281F12 0%, #1A1612 100%);
   border-color: rgba(184, 143, 66, 0.65);
+  position: relative;
+}
+
+.attr-ornament {
+  display: block;
+  height: 22px;
+  width: auto;
+  margin: -4px auto 6px;
+  opacity: 0.85;
+  object-fit: contain;
+}
+
+.painterly-divider {
+  display: block;
+  width: 100%;
+  height: 10px;
+  object-fit: fill;
+  opacity: 0.72;
+  margin: 4px 0 8px;
+}
+
+.sec-gem-icon {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  opacity: 0.9;
 }
 
 .attr-emblem {
@@ -1655,7 +1789,7 @@ dialog.bottom-sheet {
   inset: auto 0 0 0;
   width: 100%;
   max-width: 560px;
-  max-height: 88dvh;
+  max-height: calc(100dvh - var(--safe-top) - 24px);
   margin: 0 auto;
   padding: 0;
   border: 1px solid var(--m3-outline-var);
@@ -1676,7 +1810,7 @@ dialog.bottom-sheet {
 }
 
 dialog.bottom-sheet.sheet-tall {
-  height: 86dvh;
+  height: min(86dvh, calc(100dvh - var(--safe-top) - 24px));
 }
 
 dialog.bottom-sheet[open] {
@@ -1719,7 +1853,11 @@ dialog.bottom-sheet::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 14px 10px;
+  padding:
+    6px
+    max(14px, var(--safe-right))
+    10px
+    max(14px, var(--safe-left));
   border-bottom: 1px solid var(--m3-outline-var);
   flex-shrink: 0;
 }
@@ -1757,7 +1895,11 @@ dialog.bottom-sheet::backdrop {
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 14px 14px max(18px, var(--safe-bot));
+  padding:
+    14px
+    max(14px, var(--safe-right))
+    calc(16px + var(--safe-bot))
+    max(14px, var(--safe-left));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1772,7 +1914,11 @@ dialog.bottom-sheet::backdrop {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 14px max(12px, var(--safe-bot));
+  padding:
+    10px
+    max(14px, var(--safe-right))
+    calc(16px + var(--safe-bot))
+    max(14px, var(--safe-left));
   border-top: 1px solid var(--m3-outline-var);
   background: var(--m3-surf-high);
 }
@@ -2068,6 +2214,71 @@ dialog.bottom-sheet::backdrop {
   font-weight: 700;
   cursor: pointer;
   margin-top: 4px;
+}
+
+/* ==================== LANDSCAPE COMPACT ADAPTATION ==================== */
+@media (orientation: landscape) and (max-height: 520px) {
+  :root {
+    --topbar-h: 44px;
+    --bottomnav-h: 52px;
+  }
+
+  .brand-logo {
+    height: 24px;
+  }
+
+  .freeware-ribbon {
+    padding-block: 2px;
+    font-size: 9.5px;
+  }
+
+  .main-content {
+    padding:
+      8px
+      max(14px, var(--safe-right))
+      calc(var(--bottomnav-h) + var(--safe-bot) + 18px)
+      max(14px, var(--safe-left));
+  }
+
+  .tab-panel {
+    max-width: 920px;
+    gap: 9px;
+  }
+
+  .m3-card {
+    padding: 10px 12px;
+  }
+
+  .toggle-grid-2x3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .inv-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .nav-dest {
+    min-height: 44px;
+    flex-direction: row;
+    gap: 6px;
+  }
+
+  .nav-indicator {
+    width: 34px;
+    height: 26px;
+  }
+
+  .m3-fab {
+    min-height: 46px;
+    padding: 0 16px 0 13px;
+    right: max(18px, var(--safe-right));
+    bottom: calc(var(--bottomnav-h) + var(--safe-bot) + 10px);
+  }
+
+  dialog.bottom-sheet {
+    max-width: 680px;
+    max-height: calc(100dvh - var(--safe-top) - 10px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

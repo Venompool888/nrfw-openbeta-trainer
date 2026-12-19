@@ -31,63 +31,67 @@
             android:paddingTop="18dp"
             android:paddingBottom="28dp">
 
-            <!-- Brand Header -->
+            <!-- Official Painterly Brand Header -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingBottom="14dp">
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:paddingBottom="12dp">
 
                 <ImageView
-                    android:id="@+id/ivBrandIcon"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
+                    android:id="@+id/ivLogoHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="64dp"
+                    android:adjustViewBounds="true"
                     android:contentDescription="@string/app_name"
-                    android:src="@mipmap/ic_launcher" />
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/img_logo_horizontal" />
 
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <LinearLayout
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/app_name"
-                            android:textColor="@color/nrfw_gold"
-                            android:textSize="22sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/tvVersionBadge"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp"
-                            android:background="@drawable/bg_chip_badge"
-                            android:paddingHorizontal="8dp"
-                            android:paddingVertical="2dp"
-                            android:text="@string/version_badge"
-                            android:textColor="@color/nrfw_text_muted"
-                            android:textSize="11sp" />
-                    </LinearLayout>
+                    android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="@string/app_subtitle"
+                        android:text="@string/app_name"
+                        android:textColor="@color/nrfw_gold"
+                        android:textSize="17sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvVersionBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:background="@drawable/bg_chip_badge"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="2dp"
+                        android:text="@string/version_badge"
                         android:textColor="@color/nrfw_text_muted"
-                        android:textSize="12sp" />
+                        android:textSize="11sp" />
                 </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:text="@string/app_subtitle"
+                    android:textColor="@color/nrfw_text_muted"
+                    android:textSize="11sp" />
+
+                <ImageView
+                    android:layout_width="match_parent"
+                    android:layout_height="12dp"
+                    android:layout_marginTop="8dp"
+                    android:contentDescription="@null"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/img_divider_wicked" />
             </LinearLayout>
 
             <!-- Prominent MoonKnight (Venompool888) Freeware / Anti-Resale Banner -->
@@ -282,7 +286,6 @@
                                 android:inputType="number"
                                 android:maxLength="5"
                                 android:singleLine="true"
-                                android:text="27588"
                                 android:textColor="@color/nrfw_text"
                                 android:textSize="14sp" />
                         </com.google.android.material.textfield.TextInputLayout>

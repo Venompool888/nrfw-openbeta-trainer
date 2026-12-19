@@ -58,7 +58,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="192.168.1.100:27588"
+                android:text="192.168.1.100:54321"
                 android:textColor="@color/nrfw_text_muted"
                 android:textSize="12sp" />
 
@@ -95,12 +95,40 @@
                 </LinearLayout>
 
                 <TextView
+                    android:id="@+id/tvLanBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_chip_badge"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="3dp"
+                    android:text="@string/badge_lan"
+                    android:textColor="@color/nrfw_success"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/tvVpnBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_chip_badge"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="3dp"
+                    android:text="@string/badge_vpn"
+                    android:textColor="@color/nrfw_gold"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
                     android:id="@+id/tvPinBadge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/bg_chip_badge"
-                    android:paddingHorizontal="8dp"
+                    android:paddingHorizontal="7dp"
                     android:paddingVertical="3dp"
                     android:text="@string/badge_pin"
                     android:textColor="@color/nrfw_gold"

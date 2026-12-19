@@ -13,6 +13,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
+import android.widget.ImageButton
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -29,7 +31,9 @@ import com.journeyapps.barcodescanner.DefaultDecoderFactory
 
 /**
  * Embedded ZXing QR Code scanner parsing NRFW connect URLs:
- *   http://<ip>:<port>/?pin=<pin>
+ *   http://<ip>:<port>/?pin=<pin>&ips=<alt1>,<alt2>
+ *
+ * Edge-to-edge safe-area & punch-hole display cutout aware.
  */
 class QrScanActivity : AppCompatActivity() {
     private lateinit var barcodeView: DecoratedBarcodeView
@@ -56,13 +60,23 @@ class QrScanActivity : AppCompatActivity() {
         barcodeView.barcodeView.decoderFactory = DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE))
         barcodeView.setStatusText("")
 
-        val overlayBottom = findViewById<android.view.View>(R.id.qrOverlayBottom)
-        ViewCompat.setOnApplyWindowInsetsListener(overlayBottom) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, bars.bottom + dpToPx(20))
-            insets
+        val overlayTop = findViewById<View>(R.id.qrOverlayTop)
+        val overlayBottom = findViewById<View>(R.id.qrOverlayBottom)
+        val root = findViewById<View>(R.id.qrRoot)
+        val padH = dpToPx(16)
+        val padTopBase = dpToPx(12)
+        val padBotBase = dpToPx(20)
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            overlayTop.setPadding(padH + bars.left, padTopBase + bars.top, padH + bars.right, dpToPx(12))
+            overlayBottom.setPadding(padH + bars.left, dpToPx(18), padH + bars.right, padBotBase + bars.bottom)
+            WindowInsetsCompat.CONSUMED
         }
 
+        findViewById<ImageButton>(R.id.btnQrCloseTop).setOnClickListener { finish() }
         findViewById<MaterialButton>(R.id.btnQrCancel).setOnClickListener { finish() }
         findViewById<MaterialButton>(R.id.btnQrTorch).setOnClickListener {
             torchEnabled = !torchEnabled
@@ -92,6 +106,7 @@ class QrScanActivity : AppCompatActivity() {
                         putExtra(EXTRA_HOST, parsed.host)
                         putExtra(EXTRA_PORT, parsed.port)
                         putExtra(EXTRA_PIN, parsed.pin)
+                        putStringArrayListExtra(EXTRA_ALT_HOSTS, ArrayList(parsed.altHosts))
                     }
                     setResult(RESULT_OK, data)
                     finish()
@@ -125,8 +140,14 @@ class QrScanActivity : AppCompatActivity() {
         const val EXTRA_HOST = "extra_host"
         const val EXTRA_PORT = "extra_port"
         const val EXTRA_PIN = "extra_pin"
+        const val EXTRA_ALT_HOSTS = "extra_alt_hosts"
 
-        data class ParsedEndpoint(val host: String, val port: Int, val pin: String)
+        data class ParsedEndpoint(
+            val host: String,
+            val port: Int,
+            val pin: String,
+            val altHosts: List<String>
+        )
 
         fun parseConnectPayload(raw: String): ParsedEndpoint? {
             val trimmed = raw.trim()
@@ -143,7 +164,17 @@ class QrScanActivity : AppCompatActivity() {
                 if (host.isEmpty()) return null
                 val port = if (uri.port in 1..65535) uri.port else Provenance.DEFAULT_PORT
                 val pin = uri.getQueryParameter("pin")?.trim().orEmpty()
-                ParsedEndpoint(host = host, port = port, pin = pin)
+                val ipsParam = uri.getQueryParameter("ips")?.trim().orEmpty()
+                val alts = LinkedHashSet<String>()
+                if (ipsParam.isNotEmpty()) {
+                    for (token in ipsParam.split(',')) {
+                        val alt = token.trim()
+                        if (alt.isNotEmpty() && !alt.equals(host, ignoreCase = true)) {
+                            alts.add(alt)
+                        }
+                    }
+                }
+                ParsedEndpoint(host = host, port = port, pin = pin, altHosts = alts.toList())
             } catch (_: Exception) {
                 null
             }

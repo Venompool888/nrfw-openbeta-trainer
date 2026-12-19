@@ -22,8 +22,9 @@ object Provenance {
     const val GITHUB_URL = "https://github.com/Venompool888/nrfw-openbeta-trainer"
     const val QUARK_TRAINER_URL = "https://pan.quark.cn/s/1815c6081126"
     const val DEFAULT_PORT = 27588
-    const val DISCOVERY_PORT = 27589
-    const val DISCOVERY_MAGIC_REQ = "NRFW_DISCOVER_V1"
-    const val DISCOVERY_MAGIC_RES = "NRFW_TRAINER_V1"
+    const val MDNS_PORT = 5353
+    const val MDNS_MULTICAST_ADDR = "224.0.0.251"
+    const val MDNS_SERVICE_TYPE = "_nrfw-trainer._tcp."
+    const val MDNS_SERVICE_FQDN = "_nrfw-trainer._tcp.local."
     const val VIRTUAL_ORIGIN = "https://nrfw.local"
 }

@@ -19,6 +19,38 @@
         android:layout_height="match_parent"
         app:zxing_use_texture_view="true" />
 
+    <!-- Top overlay bar padded cleanly past punch-hole camera & status bar -->
+    <LinearLayout
+        android:id="@+id/qrOverlayTop"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="@color/nrfw_scrim"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="12dp">
+
+        <ImageButton
+            android:id="@+id/btnQrCloseTop"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/action_cancel"
+            android:src="@drawable/ic_close" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:text="@string/qr_title"
+            android:textColor="@color/nrfw_gold"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Bottom guidance & controls padded cleanly past gesture bar -->
     <LinearLayout
         android:id="@+id/qrOverlayBottom"
         android:layout_width="match_parent"
@@ -33,6 +65,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:gravity="center"
+            android:lineSpacingExtra="2dp"
             android:text="@string/qr_prompt"
             android:textColor="@color/nrfw_text"
             android:textSize="13sp" />

@@ -16,6 +16,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#12100e" />
   <title>NRFW Open Beta Trainer — MoonKnight (Venompool888)</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../icons/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="stylesheet" href="../shared/tokens.css" />
   <link rel="stylesheet" href="./pc.css" />
@@ -40,16 +42,25 @@
             <span id="connMeta" class="conn-meta"></span>
           </div>
           <div class="header-actions">
-            <button id="btnPinModal" type="button" class="btn btn-sm" title="PIN">🔒 <span data-i18n="pinBtn">PIN</span></button>
+            <button id="btnPinModal" type="button" class="btn btn-sm" title="PIN">
+              <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              <span data-i18n="pinBtn">PIN</span>
+            </button>
             <button id="btnLang" type="button" class="btn btn-sm">EN</button>
-            <a id="linkMobile" class="btn btn-sm btn-link" href="/mobile">📱 <span data-i18n="mobileLink">手机版</span></a>
+            <a id="linkMobile" class="btn btn-sm btn-link" href="/mobile">
+              <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/></svg>
+              <span data-i18n="mobileLink">手机版</span>
+            </a>
           </div>
         </div>
       </div>
 
       <!-- Prominent MoonKnight / Venompool888 Freeware & Anti-Resale Banner -->
       <div id="freewareBanner" class="freeware-banner" role="note"></div>
-      <div class="wicked-divider" id="headerDivider" aria-hidden="true"></div>
+      <div class="ornament-divider-row" aria-hidden="true">
+        <div class="wicked-divider" id="headerDivider"></div>
+        <img class="header-ornament" data-sprite="OrnamentTopCentre" alt="" />
+      </div>
     </header>
 
     <!-- Main Tab Navigation -->
@@ -545,9 +556,13 @@
             </div>
             <div class="kv-list">
               <div class="kv-row"><span data-i18n="hostName">主机名</span><strong id="infoHost" class="mono">—</strong></div>
-              <div class="kv-row"><span data-i18n="port">端口</span><strong id="infoPort" class="mono">—</strong></div>
-              <div class="kv-row"><span data-i18n="lanIps">局域网 IP</span><span id="infoLanIps" class="mono">—</span></div>
+              <div class="kv-row"><span data-i18n="port">动态端口</span><strong id="infoPort" class="mono">—</strong></div>
+              <div class="kv-row"><span data-i18n="mdnsService">mDNS 服务</span><span id="infoMdns" class="mono truncate">—</span></div>
               <div class="kv-row"><span data-i18n="pinAuth">PIN 验证</span><span id="infoPinState">—</span></div>
+            </div>
+            <div class="endpoint-section">
+              <div class="field-label-sm" data-i18n="lanEndpoints">局域网 / VPN 地址</div>
+              <div id="infoEndpoints" class="endpoint-list"></div>
             </div>
             <div class="btn-row">
               <button id="btnOpenPinFromUpdates" type="button" class="btn btn-sm" data-i18n="configPin">设置 / 清除 PIN</button>
@@ -588,7 +603,9 @@
     <form id="pinForm" method="dialog" class="modal-form">
       <div class="modal-header">
         <h1 id="pinDialogTitle" class="modal-title" data-i18n="pinDialogTitle">输入访问 PIN</h1>
-        <button type="button" id="btnPinCancelX" class="btn btn-xs" aria-label="Close">✕</button>
+        <button type="button" id="btnPinCancelX" class="btn btn-xs" aria-label="Close">
+          <svg class="ui-svg ui-svg-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
       </div>
       <p id="pinDialogDesc" class="hint" data-i18n="pinDialogDesc">请输入电脑端修改器显示的 4–8 位 LAN 访问 PIN（若电脑端未设置 PIN 可留空）。</p>
       <input id="inputPin" type="password" inputmode="numeric" autocomplete="off" maxlength="16" class="input input-pin mono" placeholder="PIN" autofocus />

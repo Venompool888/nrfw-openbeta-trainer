@@ -79,7 +79,7 @@ constexpr const char* kBuiltinDefaultConfigJson = R"json({
   "gameDirOverride": "",
   "language": "",
   "remoteEnabled": false,
-  "remotePort": 27588,
+  "remotePort": 0,
   "remotePin": ""
 })json";
 
@@ -1699,11 +1699,11 @@ struct SharedState {
                     cfg.language.clear();
                 }
                 cfg.remoteEnabled = root.GetBool("remoteEnabled", false);
-                const uint64_t rawPort = root.GetUInt64("remotePort", 27588);
-                if (rawPort >= 1024 && rawPort <= 65535) {
+                const uint64_t rawPort = root.GetUInt64("remotePort", 0);
+                if (rawPort == 0 || (rawPort >= 1024 && rawPort <= 65535)) {
                     cfg.remotePort = static_cast<int>(rawPort);
                 } else {
-                    cfg.remotePort = 27588;
+                    cfg.remotePort = 0;
                 }
                 if (const JsonValue* pv = root.Get("remotePin"); pv && pv->type == JsonValue::Type::String) {
                     std::string pin = pv->strVal;
@@ -2169,7 +2169,7 @@ bool UpdateManager::SetLanguagePreference(const std::wstring& lang) {
 
 bool UpdateManager::SetRemoteConfig(bool enabled, int port, const std::string& pin) {
     auto st = impl_->state;
-    const int validPort = (port >= 1024 && port <= 65535) ? port : 27588;
+    const int validPort = (port == 0 || (port >= 1024 && port <= 65535)) ? port : 0;
     std::string cleanPin = pin;
     while (!cleanPin.empty() && std::isspace(static_cast<unsigned char>(cleanPin.front()))) cleanPin.erase(cleanPin.begin());
     while (!cleanPin.empty() && std::isspace(static_cast<unsigned char>(cleanPin.back()))) cleanPin.pop_back();

@@ -12,21 +12,331 @@
  * ============================================================================ */
 
 // Zero-dependency Node.js packer for NRFW Open Beta Trainer LAN Web Companion.
-// Packs web/ into src/web_assets.pak using WPAK v1 format (matching src/web_assets_loader.hpp):
-//   16B header: "WPAK", uint32 LE version=1, uint32 LE entryCount, uint32 LE reserved=0
-//   N * 20B dir entries: uint32 LE pathOffset, pathLen, dataOffset, dataLen, mimeTypeId
-//   UTF-8 path string pool (forward slashes, no leading slash)
-//   Raw file bytes
+// 1. Generates crisp painterly composite PNG app icons from src/nrfw_assets.pak (NPAK v1):
+//      - web/icons/icon-192.png (192x192)
+//      - web/icons/icon-512.png (512x512)
+//      - web/icons/apple-touch-icon.png (180x180)
+// 2. Packs everything under web/ into src/web_assets.pak using WPAK v1 format:
+//      16B header: "WPAK", uint32 LE version=1, uint32 LE entryCount, uint32 LE reserved=0
+//      N * 20B dir entries: uint32 LE pathOffset, pathLen, dataOffset, dataLen, mimeTypeId
+//      UTF-8 path string pool (forward slashes, no leading slash)
+//      Raw file bytes
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIR = path.join(REPO_ROOT, 'web');
+const ICONS_DIR = path.join(WEB_DIR, 'icons');
+const NPAK_PATH = path.join(REPO_ROOT, 'src', 'nrfw_assets.pak');
 const OUT_PAK = path.join(REPO_ROOT, 'src', 'web_assets.pak');
+
+// NPAK UiSprite indices from src/asset_manifest.hpp
+const SPRITE_TAB_SELECTION_RING = 21; // 72x72 gold circular halo
+const SPRITE_PANEL_BACKDROP_SQ = 34;  // 512x539 dark painterly Cerim square
+const SPRITE_ICON_ICHOR = 59;         // 40x48 Plague Ichor crest emblem
+
+// ---- Pure Node PNG CRC32 / Decoder / Encoder ----
+const CRC_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) {
+    c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  }
+  CRC_TABLE[i] = c >>> 0;
+}
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makeChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.allocUnsafe(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcInput = Buffer.concat([typeBuf, data]);
+  const crcBuf = Buffer.allocUnsafe(4);
+  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function encodePngRgba(width, height, rgba) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.allocUnsafe(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0; // compression
+  ihdr[11] = 0; // filter
+  ihdr[12] = 0; // interlace
+
+  const stride = width * 4;
+  const raw = Buffer.allocUnsafe((stride + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (stride + 1);
+    raw[rowOff] = 0; // filter: None
+    const srcOff = y * stride;
+    for (let x = 0; x < stride; x++) {
+      raw[rowOff + 1 + x] = rgba[srcOff + x];
+    }
+  }
+  const idat = zlib.deflateSync(raw, { level: 9 });
+  return Buffer.concat([sig, makeChunk('IHDR', ihdr), makeChunk('IDAT', idat), makeChunk('IEND', Buffer.alloc(0))]);
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function decodePngRgba(buf) {
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  for (let i = 0; i < 8; i++) {
+    if (buf[i] !== sig[i]) throw new Error('Invalid PNG signature');
+  }
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let plte = null;
+  let trns = null;
+  const idatChunks = [];
+
+  while (pos + 8 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString('ascii', pos + 4, pos + 8);
+    const data = buf.subarray(pos + 8, pos + 8 + len);
+    pos += 12 + len;
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (type === 'PLTE') {
+      plte = data;
+    } else if (type === 'tRNS') {
+      trns = data;
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+  }
+
+  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2 && colorType !== 3)) {
+    throw new Error(`Unsupported PNG format (bitDepth=${bitDepth}, colorType=${colorType})`);
+  }
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 1;
+  const stride = width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  const decoded = new Uint8Array(width * height * bpp);
+
+  let inOff = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[inOff++];
+    const rowOut = y * stride;
+    for (let x = 0; x < stride; x++) {
+      const val = raw[inOff++];
+      const a = x >= bpp ? decoded[rowOut + x - bpp] : 0;
+      const b = y > 0 ? decoded[rowOut - stride + x] : 0;
+      const c = x >= bpp && y > 0 ? decoded[rowOut - stride + x - bpp] : 0;
+      let out = val;
+      if (filter === 1) out = (val + a) & 0xff;
+      else if (filter === 2) out = (val + b) & 0xff;
+      else if (filter === 3) out = (val + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) out = (val + paethPredictor(a, b, c)) & 0xff;
+      decoded[rowOut + x] = out;
+    }
+  }
+
+  const rgba = new Uint8Array(width * height * 4);
+  if (colorType === 6) {
+    rgba.set(decoded);
+  } else if (colorType === 2) {
+    for (let i = 0, j = 0; i < width * height; i++, j += 3) {
+      rgba[i * 4] = decoded[j];
+      rgba[i * 4 + 1] = decoded[j + 1];
+      rgba[i * 4 + 2] = decoded[j + 2];
+      rgba[i * 4 + 3] = 255;
+    }
+  } else {
+    if (!plte) throw new Error('Indexed PNG missing PLTE chunk');
+    for (let i = 0; i < width * height; i++) {
+      const idx = decoded[i];
+      rgba[i * 4] = plte[idx * 3] ?? 0;
+      rgba[i * 4 + 1] = plte[idx * 3 + 1] ?? 0;
+      rgba[i * 4 + 2] = plte[idx * 3 + 2] ?? 0;
+      rgba[i * 4 + 3] = trns && idx < trns.length ? trns[idx] : 255;
+    }
+  }
+  return { width, height, rgba };
+}
+
+function readNpakEntry(npakBuf, index) {
+  if (npakBuf.toString('ascii', 0, 4) !== 'NPAK') {
+    throw new Error('Invalid NPAK magic');
+  }
+  const count = npakBuf.readUInt32LE(8);
+  if (index < 0 || index >= count) {
+    throw new Error(`NPAK index ${index} out of range (${count})`);
+  }
+  const dirOff = 16 + index * 12;
+  const off = npakBuf.readUInt32LE(dirOff);
+  const sz = npakBuf.readUInt32LE(dirOff + 4);
+  return npakBuf.subarray(off, off + sz);
+}
+
+// Smooth bilinear sample (premultiplied alpha to avoid dark fringes)
+function sampleBilinear(img, fx, fy) {
+  const x0 = Math.max(0, Math.min(img.width - 1, Math.floor(fx)));
+  const y0 = Math.max(0, Math.min(img.height - 1, Math.floor(fy)));
+  const x1 = Math.min(img.width - 1, x0 + 1);
+  const y1 = Math.min(img.height - 1, y0 + 1);
+  const tx = Math.max(0, Math.min(1, fx - x0));
+  const ty = Math.max(0, Math.min(1, fy - y0));
+
+  const px = (x, y) => {
+    const i = (y * img.width + x) * 4;
+    const a = img.rgba[i + 3] / 255;
+    return [img.rgba[i] * a, img.rgba[i + 1] * a, img.rgba[i + 2] * a, a];
+  };
+
+  const p00 = px(x0, y0);
+  const p10 = px(x1, y0);
+  const p01 = px(x0, y1);
+  const p11 = px(x1, y1);
+
+  const out = [0, 0, 0, 0];
+  for (let c = 0; c < 4; c++) {
+    const top = p00[c] * (1 - tx) + p10[c] * tx;
+    const bot = p01[c] * (1 - tx) + p11[c] * tx;
+    out[c] = top * (1 - ty) + bot * ty;
+  }
+  if (out[3] > 0.0001) {
+    return [out[0] / out[3], out[1] / out[3], out[2] / out[3], out[3]];
+  }
+  return [0, 0, 0, 0];
+}
+
+function blendPixel(dst, idx, r, g, b, a) {
+  const sa = Math.max(0, Math.min(1, a));
+  if (sa <= 0.0001) return;
+  const da = dst[idx + 3] / 255;
+  const outA = sa + da * (1 - sa);
+  if (outA <= 0.0001) return;
+  dst[idx] = Math.round(Math.max(0, Math.min(255, (r * sa + dst[idx] * da * (1 - sa)) / outA)));
+  dst[idx + 1] = Math.round(Math.max(0, Math.min(255, (g * sa + dst[idx + 1] * da * (1 - sa)) / outA)));
+  dst[idx + 2] = Math.round(Math.max(0, Math.min(255, (b * sa + dst[idx + 2] * da * (1 - sa)) / outA)));
+  dst[idx + 3] = Math.round(Math.max(0, Math.min(255, outA * 255)));
+}
+
+function blitScaled(dst, dstSize, src, dx, dy, dw, dh, opacity = 1) {
+  const xStart = Math.max(0, Math.floor(dx));
+  const yStart = Math.max(0, Math.floor(dy));
+  const xEnd = Math.min(dstSize, Math.ceil(dx + dw));
+  const yEnd = Math.min(dstSize, Math.ceil(dy + dh));
+  for (let y = yStart; y < yEnd; y++) {
+    const fy = ((y + 0.5 - dy) / dh) * src.height - 0.5;
+    for (let x = xStart; x < xEnd; x++) {
+      const fx = ((x + 0.5 - dx) / dw) * src.width - 0.5;
+      const [r, g, b, a] = sampleBilinear(src, fx, fy);
+      if (a > 0.002) {
+        blendPixel(dst, (y * dstSize + x) * 4, r, g, b, a * opacity);
+      }
+    }
+  }
+}
+
+function composePainterlyIcon(size, backdropImg, ringImg, ichorImg) {
+  const out = new Uint8Array(size * size * 4);
+  const cx = size / 2;
+  const cy = size / 2;
+
+  // 1. Deep obsidian base (#12100E) with warm torchlit amber radial glow
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = (x + 0.5 - cx) / cx;
+      const ny = (y + 0.5 - cy) / cy;
+      const dist = Math.sqrt(nx * nx + ny * ny);
+      const glow = Math.pow(Math.max(0, 1 - dist * 0.92), 2.1);
+      const i = (y * size + x) * 4;
+      out[i] = Math.round(Math.min(255, 0x12 + glow * 44));
+      out[i + 1] = Math.round(Math.min(255, 0x10 + glow * 32));
+      out[i + 2] = Math.round(Math.min(255, 0x0e + glow * 14));
+      out[i + 3] = 255;
+    }
+  }
+
+  // 2. Subtle dark painterly Cerim backdrop texture
+  const padBg = size * 0.03;
+  blitScaled(out, size, backdropImg, padBg, padBg, size - padBg * 2, size - padBg * 2, 0.34);
+
+  // 3. Antique gold circular halo (TabSelectionRing)
+  const ringSz = size * 0.78;
+  blitScaled(out, size, ringImg, (size - ringSz) / 2, (size - ringSz) / 2, ringSz, ringSz, 0.88);
+
+  // 4. Centered official Plague Ichor emblem (aspect ratio 40:48)
+  const crestH = size * 0.56;
+  const crestW = crestH * (ichorImg.width / ichorImg.height);
+  blitScaled(out, size, ichorImg, (size - crestW) / 2, (size - crestH) / 2, crestW, crestH, 1.0);
+
+  // 5. Crisp antique-gold double border (#DEBE78 outer, #967A48 inner bevel)
+  const outerT = Math.max(2, Math.round(size * 0.022));
+  const innerGap = outerT + Math.max(2, Math.round(size * 0.018));
+  const innerT = Math.max(1, Math.round(size * 0.008));
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dEdge = Math.min(x, y, size - 1 - x, size - 1 - y);
+      const i = (y * size + x) * 4;
+      if (dEdge < outerT) {
+        blendPixel(out, i, 0xde, 0xbe, 0x78, 0.96);
+      } else if (dEdge >= innerGap && dEdge < innerGap + innerT) {
+        blendPixel(out, i, 0x96, 0x7a, 0x48, 0.78);
+      }
+    }
+  }
+
+  return encodePngRgba(size, size, out);
+}
+
+function generateIcons() {
+  if (!fs.existsSync(NPAK_PATH)) {
+    throw new Error(`src/nrfw_assets.pak not found at ${NPAK_PATH}`);
+  }
+  const npak = fs.readFileSync(NPAK_PATH);
+  const backdropImg = decodePngRgba(readNpakEntry(npak, SPRITE_PANEL_BACKDROP_SQ));
+  const ringImg = decodePngRgba(readNpakEntry(npak, SPRITE_TAB_SELECTION_RING));
+  const ichorImg = decodePngRgba(readNpakEntry(npak, SPRITE_ICON_ICHOR));
+
+  fs.mkdirSync(ICONS_DIR, { recursive: true });
+  const targets = [
+    ['icon-192.png', 192],
+    ['icon-512.png', 512],
+    ['apple-touch-icon.png', 180],
+  ];
+  for (const [name, size] of targets) {
+    const png = composePainterlyIcon(size, backdropImg, ringImg, ichorImg);
+    const outPath = path.join(ICONS_DIR, name);
+    fs.writeFileSync(outPath, png);
+    console.log(`[pack_web] Generated ${path.relative(REPO_ROOT, outPath)} (${size}x${size}, ${png.length} B)`);
+  }
+}
 
 function mimeTypeIdFor(relPath) {
   const lower = relPath.toLowerCase();
@@ -76,6 +386,8 @@ function packWeb() {
   if (!fs.existsSync(WEB_DIR)) {
     throw new Error(`web/ directory not found at ${WEB_DIR}`);
   }
+
+  generateIcons();
 
   const files = collectFiles(WEB_DIR, WEB_DIR);
   files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));

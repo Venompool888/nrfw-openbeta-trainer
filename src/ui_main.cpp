@@ -44,6 +44,7 @@
 #include "asset_manifest.hpp"
 #include "class_catalog.hpp"
 #include "i18n.hpp"
+#include "firewall_helper.hpp"
 #include "item_catalog.hpp"
 #include "moonknight_venompool_provenance.hpp"
 #include "qr_code.hpp"
@@ -77,7 +78,7 @@ constexpr UINT    kMsgRemoteLangChanged      = WM_APP + 42;
 struct CliOptions {
     bool hasEnableRemote = false;
     bool hasPort = false;
-    int remotePort = 27588;
+    int remotePort = 0; // 0 = auto dynamic port
     bool hasPin = false;
     std::string remotePin;
 };
@@ -129,7 +130,7 @@ CliOptions ParseCliOptions() {
             std::wstring val = arg.substr(14);
             wchar_t* endPtr = nullptr;
             long p = std::wcstol(val.c_str(), &endPtr, 10);
-            if (endPtr && *endPtr == L'\0' && p >= 1024 && p <= 65535) {
+            if (endPtr && *endPtr == L'\0' && (p == 0 || (p >= 1024 && p <= 65535))) {
                 opts.hasPort = true;
                 opts.remotePort = static_cast<int>(p);
             }
@@ -393,6 +394,10 @@ enum ControlId : int {
     ID_LAN_EDIT_URL,
     ID_LAN_BTN_COPY_URL,
     ID_LAN_BTN_OPEN_BROWSER,
+    ID_LAN_COMBO_IP,
+    ID_LAN_BTN_FW_ALLOW,
+    ID_LAN_BTN_FW_REMOVE,
+    ID_LAN_BTN_MDNS_ANNOUNCE,
 };
 
 enum class ButtonStyle {
@@ -1778,12 +1783,11 @@ private:
             }
         });
 
-        // Start LAN Web / Android Companion server only if enabled in config or CLI flags
-        const bool startRemote = cliOpts_.hasEnableRemote ? true : updaterSnap_.config.remoteEnabled;
-        int initPort = cliOpts_.hasPort ? cliOpts_.remotePort : updaterSnap_.config.remotePort;
-        if (initPort < 1024 || initPort > 65535) initPort = 27588;
-        std::string initPin = cliOpts_.hasPin ? cliOpts_.remotePin : updaterSnap_.config.remotePin;
-        if (startRemote) {
+        // Strictly OFF by default at normal startup — only start automatically when --enable-remote is passed
+        if (cliOpts_.hasEnableRemote) {
+            int initPort = cliOpts_.hasPort ? cliOpts_.remotePort : 0;
+            if (initPort != 0 && (initPort < 1024 || initPort > 65535)) initPort = 0;
+            std::string initPin = cliOpts_.hasPin ? cliOpts_.remotePin : updaterSnap_.config.remotePin;
             remoteServer_.Start(static_cast<uint16_t>(initPort), initPin);
         }
         SyncLanStatusButton();
@@ -3949,9 +3953,10 @@ private:
         SyncLanStatusButton();
         if (hLanDlg_) {
             const bool runningNow = remoteServer_.IsRunning();
+            const bool mdnsNow = remoteServer_.IsMdnsRunning();
             const int clientsNow = remoteServer_.GetActiveClientCount();
             const std::string urlNow = runningNow ? remoteServer_.GetConnectUrl() : std::string{};
-            if (runningNow != lastRemoteRunning_ || clientsNow != lastRemoteClients_ || urlNow != lastRemoteUrl_) {
+            if (runningNow != lastRemoteRunning_ || mdnsNow != lastRemoteMdns_ || clientsNow != lastRemoteClients_ || urlNow != lastRemoteUrl_) {
                 RefreshLanDialogState(false);
             }
         }
@@ -5930,7 +5935,9 @@ private:
             (meta.style == ButtonStyle::SubTab && (id == ID_RMODE_SPAWN || id == ID_RMODE_AFFIX))) {
             parentBg = kBgWindow;
         } else if (id == ID_LAN_BTN_TOGGLE || id == ID_LAN_BTN_GEN_PIN || id == ID_LAN_BTN_APPLY ||
-                   id == ID_LAN_BTN_COPY_URL || id == ID_LAN_BTN_OPEN_BROWSER) {
+                   id == ID_LAN_BTN_COPY_URL || id == ID_LAN_BTN_OPEN_BROWSER ||
+                   id == ID_LAN_BTN_FW_ALLOW || id == ID_LAN_BTN_FW_REMOVE ||
+                   id == ID_LAN_BTN_MDNS_ANNOUNCE) {
             parentBg = kBgCard;
         } else if (id == ID_BTN_ACTIVE_SET || id == ID_BTN_ACTIVE_ADD1K || id == ID_BTN_ACTIVE_ADD10K || id == ID_BTN_ACTIVE_MAX) {
             parentBg = kBgCardElevated;
@@ -6444,7 +6451,7 @@ private:
 
     void UpdateLanDialogLabels() {
         if (!hLanDlg_) return;
-        SetWindowTextW(hLanDlg_, T(L"手机 / 网页伴侣 (局域网远程)", L"LAN Web & Android Companion"));
+        SetWindowTextW(hLanDlg_, T(L"手机 / 网页伴侣 (LAN / VPN)", L"LAN / VPN Web & Android Companion"));
         auto setBtn = [&](int id, HWND hBtn, const std::wstring& txt) {
             auto it = buttonMeta_.find(id);
             if (it != buttonMeta_.end()) {
@@ -6459,26 +6466,75 @@ private:
         setBtn(ID_LAN_BTN_APPLY, hLanBtnApply_, T(L"保存并应用", L"Save & Apply"));
         setBtn(ID_LAN_BTN_COPY_URL, hLanBtnCopyUrl_, T(L"复制链接", L"Copy URL"));
         setBtn(ID_LAN_BTN_OPEN_BROWSER, hLanBtnOpenBrowser_, T(L"浏览器打开", L"Open"));
+        setBtn(ID_LAN_BTN_MDNS_ANNOUNCE, hLanBtnMdns_, T(L"重新广播 mDNS", L"Re-announce mDNS"));
+        buttonMeta_[ID_LAN_BTN_MDNS_ANNOUNCE].disabled = !running;
+        if (hLanBtnMdns_) InvalidateRect(hLanBtnMdns_, nullptr, FALSE);
+        const bool fwOk = fwStatus_.tcpRuleAllowed && fwStatus_.mdnsRuleAllowed;
+        setBtn(ID_LAN_BTN_FW_ALLOW, hLanBtnFwAllow_,
+               fwOk ? T(L"重新配置防火墙", L"Re-allow Firewall") : T(L"申请放行防火墙 (UAC)", L"Allow Firewall (UAC)"));
+        buttonMeta_[ID_LAN_BTN_FW_ALLOW].style = fwOk ? ButtonStyle::Normal : ButtonStyle::PrimaryGold;
+        setBtn(ID_LAN_BTN_FW_REMOVE, hLanBtnFwRemove_, T(L"移除放行规则", L"Remove Rule"));
+        if (hLanEditPort_) {
+            SendMessageW(hLanEditPort_, EM_SETCUEBANNER, TRUE,
+                         reinterpret_cast<LPARAM>(T(L"0 = 自动端口", L"0 = Auto")));
+        }
         if (hLanEditPin_) {
             SendMessageW(hLanEditPin_, EM_SETCUEBANNER, TRUE,
                          reinterpret_cast<LPARAM>(T(L"留空免密", L"Blank=no PIN")));
         }
     }
 
+    void PopulateLanEndpointCombo() {
+        if (!hLanComboIp_) return;
+        lanEndpoints_ = remoteServer_.GetNetworkEndpoints();
+        const std::string preferred = remoteServer_.GetPreferredIp();
+        const std::string bestIp = remoteServer_.GetBestLanIp();
+        const std::string targetIp = !preferred.empty() ? preferred : bestIp;
+
+        SendMessageW(hLanComboIp_, CB_RESETCONTENT, 0, 0);
+        int selIdx = -1;
+        for (size_t i = 0; i < lanEndpoints_.size(); ++i) {
+            const auto& ep = lanEndpoints_[i];
+            std::wstring tag = L"[NET]";
+            if (ep.kind == "lan") tag = L"[LAN]";
+            else if (ep.kind == "vpn") tag = L"[VPN]";
+            std::wstring label = tag + L" " + LanUtf8ToWide(ep.adapterName) + L" · " + LanUtf8ToWide(ep.ip);
+            SendMessageW(hLanComboIp_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            if (selIdx < 0 && ep.ip == targetIp) {
+                selIdx = static_cast<int>(i);
+            }
+        }
+        if (lanEndpoints_.empty()) {
+            SendMessageW(hLanComboIp_, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(T(L"未检测到局域网 / VPN 网卡", L"No LAN / VPN adapter detected")));
+            SendMessageW(hLanComboIp_, CB_SETCURSEL, 0, 0);
+        } else {
+            SendMessageW(hLanComboIp_, CB_SETCURSEL, (selIdx >= 0) ? selIdx : 0, 0);
+        }
+    }
+
     void RefreshLanDialogState(bool overwriteEdits) {
         const bool running = remoteServer_.IsRunning();
+        const bool mdnsOn = remoteServer_.IsMdnsRunning();
         const int clients = remoteServer_.GetActiveClientCount();
         const std::string url = running ? remoteServer_.GetConnectUrl() : std::string{};
         const bool urlChanged = (url != lastRemoteUrl_);
         lastRemoteRunning_ = running;
+        lastRemoteMdns_ = mdnsOn;
         lastRemoteClients_ = clients;
         lastRemoteUrl_ = url;
 
         if (!hLanDlg_) return;
         if (overwriteEdits) {
-            int port = running ? static_cast<int>(remoteServer_.GetPort()) : updaterSnap_.config.remotePort;
-            if (port < 1024 || port > 65535) port = 27588;
-            SetWindowTextW(hLanEditPort_, std::to_wstring(port).c_str());
+            fwStatus_ = nrfw::QueryTrainerFirewallStatus();
+            int port = updaterSnap_.config.remotePort;
+            if (port != 0 && (port < 1024 || port > 65535)) port = 0;
+            if (running && port == 0) {
+                // Keep 0 in edit box to represent dynamic auto port, showing actual bound port in status header
+                SetWindowTextW(hLanEditPort_, L"0");
+            } else {
+                SetWindowTextW(hLanEditPort_, std::to_wstring(port).c_str());
+            }
 
             std::string pin = running ? remoteServer_.GetPin() : updaterSnap_.config.remotePin;
             if (!running && pin.empty() && !lanPinInitialized_) {
@@ -6486,6 +6542,7 @@ private:
                 lanPinInitialized_ = true;
             }
             SetWindowTextW(hLanEditPin_, LanUtf8ToWide(pin).c_str());
+            PopulateLanEndpointCombo();
         }
         if (hLanEditUrl_) {
             SetWindowTextW(hLanEditUrl_, running ? LanUtf8ToWide(url).c_str()
@@ -6506,12 +6563,12 @@ private:
         if (hLanDlg_ && IsWindow(hLanDlg_)) {
             ShowWindow(hLanDlg_, SW_SHOW);
             SetForegroundWindow(hLanDlg_);
-            RefreshLanDialogState(false);
+            RefreshLanDialogState(true);
             return;
         }
 
-        const int dlgW = S(520);
-        const int dlgH = S(408);
+        const int dlgW = S(564);
+        const int dlgH = S(478);
         DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         RECT adj = { 0, 0, dlgW, dlgH };
         AdjustWindowRectForDpiSafe(&adj, style, FALSE, 0, rawDpi_);
@@ -6525,7 +6582,7 @@ private:
 
         hLanDlg_ = CreateWindowExW(
             0, kLanDlgClassName,
-            T(L"手机 / 网页伴侣 (局域网远程)", L"LAN Web & Android Companion"),
+            T(L"手机 / 网页伴侣 (LAN / VPN)", L"LAN / VPN Web & Android Companion"),
             style, posX, posY, winW, winH,
             hwnd_, nullptr, hInst_, this);
         if (!hLanDlg_) return;
@@ -6533,18 +6590,26 @@ private:
         ApplyDarkTitleBar(hLanDlg_);
 
         // Create controls inside the dialog
-        hLanBtnToggle_      = CreateCustomButton(hLanDlg_, ID_LAN_BTN_TOGGLE,       L"启动服务",   ButtonStyle::PrimaryGold);
-        hLanEditPort_       = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_PORT,            L"27588",      ID_LAN_BTN_APPLY, true, 5);
-        hLanEditPin_        = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_PIN,             L"",           ID_LAN_BTN_APPLY, false, 8);
-        hLanBtnGenPin_      = CreateCustomButton(hLanDlg_, ID_LAN_BTN_GEN_PIN,      L"随机 PIN",   ButtonStyle::Normal);
-        hLanBtnApply_       = CreateCustomButton(hLanDlg_, ID_LAN_BTN_APPLY,        L"保存并应用", ButtonStyle::PrimaryGold);
-        hLanEditUrl_        = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_URL,             L"",           0, false, 256);
+        hLanBtnToggle_      = CreateCustomButton(hLanDlg_, ID_LAN_BTN_TOGGLE,        L"启动服务",          ButtonStyle::PrimaryGold);
+        hLanEditPort_       = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_PORT,             L"0",                 ID_LAN_BTN_APPLY, true, 5);
+        hLanEditPin_        = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_PIN,              L"",                  ID_LAN_BTN_APPLY, false, 8);
+        hLanBtnGenPin_      = CreateCustomButton(hLanDlg_, ID_LAN_BTN_GEN_PIN,       L"随机 PIN",          ButtonStyle::Normal);
+        hLanBtnApply_       = CreateCustomButton(hLanDlg_, ID_LAN_BTN_APPLY,         L"保存并应用",        ButtonStyle::PrimaryGold);
+        hLanComboIp_        = CreateWindowExW(0, L"COMBOBOX", L"",
+                                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL | CBS_HASSTRINGS,
+                                              0, 0, 100, S(180), hLanDlg_,
+                                              reinterpret_cast<HMENU>(static_cast<intptr_t>(ID_LAN_COMBO_IP)), hInst_, nullptr);
+        hLanBtnMdns_        = CreateCustomButton(hLanDlg_, ID_LAN_BTN_MDNS_ANNOUNCE, L"重新广播 mDNS",     ButtonStyle::Normal);
+        hLanBtnFwAllow_     = CreateCustomButton(hLanDlg_, ID_LAN_BTN_FW_ALLOW,      L"申请放行防火墙 (UAC)", ButtonStyle::PrimaryGold);
+        hLanBtnFwRemove_    = CreateCustomButton(hLanDlg_, ID_LAN_BTN_FW_REMOVE,     L"移除放行规则",      ButtonStyle::Normal);
+        hLanEditUrl_        = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_URL,              L"",                  0, false, 512);
         SendMessageW(hLanEditUrl_, EM_SETREADONLY, TRUE, 0);
-        hLanBtnCopyUrl_     = CreateCustomButton(hLanDlg_, ID_LAN_BTN_COPY_URL,     L"复制链接",   ButtonStyle::Normal);
-        hLanBtnOpenBrowser_ = CreateCustomButton(hLanDlg_, ID_LAN_BTN_OPEN_BROWSER, L"浏览器打开", ButtonStyle::Normal);
+        hLanBtnCopyUrl_     = CreateCustomButton(hLanDlg_, ID_LAN_BTN_COPY_URL,      L"复制链接",          ButtonStyle::Normal);
+        hLanBtnOpenBrowser_ = CreateCustomButton(hLanDlg_, ID_LAN_BTN_OPEN_BROWSER,  L"浏览器打开",        ButtonStyle::Normal);
 
         SendMessageW(hLanEditPort_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hLanEditPin_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hLanComboIp_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.small), TRUE);
         SendMessageW(hLanEditUrl_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.mono), TRUE);
 
         // Layout dialog controls
@@ -6556,17 +6621,26 @@ private:
         MoveWindow(hLanBtnToggle_, innerR - S(104), M + S(10), S(104), S(30), TRUE);
 
         const int bodyTop = M + S(56) + S(10);
-        const int qrSize = S(204);
+        const int qrSize = S(212);
         const int rx = M + qrSize + S(12) + pad;
         const int rw = innerR - rx;
 
         const int editH = S(26);
-        MoveWindow(hLanEditPort_, rx + S(56) + S(6), bodyTop + S(20) + S(4), S(78), editH - S(8), TRUE);
+        MoveWindow(hLanEditPort_, rx + S(56) + S(6), bodyTop + S(24) + S(4), S(78), editH - S(8), TRUE);
         MoveWindow(hLanEditPin_,  rx + S(56) + S(6), bodyTop + S(56) + S(4), S(78), editH - S(8), TRUE);
         MoveWindow(hLanBtnGenPin_, rx + S(56) + S(92), bodyTop + S(56), rw - S(56) - S(92), editH, TRUE);
-        MoveWindow(hLanBtnApply_, rx, bodyTop + S(92), rw, S(28), TRUE);
+        MoveWindow(hLanBtnApply_, rx, bodyTop + S(88), rw, S(26), TRUE);
+        MoveWindow(hLanComboIp_,  rx, bodyTop + S(142), rw, S(24), TRUE);
+        MoveWindow(hLanBtnMdns_,  rx, bodyTop + S(174), rw, S(26), TRUE);
 
-        const int urlY = bodyTop + qrSize + S(16);
+        const int fwTop = bodyTop + qrSize + S(10);
+        const int fwH = S(46);
+        const int fwBtnAllowW = S(148);
+        const int fwBtnRmW = S(94);
+        MoveWindow(hLanBtnFwRemove_, innerR - fwBtnRmW, fwTop + S(10), fwBtnRmW, S(26), TRUE);
+        MoveWindow(hLanBtnFwAllow_,  innerR - fwBtnRmW - S(6) - fwBtnAllowW, fwTop + S(10), fwBtnAllowW, S(26), TRUE);
+
+        const int urlY = fwTop + fwH + S(10);
         const int btnCopyW = S(78);
         const int btnOpenW = S(84);
         const int urlEditW = (innerR - innerL) - btnCopyW - btnOpenW - S(12);
@@ -6580,9 +6654,14 @@ private:
     }
 
     bool ReadLanDialogInputs(int& outPort, std::string& outPin) {
-        int32_t portVal = 27588;
-        if (!ParseEditInt(hLanEditPort_, portVal) || portVal < 1024 || portVal > 65535) {
-            SetToast(T(L"端口必须在 1024 到 65535 之间", L"Port must be between 1024 and 65535"), false);
+        std::wstring portText = GetEditText(hLanEditPort_);
+        int32_t portVal = 0;
+        if (portText.empty()) {
+            portVal = 0;
+        } else if (!ParseEditInt(hLanEditPort_, portVal) ||
+                   (portVal != 0 && (portVal < 1024 || portVal > 65535))) {
+            SetToast(T(L"端口填 0 表示自动随机端口，或填写 1024–65535",
+                       L"Enter 0 for auto dynamic port, or 1024–65535"), false);
             return false;
         }
         std::string pin = TrimAsciiCopy(LanWideToUtf8(GetEditText(hLanEditPin_)));
@@ -6613,6 +6692,18 @@ private:
     void OnLanDlgCommand(WPARAM wParam) {
         const int id = LOWORD(wParam);
         const int code = HIWORD(wParam);
+        if (id == ID_LAN_COMBO_IP && code == CBN_SELCHANGE) {
+            const LRESULT sel = SendMessageW(hLanComboIp_, CB_GETCURSEL, 0, 0);
+            if (sel >= 0 && static_cast<size_t>(sel) < lanEndpoints_.size()) {
+                const auto& ep = lanEndpoints_[static_cast<size_t>(sel)];
+                remoteServer_.SetPreferredIp(ep.ip);
+                RefreshLanDialogState(false);
+                SetToast(isEn_
+                    ? (L"Selected endpoint: " + LanUtf8ToWide(ep.ip) + L" (" + LanUtf8ToWide(ep.kind) + L")")
+                    : (L"已切换二维码网卡 IP: " + LanUtf8ToWide(ep.ip)), true);
+            }
+            return;
+        }
         if (code != BN_CLICKED) return;
 
         switch (id) {
@@ -6623,10 +6714,9 @@ private:
                     updaterSnap_ = venompoolUpdater_.GetSnapshot();
                     SetToast(T(L"已停止局域网远程服务", L"LAN Companion server stopped"), true);
                 } else {
-                    int port = 27588;
+                    int port = 0;
                     std::string pin;
                     if (!ReadLanDialogInputs(port, pin)) break;
-                    // First-time enable auto-PIN only if never initialized and user didn't clear
                     if (pin.empty() && updaterSnap_.config.remotePin.empty() && !lanPinInitialized_) {
                         pin = GenerateRandom4DigitPin();
                         lanPinInitialized_ = true;
@@ -6635,15 +6725,16 @@ private:
                         lanPinInitialized_ = true;
                     }
                     if (remoteServer_.Start(static_cast<uint16_t>(port), pin)) {
-                        venompoolUpdater_.SetRemoteConfig(true, port, pin);
+                        const uint16_t boundPort = remoteServer_.GetPort();
+                        venompoolUpdater_.SetRemoteConfig(false, port, pin); // remoteEnabled stays false (always manual start)
                         updaterSnap_ = venompoolUpdater_.GetSnapshot();
                         SetToast(isEn_
-                            ? (L"LAN Companion started on port " + std::to_wstring(port))
-                            : (L"局域网远程服务已启动，端口 " + std::to_wstring(port)), true);
+                            ? (L"LAN Companion started on port " + std::to_wstring(boundPort))
+                            : (L"远程服务已启动，实际端口 " + std::to_wstring(boundPort)), true);
                     } else {
                         SetToast(isEn_
-                            ? (L"Failed to bind TCP port " + std::to_wstring(port) + L" (already in use?)")
-                            : (L"无法绑定端口 " + std::to_wstring(port) + L"（可能已被占用）"), false);
+                            ? (L"Failed to bind TCP port " + std::to_wstring(port) + L" (try 0 for auto)")
+                            : (L"无法绑定端口 " + std::to_wstring(port) + L"（可填 0 使用自动端口）"), false);
                     }
                 }
                 SyncLanStatusButton();
@@ -6656,9 +6747,8 @@ private:
                 lanPinInitialized_ = true;
                 SetWindowTextW(hLanEditPin_, LanUtf8ToWide(newPin).c_str());
                 if (remoteServer_.IsRunning()) {
-                    const int port = static_cast<int>(remoteServer_.GetPort());
                     remoteServer_.SetPin(newPin);
-                    venompoolUpdater_.SetRemoteConfig(true, port, newPin);
+                    venompoolUpdater_.SetRemoteConfig(false, updaterSnap_.config.remotePort, newPin);
                     updaterSnap_ = venompoolUpdater_.GetSnapshot();
                     RefreshLanDialogState(false);
                 }
@@ -6668,33 +6758,70 @@ private:
                 break;
             }
             case ID_LAN_BTN_APPLY: {
-                int port = 27588;
+                int port = 0;
                 std::string pin;
                 if (!ReadLanDialogInputs(port, pin)) break;
                 lanPinInitialized_ = true;
                 const bool wasRunning = remoteServer_.IsRunning();
                 const int curPort = static_cast<int>(remoteServer_.GetPort());
-                if (wasRunning && port != curPort) {
+                if (wasRunning && port != 0 && port != curPort) {
                     remoteServer_.Stop();
                     if (!remoteServer_.Start(static_cast<uint16_t>(port), pin)) {
                         SetToast(isEn_
                             ? (L"Failed to rebind port " + std::to_wstring(port))
                             : (L"切换端口 " + std::to_wstring(port) + L" 失败（可能被占用）"), false);
-                        venompoolUpdater_.SetRemoteConfig(false, port, pin);
                     } else {
-                        venompoolUpdater_.SetRemoteConfig(true, port, pin);
                         SetToast(T(L"已保存配置并重启远程服务", L"Saved settings and restarted LAN server"), true);
+                    }
+                } else if (wasRunning && port == 0 && updaterSnap_.config.remotePort != 0) {
+                    remoteServer_.Stop();
+                    if (remoteServer_.Start(0, pin)) {
+                        SetToast(isEn_
+                            ? (L"Switched to auto dynamic port " + std::to_wstring(remoteServer_.GetPort()))
+                            : (L"已切换为自动端口 " + std::to_wstring(remoteServer_.GetPort())), true);
                     }
                 } else {
                     if (wasRunning) {
                         remoteServer_.SetPin(pin);
                     }
-                    venompoolUpdater_.SetRemoteConfig(wasRunning, port, pin);
                     SetToast(T(L"已保存远程服务配置", L"Saved LAN Companion settings"), true);
                 }
+                venompoolUpdater_.SetRemoteConfig(false, port, pin);
                 updaterSnap_ = venompoolUpdater_.GetSnapshot();
                 SyncLanStatusButton();
                 RefreshLanDialogState(false);
+                break;
+            }
+            case ID_LAN_BTN_MDNS_ANNOUNCE: {
+                if (remoteServer_.IsRunning()) {
+                    remoteServer_.AnnounceMdnsNow();
+                    SetToast(T(L"已重新广播 mDNS 服务 (_nrfw-trainer._tcp.local.)",
+                               L"Re-announced mDNS (_nrfw-trainer._tcp.local.)"), true);
+                }
+                break;
+            }
+            case ID_LAN_BTN_FW_ALLOW: {
+                std::wstring msg;
+                const bool ok = nrfw::RequestAllowTrainerFirewall(hLanDlg_, &msg);
+                fwStatus_ = nrfw::QueryTrainerFirewallStatus();
+                UpdateLanDialogLabels();
+                InvalidateRect(hLanDlg_, nullptr, FALSE);
+                SetToast(msg.empty()
+                    ? (ok ? T(L"已放行 Windows 防火墙 (TCP + mDNS)", L"Allowed Windows Firewall (TCP + mDNS)")
+                          : T(L"未完成防火墙放行（可能取消了 UAC）", L"Firewall allow cancelled or failed"))
+                    : msg, ok);
+                break;
+            }
+            case ID_LAN_BTN_FW_REMOVE: {
+                std::wstring msg;
+                const bool ok = nrfw::RequestRemoveTrainerFirewall(hLanDlg_, &msg);
+                fwStatus_ = nrfw::QueryTrainerFirewallStatus();
+                UpdateLanDialogLabels();
+                InvalidateRect(hLanDlg_, nullptr, FALSE);
+                SetToast(msg.empty()
+                    ? (ok ? T(L"已移除防火墙放行规则", L"Removed Windows Firewall rules")
+                          : T(L"移除防火墙规则失败", L"Failed to remove firewall rules"))
+                    : msg, ok);
                 break;
             }
             case ID_LAN_BTN_COPY_URL: {
@@ -6731,6 +6858,7 @@ private:
         const int innerR = dlgW - M - pad;
 
         const bool running = remoteServer_.IsRunning();
+        const bool mdnsOn = remoteServer_.IsMdnsRunning();
         const int clients = remoteServer_.GetActiveClientCount();
 
         // Top status card
@@ -6741,22 +6869,26 @@ private:
 
         std::wstring stTitle = running
             ? (isEn_ ? (L"Running · Port " + std::to_wstring(remoteServer_.GetPort()))
-                     : (L"服务运行中 · 端口 " + std::to_wstring(remoteServer_.GetPort())))
-            : T(L"服务已停止", L"Server Stopped");
-        DrawTextStyled(hdc, stTitle.c_str(), { innerL + S(18), statusCard.top + S(6), innerR - S(116), scy + S(1) },
+                     : (L"服务运行中 · 实际端口 " + std::to_wstring(remoteServer_.GetPort())))
+            : T(L"服务已停止（默认关闭，需手动开启）", L"Server Stopped (OFF by default)");
+        DrawTextStyled(hdc, stTitle.c_str(), { innerL + S(18), statusCard.top + S(6), innerR - S(114), scy + S(1) },
                        venompoolFonts_.bodyBold, running ? kTextPrimary : kTextSecondary,
-                       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
+        std::wstring mdnsTxt = running
+            ? (mdnsOn ? T(L"mDNS: _nrfw-trainer._tcp.local. (正常)", L"mDNS: _nrfw-trainer._tcp.local. (OK)")
+                      : T(L"mDNS 广播不可用，请扫码或输 IP 连接", L"mDNS unavailable — use QR or IP"))
+            : T(L"支持动态端口、mDNS 零配置发现、LAN/VPN 自动回退", L"Dynamic port · mDNS discovery · LAN/VPN failover");
         std::wstring stSub = isEn_
-            ? (L"Active clients: " + std::to_wstring(clients) + L" · UDP Discovery :27589")
-            : (L"当前连接数: " + std::to_wstring(clients) + L" · 局域网发现 UDP 27589");
-        DrawTextStyled(hdc, stSub.c_str(), { innerL + S(18), scy + S(1), innerR - S(116), statusCard.bottom - S(6) },
-                       venompoolFonts_.small, kTextMuted,
-                       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            ? (L"Clients: " + std::to_wstring(clients) + L" · " + mdnsTxt)
+            : (L"连接数: " + std::to_wstring(clients) + L" · " + mdnsTxt);
+        DrawTextStyled(hdc, stSub.c_str(), { innerL + S(18), scy + S(1), innerR - S(114), statusCard.bottom - S(6) },
+                       venompoolFonts_.small, (running && !mdnsOn) ? kStatusWaiting : kTextMuted,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         // Left QR Card
         const int bodyTop = M + S(56) + S(10);
-        const int qrSize = S(204);
+        const int qrSize = S(212);
         RECT qrCard = { M, bodyTop, M + qrSize, bodyTop + qrSize };
         DrawRoundRect(hdc, qrCard, S(6), RGB(0xFF, 0xFF, 0xFF), running ? kBorderGold : kBorderSubtle, 1);
         if (running && !lanQrMatrix_.empty()) {
@@ -6782,53 +6914,60 @@ private:
             }
         } else {
             DrawRoundRect(hdc, qrCard, S(6), kBgCard, kBorderSubtle, 1);
-            DrawTextStyled(hdc, T(L"启动服务后\n生成扫码二维码", L"Start server\nto generate QR"),
+            DrawTextStyled(hdc, T(L"点击右上角「启动服务」\n生成 LAN/VPN 扫码二维码", L"Click Start Server\nto generate LAN/VPN QR"),
                            qrCard, venompoolFonts_.small, kTextMuted,
                            DT_CENTER | DT_VCENTER | DT_WORDBREAK);
         }
 
-        // Right settings & LAN IPs card
+        // Right settings & Adapter selector card
         const int rightCardX = qrCard.right + S(12);
         RECT cfgCard = { rightCardX, bodyTop, dlgW - M, bodyTop + qrSize };
         DrawRoundRect(hdc, cfgCard, S(6), kBgCard, kBorderSubtle, 1);
 
         const int rx = rightCardX + pad;
         const int rw = innerR - rx;
-        DrawTextStyled(hdc, T(L"连接设置", L"Settings"), { rx, bodyTop + S(2), rx + rw, bodyTop + S(20) },
+        DrawTextStyled(hdc, T(L"连接设置", L"Connection Settings"), { rx, bodyTop + S(4), rx + rw, bodyTop + S(20) },
                        venompoolFonts_.smallBold, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        DrawTextStyled(hdc, T(L"端口:", L"Port:"), { rx, bodyTop + S(20), rx + S(52), bodyTop + S(46) },
+        DrawTextStyled(hdc, T(L"端口:", L"Port:"), { rx, bodyTop + S(24), rx + S(52), bodyTop + S(50) },
                        venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawRoundRect(hdc, { rx + S(56), bodyTop + S(20), rx + S(140), bodyTop + S(46) }, S(4), kBgInput, kBorderSubtle, 1);
+        DrawRoundRect(hdc, { rx + S(56), bodyTop + S(24), rx + S(140), bodyTop + S(50) }, S(4), kBgInput, kBorderSubtle, 1);
+        DrawTextStyled(hdc, T(L"0=自动端口", L"0=Auto port"), { rx + S(148), bodyTop + S(24), rx + rw, bodyTop + S(50) },
+                       venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         DrawTextStyled(hdc, T(L"PIN 码:", L"PIN:"), { rx, bodyTop + S(56), rx + S(52), bodyTop + S(82) },
                        venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         DrawRoundRect(hdc, { rx + S(56), bodyTop + S(56), rx + S(140), bodyTop + S(82) }, S(4), kBgInput, kBorderSubtle, 1);
 
-        // LAN IPs
-        DrawHLine(hdc, rx, rx + rw, bodyTop + S(128), kBorderSubtle);
-        DrawTextStyled(hdc, T(L"本机局域网 IP:", L"Detected LAN IPs:"),
-                       { rx, bodyTop + S(132), rx + rw, bodyTop + S(148) },
+        DrawHLine(hdc, rx, rx + rw, bodyTop + S(120), kBorderSubtle);
+        DrawTextStyled(hdc, T(L"二维码网卡 / IP 选择 (LAN + VPN):", L"QR Adapter / IP (LAN + VPN):"),
+                       { rx, bodyTop + S(124), rx + rw, bodyTop + S(140) },
                        venompoolFonts_.smallBold, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        std::wstring ipList;
-        const auto ips = remoteServer_.GetLanIps();
-        for (size_t i = 0; i < ips.size() && i < 3; ++i) {
-            if (!ipList.empty()) ipList += L", ";
-            ipList += LanUtf8ToWide(ips[i]);
-        }
-        if (ipList.empty()) ipList = T(L"未检测到局域网网卡", L"No LAN adapter detected");
-        DrawTextStyled(hdc, ipList.c_str(), { rx, bodyTop + S(148), rx + rw, bodyTop + S(168) },
-                       venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        const int dispPort = running ? static_cast<int>(remoteServer_.GetPort()) : updaterSnap_.config.remotePort;
-        std::wstring fwTip = isEn_
-            ? (L"Firewall: Allow TCP " + std::to_wstring(dispPort) + L" / UDP 27589")
-            : (L"防火墙提示: 放行 TCP " + std::to_wstring(dispPort) + L" / UDP 27589");
-        DrawTextStyled(hdc, fwTip.c_str(), { rx, bodyTop + S(172), rx + rw, bodyTop + qrSize - S(6) },
-                       venompoolFonts_.small, kTextMuted, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+        // Windows Firewall Card
+        const int fwTop = bodyTop + qrSize + S(10);
+        const int fwH = S(46);
+        RECT fwCard = { M, fwTop, dlgW - M, fwTop + fwH };
+        const bool fwOk = fwStatus_.tcpRuleAllowed && fwStatus_.mdnsRuleAllowed;
+        DrawRoundRect(hdc, fwCard, S(6), kBgCard, fwOk ? kStatusConnected : kBorderGold, 1);
+        const int fcy = fwTop + fwH / 2;
+        DrawCircle(hdc, innerL + S(6), fcy, S(4), fwOk ? kStatusConnected : kStatusWaiting);
+        const wchar_t* fwTitle = fwOk
+            ? T(L"防火墙：已放行 (TCP + mDNS)", L"Firewall: Allowed (TCP + mDNS)")
+            : T(L"防火墙：未放行", L"Firewall: Not Allowed");
+        const wchar_t* fwSub = fwOk
+            ? T(L"当前程序已允许局域网/VPN 及 mDNS 入站", L"Inbound TCP & mDNS rules active for this exe")
+            : T(L"建议放行以支持局域网 / Tailscale / VPN 访问", L"Allow inbound access for LAN / VPN devices");
+        const int fwBtnAreaW = S(148) + S(6) + S(94) + S(10);
+        DrawTextStyled(hdc, fwTitle, { innerL + S(16), fwTop + S(6), innerR - fwBtnAreaW, fcy },
+                       venompoolFonts_.smallBold, fwOk ? kStatusConnected : kStatusWaiting,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextStyled(hdc, fwSub, { innerL + S(16), fcy, innerR - fwBtnAreaW, fwTop + fwH - S(6) },
+                       venompoolFonts_.small, kTextMuted,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         // URL box frame
-        const int urlY = bodyTop + qrSize + S(16);
+        const int urlY = fwTop + fwH + S(10);
         const int btnCopyW = S(78);
         const int btnOpenW = S(84);
         const int urlEditW = (innerR - innerL) - btnCopyW - btnOpenW - S(12);
@@ -6836,9 +6975,9 @@ private:
 
         // Tip + Attribution footer
         DrawTextStyled(hdc,
-                       T(L"手机与电脑需在同一 Wi-Fi / 局域网；支持桌面浏览器、手机浏览器及 Android 伴侣 App。",
-                         L"Keep phone and PC on the same Wi-Fi/LAN. Works with desktop/mobile browsers & Android APK."),
-                       { innerL, urlY + S(36), innerR, urlY + S(66) },
+                       T(L"二维码内已包含备用 LAN/VPN IP；手机端 App 会并行探测并自动连接最快线路。",
+                         L"QR URL includes alternate LAN/VPN IPs; Android App probes all endpoints in parallel."),
+                       { innerL, urlY + S(36), innerR, urlY + S(68) },
                        venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_WORDBREAK);
 
         DrawTextStyled(hdc,
@@ -6857,7 +6996,8 @@ private:
                 OnDrawItem(reinterpret_cast<const DRAWITEMSTRUCT*>(lParam));
                 return TRUE;
             case WM_CTLCOLORSTATIC:
-            case WM_CTLCOLOREDIT: {
+            case WM_CTLCOLOREDIT:
+            case WM_CTLCOLORLISTBOX: {
                 HDC hdc = reinterpret_cast<HDC>(wParam);
                 SetTextColor(hdc, kTextPrimary);
                 SetBkColor(hdc, kBgInput);
@@ -6882,6 +7022,10 @@ private:
                 hLanEditPin_ = nullptr;
                 hLanBtnGenPin_ = nullptr;
                 hLanBtnApply_ = nullptr;
+                hLanComboIp_ = nullptr;
+                hLanBtnMdns_ = nullptr;
+                hLanBtnFwAllow_ = nullptr;
+                hLanBtnFwRemove_ = nullptr;
                 hLanEditUrl_ = nullptr;
                 hLanBtnCopyUrl_ = nullptr;
                 hLanBtnOpenBrowser_ = nullptr;
@@ -7127,9 +7271,12 @@ private:
     CliOptions cliOpts_{};
     bool lanPinInitialized_ = false;
     bool lastRemoteRunning_ = false;
+    bool lastRemoteMdns_ = false;
     int lastRemoteClients_ = -1;
     std::string lastRemoteUrl_;
     nrfw::QrMatrix lanQrMatrix_{};
+    std::vector<nrfw::NetworkEndpoint> lanEndpoints_;
+    nrfw::FirewallStatus fwStatus_{};
 
     // Tab 1 state
     std::vector<size_t> filteredBagIndices_;
@@ -7333,6 +7480,10 @@ private:
     HWND hLanEditPin_        = nullptr;
     HWND hLanBtnGenPin_      = nullptr;
     HWND hLanBtnApply_       = nullptr;
+    HWND hLanComboIp_        = nullptr;
+    HWND hLanBtnMdns_        = nullptr;
+    HWND hLanBtnFwAllow_     = nullptr;
+    HWND hLanBtnFwRemove_    = nullptr;
     HWND hLanEditUrl_        = nullptr;
     HWND hLanBtnCopyUrl_     = nullptr;
     HWND hLanBtnOpenBrowser_ = nullptr;

@@ -317,6 +317,9 @@ function applyStaticSprites() {
   setImgSrc($('nav-icon-shortcuts'), spriteUrl('IconIchor'));
   setImgSrc($('nav-icon-updates'), spriteUrl('NavTabSettings'));
   setImgSrc($('img-attr-emblem'), spriteUrl('IconPlagueSkull'));
+  setImgSrc($('img-attr-ornament'), spriteUrl('OrnamentTopCentre'));
+  setImgSrc($('img-attr-divider'), spriteUrl('DividerWicked'));
+  setImgSrc($('img-gem-socket'), spriteUrl('GemSocketEmpty'));
   setImgSrc($('insp-eq-badge'), spriteUrl('SlotEquippedBadge'));
 
   // Graceful bar fallback if sprites fail to load
@@ -394,8 +397,11 @@ function applyTranslations() {
   $('btn-open-conn-sheet').textContent = t('配置 / PIN', 'Setup / PIN');
   $('lbl-conn-api').textContent = t('API 地址', 'API Base');
   $('lbl-conn-host').textContent = t('电脑主机', 'PC Host');
+  $('lbl-conn-port').textContent = t('动态端口', 'Dynamic Port');
+  $('lbl-conn-mdns').textContent = t('mDNS 发现', 'mDNS Service');
   $('lbl-conn-pin').textContent = t('PIN 验证', 'PIN Auth');
   $('lbl-conn-ver').textContent = t('服务端版本', 'Server Version');
+  $('lbl-conn-endpoints').textContent = t('局域网 / VPN 端点', 'LAN / VPN Endpoints');
   $('lbl-keep-screen').textContent = t('保持屏幕常亮', 'Keep Screen On');
   $('btn-updates-open-hub').textContent = t('打开原生局域网发现页', 'Open Native LAN Hub');
   $('title-updater').textContent = t('版本与汉化补丁', 'Updates & ZH Patch');
@@ -530,8 +536,24 @@ function updateStatusPill() {
 }
 
 function renderConnectionInfo() {
-  $('val-conn-api').textContent = api.apiBase || window.location.origin;
+  const apiUrl = api.apiBase || window.location.origin;
+  $('val-conn-api').textContent = apiUrl;
   $('val-conn-host').textContent = (api.info && api.info.hostName) || '--';
+
+  let portText = '--';
+  if (api.info && Number.isFinite(Number(api.info.port)) && Number(api.info.port) > 0) {
+    portText = String(api.info.port);
+  } else {
+    try {
+      const u = new URL(apiUrl);
+      if (u.port) portText = u.port;
+    } catch {
+      // ignore
+    }
+  }
+  $('val-conn-port').textContent = portText;
+  $('val-conn-mdns').textContent = (api.info && api.info.mdnsService) || '_nrfw-trainer._tcp.local.';
+
   const pinReq = api.info && api.info.pinRequired;
   const hasPin = Boolean(api.getPin());
   $('val-conn-pin').textContent = pinReq
@@ -540,6 +562,35 @@ function renderConnectionInfo() {
   $('val-conn-ver').textContent = (api.info && api.info.version)
     || (api.lastSnapshot && api.lastSnapshot.version)
     || '--';
+
+  const epBox = $('conn-endpoints-box');
+  const epList = $('conn-endpoints-list');
+  if (epBox && epList) {
+    clearNode(epList);
+    const eps = (api.info && Array.isArray(api.info.endpoints)) ? api.info.endpoints : [];
+    if (!eps.length) {
+      epBox.hidden = true;
+    } else {
+      epBox.hidden = false;
+      const frag = document.createDocumentFragment();
+      for (const ep of eps) {
+        if (!ep || !ep.ip) continue;
+        const kind = String(ep.kind || 'other').toLowerCase();
+        const row = el('div', 'endpoint-row');
+        const left = el('div', 'endpoint-left');
+        const badge = el('span', `endpoint-kind kind-${kind === 'lan' || kind === 'vpn' ? kind : 'other'}`, kind.toUpperCase());
+        const ipEl = el('span', 'endpoint-ip', String(ep.ip));
+        left.appendChild(badge);
+        left.appendChild(ipEl);
+        row.appendChild(left);
+        if (ep.adapterName) {
+          row.appendChild(el('span', 'endpoint-adapter', String(ep.adapterName)));
+        }
+        frag.appendChild(row);
+      }
+      epList.appendChild(frag);
+    }
+  }
 }
 
 function renderUpdaterInfo() {
@@ -856,6 +907,7 @@ function renderBag(snap, force = false) {
 
   const selFrameUrl = spriteUrl('SlotSelectedFrame');
   const eqBadgeUrl = spriteUrl('SlotEquippedBadge');
+  const exaltedUrl = spriteUrl('SlotExaltedIndicator');
   const frag = document.createDocumentFragment();
 
   for (const { bi, meta, guid } of filtered) {
@@ -863,6 +915,8 @@ function renderBag(snap, force = false) {
     const isSel = state.selectedBagRef
       && state.selectedBagRef.index === bi.refIndex
       && state.selectedBagRef.version === bi.refVersion;
+    const isExalted = Array.isArray(bi.affixes)
+      && bi.affixes.some((a) => a && Number(a.exaltStacks) > 0);
 
     const tile = el('button', 'inv-tile');
     tile.type = 'button';
@@ -873,6 +927,13 @@ function renderBag(snap, force = false) {
     bg.alt = '';
     setImgSrc(bg, spriteUrl(RARITY_BG_SPRITES[rarity]));
     tile.appendChild(bg);
+
+    if (isExalted && exaltedUrl) {
+      const ex = el('img', 'tile-exalted');
+      ex.alt = '';
+      setImgSrc(ex, exaltedUrl);
+      tile.appendChild(ex);
+    }
 
     if (meta && meta.icon >= 0) {
       const ic = el('img', 'tile-icon');
@@ -2033,9 +2094,32 @@ function bindEvents() {
   window.addEventListener('pagehide', () => api.setShortcutsViewActive(false));
 }
 
-// ==================== EXPOSE ANDROID HELPER & START ====================
+// ==================== EXPOSE ANDROID HELPER & INSETS BRIDGE ====================
+function setNativeInsets(nativeHandled, top = 0, right = 0, bottom = 0, left = 0) {
+  const root = document.documentElement;
+  if (!root) return;
+  if (nativeHandled) {
+    root.classList.add('android-native-insets');
+    root.style.setProperty('--native-safe-top', '0px');
+    root.style.setProperty('--native-safe-right', '0px');
+    root.style.setProperty('--native-safe-bottom', '0px');
+    root.style.setProperty('--native-safe-bot', '0px');
+    root.style.setProperty('--native-safe-left', '0px');
+  } else {
+    root.classList.remove('android-native-insets');
+    const px = (v) => `${Math.max(0, Math.round(Number(v) || 0))}px`;
+    root.style.setProperty('--native-safe-top', px(top));
+    root.style.setProperty('--native-safe-right', px(right));
+    root.style.setProperty('--native-safe-bottom', px(bottom));
+    root.style.setProperty('--native-safe-bot', px(bottom));
+    root.style.setProperty('--native-safe-left', px(left));
+  }
+}
+window.__nrfwSetNativeInsets = setNativeInsets;
+
 window.nrfwMobileApp = {
   setTab,
+  setNativeInsets,
   openConnectionSheet: () => {
     $('input-sheet-pin').value = api.getPin();
     $('input-sheet-host').value = api.apiBase;
@@ -2047,6 +2131,7 @@ window.nrfwMobileApp = {
     connectionState: api.connectionState,
     android: state.android,
     apiBase: api.apiBase,
+    nativeInsets: document.documentElement.classList.contains('android-native-insets'),
   }),
 };
 

@@ -80,6 +80,30 @@ function clamp(val, min, max) {
   return Math.max(min, Math.min(max, n));
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgIcon(kind, cls = 'ui-svg') {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', cls);
+  svg.setAttribute('aria-hidden', 'true');
+  const add = (tag, attrs) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    svg.appendChild(node);
+  };
+  if (kind === 'close') {
+    add('path', { d: 'M6 6l12 12M18 6L6 18' });
+  } else if (kind === 'key') {
+    add('circle', { cx: '8.5', cy: '14.5', r: '4' });
+    add('path', { d: 'M11.5 11.5L20 3M17 6l3 3M14.5 8.5l2 2' });
+  } else if (kind === 'star') {
+    add('path', { d: 'M12 3l2.7 5.5 6 .9-4.3 4.2 1 6L12 16.8 6.6 19.6l1-6L3.3 9.4l6-.9z' });
+  } else if (kind === 'diamond') {
+    add('path', { d: 'M12 3l7 9-7 9-7-9z' });
+  }
+  return svg;
+}
+
 function rarityBgSprite(rarity) {
   switch (Number(rarity)) {
     case 1: return 'SlotBgMagical';
@@ -184,8 +208,9 @@ const I18N_DICT = {
   quarkZh: ['汉化夸克网盘', 'Quark (ZH Patch)'],
   hotReload: ['F9 热重载汉化', 'F9 Hot-Reload'],
   hostName: ['主机名', 'Host'],
-  port: ['端口', 'Port'],
-  lanIps: ['局域网 IP', 'LAN IPs'],
+  port: ['动态端口', 'Dynamic Port'],
+  mdnsService: ['mDNS 服务', 'mDNS Service'],
+  lanEndpoints: ['局域网 / VPN 地址', 'LAN / VPN Endpoints'],
   pinAuth: ['PIN 验证', 'PIN Auth'],
   configPin: ['设置 / 清除 PIN', 'Set / Clear PIN'],
   reconnect: ['重新连接', 'Reconnect'],
@@ -640,10 +665,11 @@ function renderClasses() {
     }, [
       iconUrl ? el('img', { className: 'class-crest-sm', src: iconUrl, alt: '', loading: 'lazy' }) : el('span', { className: 'class-crest-sm' }),
       el('div', { className: 'class-row-info' }, [
-        el('span', {
-          className: 'class-row-name',
-          textContent: `${isAct ? '★ ' : ''}${classDisplayName(cls)}`,
-        }),
+        el('span', { className: 'class-row-name' }, [
+          isAct ? svgIcon('star', 'ui-svg ui-svg-sm') : null,
+          isAct ? ' ' : null,
+          classDisplayName(cls),
+        ]),
         el('span', { className: 'class-row-sub', textContent: classFactionName(cls) }),
       ]),
       el('span', {
@@ -1027,7 +1053,10 @@ function renderSpawnCatalog() {
         ? el('img', { className: 'catalog-row-icon', src: iconUrl, alt: '', loading: 'lazy' })
         : el('span', { className: 'catalog-row-icon' }),
       el('div', { className: 'catalog-row-main' }, [
-        el('span', { className: 'catalog-row-name', textContent: `${it.isUnique ? '★ ' : ''}${itemDisplayName(it)}` }),
+        el('span', { className: 'catalog-row-name' }, [
+          it.isUnique ? el('img', { className: 'inline-badge-icon', src: spriteUrl('SlotExaltedIndicator'), alt: '' }) : null,
+          itemDisplayName(it),
+        ]),
         el('span', {
           className: 'catalog-row-meta',
           textContent: `${itemCatName(it.cat)} · Lv.${it.dropLevel || 1}${it.subTag ? ` · ${it.subTag}` : ''}`,
@@ -1114,8 +1143,8 @@ function renderActiveAffixes() {
       el('button', {
         type: 'button',
         className: 'btn btn-xs',
-        textContent: '✕',
         title: t('移除', 'Remove'),
+        'aria-label': t('移除', 'Remove'),
         onclick: (e) => {
           e.stopPropagation();
           state.draftAffixes.splice(idx, 1);
@@ -1124,7 +1153,7 @@ function renderActiveAffixes() {
           }
           renderActiveAffixes();
         },
-      }),
+      }, svgIcon('close', 'ui-svg ui-svg-sm')),
     ]);
     frag.appendChild(row);
   });
@@ -1275,7 +1304,13 @@ function renderShortcuts() {
       },
     }, [
       el('td', {}, el('span', { className: 'badge badge-muted', textContent: shortcutKindShort(sc.kind) })),
-      el('td', { className: 'sc-desc', textContent: `${sc.isCore ? '' : '◇ '}${desc}${sc.requiresKey ? ' 🔑' : ''}` }),
+      el('td', { className: 'sc-desc' }, [
+        !sc.isCore ? svgIcon('diamond', 'ui-svg ui-svg-sm') : null,
+        !sc.isCore ? ' ' : null,
+        desc,
+        sc.requiresKey ? ' ' : null,
+        sc.requiresKey ? svgIcon('key', 'ui-svg ui-svg-sm') : null,
+      ]),
       el('td', { textContent: scZone }),
       el('td', { className: 'mono', textContent: `${Number(sc.distance || 0).toFixed(1)}m` }),
       el('td', { textContent: compassDirection(sc.dx, sc.dz) }),
@@ -1342,11 +1377,31 @@ function renderUpdatesAndLan() {
   const info = state.info;
   if (info) {
     $('infoHost').textContent = info.hostName || '—';
-    $('infoPort').textContent = String(info.port || '—');
-    $('infoLanIps').textContent = Array.isArray(info.lanIps) ? info.lanIps.join(', ') : '—';
+    $('infoPort').textContent = info.port ? `${info.port} (auto)` : '—';
+    $('infoMdns').textContent = info.mdnsService || (info.discoveryMode === 'mdns' ? '_nrfw-trainer._tcp.local.' : '—');
     $('infoPinState').textContent = info.pinRequired
       ? t('已启用 PIN 验证', 'PIN Required')
       : t('未启用 PIN', 'No PIN');
+
+    const epWrap = $('infoEndpoints');
+    clearEl(epWrap);
+    const eps = Array.isArray(info.endpoints) && info.endpoints.length > 0
+      ? info.endpoints
+      : (Array.isArray(info.lanIps) ? info.lanIps.map((ip) => ({ ip, adapterName: '', kind: 'lan' })) : []);
+    if (eps.length === 0) {
+      epWrap.appendChild(el('div', { className: 'hint', textContent: '—' }));
+    } else {
+      for (const ep of eps) {
+        const kind = String(ep.kind || 'other').toLowerCase();
+        const kindLabel = kind === 'vpn' ? 'VPN' : kind === 'lan' ? 'LAN' : 'OTHER';
+        const kindCls = kind === 'vpn' ? 'badge-vpn' : kind === 'lan' ? 'badge-lan' : 'badge-muted';
+        epWrap.appendChild(el('div', { className: 'endpoint-row' }, [
+          el('span', { className: `badge ${kindCls}`, textContent: kindLabel }),
+          el('span', { className: 'endpoint-ip', textContent: String(ep.ip || '') }),
+          el('span', { className: 'endpoint-adapter', textContent: String(ep.adapterName || '') }),
+        ]));
+      }
+    }
   }
 }
 

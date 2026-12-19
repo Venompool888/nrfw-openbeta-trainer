@@ -24,12 +24,20 @@ namespace nrfw {
 class TrainerEngine;
 class UpdateManager;
 
-// Zero-dependency WinSock2 LAN HTTP/1.1 + SSE + UDP discovery (27589) server
+struct NetworkEndpoint {
+    std::string ip;
+    std::string adapterName;
+    std::string kind; // "lan" | "vpn" | "other"
+    int priority = 0;
+};
+
+// Zero-dependency WinSock2 LAN/VPN HTTP/1.1 + SSE + mDNS/DNS-SD (UDP 5353) server
 // backing the NRFW Open Beta Trainer Web & Android Companion.
 class RemoteServer {
 public:
-    static constexpr uint16_t kDefaultPort = 27588;
-    static constexpr uint16_t kDiscoveryPort = 27589;
+    static constexpr uint16_t kDefaultPort = 0; // 0 = OS-assigned dynamic ephemeral port
+    static constexpr uint16_t kMdnsPort = 5353;
+    static constexpr const char* kMdnsServiceType = "_nrfw-trainer._tcp.local.";
 
     RemoteServer(TrainerEngine* engine, UpdateManager* updater);
     ~RemoteServer();
@@ -39,20 +47,26 @@ public:
     RemoteServer(RemoteServer&&) = delete;
     RemoteServer& operator=(RemoteServer&&) = delete;
 
-    static bool IsValidPort(int p) noexcept { return p >= 1 && p <= 65535; }
+    static bool IsValidPort(int p) noexcept { return p == 0 || (p >= 1 && p <= 65535); }
 
     bool Start(uint16_t port = kDefaultPort, const std::string& pin = "");
     void Stop();
 
     bool IsRunning() const noexcept;
+    bool IsMdnsRunning() const noexcept;
     uint16_t GetPort() const noexcept;
 
     std::string GetPin() const;
     void SetPin(const std::string& pin);
 
+    std::vector<NetworkEndpoint> GetNetworkEndpoints() const;
     std::vector<std::string> GetLanIps() const;
     std::string GetBestLanIp() const;
-    std::string GetConnectUrl() const; // http://<bestLanIp>:<port>/?pin=<pin> (omit ?pin= if empty)
+    void SetPreferredIp(const std::string& ip);
+    std::string GetPreferredIp() const;
+    std::string GetConnectUrl() const; // http://<selectedIp>:<port>/?pin=<pin>&ips=<alt1,alt2>
+
+    void AnnounceMdnsNow();
 
     bool IsRemoteShortcutsActive() const noexcept; // true while within 15s of last /api/shortcuts/scan enabled=true
     int GetActiveClientCount() const noexcept;
