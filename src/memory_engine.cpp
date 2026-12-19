@@ -859,7 +859,7 @@ struct SparseSetReader {
             return 0;
         }
         const uint16_t denseIdx = (ss.componentFlags & 1) ? lookup[0] : lookup[static_cast<size_t>(ent.index)];
-        if (denseIdx == 0xFFFF) {
+        if (denseIdx == 0xFFFF || denseIdx >= ss.count) {
             return 0;
         }
         const int32_t blockIdx = static_cast<int32_t>(denseIdx) / ss.denseBlockCapacity;
@@ -2233,9 +2233,15 @@ bool ReadManagedPointerList(
     if (!proc.Read<uint64_t>(arrPtr + kOffIl2CppArrLength, arrLen) || arrLen == 0) {
         return false;
     }
-    const size_t n = std::min<size_t>(static_cast<size_t>(count), static_cast<size_t>(arrLen));
+    if (static_cast<uint64_t>(count) > arrLen) return false;
+    const size_t n = static_cast<size_t>(count);
     outPtrs.resize(n);
-    if (!proc.ReadBytes(arrPtr + kOffIl2CppArrData, outPtrs.data(), n * sizeof(uintptr_t))) {
+    uintptr_t current = 0;
+    int32_t length = 0;
+    if (!proc.ReadBytes(arrPtr + kOffIl2CppArrData, outPtrs.data(), n * sizeof(uintptr_t)) ||
+        !proc.ReadPointer(storageHolderPtr + 0x10, current) || current != listPtr ||
+        !proc.ReadPointer(listPtr + 0x10, current) || current != arrPtr ||
+        !proc.Read(listPtr + 0x18, length) || length != count) {
         outPtrs.clear();
         return false;
     }
@@ -6582,8 +6588,8 @@ struct TrainerEngine::Impl {
             } else if (clsName == "PushCogStaticInstanceData") {
                 kind = ShortcutStaticKind::PushCog;
             }
+            staticClassKindCache[klass] = kind;
         }
-        staticClassKindCache[klass] = kind;
         return kind;
     }
 
@@ -6775,7 +6781,9 @@ struct TrainerEngine::Impl {
                 if (d128Addr == 0) {
                     continue;
                 }
-                uint8_t instBuf[kEntityInstData128Size]{};
+                // The largest observed state field is the cog lock. Avoid
+                // reading padding that can run past a shorter live stride.
+                uint8_t instBuf[kOffPushCogInstLocked + 1]{};
                 if (!proc.ReadBytes(d128Addr, instBuf, sizeof(instBuf))) {
                     continue;
                 }
@@ -6947,6 +6955,13 @@ struct TrainerEngine::Impl {
             h = Fnv1a64(&s.instanceGuid, sizeof(s.instanceGuid), h);
             h = Fnv1a64(&s.entityIndex, sizeof(s.entityIndex), h);
             h = Fnv1a64(&s.entityVersion, sizeof(s.entityVersion), h);
+            // Another player's action or a rollback can move an object while
+            // its handle, open bit and our own location stay unchanged.
+            h = Fnv1a64(&s.x, sizeof(s.x), h);
+            h = Fnv1a64(&s.y, sizeof(s.y), h);
+            h = Fnv1a64(&s.z, sizeof(s.z), h);
+            h = Fnv1a64(&s.requiresKey, sizeof(s.requiresKey), h);
+            h = Fnv1a64(&s.isOneWay, sizeof(s.isOneWay), h);
             const uint8_t bits = static_cast<uint8_t>(
                 (s.isOpen ? 1u : 0u) |
                 (s.isDisabled ? 2u : 0u) |

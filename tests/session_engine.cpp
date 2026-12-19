@@ -539,6 +539,88 @@ struct EngineFixture {
         std::puts("PASS co-op level/XP, cores, wallet, Gloamseed, discovery and all 24 classes");
     }
 
+    void shortcutRadar(uint64_t rev) {
+        auto& f = verified;
+        Block locations, inst, links, txMap, instMap, storage, holder, list, array, scene, cls, name;
+        constexpr EntityRef ladder{4, INT32_MIN + 1};
+        worker.compIds.transformComp = 13;
+        worker.compIds.entityInstData128 = 14;
+        worker.compIds.linkedEntity = 15;
+        f.frame.put(kOffFrameSparseSetsLength, 16);
+        f.masks.put(localHero.index * 8, 0x3ffe);
+        f.info.put(ladder.index * kEntityInfoStride, ladder);
+        auto registerSet = [&](int id, Block& data, Block& indices, int count, int stride) {
+            auto set = ReadSlot<SparseSetRaw>(f.sets.data, kSparseSetStride);
+            set.componentId = id;
+            set.count = count;
+            set.lookupPtr = indices.addr();
+            set.componentStride = stride;
+            f.blocks.link(id * 8, data);
+            set.denseBlockArray = f.blocks.addr() + id * 8;
+            f.sets.put(id * kSparseSetStride, set);
+        };
+        registerSet(13, locations, txMap, 3, 32);
+        registerSet(14, inst, instMap, 1, kEntityInstData128Size);
+        registerSet(15, links, instMap, 1, 16);
+        txMap.put(localHero.index * 2, uint16_t{1});
+        txMap.put(ladder.index * 2, uint16_t{2});
+        locations.put(0, peerHero);
+        locations.put(8, localHero);
+        locations.put(16, ladder);
+        locations.put(32, int32_t{100 * kFpOne});
+        locations.put(64, int32_t{10 * kFpOne});
+        locations.put(96, int32_t{13 * kFpOne});
+        locations.put(100, int32_t{4 * kFpOne});
+        inst.put(0, ladder);
+        links.put(0, ladder);
+        links.put(32 + kOffLinkedCompId, int64_t{12222});
+        links.put(32 + kOffLinkedCompDataIndex, 1);
+        f.frame.link(kOffFrameInstanceDataStorage, storage);
+        storage.link(kOffStorageLinkedEntityData, holder);
+        holder.link(0x10, list);
+        list.link(0x10, array);
+        list.put(0x18, 1);
+        array.put(kOffIl2CppArrLength, uint64_t{1});
+        array.link(kOffIl2CppArrData, scene);
+        scene.link(0, cls);
+        cls.link(0x10, name);
+        const char type[] = "LadderStaticInstanceData";
+        std::memcpy(name.data, type, sizeof(type));
+        scene.put(kOffLadderStaticType, 1);
+
+        auto scan = [&] { engine.RequestRefreshShortcuts(); return tick(); };
+        cls.put(0x10, uintptr_t{}); // class name not resident during scene load
+        auto unavailable = scan();
+        assert(unavailable.shortcuts && unavailable.shortcuts->empty());
+        cls.link(0x10, name);
+        auto s = scan();
+        assert(s.heroPosX == 10 && s.shortcuts && s.shortcuts->size() == 1);
+        assert(s.shortcuts->front().distance == 5 && !s.shortcuts->front().isOpen);
+        assert(!engine.RequestTriggerShortcut(rev, 12222, ladder.index, ladder.version, ShortcutKind::KickdownLadder, false));
+        inst.put(32 + kOffLadderInstKickedDown, uint8_t{1}); // peer opened it
+        assert(scan().shortcuts->front().isOpen);
+        // Rollback moves the target, keeping the same reference and state.
+        locations.put(96, int32_t{10 * kFpOne});
+        assert(scan().shortcuts->front().distance == 4);
+        list.put(0x18, 2); // list resized before backing storage arrived
+        assert(!scan().shortcuts);
+        list.put(0x18, 1);
+        assert(scan().shortcuts->size() == 1);
+        locations.put(16, EntityRef{});
+        assert(scan().shortcuts->empty());
+        locations.put(16, ladder);
+        assert(scan().shortcuts->size() == 1);
+        locations.put(8, peerHero);
+        s = scan();
+        assert(!s.heroPosValid && !s.shortcuts);
+        f.frame.put(kOffFrameInstanceDataStorage, uintptr_t{});
+        f.frame.put(kOffFrameSparseSetsLength, 13);
+        f.masks.put(localHero.index * 8, 0x1ffe);
+        worker.compIds.transformComp = worker.compIds.entityInstData128 = worker.compIds.linkedEntity = 0;
+        worker.staticClassKindCache.clear();
+        std::puts("PASS co-op P2 radar, peer-opened ladder, target movement, missing positions and trigger scope");
+    }
+
     void personalCommands(uint64_t rev);
 
     // Two independent player slots and two separate frame images. P1 is
@@ -590,6 +672,7 @@ struct EngineFixture {
         inventoryIsolation(rev);
         equipmentEdits(rev);
         personalCommands(rev);
+        shortcutRadar(rev);
         assert(!engine.SetFreeUpgrades(rev, true));
         assert(!engine.RequestTriggerShortcut(rev, 1, 1, -2, ShortcutKind::PushCog, false));
         TogglePatch mixed{};
