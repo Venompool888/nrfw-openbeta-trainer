@@ -13,7 +13,7 @@ api._fetchJson = async (path, { body }) => {
 };
 const editPaths = ['toggles', 'level', 'cerim-core', 'classes/insight', 'currency/gold',
   'currency/crucible', 'recipes/unlock-all', 'inventory/give', 'inventory/transform',
-  'inventory/edit-stats', 'inventory/edit-affixes', 'shortcuts/trigger'];
+  'inventory/edit-stats', 'inventory/edit-affixes', 'shortcuts/trigger', 'shortcuts/close'];
 await assert.rejects(api.setLevel(33), { status: 409 });
 api._handleSnapshot({ worldRevision: 7, writeAllowed: false, inWorld: true, statusMessage: '只读' });
 for (const route of editPaths) {

@@ -1562,6 +1562,12 @@ select.input option {
   font-variant-numeric: tabular-nums;
 }
 
+.sc-row-actions {
+  display: inline-flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+
 .sc-table thead th {
   position: sticky;
   top: 0;

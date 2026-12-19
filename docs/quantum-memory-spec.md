@@ -398,7 +398,7 @@ All Quantum decimal stats (`m_amount`, `m_maxAmount`, `m_cap`, `m_experience`, e
 
 ## 6. Disassembly-Verified Mechanics for Every Trainer Feature
 
-### Real-time protection lifetime (SimBridge v6)
+### Real-time protection lifetime (SimBridge v7, compatible with v6 toggle ownership)
 
 The worker publishes the requested F1–F5 bits after binding the active hero, frame identities and trainer window. Only `CommandProcessingSystem.Update` can apply those bits. On each live frame it checks the owner window, process and thread. Losing the owner cancels the request for both frames. A missing bridge leaves only the worker's resource refills available.
 

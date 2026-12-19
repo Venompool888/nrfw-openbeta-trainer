@@ -50,7 +50,7 @@ void CheckHttp(TrainerEngine& engine) {
         for (auto path : {"/api/toggles", "/api/level", "/api/cerim-core", "/api/classes/insight",
                           "/api/currency/gold", "/api/currency/crucible", "/api/recipes/unlock-all",
                           "/api/inventory/give", "/api/inventory/transform", "/api/inventory/edit-stats",
-                          "/api/inventory/edit-affixes", "/api/shortcuts/trigger"}) {
+                          "/api/inventory/edit-affixes", "/api/shortcuts/trigger", "/api/shortcuts/close"}) {
             post(path, R"({"lockHp":true,"level":42,"instanceGuid":1,"worldRevision":)" +
                        std::to_string(snap.worldRevision) + "}", 409);
         }
@@ -77,7 +77,8 @@ void CheckHttp(TrainerEngine& engine) {
         request(R"(,"lockHp":true,"lockHp":false)", 400);
         request(R"(,"lockHp":true,"freeUpgrades":false)", 409);
         request(R"(,"lockHp":true,"freeUpgrades":true)", 409);
-        post("/api/shortcuts/trigger", R"({"instanceGuid":3,"worldRevision":)" + rev + "}", 409);
+        for (auto route : {"/api/shortcuts/trigger", "/api/shortcuts/close"})
+            post(route, R"({"instanceGuid":3,"worldRevision":)" + rev + "}", 409);
         request(R"(,"lockHp":true,"lockStamina":true,"infiniteFocus":true,"invincible":true,"invisible":true,"infiniteDurability":true)", 200);
         request(R"(,"lockHp":false,"lockStamina":false,"infiniteFocus":false,"invincible":false,"invisible":false,"infiniteDurability":false)", 200);
         post("/api/level", R"({"level":12,"worldRevision":0})", 409);

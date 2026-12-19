@@ -429,6 +429,7 @@ enum ControlId : int {
     ID_BTN_SC_REFRESH,
     ID_LIST_SHORTCUTS,
     ID_BTN_SC_TRIGGER,
+    ID_BTN_SC_CLOSE,
     ID_BTN_SC_TRIGGER_NEAREST,
 
     // Tab 3: Auto-Updater
@@ -1779,8 +1780,8 @@ private:
 
         if (hEditScSearch_) {
             SendMessageW(hEditScSearch_, EM_SETCUEBANNER, TRUE,
-                         reinterpret_cast<LPARAM>(T(L"搜地标 / 区域 / 类型 (Ctrl+F · Enter 触发选中)",
-                                                    L"Filter landmark / zone / kind (Ctrl+F · Enter to trigger)")));
+                         reinterpret_cast<LPARAM>(T(L"搜地标 / 区域 / 类型 (Ctrl+F · Enter 开启选中)",
+                                                    L"Filter landmark / zone / kind (Ctrl+F · Enter to open)")));
         }
 
         if (hEditGiveLevel_) {
@@ -2071,13 +2072,14 @@ private:
         SetPropW(hEditScSearch_, kPropEscClear, reinterpret_cast<HANDLE>(static_cast<intptr_t>(1)));
         SetPropW(hEditScSearch_, kPropNavList,  reinterpret_cast<HANDLE>(hListShortcuts_));
 
-        hBtnScTrigger_        = CreateCustomButton(hwnd_, ID_BTN_SC_TRIGGER,         L"触发互动（放下/开启）", ButtonStyle::PrimaryGold);
+        hBtnScTrigger_        = CreateCustomButton(hwnd_, ID_BTN_SC_TRIGGER,         L"开启捷径", ButtonStyle::PrimaryGold);
+        hBtnScClose_          = CreateCustomButton(hwnd_, ID_BTN_SC_CLOSE,           L"关闭/还原", ButtonStyle::Normal);
         hBtnScTriggerNearest_ = CreateCustomButton(hwnd_, ID_BTN_SC_TRIGGER_NEAREST, L"开启最近未开捷径",       ButtonStyle::Normal);
 
         shortcutControls_ = {
             hBtnScCoreOnly_, hBtnScClosedOnly_, hComboScType_, hComboScRadius_,
             hBtnScRefresh_, hEditScSearch_, hListShortcuts_,
-            hBtnScTrigger_, hBtnScTriggerNearest_
+            hBtnScTrigger_, hBtnScClose_, hBtnScTriggerNearest_
         };
 
         // ---------------- Tab 3: Updates (GitHub Direct + Permanent Quark Links) ----------------
@@ -3334,11 +3336,14 @@ private:
             const int actionH = S(92);
             layout_.shortcutActionCard = { M, contentBottom - actionH, cw - M, contentBottom };
             {
-                const int btnW = S(214);
+                const int btnW = S(244);
                 const int btnX = inR - btnW;
+                const int gap = S(6);
+                const int half = (btnW - gap) / 2;
                 const int topBtnY = layout_.shortcutActionCard.top + S(14);
                 const int botBtnY = topBtnY + S(32) + S(6);
-                MoveWindow(hBtnScTrigger_,        btnX, topBtnY, btnW, S(32), TRUE);
+                MoveWindow(hBtnScTrigger_, btnX, topBtnY, half, S(32), TRUE);
+                MoveWindow(hBtnScClose_, btnX + half + gap, topBtnY, btnW - half - gap, S(32), TRUE);
                 MoveWindow(hBtnScTriggerNearest_, btnX, botBtnY, btnW, S(26), TRUE);
             }
 
@@ -3900,12 +3905,16 @@ private:
         return (idx < snapshot_.shortcuts->size()) ? &(*snapshot_.shortcuts)[idx] : nullptr;
     }
 
+    bool ShortcutReady(const nrfw::ShortcutSnapshot& sc) const noexcept {
+        return snapshot_.realmWriteAllowed && snapshot_.inWorld && (snapshot_.shortcutBridgeReady || sc.kind == nrfw::ShortcutKind::PushCog);
+    }
+
     const nrfw::ShortcutSnapshot* FindNearestClosedShortcut() const noexcept {
         if (!snapshot_.shortcuts) return nullptr;
         for (size_t idx : filteredShortcuts_) {
             if (idx >= snapshot_.shortcuts->size()) continue;
             const auto& sc = (*snapshot_.shortcuts)[idx];
-            if (!sc.isOpen && !sc.isDisabled) {
+            if (!sc.isOpen && !sc.isDisabled && sc.canOpen && ShortcutReady(sc)) {
                 return &sc;
             }
         }
@@ -3925,38 +3934,34 @@ private:
             true);
 
         const auto* sel = GetSelectedShortcut();
-        const bool bridgeOk = snapshot_.realmWriteAllowed && snapshot_.shortcutBridgeReady;
-        bool canTriggerSel = false;
-        std::wstring trigLabel = T(L"触发互动（放下/开启）", L"Trigger Interact");
-        if (sel) {
-            if (sel->isDisabled) {
-                trigLabel = T(L"已锁定（不可触发）", L"Locked / Disabled");
-            } else if (sel->isOpen && !sel->isReusable) {
-                trigLabel = T(L"已开启", L"Already Open");
-            } else if (sel->isReusable) {
-                trigLabel = (sel->kind == nrfw::ShortcutKind::PushCog)
-                    ? T(L"转动舵轮（原生动画）", L"Turn Crank (Native)")
-                    : T(L"切换机关（可重复）", L"Toggle Lever (Reusable)");
-                canTriggerSel = bridgeOk || (snapshot_.realmWriteAllowed && sel->kind == nrfw::ShortcutKind::PushCog);
-            } else {
-                canTriggerSel = bridgeOk;
-            }
-        }
-        SetButtonTitleAndEnabled(ID_BTN_SC_TRIGGER, hBtnScTrigger_, trigLabel, canTriggerSel);
+        const bool cog = sel && sel->kind == nrfw::ShortcutKind::PushCog;
+        const bool ready = sel && !sel->isDisabled && ShortcutReady(*sel);
+        const bool repair = sel && !cog && sel->isOpen && sel->canOpen;
+        const auto openLabel = cog ? T(L"转动舵轮", L"Turn crank") :
+                               repair ? T(L"修复捷径", L"Repair") : T(L"开启捷径", L"Open");
+        const auto closeLabel = cog ? T(L"复位舵轮", L"Reset") : T(L"关闭/还原", L"Close");
+        SetButtonTitleAndEnabled(ID_BTN_SC_TRIGGER, hBtnScTrigger_, openLabel, ready && sel->canOpen);
+        SetButtonTitleAndEnabled(ID_BTN_SC_CLOSE, hBtnScClose_, closeLabel, ready && sel->canClose);
 
         const auto* nearestClosed = FindNearestClosedShortcut();
-        const bool canNearest = nearestClosed != nullptr &&
-                                (bridgeOk || (snapshot_.realmWriteAllowed && nearestClosed->kind == nrfw::ShortcutKind::PushCog));
-        std::wstring nearLabel = T(L"开启最近未开捷径", L"Trigger Nearest Closed");
+        std::wstring nearLabel = T(L"开启最近未开捷径", L"Open Nearest Closed");
         if (nearestClosed) {
             wchar_t distBuf[32]{};
             std::swprintf(distBuf, 32, L" (%.1fm)", static_cast<double>(nearestClosed->distance));
             nearLabel += distBuf;
         }
-        SetButtonTitleAndEnabled(ID_BTN_SC_TRIGGER_NEAREST, hBtnScTriggerNearest_, nearLabel, canNearest);
+        SetButtonTitleAndEnabled(ID_BTN_SC_TRIGGER_NEAREST, hBtnScTriggerNearest_, nearLabel, nearestClosed != nullptr);
     }
 
-    void RebuildShortcutFilter() {
+    void RememberShortcutSelection() {
+        const auto* sc = GetSelectedShortcut();
+        selectedShortcutWorld_ = sc ? sc->worldId : 0;
+        selectedShortcutGuid_ = sc ? sc->instanceGuid : 0;
+        selectedShortcutEntIdx_ = sc ? sc->entityIndex : -1;
+        selectedShortcutEntVersion_ = sc ? sc->entityVersion : 0;
+    }
+
+    void RebuildShortcutFilter(bool selectFirst = false) {
         filteredShortcuts_.clear();
         shortcutTotalInRadius_ = 0;
         shortcutClosedInRadius_ = 0;
@@ -4003,32 +4008,23 @@ private:
             }
         }
 
-        // Preserve stable selection by instanceGuid (fallback entityIndex) across 4Hz re-sorts
+        // A refresh can remove a row or reuse a GUID. Never redirect a pending
+        // Close click to a different gate just because it is now nearest.
         LRESULT keepSel = -1;
-        if (snapshot_.shortcuts && (selectedShortcutGuid_ != 0 || selectedShortcutEntIdx_ >= 0)) {
+        if (snapshot_.shortcuts && selectedShortcutGuid_ != 0) {
             for (size_t row = 0; row < filteredShortcuts_.size(); ++row) {
                 const auto& sc = (*snapshot_.shortcuts)[filteredShortcuts_[row]];
-                if ((selectedShortcutGuid_ != 0 && sc.instanceGuid == selectedShortcutGuid_) ||
-                    (selectedShortcutGuid_ == 0 && sc.entityIndex == selectedShortcutEntIdx_)) {
+                if (sc.worldId == selectedShortcutWorld_ && sc.instanceGuid == selectedShortcutGuid_ &&
+                    sc.entityIndex == selectedShortcutEntIdx_ && sc.entityVersion == selectedShortcutEntVersion_) {
                     keepSel = static_cast<LRESULT>(row);
                     break;
                 }
             }
         }
-        if (keepSel < 0 && !filteredShortcuts_.empty()) {
-            keepSel = 0;
-        }
-
+        if (selectFirst && keepSel < 0 && !filteredShortcuts_.empty()) keepSel = 0;
         SendMessageW(hListShortcuts_, LB_SETCOUNT, static_cast<WPARAM>(filteredShortcuts_.size()), 0);
-        if (keepSel >= 0) {
-            SendMessageW(hListShortcuts_, LB_SETCURSEL, static_cast<WPARAM>(keepSel), 0);
-            const auto& sc = (*snapshot_.shortcuts)[filteredShortcuts_[static_cast<size_t>(keepSel)]];
-            selectedShortcutGuid_   = sc.instanceGuid;
-            selectedShortcutEntIdx_ = sc.entityIndex;
-        } else {
-            selectedShortcutGuid_   = 0;
-            selectedShortcutEntIdx_ = -1;
-        }
+        SendMessageW(hListShortcuts_, LB_SETCURSEL, static_cast<WPARAM>(keepSel), 0);
+        RememberShortcutSelection();
 
         if (activeTab_ == ActiveTab::Shortcuts && hListShortcuts_) {
             ShowWindow(hListShortcuts_, filteredShortcuts_.empty() ? SW_HIDE : SW_SHOW);
@@ -4042,33 +4038,24 @@ private:
         }
     }
 
-    void TriggerShortcutEntry(const nrfw::ShortcutSnapshot& sc) {
+    void TriggerShortcutEntry(const nrfw::ShortcutSnapshot& sc,
+                              nrfw::ShortcutAction action = nrfw::ShortcutAction::Open) {
         if (!snapshot_.realmWriteAllowed) {
             SetToast(T(L"机关会改变共享场景，仅限单人王国", L"Shared world triggers require a solo realm."), false);
             return;
         }
-        if (!snapshot_.inWorld) {
-            SetToast(T(L"请先进入游戏世界后再触发捷径互动", L"Enter the game world before triggering shortcuts"), false);
+        if (!ShortcutReady(sc)) {
+            SetToast(T(L"请进入游戏世界并等待模拟桥就绪", L"Enter the world and wait for the bridge"), false);
             return;
         }
-        if (!snapshot_.shortcutBridgeReady && sc.kind != nrfw::ShortcutKind::PushCog) {
-            SetToast(T(L"原生模拟桥尚未就绪，暂无法触发捷径交互", L"Native simulation bridge not ready yet"), false);
-            return;
-        }
+        const bool close = action == nrfw::ShortcutAction::Close;
         if (sc.isDisabled) {
-            SetToast(T(L"该机关当前处于游戏剧情/条件锁定状态，不可触发", L"This mechanism is currently locked/disabled by game state"), false);
-            return;
+            SetToast(T(L"机关已锁定、移动中或联动状态未知", L"Mechanism locked, moving or unavailable"), false);
+        } else if (close ? !sc.canClose : !sc.canOpen) {
+            SetToast(close ? T(L"当前无法关闭", L"Cannot close now") : T(L"该捷径已开启", L"Already open"), false);
+        } else if (!moonknightEngine_.RequestTriggerShortcut(snapshot_.worldRevision, sc.instanceGuid, sc.entityIndex, sc.entityVersion, action, sc.worldId)) {
+            SetToast(T(L"捷径请求失败，请刷新列表", L"Request failed. Refresh the list."), false);
         }
-        if (sc.isOpen && !sc.isReusable) {
-            SetToast(T(L"该捷径已处于开启状态，无需重复触发", L"This shortcut is already open"), true);
-            return;
-        }
-        if (!moonknightEngine_.RequestTriggerShortcut(snapshot_.worldRevision, sc.instanceGuid, sc.entityIndex, sc.entityVersion, sc.kind, sc.isReusable)) return;
-        const std::wstring& label = isEn_ ? (sc.descEn.empty() ? sc.descZh : sc.descEn)
-                                          : (sc.descZh.empty() ? sc.descEn : sc.descZh);
-        SetToast(isEn_
-            ? (L"Triggering native interaction: [" + label + L"]...")
-            : (L"正在触发原生交互：[" + label + L"]..."), true);
     }
 
     int32_t GetSelectedClassId() const {
@@ -4414,6 +4401,7 @@ private:
                 LoadSelectedBagItemIntoEditors(true);
             }
         }
+        if (inWorldChanged) selectedShortcutGuid_ = 0;
         if (shortcutsChanged && activeTab_ == ActiveTab::Shortcuts) {
             RebuildShortcutFilter();
         }
@@ -4609,7 +4597,7 @@ private:
             if (id == ID_EDIT_BAG_SEARCH)     { HideQuantityPopover(); RebuildBagFilter(); return; }
             if (id == ID_EDIT_CATALOG_SEARCH) { RebuildCatalogItemFilter(); return; }
             if (id == ID_EDIT_AFFIX_SEARCH)   { RebuildCatalogAffixFilter(); return; }
-            if (id == ID_EDIT_SC_SEARCH)      { RebuildShortcutFilter(); return; }
+            if (id == ID_EDIT_SC_SEARCH)      { RebuildShortcutFilter(true); return; }
         }
         if (code == CBN_SELCHANGE) {
             if (id == ID_COMBO_CATALOG_CAT) { RebuildCatalogItemFilter(); return; }
@@ -4648,10 +4636,7 @@ private:
                 return;
             }
             if (id == ID_LIST_SHORTCUTS) {
-                if (const auto* sc = GetSelectedShortcut()) {
-                    selectedShortcutGuid_   = sc->instanceGuid;
-                    selectedShortcutEntIdx_ = sc->entityIndex;
-                }
+                RememberShortcutSelection();
                 SyncShortcutButtons();
                 InvalidateRect(hListShortcuts_, nullptr, FALSE);
                 InvalidateRect(hwnd_, &layout_.shortcutActionCard, FALSE);
@@ -4705,8 +4690,10 @@ private:
                 SetToast(T(L"已请求刷新附近捷径雷达", L"Requested nearby shortcuts scan"), true);
                 break;
             case ID_BTN_SC_TRIGGER:
+            case ID_BTN_SC_CLOSE:
                 if (const auto* sc = GetSelectedShortcut()) {
-                    TriggerShortcutEntry(*sc);
+                    TriggerShortcutEntry(*sc, id == ID_BTN_SC_CLOSE ? nrfw::ShortcutAction::Close
+                                                                     : nrfw::ShortcutAction::Open);
                 } else {
                     SetToast(T(L"请先在列表中选中一个捷径", L"Select a shortcut from the list first"), false);
                 }
@@ -6198,7 +6185,7 @@ private:
                     : T(L"  ·  原生桥未就绪", L"  ·  Sim Bridge N/A");
                 subCol = snapshot_.shortcutBridgeReady ? kStatusConnected : kStatusWaiting;
             }
-            DrawPainterlyCardHeader(hdc, rc, T(L"附近捷径雷达 · 原生互动", L"Nearby Shortcuts · Trigger"),
+            DrawPainterlyCardHeader(hdc, rc, T(L"附近捷径雷达 · 开启与还原", L"Nearby Shortcuts · Open / Close"),
                                     subText.c_str(), subCol, venompoolFonts_.small, nrfw::UiSprite::IconWhisperSwirl);
 
             DrawUiSprite(hdc, nrfw::UiSprite::IconSearch, layout_.scSearchIconRc, 205, true);
@@ -6226,7 +6213,7 @@ private:
             const RECT& rc = layout_.shortcutListCard;
             DrawPainterlyCardHeader(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Shortcuts"),
                                     !snapshot_.realmWriteAllowed ? T(L"按距离升序 · 请在游戏内靠近互动", L"Sorted by distance · Interact in game")
-                                    : T(L"按距离升序 · 双击条目直接触发游戏原生交互", L"Sorted by distance · Double-click any row to trigger"),
+                                    : T(L"按距离升序 · 双击条目开启捷径", L"Sorted by distance · Double-click to open"),
                                     kTextMuted, venompoolFonts_.small, nrfw::UiSprite::IconShortcutDoor);
 
             const RECT& ch = layout_.shortcutColHeader;
@@ -6262,7 +6249,7 @@ private:
             FillSolidRect(hdc, accentRc, kAccentGold);
 
             const int inL = rc.left + padX + S(2);
-            const int textR = rc.right - padX - S(226);
+            const int textR = rc.right - padX - S(256);
             const auto* sel = GetSelectedShortcut();
 
             if (sel) {
@@ -6292,23 +6279,26 @@ private:
                 if (!snapshot_.realmWriteAllowed) {
                     hintLine = T(L"机关会改变共享场景。可查看状态和位置，直接触发仅限单人王国。", L"Shared world state. Location and status only in co-op.");
                 } else if (sel->isDisabled) {
-                    hintLine = T(L"⚠ 该机关受剧情或前置条件锁定，游戏当前禁止互动。",
-                                 L"⚠ This mechanism is currently disabled by quest/prerequisite state.");
+                    hintLine = T(L"机关已锁定、移动中或联动状态未知，请稍后刷新。",
+                                 L"Mechanism locked, moving or unavailable. Refresh in a moment.");
                 } else if (sel->kind == nrfw::ShortcutKind::PushCog) {
-                    hintLine = T(L"原生平滑驱动：转动舵轮播放完整动画与音效，联动开启对应铁门/升降机关并自动存档。",
-                                 L"Native autopilot: smoothly turns crank with SFX, drives linked gates/lifts, and saves.");
-                } else if (sel->isOpen && !sel->isReusable) {
-                    hintLine = T(L"✓ 该捷径已处于开启状态，已同步到实时物理碰撞与王国存档。",
-                                 L"✓ Shortcut is already open with live physics collision and realm save synced.");
+                    hintLine = T(L"转动舵轮可驱动联动机关。复位会将舵轮转回初始角度。",
+                                 L"Turn to drive the mechanism. Reset returns the crank to its starting angle.");
+                } else if (sel->isOpen && sel->canOpen) {
+                    hintLine = T(L"通道已开启，但拉杆尚未复位。点击「修复捷径」恢复互动。",
+                                 L"Passage open, lever stuck. Choose Repair to reset the lever.");
+                } else if (sel->isOpen && !sel->canClose) {
+                    hintLine = T(L"此剧情捷径已开启，没有可安全关闭的机关。",
+                                 L"This puzzle is already open and has no reversible mechanism.");
                 } else {
-                    hintLine = T(L"调用游戏原生 TriggerEntity：完整播放放下/开启粒子动画与音效、更新碰撞并持久化存档（不卡角色动作）。",
-                                 L"Invokes native TriggerEntity: full animation, SFX, collision update & realm save (zero hero soft-lock).");
+                    hintLine = T(L"双击或 Enter 开启捷径。关闭或复位请使用「关闭/还原」。",
+                                 L"Double-click or press Enter to open. Choose Close to revert.");
                 }
                 DrawTextStyled(hdc, hintLine.c_str(), { inL, rc.top + S(58), textR, rc.bottom - S(8) },
                                venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             } else {
                 DrawTextStyled(hdc, T(L"未选中捷径 · 在上方列表选择或直接点击右侧「开启最近未开捷径」",
-                                      L"No shortcut selected — pick one above or click Trigger Nearest Closed"),
+                                      L"No shortcut selected — pick one above or click Open Nearest Closed"),
                                { inL, rc.top + S(14), textR, rc.bottom - S(14) },
                                venompoolFonts_.body, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
@@ -6586,7 +6576,7 @@ private:
                 parentBg = kBgWindow;
             } else if (id == ID_BTN_ACTIVE_SET || id == ID_BTN_ACTIVE_ADD1K ||
                        id == ID_BTN_ACTIVE_ADD10K || id == ID_BTN_ACTIVE_MAX ||
-                       id == ID_BTN_SC_TRIGGER || id == ID_BTN_SC_TRIGGER_NEAREST) {
+                       id == ID_BTN_SC_TRIGGER || id == ID_BTN_SC_CLOSE || id == ID_BTN_SC_TRIGGER_NEAREST) {
                 parentBg = kBgCardElevated;
             } else if (id == ID_BTN_UNLOCK_RECIPES) {
                 parentBg = kBgSubtleStrip;
@@ -7141,11 +7131,11 @@ private:
         COLORREF stBg = RGB(0x2B, 0x22, 0x15);
         COLORREF stTx = kAccentGold;
         if (sc.isDisabled) {
-            stText = T(L"已锁定", L"Locked");
+            stText = T(L"不可用", L"Inactive");
             stBg = kBgCard;
             stTx = kTextMuted;
-        } else if (sc.isOpen && sc.isReusable) {
-            stText = T(L"可切换", L"Toggle");
+        } else if (sc.isOpen && sc.canOpen && sc.kind != nrfw::ShortcutKind::PushCog) {
+            stText = T(L"待修复", L"Repair");
             stBg = RGB(0x16, 0x28, 0x2C);
             stTx = RGB(0x78, 0xCC, 0xD8);
         } else if (sc.isOpen) {
@@ -8181,8 +8171,10 @@ private:
     bool shortcutClosedOnly_ = false;
     size_t shortcutTotalInRadius_ = 0;
     size_t shortcutClosedInRadius_ = 0;
+    uint64_t selectedShortcutWorld_ = 0;
     int32_t selectedShortcutGuid_ = 0;
     int32_t selectedShortcutEntIdx_ = -1;
+    int32_t selectedShortcutEntVersion_ = 0;
 
     // Grid & floating quantity popover state
     int gridScrollY_ = 0;
@@ -8341,6 +8333,7 @@ private:
     HWND hEditScSearch_        = nullptr;
     HWND hListShortcuts_       = nullptr;
     HWND hBtnScTrigger_        = nullptr;
+    HWND hBtnScClose_          = nullptr;
     HWND hBtnScTriggerNearest_ = nullptr;
 
     // Tab 3 (Updates) controls

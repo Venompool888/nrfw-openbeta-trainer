@@ -1453,7 +1453,7 @@ select, input {
   border-radius: var(--m3-r-md);
   background: var(--m3-surf);
   content-visibility: auto;
-  contain-intrinsic-size: 84px;
+  contain-intrinsic-size: 122px;
 }
 
 .sc-card.is-open {
@@ -1518,6 +1518,17 @@ select, input {
   font-size: 12px;
   color: var(--m3-text-2);
   font-variant-numeric: tabular-nums;
+}
+
+.sc-actions {
+  display: grid;
+  flex: none;
+  gap: 6px;
+}
+
+.sc-actions button:last-child {
+  color: var(--m3-text);
+  background: var(--m3-surf-high);
 }
 
 .sc-trigger-btn {

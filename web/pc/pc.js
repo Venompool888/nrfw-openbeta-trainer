@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-import { TrainerApiClient, itemTarget } from '../shared/api.js';
+import { TrainerApiClient, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
   affixTypeName,
@@ -189,8 +189,9 @@ const I18N_DICT = {
   coreOnly: ['仅核心捷径', 'Core Only'],
   closedOnly: ['仅未开启', 'Closed Only'],
   searchShortcuts: ['搜索描述 / 区域 / GUID...', 'Search desc / zone / GUID...'],
-  triggerSelected: ['触发选中', 'Trigger Selected'],
-  triggerNearest: ['触发最近未开', 'Trigger Nearest Closed'],
+  triggerSelected: ['开启选中', 'Open Selected'],
+  closeSelected: ['关闭选中', 'Close Selected'],
+  triggerNearest: ['开启最近未开', 'Open Nearest Closed'],
   colType: ['类型', 'Type'],
   colDesc: ['描述', 'Description'],
   colZone: ['区域', 'Zone'],
@@ -262,7 +263,7 @@ const state = {
   selectedShortcutKey: null,
   lastActionSeq: 0,
   lastBagRev: -1,
-  lastShortcutsRev: -1,
+  lastShortcutView: '',
   popoverRef: null,
   dirtyInputs: new Set(),
 };
@@ -1372,8 +1373,13 @@ function getFilteredShortcuts() {
   });
 }
 
+function selectedShortcut(list) {
+  return list.find((sc) => `${sc.worldId}:${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}` === state.selectedShortcutKey);
+}
+
 function renderShortcuts() {
   const s = state.snapshot;
+  state.lastShortcutView = shortcutViewKey(s);
   const zone = s?.heroPosValid
     ? (getLang() === 'en' ? s.heroZoneEn : s.heroZoneZh) || t('未知区域', 'Unknown Zone')
     : t('位置未知', 'Pos N/A');
@@ -1389,6 +1395,11 @@ function renderShortcuts() {
 
   const allList = Array.isArray(s?.shortcuts) ? s.shortcuts : [];
   const filtered = getFilteredShortcuts();
+  const selected = selectedShortcut(filtered);
+  if (!selected) state.selectedShortcutKey = '';
+  $('btnScTriggerSel').disabled = !canUseShortcut(s, selected, 'open');
+  $('btnScCloseSel').disabled = !canUseShortcut(s, selected, 'close');
+  $('btnScTriggerNearest').disabled = !filtered.some((sc) => !sc.isOpen && canUseShortcut(s, sc, 'open'));
   const closedCount = filtered.filter((x) => !x.isOpen && !x.isDisabled).length;
   $('scSummaryText').textContent = t(
     `匹配 ${filtered.length} / 总计 ${allList.length} 个捷径（未开启 ${closedCount}）`,
@@ -1410,7 +1421,7 @@ function renderShortcuts() {
 
   const frag = document.createDocumentFragment();
   for (const sc of filtered) {
-    const key = `${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}`;
+    const key = `${sc.worldId}:${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}`;
     const isSel = key === state.selectedShortcutKey;
     const desc = (getLang() === 'en' ? sc.descEn : sc.descZh) || shortcutKindLong(sc.kind);
     const scZone = (getLang() === 'en' ? sc.zoneEn : sc.zoneZh) || '—';
@@ -1418,8 +1429,11 @@ function renderShortcuts() {
     let statusText = sc.isOpen ? t('已开启', 'Open') : t('未开启', 'Closed');
     let statusClass = sc.isOpen ? 'badge-green' : 'badge-amber';
     if (sc.isDisabled) {
-      statusText = t('已锁定', 'Locked');
+      statusText = t('不可用', 'Unavailable');
       statusClass = 'badge-red';
+    } else if (sc.isOpen && sc.canOpen && sc.kind !== 10) {
+      statusText = t('待修复', 'Repair');
+      statusClass = 'badge-amber';
     } else if (sc.isReusable) {
       statusText = sc.isOpen ? t('已激活(复用)', 'On (Reuse)') : t('可交互(复用)', 'Ready (Reuse)');
       statusClass = 'badge-gold';
@@ -1445,27 +1459,34 @@ function renderShortcuts() {
       el('td', { textContent: compassDirection(sc.dx, sc.dz) }),
       el('td', { className: 'mono', textContent: formatHeightDelta(sc.dy) }),
       el('td', {}, el('span', { className: `badge ${statusClass}`, textContent: statusText })),
-      el('td', {}, el('button', {
-        type: 'button',
-        className: 'btn btn-xs btn-primary',
-        disabled: !s?.realmWriteAllowed,
-        textContent: t('触发', 'Trigger'),
-        onclick: (e) => {
-          e.stopPropagation();
-          triggerShortcutItem(sc);
-        },
-      })),
+      el('td', {}, el('div', { className: 'sc-row-actions' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-primary',
+          textContent: sc.kind === 10 ? t('转动', 'Turn') :
+            sc.isOpen && sc.canOpen ? t('修复', 'Repair') : t('开启', 'Open'),
+          disabled: !canUseShortcut(s, sc, 'open'),
+          onclick: (e) => { e.stopPropagation(); triggerShortcutItem(sc, 'open'); },
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-xs',
+          textContent: sc.kind === 10 ? t('复位', 'Reset') : t('关闭', 'Close'),
+          disabled: !canUseShortcut(s, sc, 'close'),
+          onclick: (e) => { e.stopPropagation(); triggerShortcutItem(sc, 'close'); },
+        }),
+      ])),
     ]);
     frag.appendChild(tr);
   }
   tbody.appendChild(frag);
 }
 
-async function triggerShortcutItem(sc) {
-  if (!sc) return;
+async function triggerShortcutItem(sc, action = 'open') {
+  if (!canUseShortcut(state.snapshot, sc, action)) return;
   try {
-    await api.triggerShortcut(sc);
-    showToast(t('已发送捷径触发请求', 'Shortcut trigger sent'), true);
+    await api.triggerShortcut(sc, action);
+    showToast(action === 'close' ? t('已发送关闭请求', 'Close requested') : t('已发送开启请求', 'Open requested'), true);
   } catch {
     // toast emitted by api
   }
@@ -2051,18 +2072,11 @@ function bindEvents() {
     renderShortcuts();
   });
   $('btnScRefresh').addEventListener('click', () => api.refreshShortcuts().catch(() => {}));
-  $('btnScTriggerSel').addEventListener('click', () => {
-    const list = getFilteredShortcuts();
-    const sel = list.find((sc) => `${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}` === state.selectedShortcutKey);
-    if (!sel) {
-      showToast(t('请先选中一个捷径', 'Select a shortcut first'), false);
-      return;
-    }
-    triggerShortcutItem(sel);
-  });
+  $('btnScTriggerSel').addEventListener('click', () => triggerShortcutItem(selectedShortcut(getFilteredShortcuts()), 'open'));
+  $('btnScCloseSel').addEventListener('click', () => triggerShortcutItem(selectedShortcut(getFilteredShortcuts()), 'close'));
   $('btnScTriggerNearest').addEventListener('click', () => {
     const closed = getFilteredShortcuts()
-      .filter((sc) => !sc.isOpen && !sc.isDisabled)
+      .filter((sc) => !sc.isOpen && canUseShortcut(state.snapshot, sc, 'open'))
       .sort((a, b) => Number(a.distance || 0) - Number(b.distance || 0));
     if (closed.length === 0) {
       showToast(t('附近没有未开启的捷径', 'No closed shortcuts nearby'), false);
@@ -2100,6 +2114,11 @@ function bindEvents() {
 // ---- API Event Wiring & Bootstrap ----
 function wireApiEvents() {
   api.on('status', () => {
+    if (!api.lastSnapshot && state.snapshot) {
+      state.snapshot = null;
+      state.selectedShortcutKey = '';
+      renderShortcuts();
+    }
     renderConnectionPill();
     renderUpgradeControl();
   });
@@ -2120,7 +2139,8 @@ function wireApiEvents() {
       state.draftAffixes = [];
       state.draftFacet = null;
       state.selectedDraftAffixIdx = -1;
-      state.lastBagRev = state.lastShortcutsRev = -1;
+      state.lastBagRev = -1;
+      state.lastShortcutView = null;
       state.dirtyInputs.clear();
       state.selectedClassId = snap.activeClassId || 1;
       $('inputActiveInsight').value = $('inputClassInsight').value = '10000';
@@ -2130,7 +2150,7 @@ function wireApiEvents() {
         '[data-class-delta]', '#btnAllAdd10k', '#btnUnlockAllClasses', '#btnGoldSet', '[data-gold-delta]',
         '#btnCrucibleSet', '#btnGiveItem', '#btnTransformItem', '#btnAffixApply',
       ].join(','))) control.disabled = !snap.writeAllowed;
-      $('btnScTriggerSel').disabled = $('btnScTriggerNearest').disabled = !snap.realmWriteAllowed;
+      $('btnScCloseSel').disabled = $('btnScTriggerSel').disabled = $('btnScTriggerNearest').disabled = true;
     }
     state.snapshot = snap;
     renderConnectionPill();
@@ -2144,8 +2164,8 @@ function wireApiEvents() {
       renderInspector();
       renderActiveAffixes();
     }
-    if (state.activeTab === 'shortcuts' && snap.shortcutsRevision !== state.lastShortcutsRev) {
-      state.lastShortcutsRev = snap.shortcutsRevision;
+    if (!snap.inWorld) state.selectedShortcutKey = '';
+    if (state.activeTab === 'shortcuts' && shortcutViewKey(snap) !== state.lastShortcutView) {
       renderShortcuts();
     }
   });
@@ -2153,7 +2173,10 @@ function wireApiEvents() {
   api.on('vitals', (snap) => {
     state.snapshot = snap;
     renderVitalsAndToggles();
-    if (state.activeTab === 'shortcuts' && snap.heroPosValid) {
+    if (!snap.inWorld) state.selectedShortcutKey = '';
+    if (state.activeTab === 'shortcuts' && shortcutViewKey(snap) !== state.lastShortcutView) {
+      renderShortcuts();
+    } else if (state.activeTab === 'shortcuts' && snap.heroPosValid) {
       const zone = (getLang() === 'en' ? snap.heroZoneEn : snap.heroZoneZh) || t('未知区域', 'Unknown Zone');
       $('heroZoneText').textContent = zone;
       $('heroCoordsText').textContent = `(${Number(snap.heroPos.x).toFixed(1)}, ${Number(snap.heroPos.y).toFixed(1)}, ${Number(snap.heroPos.z).toFixed(1)})`;
@@ -2188,6 +2211,7 @@ async function bootstrapConnection() {
   }
 
   api.connectSSE();
+  if (state.activeTab === 'shortcuts') api.setShortcutsViewActive(true);
 }
 
 // ---- Entrypoint ----

@@ -210,8 +210,8 @@ struct EngineFixture {
         affixes.itemRef = {1, 1};
         assert(!engine.RequestSetBagItemAffixes(rev, affixes));
         assert(!engine.RequestUnlockAllScribeRecipes(rev));
-        assert(!engine.RequestTriggerShortcut(rev, 1, 1, 1, ShortcutKind::PushCog, false));
-        assert(!engine.RequestTriggerShortcut(rev, 1, 1, 1, ShortcutKind::Unknown, true));
+        assert(!engine.RequestTriggerShortcut(rev, 1, 1, 1, ShortcutAction::Open));
+        assert(!engine.RequestTriggerShortcut(rev, 1, 1, 1, ShortcutAction::Close));
         assert(!worker.unlockRecipesInFlight && worker.commandQueue.empty());
         assert(!engine.GetSnapshot().lastActionSuccess);
     }
@@ -607,7 +607,8 @@ struct EngineFixture {
         auto s = scan();
         assert(s.heroPosX == 10 && s.shortcuts && s.shortcuts->size() == 1);
         assert(s.shortcuts->front().distance == 5 && !s.shortcuts->front().isOpen);
-        assert(!engine.RequestTriggerShortcut(rev, 12222, ladder.index, ladder.version, ShortcutKind::KickdownLadder, false));
+        for (auto action : {ShortcutAction::Open, ShortcutAction::Close})
+            assert(!engine.RequestTriggerShortcut(rev, 12222, ladder.index, ladder.version, action, s.shortcuts->front().worldId));
         inst.put(32 + kOffLadderInstKickedDown, uint8_t{1}); // peer opened it
         assert(scan().shortcuts->front().isOpen);
         // Rollback moves the target, keeping the same reference and state.
@@ -686,7 +687,7 @@ struct EngineFixture {
         personalCommands(rev);
         shortcutRadar(rev);
         assert(!engine.SetFreeUpgrades(rev, true));
-        assert(!engine.RequestTriggerShortcut(rev, 1, 1, -2, ShortcutKind::PushCog, false));
+        assert(!engine.RequestTriggerShortcut(rev, 1, 1, -2, ShortcutAction::Open));
         TogglePatch mixed{};
         mixed.lockHp = mixed.freeUpgrades = true;
         assert(!engine.SetToggles(rev, mixed));
@@ -858,7 +859,7 @@ struct EngineFixture {
 
 
         assert(!engine.SetFreeUpgrades(rev, true));
-        assert(!engine.RequestTriggerShortcut(rev, 1, 1, 1, ShortcutKind::PushCog, false));
+        assert(!engine.RequestTriggerShortcut(rev, 1, 1, 1, ShortcutAction::Open));
         assert(worker.commandQueue.empty());
         for (auto* f : {&verified, &predicted}) f->frame.put(kOffFrameActivePlayers, 3);
         online = tick();

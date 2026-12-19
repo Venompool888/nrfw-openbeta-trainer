@@ -46,7 +46,7 @@ import {
   soundToggleLabel,
   soundToggleToast,
 } from '../shared/i18n.js';
-import { TrainerApiClient, itemTarget } from '../shared/api.js';
+import { TrainerApiClient, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 
 // ==================== CONSTANTS & HELPERS ====================
 const HOST_STORAGE_KEY = 'nrfw_host_override';
@@ -236,7 +236,7 @@ const state = {
   lastActionSeqSeen: -1,
   worldRevision: null,
   lastBagRevRendered: -1,
-  lastShortcutsRevRendered: -1,
+  lastShortcutView: '',
   lastLangRendered: getLang(),
 
   // Inventory filters
@@ -429,7 +429,7 @@ function applyTranslations() {
 
   // Tab 3
   $('title-radar').textContent = t('捷径雷达', 'Shortcuts Radar');
-  $('btn-trigger-nearest').textContent = t('触发最近未开', 'Trigger Nearest');
+  $('btn-trigger-nearest').textContent = t('开启最近未开', 'Open Nearest');
   $('input-sc-search').placeholder = t('搜索区域或机关…', 'Search zone or shortcut…');
   $('sc-empty').textContent = t('附近没有符合条件的捷径', 'No matching shortcuts nearby');
 
@@ -1638,16 +1638,16 @@ function renderShortcuts(snap, force = false) {
     $('radar-hero-coords').textContent = 'X: -- · Y: -- · Z: --';
   }
 
-  if (!force && snap && snap.shortcutsRevision === state.lastShortcutsRevRendered) return;
-  if (snap && Number.isFinite(snap.shortcutsRevision)) {
-    state.lastShortcutsRevRendered = snap.shortcutsRevision;
-  }
+  const view = shortcutViewKey(snap);
+  if (!force && view === state.lastShortcutView) return;
+  state.lastShortcutView = view;
 
   const list = $('shortcut-list');
   const empty = $('sc-empty');
   clearNode(list);
 
   const filtered = getFilteredShortcuts(snap);
+  $('btn-trigger-nearest').disabled = !filtered.some((sc) => !sc.isOpen && canUseShortcut(snap, sc, 'open'));
   if (!filtered.length) {
     empty.hidden = false;
     return;
@@ -1657,7 +1657,7 @@ function renderShortcuts(snap, force = false) {
   const frag = document.createDocumentFragment();
   for (const sc of filtered) {
     const card = el('div', 'sc-card');
-    if (sc.isOpen && !sc.isReusable) card.classList.add('is-open');
+    if (sc.isOpen && !sc.canOpen && !sc.canClose) card.classList.add('is-open');
 
     const main = el('div', 'sc-main');
     const top = el('div', 'sc-top-line');
@@ -1668,10 +1668,10 @@ function renderShortcuts(snap, force = false) {
 
     const stPill = el('span', 'sc-state-pill');
     if (sc.isDisabled) {
-      stPill.textContent = t('禁用', 'Locked');
+      stPill.textContent = t('不可用', 'Unavailable');
       stPill.classList.add('is-disabled');
     } else if (sc.isOpen) {
-      stPill.textContent = sc.isReusable ? t('可复用', 'Reusable') : t('已开启', 'Open');
+      stPill.textContent = sc.canOpen && sc.kind !== 10 ? t('待修复', 'Repair') : t('已开启', 'Open');
       stPill.classList.add('is-open');
     } else {
       stPill.textContent = t('未开启', 'Closed');
@@ -1697,17 +1697,24 @@ function renderShortcuts(snap, force = false) {
     main.appendChild(desc);
     main.appendChild(metrics);
 
-    const trig = el('button', 'sc-trigger-btn', sc.isOpen && sc.isReusable ? t('再次', 'Again') : t('触发', 'Open'));
-    trig.type = 'button';
-    trig.disabled = !snap?.realmWriteAllowed || Boolean(sc.isDisabled || (sc.isOpen && !sc.isReusable));
-    trig.addEventListener('click', () => {
-      playSfx('primary');
-      haptic('success');
-      api.triggerShortcut(sc).catch(() => {});
-    });
-
+    const actions = el('div', 'sc-actions');
+    const openText = sc.kind === 10 ? t('转动', 'Turn') :
+      sc.isOpen && sc.canOpen ? t('修复', 'Repair') : t('开启', 'Open');
+    const closeText = sc.kind === 10 ? t('复位', 'Reset') : t('关闭', 'Close');
+    for (const [action, text] of [['open', openText], ['close', closeText]]) {
+      const button = el('button', 'sc-trigger-btn', text);
+      button.type = 'button';
+      button.disabled = !canUseShortcut(snap, sc, action);
+      button.addEventListener('click', () => {
+        if (!canUseShortcut(api.lastSnapshot, sc, action)) return;
+        playSfx('primary');
+        haptic('success');
+        api.triggerShortcut(sc, action).catch(() => {});
+      });
+      actions.appendChild(button);
+    }
     card.appendChild(main);
-    card.appendChild(trig);
+    card.appendChild(actions);
     frag.appendChild(card);
   }
   list.appendChild(frag);
@@ -1742,6 +1749,7 @@ async function bootstrapConnection() {
   }
 
   api.connectSSE();
+  syncShortcutsScanLease();
   renderUpdaterInfo();
 }
 
@@ -2023,7 +2031,7 @@ function bindEvents() {
     api.refreshShortcuts().catch(() => {});
   });
   $('btn-trigger-nearest').addEventListener('click', () => {
-    const candidates = getFilteredShortcuts(api.lastSnapshot).filter((sc) => !sc.isOpen && !sc.isDisabled);
+    const candidates = getFilteredShortcuts(api.lastSnapshot).filter((sc) => !sc.isOpen && canUseShortcut(api.lastSnapshot, sc, 'open'));
     if (!candidates.length) {
       showToast(t('附近没有未开启的捷径', 'No closed shortcuts nearby'), 'error');
       return;
@@ -2250,19 +2258,24 @@ function bindEvents() {
 
   // API listeners
   api.on('status', () => {
+    if (!api.lastSnapshot && state.lastShortcutView) {
+      renderShortcuts(null, true);
+    }
     updateStatusPill();
     renderConnectionInfo();
     renderUpgradeControl();
   });
   api.on('vitals', (snap) => {
     renderVitals(snap);
+    if (shortcutViewKey(snap) !== state.lastShortcutView) renderShortcuts(snap);
   });
   api.on('snapshot', (snap) => {
     if (snap.worldRevision !== state.worldRevision) {
       state.worldRevision = snap.worldRevision;
       $('lbl-fab-spawn').textContent = snap.writeAllowed ? t('刷装备', 'Spawn') : t('物品图鉴', 'Item catalog');
       $('btn-fab-spawn').setAttribute('aria-label', $('lbl-fab-spawn').textContent);
-      state.lastBagRevRendered = state.lastShortcutsRevRendered = -1;
+      state.lastBagRevRendered = -1;
+      state.lastShortcutView = null;
       for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item']) closeSheet(id);
       state.selectedBagRef = state.inspItem = state.affixTarget = null;
       state.inspAffixesDraft = [];

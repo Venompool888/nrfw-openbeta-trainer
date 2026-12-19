@@ -42,6 +42,8 @@ constexpr size_t kOffVtableSlotMethod    = 0x08;
 
 constexpr size_t kOffMethodPointer       = 0x00;
 constexpr size_t kOffMethodName          = 0x18;
+constexpr size_t kOffMethodParameters    = 0x30; // const Il2CppType**
+constexpr size_t kOffIl2CppTypeEnum      = 0x0A;
 constexpr size_t kOffMethodSlot          = 0x50;
 constexpr size_t kOffMethodParamCount    = 0x52;
 constexpr size_t kOffMethodFlags2        = 0x53; // bit 0 = is_generic (verified via il2cpp_method_is_generic)
@@ -497,8 +499,19 @@ bool Il2CppResolver::FindMethod(
     const char* methodName,
     int32_t expectedParamCount,
     Il2CppMethodDesc& out) const {
+    return FindMethodWithParamType(proc, klass, methodName, expectedParamCount, {}, out);
+}
+
+bool Il2CppResolver::FindMethodWithParamType(
+    const ProcessMemory& proc,
+    uintptr_t klass,
+    const char* methodName,
+    int32_t expectedParamCount,
+    std::initializer_list<uint8_t> paramTypes,
+    Il2CppMethodDesc& out) const {
     out = {};
-    if (!ProcessMemory::IsValidUserAddress(klass) || methodName == nullptr) {
+    if (!ProcessMemory::IsValidUserAddress(klass) || methodName == nullptr ||
+        (paramTypes.size() && expectedParamCount != static_cast<int32_t>(paramTypes.size()))) {
         return false;
     }
 
@@ -537,6 +550,23 @@ bool Il2CppResolver::FindMethod(
         std::memcpy(&namePtr, miBuf + kOffMethodName, sizeof(namePtr));
         if (!proc.ReadCString(namePtr, curName, 128) || curName != methodName) {
             continue;
+        }
+        if (paramTypes.size()) {
+            uintptr_t params = 0;
+            std::memcpy(&params, miBuf + kOffMethodParameters, sizeof(params));
+            if (!ProcessMemory::IsValidUserAddress(params)) continue;
+            bool matched = true;
+            for (uint8_t expected : paramTypes) {
+                uintptr_t type = 0;
+                uint8_t code = 0;
+                if (!proc.ReadPointer(params, type) || !ProcessMemory::IsValidUserAddress(type) ||
+                    !proc.Read(type + kOffIl2CppTypeEnum, code) || code != expected) {
+                    matched = false;
+                    break;
+                }
+                params += sizeof(uintptr_t);
+            }
+            if (!matched) continue;
         }
         uintptr_t methodPtr = 0;
         std::memcpy(&methodPtr, miBuf + kOffMethodPointer, sizeof(methodPtr));

@@ -332,12 +332,18 @@ void NewHero() {
     std::puts("PASS: ownership cannot leak across entity versions");
 }
 
-void RestartWhilePaused() {
+void RestartWhilePaused(bool upgrade = false) {
     LocalTest t;
     t.game.tick();
     t.game.predicted.expect(true);
     DestroyWindow(HWND(t.engine.ownerWindow));
     t.engine.ownerWindow = 0;
+    if (upgrade) {
+        // v6 and v7 share the toggle block. Simulate an interrupted v6 instance
+        // still owning flags when the first v7 trainer installs its new stub.
+        auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(t.game.slot) + kSimBridgePageSz);
+        mb.stubVersion = 6;
+    }
     // Reattach before the simulation has even observed the previous exit.
     TrainerEngine::Impl next;
     const auto world = Setup(next, OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
@@ -353,7 +359,8 @@ void RestartWhilePaused() {
     t.game.tick();
     t.game.verified.expect(false);
     t.game.predicted.expect(false);
-    std::puts("PASS: restart while paused cannot inherit the previous request");
+    std::puts(upgrade ? "PASS: v6 to v7 upgrade releases flags while preserving ownership"
+                      : "PASS: restart while paused cannot inherit the previous request");
 }
 
 void ReplacedWorld() {
@@ -597,6 +604,7 @@ int main(int argc, char** argv) {
     NewHero();
     PausedExit();
     RestartWhilePaused();
+    RestartWhilePaused(true);
     ReplacedWorld();
     CommandIsolation();
     LostBeforeFirstUpdate();

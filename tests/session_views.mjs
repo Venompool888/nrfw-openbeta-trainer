@@ -117,6 +117,34 @@ if (mobile) assert.equal(document.getElementById('sheet-item').open, false);
 const before = sent.length;
 save.click();
 assert.equal(sent.length, before);
+// The new directional controls and the crank's bridge-independent path
+// must all honour the realm scope, while leaving radar rows visible.
+document.querySelector('[data-tab="shortcuts"]').click();
+const crank = { worldId: 74, instanceGuid: -58, entityIndex: 6, entityVersion: -21,
+  kind: 10, isCore: true, isOpen: false, canOpen: true, canClose: true, isReusable: true,
+  isDisabled: false, distance: 5, dx: 3, dy: 0, dz: 4, descZh: '转轮', descEn: 'Crank' };
+const actions = () => [...document.querySelectorAll(mobile ? '.sc-actions button' : '.sc-row-actions button')];
+api._handleSnapshot({ ...coop, shortcutsRevision: 83, shortcuts: [{ ...crank }] });
+assert.equal(actions().length, 2);
+assert.ok(actions().every(el => el.disabled));
+const nearest = document.getElementById(mobile ? 'btn-trigger-nearest' : 'btnScTriggerNearest');
+assert.ok(nearest.disabled);
+const solo = { ...coop, coopAvailable: false, realmWriteAllowed: true, worldRevision: 242,
+  shortcutBridgeReady: false, shortcutsRevision: 84, shortcuts: [{ ...crank, worldId: 75 }] };
+api._handleSnapshot(solo);
+const stale = actions();
+assert.equal(stale.length, 2);
+assert.ok(stale.every(el => !el.disabled) && !nearest.disabled);
+stale[1].click();
+assert.equal(sent.at(-1)[0], '/api/shortcuts/close');
+assert.equal(sent.at(-1)[1].worldId, 75);
+assert.equal(sent.at(-1)[1].worldRevision, 242);
+api._handleSnapshot({ ...coop, worldRevision: 243, shortcutsRevision: 85, shortcuts: [{ ...crank, worldId: 76 }] });
+const length = sent.length;
+stale[0].click();
+stale[1].click();
+assert.equal(sent.length, length);
+assert.ok(actions().every(el => el.disabled) && nearest.disabled);
 api.disconnect();
 assert.ok(tiles.every(el => button(el).disabled));
 api._stopped = false;
