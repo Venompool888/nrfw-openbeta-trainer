@@ -6,14 +6,44 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const trainerRoot = path.resolve(__dirname, '..');
+const parentOneUp = path.resolve(trainerRoot, '..');
 const parentTwoUp = path.resolve(trainerRoot, '..', '..');
-const openBetaRoot = fs.existsSync(path.join(parentTwoUp, 'diff', 'items.tsv'))
-  ? parentTwoUp
-  : path.join(parentTwoUp, 'open beta');
+
+function resolveOpenBetaRoot() {
+  const cliIdx = process.argv.indexOf('--open-beta-dir');
+  if (cliIdx >= 0) {
+    const cliVal = process.argv[cliIdx + 1];
+    if (!cliVal) {
+      throw new Error('Missing path value for --open-beta-dir');
+    }
+    return path.resolve(cliVal);
+  }
+  if (process.env.NRFW_OPEN_BETA_DIR) {
+    return path.resolve(process.env.NRFW_OPEN_BETA_DIR);
+  }
+  const candidates = [
+    parentTwoUp,
+    path.join(parentTwoUp, 'open beta'),
+    path.join(parentTwoUp, 'nrfw-encyclopedia', 'open beta'),
+    path.join(parentOneUp, 'nrfw-encyclopedia', 'open beta'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'diff', 'items.tsv'))) {
+      return dir;
+    }
+  }
+  throw new Error(
+    `Could not locate Open Beta data dir (expected diff/items.tsv). Pass --open-beta-dir <path> or set NRFW_OPEN_BETA_DIR. Checked: ${candidates.join(', ')}`
+  );
+}
+
+const openBetaRoot = resolveOpenBetaRoot();
 
 const itemsPath = path.join(openBetaRoot, 'diff', 'items.tsv');
 const enchPath = path.join(openBetaRoot, 'quantum', 'enchantments.tsv');
 const keysPath = path.join(openBetaRoot, 'localization', 'keys.tsv');
+const localizedMessagesRawPath = path.join(openBetaRoot, 'localization', 'localized_messages_raw.jsonl');
+const stringResourcesLegacyPath = path.join(openBetaRoot, 'localization', 'string_resources_legacy.jsonl');
 const betaAllJsonlPath = path.join(openBetaRoot, 'experimental', 'quantum', 'beta-all.jsonl');
 const patch27503322Dir = path.join(openBetaRoot, 'experimental', 'hunt', 'patch', '27503322');
 const patchDbTsvPath = path.join(openBetaRoot, 'experimental', 'hunt', 'proof', 'patch-db.tsv');
@@ -297,16 +327,46 @@ function affixVersionRank(rawPath) {
 
 // 1. Load localization keys
 const keyRows = parseTsv(keysPath);
+const keysLocMap = new Map();
+const keysLocLowerMap = new Map();
 const locMap = new Map();
 const locLowerMap = new Map();
 const locSegmentMap = new Map();
+const itemNameSegMap = new Map(); // lower(name segment) -> Map(cleanZh -> en)
+
+const hasCjk = (s) => /[\u4e00-\u9fff]/.test(s || '');
+
+function indexItemNameSegment(id, zhClean, enClean) {
+  if (!hasCjk(zhClean)) return;
+  const m = /^items\..*\.([^.]+)\.name$/i.exec(id);
+  if (!m) return;
+  const seg = m[1].toLowerCase();
+  if (!itemNameSegMap.has(seg)) itemNameSegMap.set(seg, new Map());
+  const variants = itemNameSegMap.get(seg);
+  if (!variants.has(zhClean) || (!variants.get(zhClean) && enClean)) {
+    variants.set(zhClean, enClean || '');
+  }
+}
+
+function lookupUnambiguousItemNameBySeg(name) {
+  if (!name) return null;
+  const variants = itemNameSegMap.get(name.toLowerCase());
+  if (!variants || variants.size !== 1) return null;
+  const [[zh, en]] = variants.entries();
+  return { zh, en };
+}
 
 for (const r of keyRows) {
   const id = r.id;
   if (!id) continue;
   const val = { zh: stripRichText(r.zh_cn), en: stripRichText(r.en) };
+  keysLocMap.set(id, val);
+  if (!keysLocLowerMap.has(id.toLowerCase()) || !hasCjk(keysLocLowerMap.get(id.toLowerCase()).zh)) {
+    keysLocLowerMap.set(id.toLowerCase(), val);
+  }
   locMap.set(id, val);
   locLowerMap.set(id.toLowerCase(), val);
+  indexItemNameSegment(id, val.zh, val.en);
   if (id.startsWith('enchantments.') && id.endsWith('.Description')) {
     const parts = id.split('.');
     if (parts.length >= 3) {
@@ -318,6 +378,7 @@ for (const r of keyRows) {
 
 // Optional runtime_patch_delta.json (Chinese localization fallback for blank / placeholder names & affixes)
 let patchDeltaById = null;
+const patchDeltaLowerById = new Map();
 if (fs.existsSync(runtimePatchDeltaPath)) {
   try {
     const rawDelta = JSON.parse(fs.readFileSync(runtimePatchDeltaPath, 'utf8'));
@@ -329,8 +390,6 @@ if (fs.existsSync(runtimePatchDeltaPath)) {
   console.warn(`[generate_catalog] WARN: runtime_patch_delta.json not found at ${runtimePatchDeltaPath}`);
   console.warn('[generate_catalog] WARN: set NRFW_PATCH_DELTA, NRFW_GAME_DIR, or --patch-delta <path> to preserve delta-only Chinese localizations.');
 }
-
-const hasCjk = (s) => /[\u4e00-\u9fff]/.test(s || '');
 
 // Build typo-tolerant enchantment description map & class-trait statusEffect maps from keys.tsv + optional runtime_patch_delta.json
 const enchDescTypoMap = new Map();
@@ -374,15 +433,55 @@ if (patchDeltaById) {
     const kl = id.toLowerCase();
     const clean = stripRichText(rawZh);
     if (!clean) continue;
+    const prevEn = locLowerMap.get(kl)?.en || '';
+    if (!patchDeltaLowerById.has(kl) || !hasCjk(patchDeltaLowerById.get(kl).zh)) {
+      patchDeltaLowerById.set(kl, { zh: clean, en: prevEn });
+    }
     if (!locMap.has(id) || !hasCjk(locMap.get(id).zh)) {
-      const prevEn = locLowerMap.get(kl)?.en || '';
       const entry = { zh: clean, en: prevEn };
-      if (!locMap.has(id)) locMap.set(id, entry);
+      locMap.set(id, entry);
       if (!locLowerMap.has(kl) || !hasCjk(locLowerMap.get(kl).zh)) {
         locLowerMap.set(kl, entry);
       }
     }
+    indexItemNameSegment(id, clean, prevEn);
     indexLocKey(id, rawZh, '');
+  }
+}
+
+// Optional extra localization files for exact key/GUID fallbacks
+// (Note: localized_text_assets.json only contains legal docs privacyPolicy & termsOfService.)
+const msgRawLowerById = new Map();
+const legacyEnByGuid = new Map();
+if (fs.existsSync(localizedMessagesRawPath)) {
+  const rlMsg = readline.createInterface({
+    input: fs.createReadStream(localizedMessagesRawPath, { encoding: 'utf8', highWaterMark: 1024 * 1024 }),
+    crlfDelay: Infinity,
+  });
+  for await (const line of rlMsg) {
+    if (!line) continue;
+    const obj = JSON.parse(line);
+    if (!obj.id) continue;
+    const zh = stripRichText(obj.zh_cn || '');
+    const en = stripRichText(obj.en || '');
+    if (!zh && !en) continue;
+    const kl = obj.id.toLowerCase();
+    if (!msgRawLowerById.has(kl) || (!hasCjk(msgRawLowerById.get(kl).zh) && hasCjk(zh))) {
+      msgRawLowerById.set(kl, { zh, en });
+    }
+  }
+}
+if (fs.existsSync(stringResourcesLegacyPath)) {
+  const rlLegacy = readline.createInterface({
+    input: fs.createReadStream(stringResourcesLegacyPath, { encoding: 'utf8', highWaterMark: 512 * 1024 }),
+    crlfDelay: Infinity,
+  });
+  for await (const line of rlLegacy) {
+    if (!line) continue;
+    const obj = JSON.parse(line);
+    if (!obj.guid || !obj.en) continue;
+    const en = stripRichText(obj.en);
+    if (en) legacyEnByGuid.set(obj.guid.toLowerCase(), en);
   }
 }
 
@@ -410,7 +509,12 @@ const itemRows = parseTsv(itemsPath);
 const items = [];
 const seenItemGuids = new Set();
 let removedPatchCount = 0;
+let keysLocalizedCount = 0;
 let deltaLocalizedCount = 0;
+let msgRawLocalizedCount = 0;
+let oldZhLocalizedCount = 0;
+let oldEnFilledCount = 0;
+let oldZhMismatchSkippedCount = 0;
 
 for (const r of itemRows) {
   if (r.state === '剔除' || r.inDB !== 'true') continue;
@@ -429,20 +533,84 @@ for (const r of itemRows) {
   const cat = mapItemCat(r.cls, r.weaponGroup);
   const dropLevelNum = Math.max(0, Math.min(255, parseInt(r.dropLevel || '1', 10) || 1));
 
+  // Guard oldName/oldZh/oldEn against repurposed asset GUIDs (e.g. largeInsightPotion <- largeAntidotePotion)
+  const oldNameMatches = !r.oldName || r.oldName.toLowerCase() === (r.name || '').toLowerCase();
+
   let zh = stripRichText(r.zh);
   let en = stripRichText(r.en);
-  if (isPlaceholderZh(zh) && r.key && locMap.has(r.key)) {
-    const locZh = locMap.get(r.key).zh;
-    if (!isPlaceholderZh(locZh)) zh = locZh;
-    if (!en) en = locMap.get(r.key).en;
+  const keyLower = r.key ? r.key.toLowerCase() : '';
+  const guidLower = r.guid.toLowerCase();
+
+  // (1) r.zh (non-placeholder CJK) — already assigned above
+  const needZh = () => isPlaceholderZh(zh) || !hasCjk(zh);
+
+  // (2) keys.tsv by r.key (exact + case-insensitive)
+  if (r.key && (needZh() || !en)) {
+    const kHit = keysLocMap.get(r.key) || keysLocLowerMap.get(keyLower);
+    if (kHit) {
+      if (needZh() && !isPlaceholderZh(kHit.zh) && hasCjk(kHit.zh)) {
+        zh = kHit.zh;
+        keysLocalizedCount++;
+      }
+      if (!en && kHit.en) en = kHit.en;
+    }
   }
-  if (isPlaceholderZh(zh) && patchDeltaById && r.key && patchDeltaById[r.key]) {
-    const dZh = stripRichText(patchDeltaById[r.key]);
-    if (!isPlaceholderZh(dZh)) {
+
+  // (3) runtime_patch_delta.json by r.key (exact + case-insensitive), then unambiguous items.*.<name>.Name
+  if (needZh() && r.key && patchDeltaById) {
+    const rawDeltaExact = patchDeltaById[r.key];
+    const dZh = typeof rawDeltaExact === 'string'
+      ? stripRichText(rawDeltaExact)
+      : (patchDeltaLowerById.get(keyLower)?.zh || '');
+    if (!isPlaceholderZh(dZh) && hasCjk(dZh)) {
       zh = dZh;
       deltaLocalizedCount++;
     }
   }
+  if (needZh()) {
+    const segHit = lookupUnambiguousItemNameBySeg(r.name)
+      || (oldNameMatches ? lookupUnambiguousItemNameBySeg(r.oldName) : null);
+    if (segHit && !isPlaceholderZh(segHit.zh) && hasCjk(segHit.zh)) {
+      zh = segHit.zh;
+      if (!en && segHit.en) en = segHit.en;
+      deltaLocalizedCount++;
+    }
+  }
+
+  // (4) Extra localization JSONL files (exact key/GUID matches only)
+  if (needZh() || !en) {
+    const mHit = (keyLower && msgRawLowerById.get(keyLower)) || msgRawLowerById.get(guidLower);
+    if (mHit) {
+      if (needZh() && !isPlaceholderZh(mHit.zh) && hasCjk(mHit.zh)) {
+        zh = mHit.zh;
+        msgRawLocalizedCount++;
+      }
+      if (!en && mHit.en) en = mHit.en;
+    }
+  }
+  if (!en) {
+    const legEn = (keyLower && legacyEnByGuid.get(keyLower)) || legacyEnByGuid.get(guidLower);
+    if (legEn) en = legEn;
+  }
+
+  // (5) r.oldZh & r.oldEn (strictly guarded by oldNameMatches so renamed/repurposed GUIDs don't mislabel)
+  const rawOldZh = stripRichText(r.oldZh);
+  if (needZh() && rawOldZh && !isPlaceholderZh(rawOldZh) && hasCjk(rawOldZh)) {
+    if (oldNameMatches) {
+      zh = rawOldZh;
+      oldZhLocalizedCount++;
+    } else {
+      oldZhMismatchSkippedCount++;
+    }
+  }
+  if (!en && r.oldEn && oldNameMatches) {
+    const oldEnClean = stripRichText(r.oldEn);
+    if (oldEnClean) {
+      en = oldEnClean;
+      oldEnFilledCount++;
+    }
+  }
+
   if (zh === '暂无描述' || zh === '暂无名称') zh = '';
   const readableInternal = humanizeCamel(r.name);
   if (!en) en = readableInternal || r.name;
@@ -705,7 +873,7 @@ items.sort((a, b) => {
 
 const itemsWithoutCjkCount = items.filter((it) => !hasCjk(it.nameZh)).length;
 if (!patchDeltaById) {
-  console.warn(`[generate_catalog] WARN: ${itemsWithoutCjkCount} items lack CJK names without runtime_patch_delta.json (normally 586 with delta; ~49 extra regress without it).`);
+  console.warn(`[generate_catalog] WARN: ${itemsWithoutCjkCount} items lack CJK names without runtime_patch_delta.json (~49 extra regress without it).`);
 }
 
 // 3. Build Open Beta Active Enchantments / Affixes catalog (1,010 active)
@@ -1146,4 +1314,5 @@ fs.writeFileSync(outHppPath, hpp, 'utf8');
 fs.writeFileSync(outCppPath, cppLines.join('\n'), 'utf8');
 
 console.log(`Generated ${outHppPath} and ${outCppPath}`);
-console.log(`Items: ${items.length} (JSONL matched: ${itemMetaByGuid.size}, patch 27503322 added: ${patchAddedCount}, changed: ${patchChangedAppliedCount}, removed: ${removedPatchCount}, delta zh filled: ${deltaLocalizedCount}, no-CJK: ${itemsWithoutCjkCount}, unique: ${uniqueItemCount}, non-stackable in stackable cats: ${nonStackableInStackCat}), Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, hidden tagged: ${hiddenAffixGuids.size}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);
+console.log(`Open Beta root: ${openBetaRoot}`);
+console.log(`Items: ${items.length} (JSONL matched: ${itemMetaByGuid.size}, patch 27503322 added: ${patchAddedCount}, changed: ${patchChangedAppliedCount}, removed: ${removedPatchCount}, keys zh: ${keysLocalizedCount}, delta zh: ${deltaLocalizedCount}, msgRaw zh: ${msgRawLocalizedCount}, oldZh: ${oldZhLocalizedCount}, oldZh skipped mismatch: ${oldZhMismatchSkippedCount}, oldEn filled: ${oldEnFilledCount}, no-CJK: ${itemsWithoutCjkCount}, unique: ${uniqueItemCount}, non-stackable in stackable cats: ${nonStackableInStackCat}), Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, hidden tagged: ${hiddenAffixGuids.size}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);
