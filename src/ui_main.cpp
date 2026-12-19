@@ -2379,8 +2379,8 @@ private:
                 const int padX = S(14);
                 const int tileW = leftW - 2 * padX;
                 const int tileH = compactH ? S(24) : S(27);
-                const int rowGap = compactH ? S(3) : S(4);
-                int ty = ly + (compactH ? S(32) : S(36));
+                const int rowGap = compactH ? S(2) : S(4);
+                int ty = ly + (compactH ? S(35) : S(36));
                 MoveWindow(hToggleHp_,         lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
                 MoveWindow(hToggleStamina_,    lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
                 MoveWindow(hToggleFocus_,      lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
@@ -2397,7 +2397,7 @@ private:
                 const int rowGap = compactH ? S(4) : S(6);
                 const int editPadY = compactH ? S(3) : S(5);
                 const int editTrimH = compactH ? S(5) : S(8);
-                const int r0 = ly + (compactH ? S(33) : S(38));
+                const int r0 = ly + (compactH ? S(36) : S(38));
                 int x = lx + padX + S(112);
                 const int editW = S(64);
                 layout_.levelEditFrame = { x, r0, x + editW, r0 + ctrlH };
@@ -2413,11 +2413,11 @@ private:
                 MoveWindow(hBtnLevelInc5_, qx, r1, qW, ctrlH, TRUE); qx += qW + qGap;
                 MoveWindow(hBtnLevelMax_,  qx, r1, (lx + leftW - padX) - qx, ctrlH, TRUE);
 
-                const int divY = r1 + ctrlH + (compactH ? S(5) : S(8));
+                const int divY = r1 + ctrlH + (compactH ? S(4) : S(8));
                 layout_.cerimDivider = { lx + padX, divY, lx + leftW - padX, divY + 1 };
 
-                const int subY = divY + (compactH ? S(4) : S(6));
-                const int subH = compactH ? S(15) : S(18);
+                const int subY = divY + (compactH ? S(3) : S(6));
+                const int subH = compactH ? S(17) : S(18);
                 layout_.cerimHeaderRc = { lx + padX, subY, lx + leftW - padX, subY + subH };
 
                 const int r2 = subY + subH + S(3);
@@ -2589,7 +2589,7 @@ private:
                 UpdateGridScrollInfo();
 
                 layout_.scribeBar = { inL, scribeTop, inR, scribeTop + scribeH };
-                const int wUnlockRec = S(178);
+                const int wUnlockRec = S(192);
                 const int btnPad = S(4);
                 MoveWindow(hBtnUnlockRecipes_, inR - btnPad - wUnlockRec, scribeTop + S(3),
                            wUnlockRec, scribeH - S(6), TRUE);
@@ -3245,6 +3245,11 @@ private:
             const bool allowGive = !snapshot_.inWorld || snapshot_.simBridgeReady;
             SetButtonTitleAndEnabled(ID_BTN_GIVE_ITEM, hBtnGiveItem_,
                                      T(L"添加到背包", L"Give Item"), allowGive);
+        }
+        if (hBtnUnlockRecipes_) {
+            const bool allowUnlock = !snapshot_.inWorld || snapshot_.simBridgeReady;
+            SetButtonTitleAndEnabled(ID_BTN_UNLOCK_RECIPES, hBtnUnlockRecipes_,
+                                     T(L"抄写台配方全解锁", L"Unlock All Scribe Recipes"), allowUnlock);
         }
         if (hEditGiveCount_ && item) {
             if (!isStackable && lastSpawnerItemStackable_) {
@@ -4249,6 +4254,10 @@ private:
                     SetToast(T(L"请先进入游戏世界后再解锁抄写台配方", L"Enter the game world first to unlock Scribe recipes"), false);
                     return;
                 }
+                if (!snapshot_.simBridgeReady) {
+                    SetToast(T(L"原生模拟桥尚未就绪，暂无法解锁配方", L"Native simulation bridge not ready yet"), false);
+                    return;
+                }
                 moonknightEngine_.RequestUnlockAllScribeRecipes();
                 SetToast(T(L"正在批量解锁抄写台配方，请勿暂停游戏…", L"Unlocking Scribe Table recipes (do not pause)…"), true);
                 break;
@@ -4922,8 +4931,8 @@ private:
 
     void PaintLevelCard(HDC hdc) {
         const RECT& rc = layout_.levelCard;
-        RECT liveRc = { rc.left + S(168), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"角色等级与塞利姆核心", L"Level & Cerim Cores"), venompoolFonts_, dpi_, liveRc.left - S(6));
+        RECT liveRc = { rc.left + S(128), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
+        DrawCardPanel(hdc, rc, T(L"等级与核心", L"Level & Cores"), venompoolFonts_, dpi_, liveRc.left - S(6));
 
         std::wstring liveLv = (snapshot_.inWorld && snapshot_.level > 0)
             ? (std::wstring(T(L"当前 Lv.", L"Lv.")) + std::to_wstring(snapshot_.level) + L"  ·  XP: " + FormatNumberWithCommas(snapshot_.experience))

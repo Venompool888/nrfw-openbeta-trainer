@@ -48,7 +48,7 @@ const LINKS = {
 
 function parseArgs(argv) {
   const opts = {
-    version: '0.3.5',
+    version: '0.3.6',
     exe: null,
     out: null,
     tab0: null,

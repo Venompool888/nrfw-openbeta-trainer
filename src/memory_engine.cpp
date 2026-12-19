@@ -189,7 +189,6 @@ constexpr size_t kLevelComponentSize           = 0x18;
 constexpr size_t kOffLevelExperience           = 0x00; // FP (int64_t)
 constexpr size_t kOffLevelValue                = 0x10; // int32_t
 
-constexpr size_t kOffAttrCerimCoreDefault      = 0x34; // int32_t unboxed fallback (Build 36823 AttributeComponent.CerimCoreCurrency)
 constexpr size_t kOffStatsUpdateRequested      = 0x4DC; // uint8_t
 
 constexpr size_t kClassComponentSize           = 0x2F0;
@@ -2388,9 +2387,10 @@ struct TrainerEngine::Impl {
     int32_t offActiveViewFrame = 0x20;
     int32_t offViewFrameSessionHandler = 0x1B0;
     int32_t offViewFramePlayers = 0x70;
-    int32_t offAttrCerimCoreCurrency = static_cast<int32_t>(kOffAttrCerimCoreDefault);
-    int32_t minAttrCompStride = static_cast<int32_t>(kOffAttrCerimCoreDefault + sizeof(int32_t));
+    int32_t offAttrCerimCoreCurrency = 0;
+    int32_t minAttrCompStride = 0;
     bool attrFieldResolved = false;
+    ULONGLONG lastAttrResolveAttemptMs = 0;
     ComponentIds compIds{};
     bool runtimeResolved = false;
 
@@ -2428,6 +2428,7 @@ struct TrainerEngine::Impl {
     int32_t cachedGold = 0;
     int32_t cachedCrucible = 0;
     bool cachedHasRecipeProgress = false;
+    bool lastRecipeReadOk = false;
     int32_t cachedLearnedRecipes = 0;
     ULONGLONG lastRecipeReadMs = 0;
     std::atomic<bool> forceRecipeRefresh{true};
@@ -2542,9 +2543,10 @@ struct TrainerEngine::Impl {
         offActiveViewFrame = 0x20;
         offViewFrameSessionHandler = 0x1B0;
         offViewFramePlayers = 0x70;
-        offAttrCerimCoreCurrency = static_cast<int32_t>(kOffAttrCerimCoreDefault);
-        minAttrCompStride = static_cast<int32_t>(kOffAttrCerimCoreDefault + sizeof(int32_t));
+        offAttrCerimCoreCurrency = 0;
+        minAttrCompStride = 0;
         attrFieldResolved = false;
+        lastAttrResolveAttemptMs = 0;
         compIds.Reset();
         runtimeResolved = false;
         simTargets = {};
@@ -2558,6 +2560,7 @@ struct TrainerEngine::Impl {
         cachedGold = 0;
         cachedCrucible = 0;
         cachedHasRecipeProgress = false;
+        lastRecipeReadOk = false;
         cachedLearnedRecipes = 0;
         lastRecipeReadMs = 0;
         forceRecipeRefresh.store(true);
@@ -2660,26 +2663,44 @@ struct TrainerEngine::Impl {
             }
         }
 
-        if (!attrFieldResolved && compIds.attribute > 0) {
-            uintptr_t attrClass = il2cpp.FindClass(proc, "moon.quantum.forsaken.dll", "Quantum", "AttributeComponent");
-            if (attrClass == 0) {
-                attrClass = il2cpp.FindClass(proc, "", "Quantum", "AttributeComponent");
-            }
-            if (attrClass != 0) {
-                int32_t boxedOff = 0;
-                if (il2cpp.GetFieldOffset(proc, attrClass, "CerimCoreCurrency", boxedOff, false) &&
-                    boxedOff >= 0x10 && boxedOff < 0x200) {
-                    const int32_t unboxedOff = boxedOff - 0x10;
-                    if ((unboxedOff % static_cast<int32_t>(sizeof(int32_t))) == 0) {
-                        offAttrCerimCoreCurrency = unboxedOff;
-                        minAttrCompStride = unboxedOff + static_cast<int32_t>(sizeof(int32_t));
-                    }
-                }
-                attrFieldResolved = true;
-            }
-        }
+        EnsureAttributeFieldResolved();
 
         runtimeResolved = true;
+        return true;
+    }
+
+    bool EnsureAttributeFieldResolved() {
+        if (attrFieldResolved) {
+            return true;
+        }
+        if (compIds.attribute <= 0 || !il2cpp.IsInitialized()) {
+            return false;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (lastAttrResolveAttemptMs != 0 && now - lastAttrResolveAttemptMs < 1000) {
+            return false;
+        }
+        lastAttrResolveAttemptMs = now;
+
+        uintptr_t attrClass = il2cpp.FindClass(proc, "moon.quantum.forsaken.dll", "Quantum", "AttributeComponent");
+        if (attrClass == 0) {
+            attrClass = il2cpp.FindClass(proc, "", "Quantum", "AttributeComponent");
+        }
+        if (attrClass == 0) {
+            return false;
+        }
+        int32_t boxedOff = 0;
+        if (!il2cpp.GetFieldOffset(proc, attrClass, "CerimCoreCurrency", boxedOff, false) ||
+            boxedOff < 0x10 || boxedOff >= 0x200) {
+            return false;
+        }
+        const int32_t unboxedOff = boxedOff - 0x10;
+        if ((unboxedOff % static_cast<int32_t>(sizeof(int32_t))) != 0) {
+            return false;
+        }
+        offAttrCerimCoreCurrency = unboxedOff;
+        minAttrCompStride = unboxedOff + static_cast<int32_t>(sizeof(int32_t));
+        attrFieldResolved = true;
         return true;
     }
 
@@ -2775,7 +2796,8 @@ struct TrainerEngine::Impl {
             simTargets.fnAddGold = addGold.methodPointer;
             simTargets.fnRemoveGold = removeGold.methodPointer;
             if (simTargets.rcdaApiClass != 0 &&
-                il2cpp.FindMethod(proc, simTargets.rcdaApiClass, "MarkItemKnown", 4, markItemKnown)) {
+                il2cpp.FindMethod(proc, simTargets.rcdaApiClass, "MarkItemKnown", 4, markItemKnown) &&
+                ProcessMemory::IsValidUserAddress(markItemKnown.methodPointer)) {
                 simTargets.fnMarkItemKnown = markItemKnown.methodPointer;
             }
             simTargets.targetsResolved = true;
@@ -2850,26 +2872,39 @@ struct TrainerEngine::Impl {
                             return false;
                         }
                     }
-                    simRemoteBase = curVtablePtr;
-                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnFindAsset), simTargets.fnFindAsset);
-                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, findAssetSlot), simTargets.findAssetSlot);
-                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnCreateInto), simTargets.fnCreateInto);
-                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnAddGold), simTargets.fnAddGold);
-                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnRemoveGold), simTargets.fnRemoveGold);
-                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, heroItemDataClass), simTargets.heroItemDataClass);
-                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnTriggerEntity), simTargets.fnTriggerEntity);
-                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miTriggerEntity), simTargets.miTriggerEntity);
-                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnMarkItemKnown), simTargets.fnMarkItemKnown);
                     const uint32_t zeroCancel = 0;
-                    proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), zeroCancel);
+                    if (!proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnFindAsset), simTargets.fnFindAsset) ||
+                        !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, findAssetSlot), simTargets.findAssetSlot) ||
+                        !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnCreateInto), simTargets.fnCreateInto) ||
+                        !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnAddGold), simTargets.fnAddGold) ||
+                        !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnRemoveGold), simTargets.fnRemoveGold) ||
+                        !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, heroItemDataClass), simTargets.heroItemDataClass) ||
+                        !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnTriggerEntity), simTargets.fnTriggerEntity) ||
+                        !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miTriggerEntity), simTargets.miTriggerEntity) ||
+                        !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnMarkItemKnown), simTargets.fnMarkItemKnown) ||
+                        !proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), zeroCancel)) {
+                        return false;
+                    }
+                    simRemoteBase = curVtablePtr;
                     simBridgeInstalled = true;
                     return true;
                 }
-                // Different stub version: restore original vtable pointer cleanly before installing fresh block.
+                // Different stub version: restore original vtable pointer, cancel pending op,
+                // and wait for inHookCount == 0 (matching UninstallSimBridge) before installing fresh block.
                 if (!proc.Write<uintptr_t>(simTargets.vtableSlotAddr, simTargets.origUpdate)) {
                     return false;
                 }
-                Sleep(60);
+                const uintptr_t oldMbAddr = curVtablePtr + kSimBridgePageSz;
+                const uint32_t cancelFlag = 1;
+                proc.Write<uint32_t>(oldMbAddr + offsetof(SimBridgeMailbox, cancelled), cancelFlag);
+                for (int attempt = 0; attempt < 15; ++attempt) {
+                    uint32_t activeCount = 1;
+                    if (proc.Read<uint32_t>(oldMbAddr + offsetof(SimBridgeMailbox, inHookCount), activeCount) &&
+                        activeCount == 0) {
+                        break;
+                    }
+                    Sleep(20);
+                }
             } else {
                 return false;
             }
@@ -3867,28 +3902,46 @@ struct TrainerEngine::Impl {
         }
 
         int32_t learnedAfter = 0;
-        if (ReadRecipeProgress(world, learnedAfter)) {
+        const bool postReadOk = ReadRecipeProgress(world, learnedAfter);
+        if (postReadOk) {
             cachedLearnedRecipes = learnedAfter;
             cachedHasRecipeProgress = true;
+            lastRecipeReadOk = true;
+            lastRecipeReadMs = GetTickCount64();
         }
         forceRecipeRefresh.store(true);
 
         const int32_t total = static_cast<int32_t>(kScribeRecipeCount);
-        const int32_t displayLearned = cachedHasRecipeProgress ? cachedLearnedRecipes : static_cast<int32_t>(totalProcessed);
-        if (totalNewlyUnlocked > 0) {
+        if (postReadOk) {
+            if (totalNewlyUnlocked > 0) {
+                PublishActionFeedback(
+                    true,
+                    IsEnglish()
+                        ? (L"Scribe recipes unlocked: +" + std::to_wstring(totalNewlyUnlocked) +
+                           L" new (" + std::to_wstring(learnedAfter) + L" / " + std::to_wstring(total) + L" learned)")
+                        : (L"抄写台配方已解锁：新解锁 " + std::to_wstring(totalNewlyUnlocked) +
+                           L" 项（共掌握 " + std::to_wstring(learnedAfter) + L" / " + std::to_wstring(total) + L" 项）"));
+            } else {
+                PublishActionFeedback(
+                    true,
+                    IsEnglish()
+                        ? (L"All Scribe recipes already learned (" + std::to_wstring(learnedAfter) + L" / " + std::to_wstring(total) + L")")
+                        : (L"所有抄写台配方均已解锁（" + std::to_wstring(learnedAfter) + L" / " + std::to_wstring(total) + L" 项）"));
+            }
+        } else if (totalNewlyUnlocked > 0) {
             PublishActionFeedback(
                 true,
                 IsEnglish()
                     ? (L"Scribe recipes unlocked: +" + std::to_wstring(totalNewlyUnlocked) +
-                       L" new (" + std::to_wstring(displayLearned) + L" / " + std::to_wstring(total) + L" learned)")
+                       L" new (" + std::to_wstring(totalProcessed) + L" / " + std::to_wstring(total) + L" processed; progress unverified)")
                     : (L"抄写台配方已解锁：新解锁 " + std::to_wstring(totalNewlyUnlocked) +
-                       L" 项（共掌握 " + std::to_wstring(displayLearned) + L" / " + std::to_wstring(total) + L" 项）"));
+                       L" 项（已处理 " + std::to_wstring(totalProcessed) + L" / " + std::to_wstring(total) + L" 项，进度待校验）"));
         } else {
             PublishActionFeedback(
                 true,
                 IsEnglish()
-                    ? (L"All Scribe recipes already learned (" + std::to_wstring(displayLearned) + L" / " + std::to_wstring(total) + L")")
-                    : (L"所有抄写台配方均已解锁（" + std::to_wstring(displayLearned) + L" / " + std::to_wstring(total) + L" 项）"));
+                    ? (L"Scribe recipe unlock dispatched (" + std::to_wstring(totalProcessed) + L" / " + std::to_wstring(total) + L" processed; progress unverified)")
+                    : (L"抄写台配方解锁请求已发送（已处理 " + std::to_wstring(totalProcessed) + L" / " + std::to_wstring(total) + L" 项，进度待校验）"));
         }
     }
 
@@ -5078,11 +5131,11 @@ struct TrainerEngine::Impl {
                 }
 
                 case TrainerCommand::Type::SetCerimCoreCurrency: {
-                    if (compIds.attribute <= 0) {
+                    if (compIds.attribute <= 0 || !EnsureAttributeFieldResolved()) {
                         PublishActionFeedback(
                             false,
-                            Tr(L"修改塞利姆核心失败：未解析到 AttributeComponent",
-                               L"Set Cerim Cores failed: AttributeComponent not resolved"));
+                            Tr(L"修改塞利姆核心失败：未解析到 AttributeComponent.CerimCoreCurrency",
+                               L"Set Cerim Cores failed: AttributeComponent.CerimCoreCurrency not resolved"));
                         break;
                     }
                     const int32_t target = std::clamp(cmd.value, 0, kMaxCerimCoreCurrency);
@@ -5111,11 +5164,11 @@ struct TrainerEngine::Impl {
                 }
 
                 case TrainerCommand::Type::AddCerimCoreCurrency: {
-                    if (compIds.attribute <= 0) {
+                    if (compIds.attribute <= 0 || !EnsureAttributeFieldResolved()) {
                         PublishActionFeedback(
                             false,
-                            Tr(L"修改塞利姆核心失败：未解析到 AttributeComponent",
-                               L"Adjust Cerim Cores failed: AttributeComponent not resolved"));
+                            Tr(L"修改塞利姆核心失败：未解析到 AttributeComponent.CerimCoreCurrency",
+                               L"Adjust Cerim Cores failed: AttributeComponent.CerimCoreCurrency not resolved"));
                         break;
                     }
                     const ComponentLoc verAttr =
@@ -6302,8 +6355,8 @@ struct TrainerEngine::Impl {
             }
         }
 
-        // Cerim Core Currency (AttributeComponent.CerimCoreCurrency, int32_t)
-        if (compIds.attribute > 0) {
+        // Cerim Core Currency (AttributeComponent.CerimCoreCurrency, int32_t — dynamic offset only)
+        if (compIds.attribute > 0 && EnsureAttributeFieldResolved()) {
             const ComponentLoc attr = GetHeroComponentLoc(proc, world.verEcs, compIds.attribute, minAttrCompStride);
             if (attr.Valid()) {
                 int32_t coreVal = 0;
@@ -6348,12 +6401,14 @@ struct TrainerEngine::Impl {
         if (forceBagRefresh.exchange(false) || (tickCounter % bagPeriod == 0)) {
             RefreshBagAndCurrency(world);
         }
-        // Scribe recipe progress (low-frequency ~0.5Hz or immediately after unlock)
+        // Scribe recipe progress (low-frequency ~0.5Hz when healthy, 500ms retry on read failure)
         const ULONGLONG recipeNow = GetTickCount64();
-        if (forceRecipeRefresh.exchange(false) || lastRecipeReadMs == 0 || recipeNow - lastRecipeReadMs >= 2000) {
+        const ULONGLONG recipeIntervalMs = lastRecipeReadOk ? 2000 : 500;
+        if (forceRecipeRefresh.exchange(false) || lastRecipeReadMs == 0 || recipeNow - lastRecipeReadMs >= recipeIntervalMs) {
             lastRecipeReadMs = recipeNow;
             int32_t learned = 0;
-            if (ReadRecipeProgress(world, learned)) {
+            lastRecipeReadOk = ReadRecipeProgress(world, learned);
+            if (lastRecipeReadOk) {
                 cachedLearnedRecipes = learned;
                 cachedHasRecipeProgress = true;
             }
@@ -6489,6 +6544,11 @@ struct TrainerEngine::Impl {
             // P0-4: Reset RuntimeItemTables when leaving world so realm/character reloads get fresh tables
             itemTables.Reset();
             lastTablesAttemptMs = 0;
+            cachedHasRecipeProgress = false;
+            lastRecipeReadOk = false;
+            cachedLearnedRecipes = 0;
+            lastRecipeReadMs = 0;
+            forceRecipeRefresh.store(true);
             if (!cachedBagItems.empty()) {
                 cachedBagItems = SharedBagList{};
                 lastBagHash = 0;
