@@ -187,6 +187,7 @@ enum ControlId : int {
     ID_BTN_CRUCIBLE_SET,
     ID_EDIT_BAG_SEARCH,
     ID_BTN_BAG_REFRESH,
+    ID_BTN_UNLOCK_RECIPES,
 
     ID_BAG_CAT_ALL,
     ID_BAG_CAT_GEAR,
@@ -324,6 +325,8 @@ struct UiLayout {
     RECT bagSearchFrame{};
     RECT invCatDivider{};
     RECT invGridFrame{};
+    RECT scribeBar{};
+    RECT scribeTextRc{};
 
     RECT heroCard{};
     RECT heroTileRc{};
@@ -1101,6 +1104,7 @@ private:
         setBtn(ID_BTN_GOLD_ADD100G, hBtnGoldAdd100G_, T(L"+100金", L"+100G"));
         setBtn(ID_BTN_CRUCIBLE_SET, hBtnCrucibleSet_, T(L"设",     L"Set"));
         setBtn(ID_BTN_BAG_REFRESH,  hBtnBagRefresh_,  T(L"刷新",   L"Sync"));
+        setBtn(ID_BTN_UNLOCK_RECIPES, hBtnUnlockRecipes_, T(L"抄写台配方全解锁", L"Unlock All Scribe Recipes"));
 
         setBtn(ID_BAG_CAT_ALL,   hBagCatBtns_[0], T(L"全部", L"All"));
         setBtn(ID_BAG_CAT_GEAR,  hBagCatBtns_[1], T(L"装备", L"Gear"));
@@ -1256,6 +1260,7 @@ private:
         hEditBagSearch_ = CreateDarkEdit(hwnd_, ID_EDIT_BAG_SEARCH, L"", 0, false, 64);
         SetPropW(hEditBagSearch_, kPropEscClear, reinterpret_cast<HANDLE>(static_cast<intptr_t>(1)));
         hBtnBagRefresh_ = CreateCustomButton(hwnd_, ID_BTN_BAG_REFRESH, L"刷新", ButtonStyle::Normal);
+        hBtnUnlockRecipes_ = CreateCustomButton(hwnd_, ID_BTN_UNLOCK_RECIPES, L"抄写台配方全解锁", ButtonStyle::PrimaryGold);
 
         // 6 Hand-Painted In-Game Category Buttons
         hBagCatBtns_[0] = CreateCustomButton(hwnd_, ID_BAG_CAT_ALL,   L"全部", ButtonStyle::InvCatTab, nullptr, nrfw::UiSprite::CatAll,         nrfw::UiSprite::CatAll);
@@ -1362,7 +1367,7 @@ private:
 
         itemBaseControls_ = {
             hEditGold_, hEditSilver_, hEditCopper_, hBtnGoldSet_, hBtnGoldAdd10G_, hBtnGoldAdd100G_,
-            hEditCrucible_, hBtnCrucibleSet_, hEditBagSearch_, hBtnBagRefresh_,
+            hEditCrucible_, hBtnCrucibleSet_, hEditBagSearch_, hBtnBagRefresh_, hBtnUnlockRecipes_,
             hBagCatBtns_[0], hBagCatBtns_[1], hBagCatBtns_[2], hBagCatBtns_[3], hBagCatBtns_[4], hBagCatBtns_[5],
             hInvGrid_,
             hEditItemLevel_, hComboItemRarity_, hEditItemCount_, hBtnItemStatsApply_, hBtnItemRepair_,
@@ -2299,13 +2304,23 @@ private:
 
                 layout_.invCatDivider = { inL, catY + catH + S(2), inR, catY + catH + S(8) };
 
-                // 5-Column Scrollable Visual Item Grid
-                layout_.invGridFrame = { inL, layout_.invCatDivider.bottom + S(4), inR, contentBottom - S(10) };
+                // 5-Column Scrollable Visual Item Grid + Scribe Table Recipe Footer Bar
+                const int scribeH = S(32);
+                const int scribeGap = S(6);
+                const int scribeTop = contentBottom - S(10) - scribeH;
+                layout_.invGridFrame = { inL, layout_.invCatDivider.bottom + S(4), inR, scribeTop - scribeGap };
                 MoveWindow(hInvGrid_,
                            layout_.invGridFrame.left + 1, layout_.invGridFrame.top + 1,
                            (layout_.invGridFrame.right - layout_.invGridFrame.left) - 2,
                            (layout_.invGridFrame.bottom - layout_.invGridFrame.top) - 2, TRUE);
                 UpdateGridScrollInfo();
+
+                layout_.scribeBar = { inL, scribeTop, inR, scribeTop + scribeH };
+                const int wUnlockRec = S(178);
+                const int btnPad = S(4);
+                MoveWindow(hBtnUnlockRecipes_, inR - btnPad - wUnlockRec, scribeTop + S(3),
+                           wUnlockRec, scribeH - S(6), TRUE);
+                layout_.scribeTextRc = { inL + S(10), scribeTop, inR - btnPad - wUnlockRec - S(8), scribeTop + scribeH };
             }
 
             // Right Panel: Selected Item Hero Card + Mode Switcher + Spawner/Affix Card
@@ -3184,6 +3199,10 @@ private:
         const bool bagChanged  = (next.bagRevision != snapshot_.bagRevision) ||
                                  inWorldChanged ||
                                  (next.itemTablesReady != snapshot_.itemTablesReady);
+        const bool recipeChanged = inWorldChanged ||
+                                   (next.hasRecipeProgress != snapshot_.hasRecipeProgress) ||
+                                   (next.learnedRecipeCount != snapshot_.learnedRecipeCount) ||
+                                   (next.totalScribeRecipeCount != snapshot_.totalScribeRecipeCount);
         snapshot_ = std::move(next);
 
         if (bagChanged) {
@@ -3231,12 +3250,17 @@ private:
             if (levelChanged)        InvalidateRect(hwnd_, &layout_.levelCard, FALSE);
             if (activeBannerChanged) InvalidateRect(hwnd_, &layout_.activeBanner, FALSE);
             if (listChanged)         InvalidateRect(hListClasses_, nullptr, FALSE);
-        } else if (activeTab_ == ActiveTab::Items && (bagChanged || simBridgeChanged)) {
+        } else if (activeTab_ == ActiveTab::Items && (bagChanged || simBridgeChanged || recipeChanged)) {
             if (bagChanged) {
                 InvalidateRect(hInvGrid_, nullptr, FALSE);
                 InvalidateRect(hwnd_, &layout_.heroCard, FALSE);
             }
-            InvalidateRect(hwnd_, &layout_.rightDetailCard, FALSE);
+            if (recipeChanged) {
+                InvalidateRect(hwnd_, &layout_.scribeBar, FALSE);
+            }
+            if (bagChanged || simBridgeChanged) {
+                InvalidateRect(hwnd_, &layout_.rightDetailCard, FALSE);
+            }
         } else if (activeTab_ == ActiveTab::Updates && updChanged) {
             InvalidateRect(hwnd_, &layout_.trainerUpdCard, FALSE);
             InvalidateRect(hwnd_, &layout_.zhUpdCard, FALSE);
@@ -3581,6 +3605,15 @@ private:
                 engine_.RequestSetCrucibleCurrency(val);
                 SetToast(isEn_ ? (L"Requested Gloamseed -> " + FormatNumberWithCommas(val))
                                : (L"已请求将坩埚货币设为 " + FormatNumberWithCommas(val)), true);
+                break;
+            }
+            case ID_BTN_UNLOCK_RECIPES: {
+                if (!snapshot_.inWorld) {
+                    SetToast(T(L"请先进入游戏世界后再解锁抄写台配方", L"Enter the game world first to unlock Scribe recipes"), false);
+                    return;
+                }
+                engine_.RequestUnlockAllScribeRecipes();
+                SetToast(T(L"正在批量解锁抄写台配方，请勿暂停游戏…", L"Unlocking Scribe Table recipes (do not pause)…"), true);
                 break;
             }
             case ID_BTN_ITEM_STATS_APPLY: {
@@ -4347,6 +4380,26 @@ private:
             }
 
             DrawRoundRect(hdc, layout_.invGridFrame, S(5), kBgInput, kBorderSubtle, 1);
+
+            // Scribe Table recipe unlock footer bar
+            DrawRoundRect(hdc, layout_.scribeBar, S(5), kBgInput, kBorderSubtle, 1);
+            std::wstring scribeLabel;
+            COLORREF scribeCol = kTextSecondary;
+            if (snapshot_.inWorld && snapshot_.hasRecipeProgress && snapshot_.totalScribeRecipeCount > 0) {
+                const bool allDone = (snapshot_.learnedRecipeCount >= snapshot_.totalScribeRecipeCount);
+                scribeLabel = isEn_
+                    ? (L"Scribe Recipes: " + std::to_wstring(snapshot_.learnedRecipeCount) +
+                       L" / " + std::to_wstring(snapshot_.totalScribeRecipeCount))
+                    : (L"抄写台配方：" + std::to_wstring(snapshot_.learnedRecipeCount) +
+                       L" / " + std::to_wstring(snapshot_.totalScribeRecipeCount));
+                scribeCol = allDone ? kAccentGold : kTextPrimary;
+            } else {
+                scribeLabel = isEn_
+                    ? L"Scribe Recipes: Enter world"
+                    : L"抄写台配方：进图后显示";
+            }
+            DrawTextStyled(hdc, scribeLabel.c_str(), layout_.scribeTextRc, fonts_.small,
+                           scribeCol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
         // Right Top Card: Selected Item Hero Inspector
@@ -5499,6 +5552,7 @@ private:
     HWND hBtnCrucibleSet_= nullptr;
     HWND hEditBagSearch_ = nullptr;
     HWND hBtnBagRefresh_ = nullptr;
+    HWND hBtnUnlockRecipes_ = nullptr;
 
     std::array<HWND, 6> hBagCatBtns_{};
     HWND hInvGrid_ = nullptr;

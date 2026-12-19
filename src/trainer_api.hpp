@@ -258,6 +258,9 @@ struct LiveSnapshot {
     // Currency & Live Inventory (Phase 2)
     int32_t gold = 0;
     int32_t crucibleCurrency = 0;
+    bool hasRecipeProgress = false;
+    int32_t learnedRecipeCount = 0;
+    int32_t totalScribeRecipeCount = 0;
     bool itemTablesReady = false;
     bool simBridgeReady = false;
     uint64_t bagRevision = 0;
@@ -338,6 +341,7 @@ public:
     bool RequestSetGold(int32_t gold);
     bool RequestAddGold(int32_t deltaCopper);
     bool RequestSetCrucibleCurrency(int32_t amount);
+    bool RequestUnlockAllScribeRecipes();
     void RequestRefreshBag();
 
 private:
