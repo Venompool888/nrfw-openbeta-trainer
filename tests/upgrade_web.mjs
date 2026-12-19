@@ -22,7 +22,7 @@ globalThis.EventSource = class {
 };
 const client = new TrainerApiClient({ pin: '' });
 const snapshot = (on = false) => ({
-  connected: true, inWorld: true, writeAllowed: true, worldRevision: 8, freeUpgradesAvailable: true,
+  connected: true, inWorld: true, writeAllowed: true, realmWriteAllowed: true, worldRevision: 8, freeUpgradesAvailable: true,
   freeUpgradesStarting: false, freeUpgradesRestorePending: false, toggles: { freeUpgrades: on }
 });
 const connect = () => {

@@ -479,11 +479,17 @@ struct ComponentIds {
 
 enum class WorldAccess { Unavailable, Local, Multiplayer, Unverified, Coop };
 
+constexpr bool CanEditHero(WorldAccess access) noexcept {
+    return access == WorldAccess::Local || access == WorldAccess::Coop;
+}
+
 // Frame pointers may rotate within a session. Entity indices alone can be recycled
 // across characters, realms and reconnects.
 struct WorldIdentity {
     uintptr_t session = 0;
     uintptr_t quantum = 0;
+    uintptr_t transport = 0;
+    int32_t realmType = -1;
     uintptr_t game = 0;
     int32_t handleId = 0;
     int32_t playerRef = 0;
@@ -642,7 +648,7 @@ ComponentLoc GetHeroComponentLoc(
     if (!proc.Read<SparseSetRaw>(cache.pSparseSets + static_cast<size_t>(compId) * kSparseSetStride, ss)) {
         return {};
     }
-    if (ss.componentId != compId ||
+    if (ss.componentId != compId || (ss.componentFlags & 1) || ss.count <= 0 ||
         ss.componentStride < minExpectedStride ||
         ss.denseBlockCapacity <= 0 ||
         ss.denseBlockOffset < 0 ||
@@ -652,12 +658,12 @@ ComponentLoc GetHeroComponentLoc(
         return {};
     }
 
-    const int32_t lookupIdx = (ss.componentFlags & 1) ? 0 : cache.hero.index;
+    const int32_t lookupIdx = cache.hero.index;
     uint16_t denseIdx = 0xFFFF;
     if (!proc.Read<uint16_t>(
             static_cast<uintptr_t>(ss.lookupPtr) + static_cast<size_t>(lookupIdx) * sizeof(uint16_t),
             denseIdx) ||
-        denseIdx == 0xFFFF) {
+        denseIdx == 0xFFFF || denseIdx >= ss.count) {
         return {};
     }
 
@@ -1284,6 +1290,7 @@ constexpr int32_t  kSimResInvalidEnt   = -5;
 constexpr int32_t  kSimResNotHeroItem  = -6;
 
 constexpr int32_t  kItemSourceLoot                   = 3;    // Quantum.NewInventoryItemSource::Loot
+constexpr uint8_t  kFallbackAllOrNothing             = 3;    // Quantum.TransferFallback::AllOrNothing
 constexpr uint8_t  kFallbackDropBag                  = 1;    // Quantum.TransferFallback::DropBag
 constexpr uint8_t  kTransferFlagsSkipDistributedLoot = 0x02; // Quantum.TransferFlags::SkipDistributedLoot
 
@@ -3119,6 +3126,7 @@ struct TrainerEngine::Impl {
     SRWLOCK commandLock = SRWLOCK_INIT;
     std::deque<TrainerCommand> commandQueue;
     uint64_t writableRevision = 0; // protected by commandLock; zero closes admission
+    uint64_t realmRevision = 0; // commandLock, solo-only operations
     uint64_t worldRevision = GetTickCount64(); // worker only
     WorldIdentity activeWorld{};
     WorldAccess activeAccess = WorldAccess::Unavailable;
@@ -3159,6 +3167,7 @@ struct TrainerEngine::Impl {
     ToggleBinding toggleBinding{};
     uint32_t publishedToggles = 0;
     bool toggleWarningShown = false;
+    uint32_t confirmedControls = 0; // worker only, last local readback
 
     HANDLE threadHandle = nullptr;
     HANDLE wakeEvent = nullptr;
@@ -3312,22 +3321,34 @@ struct TrainerEngine::Impl {
     }
 
     const wchar_t* CannotEdit() const {
-        return Tr(L"仅可修改当前单人王国，请确认会话和角色",
-                  L"Edits require the current local solo realm and character");
+        return Tr(L"当前会话或本人角色已变化，请重新确认",
+                  L"Session or local character changed. Check the current character.");
     }
 
     bool AcceptsEdits(uint64_t revision) const {
         return running.load() && !stopRequested.load() && revision != 0 && revision == writableRevision;
     }
 
-    bool SetToggle(uint64_t revision, std::atomic<bool>& flag, bool value, const wchar_t* message) {
+    bool SetToggles(uint64_t revision, const TogglePatch& patch) {
         SrwExclusiveLock guard(commandLock);
         if (!AcceptsEdits(revision)) {
             PublishActionFeedback(false, CannotEdit());
             return false;
         }
-        flag.store(value);
-        PublishActionFeedback(true, message);
+        if (patch.freeUpgrades && revision != realmRevision) {
+            PublishActionFeedback(false, Tr(L"F7 会修改全局费用，仅限单人王国", L"F7 changes global costs. Solo realms only."));
+            return false;
+        }
+        if (!patch.lockHp && !patch.lockStamina && !patch.infiniteFocus && !patch.invincible &&
+            !patch.invisible && !patch.infiniteDurability && !patch.freeUpgrades) return false;
+
+        if (patch.lockHp) lockHp = *patch.lockHp;
+        if (patch.lockStamina) lockStamina = *patch.lockStamina;
+        if (patch.infiniteFocus) infiniteFocus = *patch.infiniteFocus;
+        if (patch.invincible) invincible = *patch.invincible;
+        if (patch.invisible) invisible = *patch.invisible;
+        if (patch.infiniteDurability) infiniteDurability = *patch.infiniteDurability;
+        if (patch.freeUpgrades) costRequest.store(*patch.freeUpgrades ? CostRequest::Enable : CostRequest::Disable);
         WakeWorker();
         return true;
     }
@@ -3336,6 +3357,10 @@ struct TrainerEngine::Impl {
         SrwExclusiveLock guard(commandLock);
         if (!AcceptsEdits(revision)) {
             PublishActionFeedback(false, CannotEdit());
+            return false;
+        }
+        if (cmd.type == TrainerCommand::Type::TriggerShortcut && revision != realmRevision) {
+            PublishActionFeedback(false, Tr(L"机关会改变共享场景，仅限单人王国", L"World triggers require a solo realm."));
             return false;
         }
         if (cmd.type == TrainerCommand::Type::UnlockAllScribeRecipes &&
@@ -3361,7 +3386,7 @@ struct TrainerEngine::Impl {
     bool HasAnyActiveOrPendingToggle() const noexcept {
         // Recovery must keep ticking even if a new session is still loading.
         if (upgrades.starting || upgrades.changes.Pending() || costRequest.load() != CostRequest::None) return true;
-        if (activeAccess != WorldAccess::Local) return false;
+        if (!CanEditHero(activeAccess)) return false;
         return lockHp.load() || lockStamina.load() || infiniteFocus.load() ||
                invincible.load() || invisible.load() || infiniteDurability.load() ||
                publishedToggles != 0;
@@ -3373,7 +3398,7 @@ struct TrainerEngine::Impl {
         // races this block either gets drained or fails the revision check.
         {
             SrwExclusiveLock guard(commandLock);
-            writableRevision = 0;
+            writableRevision = realmRevision = 0;
             costRequest.store(CostRequest::None);
             if (!commandQueue.empty() || lockHp || lockStamina || infiniteFocus ||
                 invincible || invisible || infiniteDurability) {
@@ -3393,6 +3418,7 @@ struct TrainerEngine::Impl {
         toggleBinding = {};
         publishedToggles = 0;
         toggleWarningShown = false;
+        confirmedControls = 0;
         activeWorld = identity;
         activeAccess = access;
         writeInvalidated = false;
@@ -3895,6 +3921,14 @@ struct TrainerEngine::Impl {
     }
 
     SimInvokeStatus InvokeSimBridge(const SimBridgeMailbox& prepared, SimBridgeMailbox& outMb, DWORD timeoutMs = 1500) {
+        if (activeAccess == WorldAccess::Coop) {
+            EntityRef target{};
+            std::memcpy(&target, &prepared.heroEntity, sizeof(target));
+            // In co-op the original personal operations may only name our own hero.
+            if (target != activeWorld.hero || (prepared.op != kSimOpLearnRecipe && prepared.op != kSimOpGold &&
+                !(prepared.op == kSimOpGiveItem && prepared.fallback == kFallbackAllOrNothing &&
+                  (prepared.flags & kTransferFlagsSkipDistributedLoot)))) return SimInvokeStatus::Cancelled;
+        }
         if (!EnsureSimBridgeInstalled()) {
             return writeInvalidated ? SimInvokeStatus::Cancelled : SimInvokeStatus::NotReady;
         }
@@ -4044,7 +4078,7 @@ struct TrainerEngine::Impl {
                proc.Read(items + 0x20, player) && player >= 1 && player <= 32;
     }
 
-    WorldAccess DetectAccess(const WorldIdentity& id, bool solePlayer) const {
+    WorldAccess DetectAccess(WorldIdentity& id, bool solePlayer) const {
         int32_t mode = -1, type = -1;
         uintptr_t online = 0, network = 0, networkClass = 0, owner = 0;
         if (!proc.Read(id.quantum + kOffQuantumMode, mode) ||
@@ -4060,6 +4094,8 @@ struct TrainerEngine::Impl {
             proc.ReadPointer(id.quantum + kOffQuantumNetwork, network) &&
             ProcessMemory::IsValidUserAddress(network) && proc.ReadPointer(network, networkClass) &&
             ProcessMemory::IsValidUserAddress(networkClass) && networkClass != localNetworkClass) {
+            id.realmType = type;
+            id.transport = network;
             return WorldAccess::Coop;
         }
         if (mode == 0 || type == 2 || type == 7 || online != 0 || !solePlayer) {
@@ -4074,6 +4110,8 @@ struct TrainerEngine::Impl {
             !proc.ReadPointer(network + kOffLocalNetworkSession, owner) || owner != id.quantum) {
             return WorldAccess::Unverified;
         }
+        id.realmType = type;
+        id.transport = network;
         return WorldAccess::Local;
     }
 
@@ -4091,6 +4129,7 @@ struct TrainerEngine::Impl {
             return false;
         }
         solePlayer = solePlayer && ss.count == 1;
+        std::array<EntityRef, 32> controlled{};
         bool found = false;
         for (int32_t i = 0; i < ss.count; ++i) {
             const int32_t block = i / ss.denseBlockCapacity;
@@ -4104,11 +4143,14 @@ struct TrainerEngine::Impl {
                 static_cast<size_t>(i % ss.denseBlockCapacity) * ss.componentStride;
             int32_t owner = 0;
             if (!proc.Read(ctrl + kOffPlayerCtrlPlayerRef, owner)) return false;
+            if (!proc.Read(ctrl + kOffPlayerCtrlHero, controlled[i])) return false;
             if (owner != player) continue;
-            if (found || !proc.Read(ctrl + kOffPlayerCtrlHero, hero)) return false;
+            if (found) return false;
+            hero = controlled[i];
             found = true;
         }
-        if (!found || !BindHeroToFrameCache(proc, ecs, hero)) return false;
+        if (!found || std::count(controlled.begin(), controlled.begin() + ss.count, hero) != 1 ||
+            !BindHeroToFrameCache(proc, ecs, hero)) return false;
         const auto loc = GetHeroComponentLoc(proc, ecs, compIds.hero, kOffHeroCharacterRef + 4);
         return loc.Valid() && proc.Read(loc.addr + kOffHeroCharacterRef, character) && character > 0;
     }
@@ -4245,7 +4287,12 @@ struct TrainerEngine::Impl {
         // unbound or recycled while we scanned the two controller sets.
         uintptr_t current = 0;
         int32_t handle = 0;
-        if (!proc.ReadPointer(sessionHandler + kOffSessionHandlerBoundHandle, current) || current != session ||
+        int32_t currentPlayer = 0;
+        if (!ReadLocalPlayerRef(out.quantum, currentPlayer) || currentPlayer != out.playerRef ||
+            !proc.ReadPointer(game + kOffGameCurrentFrames, current) || current != framesContainer ||
+            !proc.ReadPointer(framesContainer + kOffFramesVerified, current) || current != verifiedFrame ||
+            !proc.ReadPointer(framesContainer + kOffFramesPredicted, current) || current != predictedFrame ||
+            !proc.ReadPointer(sessionHandler + kOffSessionHandlerBoundHandle, current) || current != session ||
             !proc.Read(session + kOffSessionHandleId, handle) || handle != out.handleId ||
             !proc.ReadPointer(session + kOffSessionGame, current) || current != game ||
             !proc.ReadPointer(session + kOffSessionDeterministic, current) || current != out.quantum ||
@@ -4260,9 +4307,9 @@ struct TrainerEngine::Impl {
     bool RefreshWritableWorld(ActiveWorldContext& world) {
         bool verified = false, predicted = false;
         if (writeInvalidated) return false;
-        const bool valid = !stopRequested && activeAccess == WorldAccess::Local &&
+        const bool valid = !stopRequested && CanEditHero(activeAccess) &&
                ResolveActiveWorld(world, verified, predicted) &&
-               world.access == WorldAccess::Local && world == activeWorld;
+               world.access == activeAccess && world == activeWorld;
         writeInvalidated = !valid;
         return valid;
     }
@@ -4487,60 +4534,72 @@ struct TrainerEngine::Impl {
         return true;
     }
 
-    // Refills (including durability) stop with the worker. They never write
-    // infinite/debug flags, even when the simulation bridge is unavailable.
+    // Confirm local effects separately from the request. Both frames can be
+    // replaced by rollback and an accepted mailbox can still be pending.
     template<size_t CapOffset, size_t MaxOffset>
-    void Refill(const ComponentLoc& loc) {
+    bool Refill(const ComponentLoc& loc) {
         static_assert(CapOffset < MaxOffset && CapOffset % 8 == 0 && MaxOffset % 8 == 0);
         static_assert(kOffHealthAmount == 0 && kOffStaminaAmount == 0 && kOffFocusAmount == 0);
         int64_t values[MaxOffset / sizeof(int64_t) + 1]{};
-        if (!loc.Valid() || !proc.ReadBytes(loc.addr, values, sizeof(values))) {
-            return;
-        }
+        if (!loc.Valid() || !proc.ReadBytes(loc.addr, values, sizeof(values))) return false;
         const auto amount = ComputeEffectiveMax(values[MaxOffset / 8], values[CapOffset / 8]);
-        if (amount > 0 && values[0] != amount) {
-            WriteComponentField(proc, loc, 0, amount);
-        }
+        if (amount <= 0 || amount > 10000000LL * kFpOne) return false;
+        if (values[0] == amount) return true;
+        int64_t after = 0;
+        return WriteComponentField(proc, loc, 0, amount) && proc.Read(loc.addr, after) && after == amount;
+    }
+
+    // UI order F1..F6 differs from the native flag layout (F4 needs two reasons).
+    uint32_t RequestedControls() const noexcept {
+        return uint32_t(lockHp.load()) | (uint32_t(lockStamina.load()) << 1) |
+               (uint32_t(infiniteFocus.load()) << 2) | (uint32_t(invincible.load()) << 3) |
+               (uint32_t(invisible.load()) << 4) | (uint32_t(infiniteDurability.load()) << 5);
     }
 
     void ApplyRealTimeToggles(const ActiveWorldContext& world) {
-        const bool hp = lockHp.load(), stamina = lockStamina.load(), focus = infiniteFocus.load();
-        const uint32_t wanted = (hp ? kToggleHp : 0) | (stamina ? kToggleStamina : 0) |
-            (focus ? kToggleFocus : 0) | (invincible.load() ? kTogglePreventDeath | kToggleInvincible : 0) |
-            (invisible.load() ? kToggleInvisible : 0);
-        if (PublishToggles(world, wanted)) {
+        uint32_t controls = 0;
+        {
+            SrwSharedLock guard(commandLock);
+            controls = RequestedControls();
+        }
+        const uint32_t wanted = (controls & 7) |
+            (controls & 8 ? kTogglePreventDeath | kToggleInvincible : 0) |
+            (controls & 16 ? kToggleInvisible : 0);
+        const bool published = PublishToggles(world, wanted);
+        if (published) {
             toggleWarningShown = false;
         } else if (!toggleWarningShown) {
             toggleWarningShown = true;
             PublishActionFeedback(false, Tr(
-                L"等待安全同步保护状态，暂时仅提供资源补充",
-                L"Waiting for safe toggle sync. Only resource refills are available."));
+                L"保护标志尚未生效，正在重试。生命、体力、专注独立回读",
+                L"Waiting for protection flags. Resource refills are checked separately."));
         }
 
-        if (hp) {
-            Refill<kOffHealthCap, kOffHealthMaxAmount>(world.verHealthLoc);
-            Refill<kOffHealthCap, kOffHealthMaxAmount>(world.predHealthLoc);
-        }
+        uint32_t confirmed = controls;
+        auto flag = [&](const ComponentLoc& loc, size_t offset, uint8_t mask) {
+            uint8_t value = 0;
+            return published && loc.Valid() && proc.Read(loc.addr + offset, value) && (value & mask) == mask;
+        };
         for (const auto* ecs : {&world.verEcs, &world.predEcs}) {
-            if (stamina) {
-                Refill<kOffStaminaCap, kOffStaminaMaxAmount>(
-                    GetHeroComponentLoc(proc, *ecs, compIds.stamina, 0x3D));
-            }
-            if (focus) {
-                Refill<kOffFocusCap, kOffFocusMaxAmount>(
-                    GetHeroComponentLoc(proc, *ecs, compIds.focus, 0x29));
-            }
+            const auto& health = ecs == &world.verEcs ? world.verHealthLoc : world.predHealthLoc;
+            if ((controls & 1) && !Refill<kOffHealthCap, kOffHealthMaxAmount>(health)) confirmed &= ~1u;
+            if ((controls & 2) && !Refill<kOffStaminaCap, kOffStaminaMaxAmount>(
+                    GetHeroComponentLoc(proc, *ecs, compIds.stamina, 0x3D))) confirmed &= ~2u;
+            if ((controls & 4) && !Refill<kOffFocusCap, kOffFocusMaxAmount>(
+                    GetHeroComponentLoc(proc, *ecs, compIds.focus, 0x29))) confirmed &= ~4u;
+            if ((controls & 8) && (!flag(health, kOffHealthPreventDeath, kPreventDeathDebugFlag) ||
+                !flag(GetHeroComponentLoc(proc, *ecs, compIds.specialState, 8), kOffSpecialStateFlags,
+                      kSpecialStateInvincible))) confirmed &= ~8u;
+            if ((controls & 16) && !flag(GetHeroComponentLoc(proc, *ecs, compIds.aiTargetable,
+                kOffAiTargetableReasons + 2), kOffAiTargetableReasons, kNonTargetableDebugBit)) confirmed &= ~16u;
         }
-        if (infiniteDurability.load()) {
-            ApplyInfiniteDurabilityToggle(world);
-        }
+        if ((controls & 32) && !ApplyInfiniteDurabilityToggle(world)) confirmed &= ~32u;
+        confirmedControls = confirmed;
     }
 
-    void ApplyInfiniteDurabilityToggle(const ActiveWorldContext& world) {
-        if (!compIds.InventoryValid()) {
-            return;
-        }
-
+    bool ApplyInfiniteDurabilityToggle(const ActiveWorldContext& world) {
+        if (!compIds.InventoryValid()) return false;
+        bool ready = true;
         bool anyChanged = false;
         std::vector<ItemRefHandle> changedRefs;
 
@@ -4551,16 +4610,18 @@ struct TrainerEngine::Impl {
 
             ResolvedInventory inv{};
             if (!ResolveHeroInventory(proc, ecs, compIds.inventory, inv) || inv.count <= 0) {
+                ready = false;
                 continue;
             }
 
             const size_t totalBytes = static_cast<size_t>(inv.count) * kInventoryItemStride;
             durabilityScanBuf.resize(totalBytes);
             if (!proc.ReadBytes(inv.itemsPtr, durabilityScanBuf.data(), totalBytes)) {
+                ready = false;
                 continue;
             }
 
-            if (!StillWritable()) return;
+            if (!StillWritable()) return false;
             changedRefs.clear();
             for (int32_t s = 0; s < inv.count; ++s) {
                 const uint8_t* slot = durabilityScanBuf.data() + static_cast<size_t>(s) * kInventoryItemStride;
@@ -4583,10 +4644,11 @@ struct TrainerEngine::Impl {
                 }
 
                 const uintptr_t itemAddr = inv.itemsPtr + static_cast<size_t>(s) * kInventoryItemStride;
-                if (!VerifyItemSlotUnchanged(proc, itemAddr, ref)) {
-                    continue;
-                }
-                if (!proc.Write<int32_t>(itemAddr + kOffItemDurability, maxDur)) {
+                int32_t after = 0;
+                if (!VerifyItemSlotUnchanged(proc, itemAddr, ref) ||
+                    !proc.Write<int32_t>(itemAddr + kOffItemDurability, maxDur) ||
+                    !proc.Read(itemAddr + kOffItemDurability, after) || after != maxDur) {
+                    ready = false;
                     continue;
                 }
                 changedRefs.push_back(ref);
@@ -4622,9 +4684,8 @@ struct TrainerEngine::Impl {
             }
         }
 
-        if (anyChanged) {
-            forceBagRefresh.store(true);
-        }
+        if (anyChanged) forceBagRefresh.store(true);
+        return ready;
     }
 
     void RestoreAllToggledFlags() {
@@ -5064,7 +5125,7 @@ struct TrainerEngine::Impl {
         std::memcpy(&mb.heroEntity, &world.hero, sizeof(EntityRef));
         mb.itemGuid = req.itemGuid;
         mb.itemSource = kItemSourceLoot;
-        mb.fallback = kFallbackDropBag;
+        mb.fallback = world.access == WorldAccess::Coop ? kFallbackAllOrNothing : kFallbackDropBag;
         // SkipDistributedLoot (0x02) prevents unintended co-op loot duplication via DistributeLoot
         // while keeping kItemSourceLoot (3) so the local pickup toast still displays cleanly.
         mb.flags = kTransferFlagsSkipDistributedLoot;
@@ -5187,6 +5248,11 @@ struct TrainerEngine::Impl {
             return;
         }
 
+        if (world.access == WorldAccess::Coop && (hasDropBag || resp.transferMoved != count)) {
+            PublishActionFeedback(false, Tr(L"本人背包未完整接收，请核对数量和空位。已停止追加",
+                L"Personal transfer incomplete. Check inventory space and count. No retry."));
+            return;
+        }
         if (resp.transferMoved >= count) {
             PublishActionFeedback(
                 true,
@@ -6097,6 +6163,7 @@ struct TrainerEngine::Impl {
         if (pending.empty()) return true;
         for (const TrainerCommand& cmd : pending) {
             if (!RefreshWritableWorld(world)) return false;
+            if (cmd.type == TrainerCommand::Type::TriggerShortcut && world.access != WorldAccess::Local) return false;
             const FrameEcsCache* ecsFrames[2] = {&world.verEcs, &world.predEcs};
             switch (cmd.type) {
                 case TrainerCommand::Type::SetLevel: {
@@ -7484,7 +7551,7 @@ struct TrainerEngine::Impl {
                 }
             }
         }
-        out.shortcutBridgeReady = simBridgeInstalled && simTargets.shortcutReady;
+        out.shortcutBridgeReady = world.access == WorldAccess::Local && simBridgeInstalled && simTargets.shortcutReady;
         out.shortcuts = cachedShortcuts;
         out.shortcutsRevision = shortcutsRevision;
     }
@@ -7744,14 +7811,10 @@ struct TrainerEngine::Impl {
         next.playerCount = world.playerCount;
         if (world.access == WorldAccess::Coop) {
             next.coopAvailable = true;
-            next.statusMessage = Tr(L"联机", L"Co-op") + std::wstring(L" · P") +
+            next.statusMessage = Tr(L"联机 · 仅本人", L"Co-op · Self only") + std::wstring(L" · P") +
                 std::to_wstring(world.playerRef) + L" · " + std::to_wstring(world.playerCount) + Tr(L" 人", L" active");
-            next.attachDiagnosticDetail = next.statusMessage;
-            ReadHeroSnapshot(world, next);
-            CommitSnapshot(next);
-            return;
-        }
-        if (world.access != WorldAccess::Local) {
+            next.attachDiagnosticDetail = next.statusMessage + Tr(L" · 本机模拟，未验证对端与存档", L" · Local simulation. Peer and save unverified.");
+        } else if (world.access != WorldAccess::Local) {
             next.statusMessage = world.access == WorldAccess::Multiplayer
                 ? Tr(L"联机 · 只读", L"Multiplayer · Read only")
                 : Tr(L"未确认单人模式 · 只读", L"Solo unverified · Read only");
@@ -7761,13 +7824,16 @@ struct TrainerEngine::Impl {
             return;
         }
 
-        if (!simBridgeInstalled) {
+        // A co-op observer needs no bridge. Native one-shots install on demand.
+        const bool needsBridge = world.access == WorldAccess::Local || lockHp || lockStamina ||
+                                 infiniteFocus || invincible || invisible;
+        if (needsBridge && !simBridgeInstalled) {
             const ULONGLONG now = GetTickCount64();
             if (lastSimBridgeAttemptMs == 0 || now - lastSimBridgeAttemptMs >= 1000) {
                 lastSimBridgeAttemptMs = now;
                 EnsureSimBridgeInstalled();
             }
-        } else if (!simTargets.shortcutReady) {
+        } else if (world.access == WorldAccess::Local && !simTargets.shortcutReady) {
             const ULONGLONG now = GetTickCount64();
             if (lastSimBridgeAttemptMs == 0 || now - lastSimBridgeAttemptMs >= 1000) {
                 lastSimBridgeAttemptMs = now;
@@ -7804,14 +7870,17 @@ struct TrainerEngine::Impl {
         next.worldRevision = worldRevision;
         next.bagRevision = bagRevision;
         next.shortcutsRevision = shortcutsRevision;
-        next.writeAllowed = next.inWorld && activeAccess == WorldAccess::Local && !stopRequested;
+        next.writeAllowed = next.inWorld && CanEditHero(activeAccess) && !stopRequested;
+        next.realmWriteAllowed = next.writeAllowed && activeAccess == WorldAccess::Local;
         writableRevision = next.writeAllowed ? worldRevision : 0;
+        realmRevision = next.realmWriteAllowed ? worldRevision : 0;
         next.lockHp = lockHp.load();
         next.lockStamina = lockStamina.load();
         next.infiniteFocus = infiniteFocus.load();
         next.invincible = invincible.load();
         next.invisible = invisible.load();
         next.infiniteDurability = infiniteDurability.load();
+        next.pendingToggleMask = RequestedControls() & ~confirmedControls;
         next.unlockRecipesInFlight = unlockRecipesInFlight.load();
         SrwExclusiveLock guard(snapshotLock);
         next.lastActionSeq = snapshot.lastActionSeq;
@@ -7866,48 +7935,50 @@ LiveSnapshot TrainerEngine::GetSnapshot() const {
     return impl_->snapshot;
 }
 
+bool TrainerEngine::SetToggles(uint64_t revision, const TogglePatch& patch) {
+    return impl_->SetToggles(revision, patch);
+}
+
 bool TrainerEngine::SetLockHp(uint64_t revision, bool enabled) {
-    return impl_->SetToggle(revision, impl_->lockHp, enabled,
-        enabled ? impl_->Tr(L"已开启：实时锁血 (F1)", L"Enabled: Lock HP (F1)")
-                : impl_->Tr(L"已关闭：实时锁血 (F1)", L"Disabled: Lock HP (F1)"));
+    TogglePatch patch{};
+    patch.lockHp = enabled;
+    return SetToggles(revision, patch);
 }
 
 bool TrainerEngine::SetLockStamina(uint64_t revision, bool enabled) {
-    return impl_->SetToggle(revision, impl_->lockStamina, enabled,
-        enabled ? impl_->Tr(L"已开启：实时锁体力 (F2)", L"Enabled: Lock Stamina (F2)")
-                : impl_->Tr(L"已关闭：实时锁体力 (F2)", L"Disabled: Lock Stamina (F2)"));
+    TogglePatch patch{};
+    patch.lockStamina = enabled;
+    return SetToggles(revision, patch);
 }
 
 bool TrainerEngine::SetInfiniteFocus(uint64_t revision, bool enabled) {
-    return impl_->SetToggle(revision, impl_->infiniteFocus, enabled,
-        enabled ? impl_->Tr(L"已开启：无限专注 (F3)", L"Enabled: Infinite Focus (F3)")
-                : impl_->Tr(L"已关闭：无限专注 (F3)", L"Disabled: Infinite Focus (F3)"));
+    TogglePatch patch{};
+    patch.infiniteFocus = enabled;
+    return SetToggles(revision, patch);
 }
 
 bool TrainerEngine::SetInvincible(uint64_t revision, bool enabled) {
-    return impl_->SetToggle(revision, impl_->invincible, enabled,
-        enabled ? impl_->Tr(L"已开启：无敌防死 (F4)", L"Enabled: Invincible (F4)")
-                : impl_->Tr(L"已关闭：无敌防死 (F4)", L"Disabled: Invincible (F4)"));
+    TogglePatch patch{};
+    patch.invincible = enabled;
+    return SetToggles(revision, patch);
 }
 
 bool TrainerEngine::SetInvisible(uint64_t revision, bool enabled) {
-    return impl_->SetToggle(revision, impl_->invisible, enabled,
-        enabled ? impl_->Tr(L"已开启：隐身模式 (F5)", L"Enabled: Invisibility (F5)")
-                : impl_->Tr(L"已关闭：隐身模式 (F5)", L"Disabled: Invisibility (F5)"));
+    TogglePatch patch{};
+    patch.invisible = enabled;
+    return SetToggles(revision, patch);
 }
 
 bool TrainerEngine::SetInfiniteDurability(uint64_t revision, bool enabled) {
-    return impl_->SetToggle(revision, impl_->infiniteDurability, enabled,
-        enabled ? impl_->Tr(L"已开启：无限耐久 (F6)", L"Enabled: Infinite Durability (F6)")
-                : impl_->Tr(L"已关闭：无限耐久 (F6)", L"Disabled: Infinite Durability (F6)"));
+    TogglePatch patch{};
+    patch.infiniteDurability = enabled;
+    return SetToggles(revision, patch);
 }
 
 bool TrainerEngine::SetFreeUpgrades(uint64_t revision, bool enabled) {
-    SrwExclusiveLock guard(impl_->commandLock);
-    if (!impl_->AcceptsEdits(revision)) return false;
-    impl_->costRequest.store(enabled ? Impl::CostRequest::Enable : Impl::CostRequest::Disable);
-    impl_->WakeWorker();
-    return true;
+    TogglePatch patch{};
+    patch.freeUpgrades = enabled;
+    return SetToggles(revision, patch);
 }
 
 bool TrainerEngine::RequestSetLevel(uint64_t revision, int32_t level) {

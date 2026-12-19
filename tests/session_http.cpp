@@ -56,6 +56,21 @@ void CheckHttp(TrainerEngine& engine) {
         }
         for (auto path : {"/api/inventory/refresh", "/api/shortcuts/scan", "/api/shortcuts/refresh"})
             post(path, "{}", 200);
+    } else if (snap.coopAvailable) {
+        const std::string rev = std::to_string(snap.worldRevision);
+        auto request = [&](const std::string& fields, int code) {
+            post("/api/toggles", "{\"worldRevision\":" + rev + fields + "}", code);
+        };
+        request("", 400);
+        request(R"(,"lockHp":true,"bogus":false)", 400);
+        request(R"(,"lockHp":true,"invincible":"on")", 400);
+        request(R"(,"lockHp":true,"lockHp":false)", 400);
+        request(R"(,"lockHp":true,"freeUpgrades":false)", 409);
+        request(R"(,"lockHp":true,"freeUpgrades":true)", 409);
+        post("/api/shortcuts/trigger", R"({"instanceGuid":3,"worldRevision":)" + rev + "}", 409);
+        request(R"(,"lockHp":true,"lockStamina":true,"infiniteFocus":true,"invincible":true,"invisible":true,"infiniteDurability":true)", 200);
+        request(R"(,"lockHp":false,"lockStamina":false,"infiniteFocus":false,"invincible":false,"invisible":false,"infiniteDurability":false)", 200);
+        post("/api/level", R"({"level":12,"worldRevision":0})", 409);
     } else {
         post("/api/level", R"({"level":42})", 409);
         post("/api/level", R"({"level":42,"worldRevision":0})", 409);

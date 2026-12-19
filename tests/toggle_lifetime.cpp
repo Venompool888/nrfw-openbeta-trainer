@@ -445,6 +445,94 @@ void RemovedHero() {
     std::puts("PASS: a despawned hero cannot block a new entity index");
 }
 
+// Run the production update on two local frames with P1 and P2 in different
+// dense blocks. P2 is local. The independent peer copy never runs a trainer.
+void SharedFlagIsolation() {
+    LocalTest t;
+    auto& e = t.engine;
+    auto& g = t.game;
+    e.RestoreAllToggledFlags();
+    g.tick();
+    e.UninstallSimBridge();
+    Fixture peer, remote;
+    g.refs.data[0x20] = 2;
+    g.session.data[kOffSessionDefinitionType] = 2;
+    g.quantum.data[kOffQuantumMode] = 0;
+    g.net.link(0, &g.view);
+    uintptr_t blocks[2][11][2]{};
+    for (int k = 0; k < 2; ++k) {
+        auto& f = k ? g.predicted : g.verified;
+        auto& p = k ? peer.predicted : peer.verified;
+        f.field(kOffFrameActivePlayers, 3);
+        f.info[0] = {0, INT32_MIN + 8};
+        for (int i = 0; i < 4; ++i) f.masks[i] = f.masks[i + 4];
+        for (int i : {1, 2, 3, 4, 5, 6, 9, 10}) {
+            p.blocks[i].entity = f.info[0];
+            blocks[k][i][0] = uintptr_t(&p.blocks[i]);
+            blocks[k][i][1] = uintptr_t(&f.blocks[i]);
+            auto& ss = f.sets[ids[i]];
+            ss.denseBlockArray = uintptr_t(blocks[k][i]);
+            ss.denseBlockArrayCount = ss.count = 2;
+            f.blocks[i].lookup[0] = 0;
+            f.blocks[i].lookup[1] = 1;
+        }
+        f.blocks[10].bytes[kOffPlayerCtrlPlayerRef] = 2;
+        std::memcpy(p.blocks[10].bytes + kOffPlayerCtrlHero, f.info, sizeof(EntityRef));
+        p.blocks[9].bytes[kOffHeroCharacterRef] = 9;
+    }
+    bool v = false, p = false;
+    ActiveWorldContext w{};
+    CHECK(e.ResolveActiveWorld(w, v, p) && w.access == WorldAccess::Coop && w.playerRef == 2);
+    e.TransitionTo(w, w.access);
+    CHECK(e.EnsureSimBridgeInstalled());
+    // F4 needs both conditions. A resource refill alone cannot pass this test.
+    e.invincible = true;
+    e.ApplyRealTimeToggles(w);
+    CHECK(!e.confirmedControls);
+    g.tick();
+    e.ApplyRealTimeToggles(w);
+    CHECK(e.confirmedControls == 8);
+    for (auto* f : {&g.verified, &g.predicted}) {
+        CHECK(f->blocks[1].bytes[kOffHealthPreventDeath] == 0x0A);
+        CHECK(f->blocks[4].bytes[kOffSpecialStateFlags] == 0x11);
+        CHECK(!f->blocks[1].bytes[kOffHealthInfiniteEnabled]);
+        CHECK(f->blocks[5].bytes[kOffAiTargetableReasons] == 0x40);
+    }
+    // Restore a predicted snapshot from the independent unmodified copy.
+    // A subsequent simulation update must reassert the requested reasons.
+    g.predicted.blocks[1].bytes[0x40] = remote.predicted.blocks[1].bytes[0x40];
+    g.predicted.blocks[4].bytes[0] = remote.predicted.blocks[4].bytes[0];
+    g.tick();
+    CHECK(g.predicted.blocks[1].bytes[0x40] == 0x0A && g.predicted.blocks[4].bytes[0] == 0x11);
+    e.invincible = false;
+    e.invisible = true;
+    e.ApplyRealTimeToggles(w);
+    CHECK(!e.confirmedControls);
+    g.tick();
+    e.ApplyRealTimeToggles(w);
+    CHECK(e.confirmedControls == 16);
+    for (auto* f : {&g.verified, &g.predicted}) {
+        CHECK(f->blocks[1].bytes[0x40] == 2 && f->blocks[4].bytes[0] == 1);
+        CHECK(f->blocks[5].bytes[kOffAiTargetableReasons] == 0x48);
+    }
+    e.lockHp = e.lockStamina = e.infiniteFocus = e.invincible = true;
+    e.ApplyRealTimeToggles(w);
+    g.tick();
+    g.verified.expect(true);
+    g.predicted.expect(true);
+    peer.verified.expect(false);
+    peer.predicted.expect(false);
+    remote.verified.expect(false);
+    remote.predicted.expect(false);
+    e.RestoreAllToggledFlags();
+    g.tick();
+    g.verified.expect(false);
+    g.predicted.expect(false);
+    e.UninstallSimBridge();
+    CHECK(g.slot == &OriginalUpdate);
+    std::puts("PASS co-op P2 F1-F5 flag isolation, predicted rollback and release. Independent copy unchanged.");
+}
+
 void NoBridge() {
     LocalTest t;
     t.engine.UninstallSimBridge();
@@ -467,6 +555,7 @@ int main(int argc, char** argv) {
     ForcedExit(false);
     ForcedExit(true);
     ManualRelease();
+    SharedFlagIsolation();
     MissingComponent();
     NewHero();
     PausedExit();

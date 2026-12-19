@@ -485,6 +485,7 @@ struct ButtonMeta {
     nrfw::UiSprite iconSelected = nrfw::UiSprite::Count;
     bool hovered = false;
     bool active = false;
+    bool pending = false;
     bool badgeDot = false;
     bool disabled = false;
 };
@@ -2430,7 +2431,7 @@ private:
     }
 
     void ApplyQuantityFromPopover(int32_t qty) {
-        if (!CanEditWorld()) return;
+        if (!CanEditHero()) return;
         const auto* bagItem = GetSelectedBagItem();
         if (!snapshot_.inWorld || !bagItem) {
             SetToast(T(L"请先进入游戏世界并选中背包槽位", L"Enter the game world and select a bag slot first"), false);
@@ -3785,13 +3786,13 @@ private:
             InvalidateRect(hComboGiveRarity_, nullptr, FALSE);
         }
         if (hBtnGiveItem_) {
-            const bool allowGive = snapshot_.writeAllowed && snapshot_.simBridgeReady;
+            const bool allowGive = snapshot_.writeAllowed && (snapshot_.simBridgeReady || snapshot_.coopAvailable);
             SetButtonTitleAndEnabled(ID_BTN_GIVE_ITEM, hBtnGiveItem_,
                                      T(L"添加到背包", L"Give Item"), allowGive);
         }
         if (hBtnUnlockRecipes_) {
             const bool busy = snapshot_.unlockRecipesInFlight;
-            const bool allowUnlock = !busy && (snapshot_.writeAllowed && snapshot_.simBridgeReady);
+            const bool allowUnlock = !busy && (snapshot_.writeAllowed && (snapshot_.simBridgeReady || snapshot_.coopAvailable));
             SetButtonTitleAndEnabled(
                 ID_BTN_UNLOCK_RECIPES, hBtnUnlockRecipes_,
                 busy ? T(L"正在解锁配方…", L"Unlocking Recipes…")
@@ -3923,7 +3924,7 @@ private:
             true);
 
         const auto* sel = GetSelectedShortcut();
-        const bool bridgeOk = snapshot_.writeAllowed && snapshot_.shortcutBridgeReady;
+        const bool bridgeOk = snapshot_.realmWriteAllowed && snapshot_.shortcutBridgeReady;
         bool canTriggerSel = false;
         std::wstring trigLabel = T(L"触发互动（放下/开启）", L"Trigger Interact");
         if (sel) {
@@ -3935,7 +3936,7 @@ private:
                 trigLabel = (sel->kind == nrfw::ShortcutKind::PushCog)
                     ? T(L"转动舵轮（原生动画）", L"Turn Crank (Native)")
                     : T(L"切换机关（可重复）", L"Toggle Lever (Reusable)");
-                canTriggerSel = bridgeOk || (snapshot_.writeAllowed && sel->kind == nrfw::ShortcutKind::PushCog);
+                canTriggerSel = bridgeOk || (snapshot_.realmWriteAllowed && sel->kind == nrfw::ShortcutKind::PushCog);
             } else {
                 canTriggerSel = bridgeOk;
             }
@@ -3944,7 +3945,7 @@ private:
 
         const auto* nearestClosed = FindNearestClosedShortcut();
         const bool canNearest = nearestClosed != nullptr &&
-                                (bridgeOk || (snapshot_.writeAllowed && nearestClosed->kind == nrfw::ShortcutKind::PushCog));
+                                (bridgeOk || (snapshot_.realmWriteAllowed && nearestClosed->kind == nrfw::ShortcutKind::PushCog));
         std::wstring nearLabel = T(L"开启最近未开捷径", L"Trigger Nearest Closed");
         if (nearestClosed) {
             wchar_t distBuf[32]{};
@@ -4041,7 +4042,10 @@ private:
     }
 
     void TriggerShortcutEntry(const nrfw::ShortcutSnapshot& sc) {
-        if (!CanEditWorld()) return;
+        if (!snapshot_.realmWriteAllowed) {
+            SetToast(T(L"机关会改变共享场景，仅限单人王国", L"Shared world triggers require a solo realm."), false);
+            return;
+        }
         if (!snapshot_.inWorld) {
             SetToast(T(L"请先进入游戏世界后再触发捷径互动", L"Enter the game world before triggering shortcuts"), false);
             return;
@@ -4085,8 +4089,11 @@ private:
     void SyncToggleButtonStates(const nrfw::LiveSnapshot& snap) {
         auto updateToggle = [&](int id, HWND hBtn, bool on) {
             auto& meta = buttonMeta_[id];
-            if (meta.active != on) {
+            const bool pending = id >= ID_TOGGLE_HP && id <= ID_TOGGLE_DURABILITY &&
+                (snap.pendingToggleMask & (1u << (id - ID_TOGGLE_HP)));
+            if (meta.active != on || meta.pending != pending) {
                 meta.active = on;
+                meta.pending = pending;
                 InvalidateRect(hBtn, nullptr, FALSE);
             }
         };
@@ -4348,6 +4355,8 @@ private:
                                    (next.hasRecipeProgress != snapshot_.hasRecipeProgress) ||
                                    (next.learnedRecipeCount != snapshot_.learnedRecipeCount) ||
                                    (next.totalScribeRecipeCount != snapshot_.totalScribeRecipeCount);
+        if (worldChanged || snapshot_.pendingToggleMask != next.pendingToggleMask)
+            InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
         snapshot_ = std::move(next);
         if (worldChanged) SyncEditPermissions();
 
@@ -4485,61 +4494,41 @@ private:
         }
     }
 
-    bool CanEditWorld() {
+    bool CanEditHero() {
         if (snapshot_.writeAllowed) return true;
         SetToast(snapshot_.statusMessage, false);
         return false;
     }
 
     void ToggleFeature(int controlId) {
-        if (!CanEditWorld()) return;
+        if (!CanEditHero()) return;
+        // Use the same revision for the decision and the request. A pending
+        // request may be cancelled with the same key before it is observed.
+        const auto latest = moonknightEngine_.GetSnapshot();
+        if (latest.worldRevision != snapshot_.worldRevision) {
+            SetToast(T(L"会话已切换，请重新确认", L"Session changed. Check your character."), false);
+            return;
+        }
         switch (controlId) {
-            case ID_TOGGLE_HP: {
-                bool next = !snapshot_.lockHp;
-                if (!moonknightEngine_.SetLockHp(snapshot_.worldRevision, next)) return;
-                SetToast(next ? T(L"已开启 [F1] 实时锁血", L"Enabled [F1] Lock HP")
-                              : T(L"已关闭 [F1] 实时锁血（已恢复游戏原始标记）", L"Disabled [F1] Lock HP (original flags restored)"), true);
+            case ID_TOGGLE_HP:
+                if (!moonknightEngine_.SetLockHp(latest.worldRevision, !latest.lockHp)) return;
                 break;
-            }
-            case ID_TOGGLE_STAMINA: {
-                bool next = !snapshot_.lockStamina;
-                if (!moonknightEngine_.SetLockStamina(snapshot_.worldRevision, next)) return;
-                SetToast(next ? T(L"已开启 [F2] 实时锁体力", L"Enabled [F2] Lock Stamina")
-                              : T(L"已关闭 [F2] 实时锁体力（已恢复游戏原始标记）", L"Disabled [F2] Lock Stamina (original flags restored)"), true);
+            case ID_TOGGLE_STAMINA:
+                if (!moonknightEngine_.SetLockStamina(latest.worldRevision, !latest.lockStamina)) return;
                 break;
-            }
-            case ID_TOGGLE_FOCUS: {
-                bool next = !snapshot_.infiniteFocus;
-                if (!moonknightEngine_.SetInfiniteFocus(snapshot_.worldRevision, next)) return;
-                SetToast(next ? T(L"已开启 [F3] 无限专注", L"Enabled [F3] Infinite Focus")
-                              : T(L"已关闭 [F3] 无限专注（已恢复游戏原始标记）", L"Disabled [F3] Infinite Focus (original flags restored)"), true);
+            case ID_TOGGLE_FOCUS:
+                if (!moonknightEngine_.SetInfiniteFocus(latest.worldRevision, !latest.infiniteFocus)) return;
                 break;
-            }
-            case ID_TOGGLE_INVINCIBLE: {
-                bool next = !snapshot_.invincible;
-                if (!moonknightEngine_.SetInvincible(snapshot_.worldRevision, next)) return;
-                SetToast(next ? T(L"已开启 [F4] 无敌防死", L"Enabled [F4] Invincible / No Death")
-                              : T(L"已关闭 [F4] 无敌防死（已恢复游戏原始标记）", L"Disabled [F4] Invincible (original flags restored)"), true);
+            case ID_TOGGLE_INVINCIBLE:
+                if (!moonknightEngine_.SetInvincible(latest.worldRevision, !latest.invincible)) return;
                 break;
-            }
-            case ID_TOGGLE_INVISIBLE: {
-                bool next = !snapshot_.invisible;
-                if (!moonknightEngine_.SetInvisible(snapshot_.worldRevision, next)) return;
-                SetToast(next ? T(L"已开启 [F5] 隐身模式", L"Enabled [F5] Invisibility")
-                              : T(L"已关闭 [F5] 隐身模式（已恢复游戏原始标记）", L"Disabled [F5] Invisibility (original flags restored)"), true);
+            case ID_TOGGLE_INVISIBLE:
+                if (!moonknightEngine_.SetInvisible(latest.worldRevision, !latest.invisible)) return;
                 break;
-            }
-            case ID_TOGGLE_DURABILITY: {
-                bool next = !snapshot_.infiniteDurability;
-                if (!moonknightEngine_.SetInfiniteDurability(snapshot_.worldRevision, next)) return;
-                SetToast(next ? T(L"已开启 [F6] 无限耐久（装备与工具瞬间回满且不掉耐久）",
-                                  L"Enabled [F6] Infinite Durability (all gear & tools stay at full durability)")
-                              : T(L"已关闭 [F6] 无限耐久（已恢复默认耐久机制）",
-                                  L"Disabled [F6] Infinite Durability (normal durability behavior restored)"), true);
+            case ID_TOGGLE_DURABILITY:
+                if (!moonknightEngine_.SetInfiniteDurability(latest.worldRevision, !latest.infiniteDurability)) return;
                 break;
-            }
             case ID_TOGGLE_FREE_UPGRADES: {
-                const auto latest = moonknightEngine_.GetSnapshot();
                 if (latest.freeUpgradesRestorePending) {
                     SetToast(T(L"F7 还原未完成，请暂停交易。若持续失败，请重启游戏。",
                                L"F7 restoration pending. Pause purchases and restart the game if this persists."), false);
@@ -4551,7 +4540,7 @@ private:
                     break;
                 }
                 // The engine reports the result once the game state has been checked.
-                moonknightEngine_.SetFreeUpgrades(snapshot_.worldRevision, !latest.freeUpgrades && !latest.freeUpgradesStarting);
+                if (!moonknightEngine_.SetFreeUpgrades(latest.worldRevision, !latest.freeUpgrades && !latest.freeUpgradesStarting)) return;
                 break;
             }
             default:
@@ -4958,7 +4947,7 @@ private:
                     SetToast(T(L"请先进入游戏世界后再解锁抄写台配方", L"Enter the game world first to unlock Scribe recipes"), false);
                     return;
                 }
-                if (!snapshot_.simBridgeReady) {
+                if (!snapshot_.simBridgeReady && !snapshot_.coopAvailable) {
                     SetToast(T(L"原生模拟桥尚未就绪，暂无法解锁配方", L"Native simulation bridge not ready yet"), false);
                     return;
                 }
@@ -5152,7 +5141,7 @@ private:
             case ID_BTN_GIVE_ITEM: {
                 const auto* targetItem = GetSelectedCatalogItem();
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再添加物品", L"Enter the game world first"), false); return; }
-                if (!snapshot_.simBridgeReady) { SetToast(T(L"原生桥未就绪，暂不支持凭空添加（请使用替换选中槽位）", L"Sim bridge unavailable — use Replace Slot instead"), false); return; }
+                if (!snapshot_.simBridgeReady && !snapshot_.coopAvailable) { SetToast(T(L"原生桥尚未就绪", L"Simulation bridge not ready"), false); return; }
                 if (!targetItem) { SetToast(T(L"请在右侧物品库中选中要添加的物品", L"Select a target item from the catalog first"), false); return; }
                 const auto caps = nrfw::QueryItemCapabilities(targetItem->guid, targetItem->cat);
                 int32_t cnt = 1;
@@ -5197,6 +5186,10 @@ private:
                 }
 
                 if (!moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req)) return;
+                if (snapshot_.coopAvailable) {
+                    SetToast(T(L"已请求放入本人背包，不请求地面掉落", L"Requested personal inventory only. No ground drop."), true);
+                    break;
+                }
                 SetToast(isEn_
                     ? (std::wstring(L"Granting \"") + ItemDisplayName(targetItem) + L"\" x" + std::to_wstring(cnt) + L" (overflow drops to ground)...")
                     : (std::wstring(L"正在添加 [") + ItemDisplayName(targetItem) + L"] ×" + std::to_wstring(cnt) + L"（超出背包将掉落地面）..."), true);
@@ -5352,8 +5345,8 @@ private:
                 req.itemRef = bagItem->itemRef;
                 req.affixes = workingAffixes_;
                 req.autoUpgradeRarity = true;
-                awaitingAffixApplyResult_ = true;
                 if (!moonknightEngine_.RequestSetBagItemAffixes(snapshot_.worldRevision, req)) return;
+                awaitingAffixApplyResult_ = true;
                 SetToast(isEn_
                     ? (L"Requested writing " + std::to_wstring(workingAffixes_.size()) + L" affix(es) and recalculating stats")
                     : (L"已请求写入 " + std::to_wstring(workingAffixes_.size()) + L" 条装备词条并重算属性"), true);
@@ -5544,8 +5537,8 @@ private:
         bool isAttachAlert = false;
         if (snapshot_.connected && snapshot_.inWorld) {
             dotColor = snapshot_.writeAllowed || snapshot_.coopAvailable ? kStatusConnected : kStatusWaiting;
-            statusStr = snapshot_.writeAllowed ? T(L"单人", L"Solo") : snapshot_.statusMessage;
-            if (snapshot_.writeAllowed && snapshot_.pid > 0) {
+            statusStr = snapshot_.realmWriteAllowed ? T(L"单人", L"Solo") : snapshot_.statusMessage;
+            if (snapshot_.realmWriteAllowed && snapshot_.pid > 0) {
                 statusStr += L" · PID " + std::to_wstring(snapshot_.pid);
                 if (snapshot_.simBridgeReady && snapshot_.hasVerifiedFrame && snapshot_.hasPredictedFrame) {
                     statusStr += L" · V+P";
@@ -5746,7 +5739,11 @@ private:
                                 kTextMuted, venompoolFonts_.small);
 
         RECT footRc = { rc.left + S(14), rc.bottom - S(22), rc.right - S(14), rc.bottom - S(4) };
-        DrawTextStyled(hdc, T(L"F7 仅限离线单人，免材料和金钱，关闭或退出后恢复原价",
+        DrawTextStyled(hdc, snapshot_.pendingToggleMask
+            ? T(L"… 表示尚未在两帧确认，再按对应热键可取消", L"… Awaiting both frames. Press again to cancel.")
+            : snapshot_.coopAvailable
+            ? T(L"仅本人 · 本机回读，联机可能回滚或不同步", L"Self only · Local readback. Rollback or desync possible.")
+            : T(L"F7 仅限离线单人，免材料和金钱，关闭或退出后恢复原价",
                               L"F7 · No coins or materials in offline play · Includes Danos"),
                        footRc, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
@@ -6047,6 +6044,10 @@ private:
                     spawnerSubCol = kStatusWaiting;
                 }
             }
+            if (snapshot_.coopAvailable) {
+                spawnerSub = T(L"仅本人背包 · 不请求掉落", L"Self only · No ground drops");
+                spawnerSubCol = kStatusConnected;
+            }
             DrawPainterlyCardHeader(hdc, dc, T(L"刷装备 / 添加物品", L"Item Spawner"), spawnerSub, spawnerSubCol, venompoolFonts_.small);
 
             DrawTextStyled(hdc, T(L"搜物品:", L"Find:"), { dc.left + S(14), layout_.catSearchFrame.top, layout_.catSearchFrame.left - S(2), layout_.catSearchFrame.bottom },
@@ -6100,7 +6101,8 @@ private:
                                  L"★ Unique item: keeps native rarity & unique affixes");
                     infoCol = RarityColor(3);
                 } else if (bagItem) {
-                    infoText = T(L"提示：“添加到背包”自动堆叠/建格，超重满格掉在地上",
+                    infoText = snapshot_.coopAvailable ? T(L"请预留本人背包空位，完成后核对实际数量", L"Leave room in your bag, then verify the quantity.")
+                        : T(L"提示：“添加到背包”自动堆叠/建格，超重满格掉在地上",
                                  L"Tip: Give Item stacks/allocates; overflow drops at feet");
                     infoCol = kTextSecondary;
                 } else {
@@ -6173,7 +6175,7 @@ private:
                 } else {
                     subText = T(L"等待角色坐标同步...", L"Syncing hero coordinates...");
                 }
-                subText += !snapshot_.writeAllowed ? T(L"  ·  只读", L"  ·  Read only") : snapshot_.shortcutBridgeReady
+                subText += !snapshot_.realmWriteAllowed ? T(L"  ·  只读", L"  ·  Read only") : snapshot_.shortcutBridgeReady
                     ? T(L"  ·  原生桥就绪", L"  ·  Sim Bridge Ready")
                     : T(L"  ·  原生桥未就绪", L"  ·  Sim Bridge N/A");
                 subCol = snapshot_.shortcutBridgeReady ? kStatusConnected : kStatusWaiting;
@@ -6205,7 +6207,7 @@ private:
         {
             const RECT& rc = layout_.shortcutListCard;
             DrawPainterlyCardHeader(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Shortcuts"),
-                                    !snapshot_.writeAllowed ? T(L"按距离升序 · 请在游戏内靠近互动", L"Sorted by distance · Interact in game")
+                                    !snapshot_.realmWriteAllowed ? T(L"按距离升序 · 请在游戏内靠近互动", L"Sorted by distance · Interact in game")
                                     : T(L"按距离升序 · 双击条目直接触发游戏原生交互", L"Sorted by distance · Double-click any row to trigger"),
                                     kTextMuted, venompoolFonts_.small, nrfw::UiSprite::IconShortcutDoor);
 
@@ -6269,7 +6271,9 @@ private:
                                venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
                 std::wstring hintLine;
-                if (sel->isDisabled) {
+                if (!snapshot_.realmWriteAllowed) {
+                    hintLine = T(L"机关会改变共享场景。可查看状态和位置，直接触发仅限单人王国。", L"Shared world state. Location and status only in co-op.");
+                } else if (sel->isDisabled) {
                     hintLine = T(L"⚠ 该机关受剧情或前置条件锁定，游戏当前禁止互动。",
                                  L"⚠ This mechanism is currently disabled by quest/prerequisite state.");
                 } else if (sel->kind == nrfw::ShortcutKind::PushCog) {
@@ -6683,7 +6687,7 @@ private:
             const int hkPadY = (h <= S(24)) ? S(3) : S(5);
             RECT hkRc = { xCursor, hkPadY, xCursor + S(28), h - hkPadY };
             DrawRoundRect(hdc, hkRc, S(4), meta.active ? kAccentGoldDim : RGB(0x1E, 0x1B, 0x18), CLR_INVALID, 0);
-            DrawTextStyled(hdc, meta.hotkeyLabel ? meta.hotkeyLabel : L"", hkRc, venompoolFonts_.monoBold,
+            DrawTextStyled(hdc, meta.pending ? L"..." : meta.hotkeyLabel ? meta.hotkeyLabel : L"", hkRc, venompoolFonts_.monoBold,
                            meta.active ? kAccentGold : kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             const int swW = S(34), swH = S(17);

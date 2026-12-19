@@ -227,6 +227,12 @@ export class TrainerApiClient {
           err.status = 409;
           throw err;
         }
+        if (!snap.realmWriteAllowed && (path === '/api/shortcuts/trigger' ||
+            (path === '/api/toggles' && Object.hasOwn(body, 'freeUpgrades')))) {
+          const err = new Error(t('会影响共享王国的操作仅限单人', 'World changes require a solo realm.'));
+          err.status = 409;
+          throw err;
+        }
         if (body.worldRevision !== undefined && body.worldRevision !== snap.worldRevision) {
           const err = new Error('会话已变化，请刷新后重试 / Session changed. Refresh and retry.');
           err.status = 409;
@@ -255,6 +261,11 @@ export class TrainerApiClient {
     if (this.connectionState === state) return;
     if (state === 'auth' || state === 'offline') this.lastSnapshot = null;
     this.connectionState = state;
+    if (state === 'offline' || state === 'auth') {
+      // Drop the old controls and modal targets even when SSE stops abruptly.
+      this._emit('snapshot', { connected: false, inWorld: false, worldRevision: null,
+        writeAllowed: false, realmWriteAllowed: false, classInsights: [], bagItems: [], shortcuts: [], toggles: {} });
+    }
     this._emit('status', { state, snapshot: this.lastSnapshot, info: this.info });
   }
 
@@ -345,6 +356,9 @@ export class TrainerApiClient {
           bi.facet.guid = String(bi.facet.guid);
         }
       }
+    }
+    if (Array.isArray(data.shortcuts)) {
+      for (const sc of data.shortcuts) sc.worldRevision = data.worldRevision;
     }
     this.lastSnapshot = data;
     this._lastBagRev = Number.isFinite(data.bagRevision) ? data.bagRevision : this._lastBagRev;
@@ -526,7 +540,7 @@ export class TrainerApiClient {
     const on = s?.toggles?.freeUpgrades === true;
     const starting = s?.freeUpgradesStarting === true;
     const restoring = s?.freeUpgradesRestorePending === true;
-    const available = !restoring && (on || starting ||
+    const available = s?.realmWriteAllowed === true && s.writeAllowed && Number.isSafeInteger(s.worldRevision) && !restoring && (on || starting ||
       (s?.connected === true && s.inWorld === true && s.freeUpgradesAvailable === true));
     const hint = restoring ? t('正在还原费用，请暂停交易', 'Restoring costs. Pause purchases.')
       : starting ? t('正在核验，再按一次取消', 'Checking realm. Press again to cancel.')
@@ -687,6 +701,7 @@ export class TrainerApiClient {
 
   triggerShortcut(req) {
     return this._postAction('/api/shortcuts/trigger', {
+      worldRevision: req.worldRevision,
       instanceGuid: Number(req.instanceGuid) || 0,
       entityIndex: Number(req.entityIndex ?? -1),
       entityVersion: Number(req.entityVersion) || 0,

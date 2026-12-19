@@ -150,6 +150,7 @@ struct Realm {
     explicit Realm(TrainerEngine::Impl& engine) {
         auto& set = sets[1];
         set.componentId = 1;
+        set.count = 1;
         set.componentStride = sizeof(hero.data);
         set.denseBlockCapacity = set.denseBlockArrayCount = 1;
         set.denseBlockOffset = 8;
@@ -197,7 +198,7 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     LiveSnapshot snap{};
     Realm realm(e);
     e.running = true;
-    e.writableRevision = 17;
+    e.realmRevision = e.writableRevision = 17;
     CHECK(!trainer.SetFreeUpgrades(16, true));
     auto tick = [&] { e.UpdateUpgradeCosts(&realm.world, snap); };
     auto enable = [&] {

@@ -528,9 +528,10 @@ function renderConnectionPill() {
 
   if (s.connected && s.inWorld) {
     pill.classList.add(s.writeAllowed || s.coopAvailable ? 'conn-online' : 'conn-waiting');
-    label.textContent = s.coopAvailable ? t('联机', 'Co-op') : s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
+    label.textContent = s.coopAvailable ? t('联机 · 仅本人', 'Co-op · Self') + ' P' + s.localPlayer : s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
     if (!s.writeAllowed && s.statusMessage) tags.unshift(s.statusMessage);
-    if (s.pid) tags.unshift(`PID ${s.pid}`);
+    if (s.coopAvailable) tags.unshift(s.playerCount + t(' 人', ' active'));
+    else if (s.pid) tags.unshift(`PID ${s.pid}`);
     if (s.hasVerifiedFrame && s.hasPredictedFrame) tags.push('V+P');
     else if (s.hasVerifiedFrame) tags.push('V');
     if (s.simBridgeReady) tags.push('Sim');
@@ -681,11 +682,25 @@ function renderVitalsAndToggles() {
   }
 
   const toggles = s.toggles || {};
-  for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
+  const hint = document.querySelector('[data-i18n="secToggles"]');
+  if (hint) hint.textContent = s.pendingToggleMask ? t('… 待本机确认，可再次点击取消', '… Pending locally. Click to cancel.')
+    : s.coopAvailable ? t('联机 · 仅本人，可能回滚或不同步', 'Self only · Rollback or desync possible')
+    : t('实时开关 (F1–F7)', 'Live Toggles (F1–F7)');
+  for (const [i, btn] of document.querySelectorAll('#togglesGrid .toggle-tile').entries()) {
     btn.disabled = !s.writeAllowed;
     const key = btn.dataset.toggle;
     if (key === 'freeUpgrades') renderUpgradeControl();
-    else btn.setAttribute('aria-pressed', toggles[key] ? 'true' : 'false');
+    else {
+      const pending = !!(s.pendingToggleMask & (1 << i));
+      const pressed = toggles[key] ? 'true' : 'false';
+      if (btn.getAttribute('aria-pressed') !== pressed && !pending && s.writeAllowed)
+        playSfx(toggles[key] ? 'toggleOn' : 'toggleOff');
+      btn.setAttribute('aria-pressed', pressed);
+      btn.setAttribute('aria-busy', String(pending));
+      const chip = btn.querySelector('.toggle-hotkey');
+      const hotkey = pending ? '…' : 'F' + (i + 1);
+      if (chip && chip.textContent !== hotkey) chip.textContent = hotkey;
+    }
   }
 
   // SSE can report a completed toggle on a vitals-only update.
@@ -1362,7 +1377,7 @@ function renderShortcuts() {
     : '(—, —, —)';
 
   const bridgeBadge = $('scBridgeBadge');
-  bridgeBadge.textContent = s?.inWorld && !s.writeAllowed ? t('只读', 'Read only')
+  bridgeBadge.textContent = s?.inWorld && !s.realmWriteAllowed ? t('只读', 'Read only')
     : s?.shortcutBridgeReady ? t('桥接就绪', 'Bridge Ready') : t('等待扫描...', 'Scanning...');
   bridgeBadge.className = `badge ${s?.shortcutBridgeReady ? 'badge-green' : 'badge-amber'}`;
 
@@ -1427,7 +1442,7 @@ function renderShortcuts() {
       el('td', {}, el('button', {
         type: 'button',
         className: 'btn btn-xs btn-primary',
-        disabled: !s?.writeAllowed,
+        disabled: !s?.realmWriteAllowed,
         textContent: t('触发', 'Trigger'),
         onclick: (e) => {
           e.stopPropagation();
@@ -1679,11 +1694,8 @@ function bindEvents() {
         if (control.available) api.setToggles({ freeUpgrades: control.next }).catch(() => {});
         return;
       }
-      const cur = btn.getAttribute('aria-pressed') === 'true';
-      const next = !cur;
-      btn.setAttribute('aria-pressed', next ? 'true' : 'false');
-      playSfx(next ? 'toggleOn' : 'toggleOff');
-      api.setToggles({ [key]: next }).catch(() => {});
+      const snap = state.snapshot;
+      if (snap?.writeAllowed) api.setToggles({ [key]: !snap.toggles?.[key], worldRevision: snap.worldRevision }).catch(() => {});
     });
   }
 
@@ -2114,8 +2126,8 @@ function wireApiEvents() {
         '#btnActiveSet', '#btnActiveMax', '[data-active-delta]', '#btnClassSet', '#btnClassMax',
         '[data-class-delta]', '#btnAllAdd10k', '#btnUnlockAllClasses', '#btnGoldSet', '[data-gold-delta]',
         '#btnCrucibleSet', '#btnGiveItem', '#btnTransformItem', '#btnAffixApply',
-        '#btnScTriggerSel', '#btnScTriggerNearest',
       ].join(','))) control.disabled = !snap.writeAllowed;
+      $('btnScTriggerSel').disabled = $('btnScTriggerNearest').disabled = !snap.realmWriteAllowed;
     }
     state.snapshot = snap;
     renderConnectionPill();

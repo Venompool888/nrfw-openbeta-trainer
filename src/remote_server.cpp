@@ -1032,6 +1032,10 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.inWorld);
     out += ",\"writeAllowed\":";
     AppendJsonBool(out, snap.writeAllowed);
+    out += ",\"realmWriteAllowed\":";
+    AppendJsonBool(out, snap.realmWriteAllowed);
+    out += ",\"pendingToggleMask\":";
+    AppendJsonU64(out, snap.pendingToggleMask);
     out += ",\"coopAvailable\":";
     AppendJsonBool(out, snap.coopAvailable);
     out += ",\"localPlayer\":";
@@ -2393,6 +2397,11 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 409, "Conflict", WideToUtf8(snap.statusMessage));
                 return;
             }
+            if (!snap.realmWriteAllowed && (path == "/api/shortcuts/trigger" ||
+                (path == "/api/toggles" && root.Find("freeUpgrades")))) {
+                SendJsonError(s, 409, "Conflict", englishUi.load() ? "Solo realm only" : "此操作会影响王国，仅限单人");
+                return;
+            }
             revision = snap.worldRevision;
             int64_t origin = 0;
             // A delayed request without a revision cannot be attributed to a character.
@@ -2406,32 +2415,35 @@ struct RemoteServer::Impl {
         }
 
         if (path == "/api/toggles") {
-            bool ok = true;
-            // Validate the new toggle before applying any part of a batched request.
-            if (root.Find("freeUpgrades")) {
-                bool enabled = false;
-                if (!TryGetBool(root, "freeUpgrades", enabled)) {
-                    SendJsonError(s, 400, "Bad Request", "invalid_free_upgrades");
+            // A mixed or malformed request must never turn on a subset.
+            TogglePatch patch{};
+            size_t fields = 0;
+            for (const auto& [key, val] : root.objVal) {
+                if (key == "worldRevision") continue;
+                std::optional<bool>* field = nullptr;
+                if (key == "lockHp") field = &patch.lockHp;
+                else if (key == "lockStamina") field = &patch.lockStamina;
+                else if (key == "infiniteFocus") field = &patch.infiniteFocus;
+                else if (key == "invincible") field = &patch.invincible;
+                else if (key == "invisible") field = &patch.invisible;
+                else if (key == "infiniteDurability") field = &patch.infiniteDurability;
+                else if (key == "freeUpgrades") field = &patch.freeUpgrades;
+                if (!field || field->has_value() || val.type != JsonValue::Type::Bool) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_toggle");
                     return;
                 }
-                if (enabled && !engine->GetSnapshot().freeUpgradesAvailable) {
-                    SendJsonError(s, 409, "Conflict", "free_upgrades_unavailable");
-                    return;
-                }
-                if (!engine->SetFreeUpgrades(revision, enabled)) {
-                    SendJsonError(s, 409, "Conflict", "request_rejected");
-                    return;
-                }
+                *field = val.boolVal;
+                ++fields;
             }
-            bool b = false;
-            if (TryGetBool(root, "lockHp", b)) ok &= engine->SetLockHp(revision, b);
-            if (TryGetBool(root, "lockStamina", b)) ok &= engine->SetLockStamina(revision, b);
-            if (TryGetBool(root, "infiniteFocus", b)) ok &= engine->SetInfiniteFocus(revision, b);
-            if (TryGetBool(root, "invincible", b)) ok &= engine->SetInvincible(revision, b);
-            if (TryGetBool(root, "invisible", b)) ok &= engine->SetInvisible(revision, b);
-            if (TryGetBool(root, "infiniteDurability", b)) ok &= engine->SetInfiniteDurability(revision, b);
-            if (ok) SendJsonOk(s);
-            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            if (!fields) {
+                SendJsonError(s, 400, "Bad Request", "missing_toggle");
+            } else if (patch.freeUpgrades.value_or(false) && !engine->GetSnapshot().freeUpgradesAvailable) {
+                SendJsonError(s, 409, "Conflict", "free_upgrades_unavailable");
+            } else if (!engine->SetToggles(revision, patch)) {
+                SendJsonError(s, 409, "Conflict", "request_rejected");
+            } else {
+                SendJsonOk(s);
+            }
             return;
         }
 

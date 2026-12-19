@@ -69,7 +69,28 @@ if (mobile) {
 }
 api._handleSnapshot({ ...input, worldRevision: 24, coopAvailable: false });
 assert.ok(tiles.every(el => button(el).disabled));
-api._handleSnapshot({ ...input, worldRevision: 25, coopAvailable: false, writeAllowed: true, freeUpgradesAvailable: true });
+const coop = { ...input, writeAllowed: true, realmWriteAllowed: false, worldRevision: 241, freeUpgradesAvailable: true };
+api._handleSnapshot(coop);
+assert.deepEqual(labels().slice(0, 6), originals.slice(0, 6));
+assert.equal(button(tiles[6]).disabled, true);
+assert.equal(document.getElementById(mobile ? 'btn-trigger-nearest' : 'btnScTriggerNearest').disabled, true);
+for (const el of tiles.slice(0, 6)) {
+  assert.equal(button(el).disabled, false);
+  button(el).click();
+}
+assert.deepEqual(sent.filter(([path]) => path === '/api/toggles').map(([,body]) => {
+  assert.equal(body.worldRevision, 241);
+  return Object.keys(body).find(key => key !== 'worldRevision');
+}), ['lockHp', 'lockStamina', 'infiniteFocus', 'invincible', 'invisible', 'infiniteDurability']);
+api._handleVitals({ worldRevision: 241, pendingToggleMask: 8, toggles: { invincible: true } });
+assert.equal(button(tiles[3]).getAttribute('aria-busy'), 'true');
+api._handleVitals({ worldRevision: 241, pendingToggleMask: 0, toggles: { invincible: true } });
+assert.equal(button(tiles[3]).getAttribute('aria-busy'), 'false');
+api.disconnect();
+assert.ok(tiles.every(el => button(el).disabled));
+api._stopped = false;
+api.connectionState = 'sse';
+api._handleSnapshot({ ...input, worldRevision: 25, coopAvailable: false, writeAllowed: true, realmWriteAllowed: true, freeUpgradesAvailable: true });
 assert.ok(tiles.every(el => !button(el).disabled));
 assert.deepEqual(labels().slice(0, 6), originals.slice(0, 6));
 button(tiles[0]).click();

@@ -564,7 +564,7 @@ function updateStatusPill() {
   } else if (api.connectionState === 'offline') {
     txt.textContent = t('离线', 'Offline');
   } else if (snap && snap.connected && snap.inWorld) {
-    txt.textContent = snap.coopAvailable ? t('联机', 'Co-op') + ' · P' + snap.localPlayer + ' · ' + snap.playerCount + t('人', ' active')
+    txt.textContent = snap.coopAvailable ? t('联机 · 本人', 'Co-op · Self') + ' · P' + snap.localPlayer + ' · ' + snap.playerCount + t('人', ' active')
       : snap.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
     pill.classList.add(snap.writeAllowed || snap.coopAvailable ? 'is-online' : 'is-waiting');
   } else if (snap && snap.connected) {
@@ -811,7 +811,9 @@ function renderVitals(snap) {
 
   // Sync toggles
   const tgl = snap.toggles || {};
-  for (const k of TOGGLE_KEYS) {
+  $('hint-toggles').textContent = snap.pendingToggleMask ? t('… 待确认，可再按取消', '… Pending. Tap to cancel.')
+    : snap.coopAvailable ? t('仅本人 · 可能回滚或不同步', 'Self only · May roll back') : 'F1–F7';
+  for (const [i, k] of TOGGLE_KEYS.entries()) {
     const input = $(`tgl-${k}`);
     if (!input) continue;
     if (k === 'freeUpgrades') {
@@ -822,7 +824,14 @@ function renderVitals(snap) {
     const on = Boolean(tgl[k]);
     if (input.checked !== on) input.checked = on;
     const tile = input.closest('.m3-toggle-tile');
-    if (tile) tile.classList.toggle('is-on', on);
+    if (tile) {
+      tile.classList.toggle('is-on', on);
+      const pending = !!(snap.pendingToggleMask & (1 << i));
+      input.setAttribute('aria-busy', String(pending));
+      const chip = tile.querySelector('.toggle-key');
+      const hotkey = pending ? 'F' + (i + 1) + ' …' : 'F' + (i + 1);
+      if (chip && chip.textContent !== hotkey) chip.textContent = hotkey;
+    }
   }
 
   // Level & Cerim badges (don't overwrite focused inputs)
@@ -1606,7 +1615,7 @@ function getFilteredShortcuts(snap) {
 
 function renderShortcuts(snap, force = false) {
   const bridge = $('badge-shortcut-bridge');
-  if (snap?.inWorld && !snap.writeAllowed) {
+  if (snap?.inWorld && !snap.realmWriteAllowed) {
     bridge.textContent = t('只读', 'Read only');
     bridge.style.color = '';
   } else if (snap && snap.shortcutBridgeReady) {
@@ -1690,7 +1699,7 @@ function renderShortcuts(snap, force = false) {
 
     const trig = el('button', 'sc-trigger-btn', sc.isOpen && sc.isReusable ? t('再次', 'Again') : t('触发', 'Open'));
     trig.type = 'button';
-    trig.disabled = !snap?.writeAllowed || Boolean(sc.isDisabled || (sc.isOpen && !sc.isReusable));
+    trig.disabled = !snap?.realmWriteAllowed || Boolean(sc.isDisabled || (sc.isOpen && !sc.isReusable));
     trig.addEventListener('click', () => {
       playSfx('primary');
       haptic('success');
@@ -1830,14 +1839,11 @@ function bindEvents() {
         if (control.available) api.setToggles({ freeUpgrades: control.next }).catch(() => {});
         return;
       }
-      const tile = input.closest('.m3-toggle-tile');
-      if (tile) tile.classList.toggle('is-on', next);
-      playSfx(next ? 'toggleOn' : 'toggleOff');
+      const snap = api.lastSnapshot;
+      input.checked = !!snap?.toggles?.[k];
+      if (!snap?.writeAllowed) return;
       haptic('toggle');
-      api.setToggles({ [k]: next }).catch(() => {
-        input.checked = !next;
-        if (tile) tile.classList.toggle('is-on', !next);
-      });
+      api.setToggles({ [k]: next, worldRevision: snap.worldRevision }).catch(() => {});
     });
   }
 
@@ -2273,9 +2279,10 @@ function bindEvents() {
         '[data-cerim-add]', '[data-cerim-set]', '#btn-classes-add-all', '#btn-classes-unlock-all',
         '#btn-gold-10g', '#btn-gold-100g', '#btn-crucible-1k', '#btn-toggle-currency-edit',
         '#btn-cur-gold-set', '#btn-cur-crucible-set', '#btn-unlock-recipes',
-        '#btn-trigger-nearest', '#btn-insp-save-stats', '#btn-insp-repair', '#btn-insp-transform',
+        '#btn-insp-save-stats', '#btn-insp-repair', '#btn-insp-transform',
         '#btn-insp-save-pot', '#btn-insp-save-affixes',
       ].join(','))) control.disabled = !snap.writeAllowed;
+      $('btn-trigger-nearest').disabled = !snap.realmWriteAllowed;
     }
     renderVitals(snap);
     renderClasses(snap);

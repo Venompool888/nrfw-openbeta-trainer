@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -277,6 +278,11 @@ enum class AttachError : uint8_t {
     WaitingForWorld = 8,
 };
 
+// F1 through F7 in UI order. Unspecified controls keep their current value.
+struct TogglePatch {
+    std::optional<bool> lockHp, lockStamina, infiniteFocus, invincible, invisible, infiniteDurability, freeUpgrades;
+};
+
 struct LiveSnapshot {
     // Connection & frame state
     bool connected = false;
@@ -284,7 +290,8 @@ struct LiveSnapshot {
     bool coopAvailable = false;
     int32_t localPlayer = 0;
     int32_t playerCount = 0;
-    bool writeAllowed = false; // Only a positively identified local solo session
+    bool writeAllowed = false; // Personal edits on a positively identified local hero
+    bool realmWriteAllowed = false; // World triggers and process-wide changes need a solo realm
     uint64_t worldRevision = 0; // Bind edits to the snapshot that populated the controls
     bool hasVerifiedFrame = false;
     bool hasPredictedFrame = false;
@@ -341,6 +348,7 @@ struct LiveSnapshot {
     uint64_t shortcutsRevision = 0;
 
     // Active toggle states
+    uint32_t pendingToggleMask = 0; // Bits 0..5, requested but not yet observed on both local frames
     bool lockHp = false;
     bool lockStamina = false;
     bool infiniteFocus = false;
@@ -403,6 +411,7 @@ public:
     // rejects stale or read-only submissions before queueing anything.
     // Real-time toggles (applied continuously on Verified + Predicted frames;
     // original flags are cleanly restored on toggle-off and Stop())
+    bool SetToggles(uint64_t revision, const TogglePatch& patch);
     bool SetLockHp(uint64_t revision, bool enabled);
     bool SetLockStamina(uint64_t revision, bool enabled);
     bool SetInfiniteFocus(uint64_t revision, bool enabled);

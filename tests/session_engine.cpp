@@ -32,7 +32,7 @@ constexpr EntityRef peerHero{3, -2147483647};
 
 struct FrameFixture {
     Block frame, info, masks, sets, lookup, blocks, controllers, hero, health, level;
-    Block inventory, wallet, equipment, shared, inventories, entries, items;
+    Block inventory, wallet, equipment, shared, inventories, entries, items, stamina, focus;
     FrameFixture(bool verified) {
         frame.put(kOffFrameVerified, uint8_t(verified));
         frame.put(kOffFrameNumber, 10);
@@ -40,11 +40,11 @@ struct FrameFixture {
         frame.link(kOffFrameInfo, info);
         frame.link(kOffFrameComponentMasks, masks);
         frame.link(kOffFrameSparseSets, sets);
-        frame.put(kOffFrameSparseSetsLength, 8);
+        frame.put(kOffFrameSparseSetsLength, 10);
         frame.put(kOffFrameActivePlayers, 1);
         for (auto ref : {localHero, peerHero}) {
             info.put(ref.index * kEntityInfoStride, ref);
-            masks.put(ref.index * 8, 0xfe);
+            masks.put(ref.index * 8, 0x3fe);
         }
         auto component = [&](int id, Block& storage, int stride) {
             SparseSetRaw ss{};
@@ -67,6 +67,8 @@ struct FrameFixture {
         component(5, inventory, 0x30);
         component(6, wallet, 0x30);
         component(7, equipment, 0x140);
+        component(8, stamina, 0x80);
+        component(9, focus, 0x80);
         frame.link(kOffFrameSharedPredictedData, shared);
         shared.link(0x18, inventories);
         inventories.link(0x10, entries);
@@ -229,6 +231,112 @@ struct EngineFixture {
         verified.frame.put(kOffFrameRuntimeConfig, uintptr_t{});
     }
 
+    // Two independent player slots and two separate frame images. P1 is
+    // first in both dense controller lists. Only P2 belongs to this trainer.
+    void sharedHero() {
+        session.put(kOffSessionDefinitionType, 2);
+        quantum.put(kOffQuantumMode, 0);
+        net.link(0, view);
+        refs.put(0x20, 2);
+        localView.put(kOffPlayerViewPlayerRef, 2);
+        worker.compIds.stamina = 8;
+        worker.compIds.focus = 9;
+        worker.compIds.inventory = 5;
+        worker.compIds.heroInventory = 6;
+        worker.compIds.equipment = 7;
+        for (auto* f : {&verified, &predicted}) {
+            f->frame.put(kOffFrameActivePlayers, 3);
+            f->sets.put(kSparseSetStride + offsetof(SparseSetRaw, count), 2);
+            f->controllers.put(32 + kOffPlayerCtrlHero, peerHero);
+            f->controllers.put(32 + kOffPlayerCtrlPlayerRef, 1);
+            f->controllers.put(32 + 0x258 + kOffPlayerCtrlPlayerRef, 2);
+            f->controllers.put(32 + 0x258 + kOffPlayerCtrlHero, localHero);
+            // Simulate a separate peer component following each owned slot.
+            for (auto pair : {std::pair{3, &f->health}, {4, &f->level}, {8, &f->stamina}, {9, &f->focus}}) {
+                f->sets.put(pair.first * kSparseSetStride + offsetof(SparseSetRaw, count), 2);
+                pair.second->put(8, peerHero);
+            }
+            f->lookup.put(peerHero.index * sizeof(uint16_t), uint16_t{1});
+            f->health.put(32 + kOffHealthCap, int64_t{3 * kFpOne / 4});
+            f->health.put(32, int64_t{24 * kFpOne});
+            f->stamina.put(32, int64_t{9 * kFpOne});
+            f->focus.put(32, int64_t{6 * kFpOne});
+            f->stamina.put(32 + kOffStaminaMaxAmount, int64_t{123 * kFpOne});
+            f->focus.put(32 + kOffFocusMaxAmount, int64_t{90 * kFpOne});
+            f->stamina.put(32 + kOffStaminaCap, int64_t{kFpOne});
+            f->focus.put(32 + kOffFocusCap, int64_t{kFpOne});
+            f->items.put(kOffItemHasDurability, uint8_t{1});
+            f->items.put(kOffItemDurability, 11);
+            f->items.put(kOffItemMaxDurability, 98);
+            for (auto* res : {&f->health, &f->stamina, &f->focus})
+                res->put(32 + 0x80, int64_t{37 * kFpOne});
+            f->level.put(32 + 0x30 + kOffLevelValue, 19);
+        }
+        auto snap = tick();
+        assert(snap.coopAvailable && snap.writeAllowed && snap.localPlayer == 2);
+        const auto rev = snap.worldRevision;
+        assert(!engine.SetFreeUpgrades(rev, true));
+        assert(!engine.RequestTriggerShortcut(rev, 1, 1, -2, ShortcutKind::PushCog, false));
+        TogglePatch mixed{};
+        mixed.lockHp = mixed.freeUpgrades = true;
+        assert(!engine.SetToggles(rev, mixed));
+        assert(!tick().lockHp);
+        assert(engine.SetInvincible(rev, true));
+        assert(tick().pendingToggleMask == 8); // no active simulation hook
+        assert(engine.SetInvincible(rev, false));
+        assert(engine.SetLockHp(rev, true));
+        assert(!tick().pendingToggleMask);
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->health.number(32) == 75 * kFpOne);
+            assert(f->stamina.number(32) == 9 * kFpOne && f->focus.number(32) == 6 * kFpOne);
+            assert(f->health.data[32 + kOffHealthPreventDeath] == 0);
+            assert(f->items.number(kOffItemDurability) == 11);
+        }
+        assert(engine.SetLockStamina(rev, true));
+        assert(engine.SetInfiniteFocus(rev, true));
+        assert(engine.SetInfiniteDurability(rev, true));
+        assert(engine.RequestSetLevel(rev, 24));
+        for (int i = 0; i < 5; ++i) {
+            // Simulate repeated damage, costs and rollback rewriting local resources.
+            for (auto* f : {&verified, &predicted}) {
+                f->health.put(32, int64_t{1 + i});
+                f->stamina.put(32, int64_t{0});
+                f->focus.put(32, int64_t{0});
+                f->items.put(kOffItemDurability, 3);
+            }
+            snap = tick();
+            assert(snap.hp == 75 && snap.stamina == 123 && snap.focus == 90);
+            for (auto* f : {&verified, &predicted}) {
+                assert(f->health.number(32) == 75 * kFpOne);
+                assert(f->stamina.number(32) == 123 * kFpOne);
+                assert(f->focus.number(32) == 90 * kFpOne);
+                assert(f->items.number(kOffItemDurability) == 98);
+                assert(f->currentLevel() == 24);
+                assert(f->level.number(32 + 0x30 + kOffLevelValue) == 19);
+                for (auto* res : {&f->health, &f->stamina, &f->focus})
+                    assert(res->number(32 + 0x80) == 37 * kFpOne);
+                assert(f->items.number(kOffItemCount) == 2);
+            }
+        }
+        assert(engine.SetLockHp(rev, false));
+        predicted.health.put(32, int64_t{23 * kFpOne});
+        tick();
+        assert(predicted.health.number(32) == 23 * kFpOne);
+        assert(engine.SetLockHp(rev, true));
+        verified.controllers.put(32 + kOffPlayerCtrlHero, localHero); // two owners
+        assert(!tick().inWorld);
+        assert(predicted.health.number(32) == 23 * kFpOne);
+        checkRejected(rev);
+        verified.controllers.put(32 + kOffPlayerCtrlHero, peerHero);
+        snap = tick();
+        assert(snap.worldRevision != rev && !snap.lockHp && !snap.lockStamina && !snap.infiniteFocus);
+        assert(!snap.infiniteDurability && !snap.freeUpgradesAvailable);
+        assert(engine.RequestSetLevel(snap.worldRevision, 50));
+        session.put(kOffSessionDefinitionType, 7);
+        assert(!tick().writeAllowed && verified.currentLevel() == 24);
+        std::puts("PASS co-op P2 F1/F2/F3/F6 repeated costs, two frames, peer isolation and stale edits");
+    }
+
     void cooperativeControls() {
         session.put(0x2b4, 2);
         quantum.put(0x90, 0);
@@ -238,7 +346,7 @@ struct EngineFixture {
         worker.compIds.equipment = 7;
         verified.health.put(32 + kOffHealthAmount, int64_t{90 * kFpOne});
         auto online = tick();
-        assert(online.coopAvailable && !online.writeAllowed && online.inWorld);
+        assert(online.coopAvailable && online.writeAllowed && !online.realmWriteAllowed && online.inWorld);
         assert(online.localPlayer == 1 && online.playerCount == 1);
         assert(!online.simBridgeReady && !online.shortcutBridgeReady);
         auto rev = online.worldRevision;
@@ -254,7 +362,8 @@ struct EngineFixture {
         worker.compIds.inventory = worker.compIds.heroInventory = worker.compIds.equipment = 0;
 
 
-        checkRejected(rev); // game mutations remain separate
+        assert(!engine.SetFreeUpgrades(rev, true));
+        assert(!engine.RequestTriggerShortcut(rev, 1, 1, 1, ShortcutKind::PushCog, false));
         assert(worker.commandQueue.empty());
         for (auto* f : {&verified, &predicted}) f->frame.put(kOffFrameActivePlayers, 3);
         online = tick();
@@ -419,6 +528,7 @@ struct EngineFixture {
 }
 
 int main() {
+    std::make_unique<nrfw::EngineFixture>()->sharedHero();
     nrfw::EngineFixture fixture;
     fixture.run();
     std::puts("session tests passed");
