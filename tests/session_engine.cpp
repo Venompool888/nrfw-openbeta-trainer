@@ -77,6 +77,23 @@ void TestSupplies() {
         sample(80, 33000);
         assert(sample(10, 34000) == CoopAssist::Count);
     }
+    // Drinking a vial must not block the food slot for 30 seconds.
+    CoopMonitor independent;
+    item.itemGuid = 3723253211931617654LL;
+    item.equipSlotIndex = kQuickSlot;
+    auto food = item;
+    food.itemGuid = 4447920109930538643LL;
+    food.equipSlotIndex = kFoodSlot;
+    food.itemRef = {7, 3};
+    bag->push_back(food);
+    auto both = CoopBit(CoopAssist::Food) | CoopBit(CoopAssist::Focus);
+    snap.hp = snap.focus = 90;
+    independent.Update(snap, both, 1);
+    snap.focus = 10;
+    assert(independent.Update(snap, both, 2).action == CoopAssist::Focus);
+    snap.hp = 30;
+    assert(independent.Update(snap, both, 3000).action == CoopAssist::Food);
+
     CoopMonitor alarm;
     snap.hp = 50;
     const auto warn = CoopBit(CoopAssist::Warning);
@@ -158,7 +175,7 @@ struct EngineFixture {
         worker.gameAssembly.base = 1;
         worker.running = true;
         worker.sendCoopKey = CaptureKey;
-        worker.coopKeys = L"FQC";
+        worker.coopKeys = L"FQCE";
         worker.runtimeResolved = true;
         worker.compIds.playerController = 1;
         worker.compIds.hero = 2;
@@ -307,6 +324,7 @@ struct EngineFixture {
             assert(tick().coopMask & CoopBit(a));
         }
         assert(online.bagItems.size() == 1 && online.bagItems[0].equipped);
+        assert(online.supplyMask == CoopBit(CoopAssist::Food));
         assert(!sentCount);
         verified.health.put(32 + kOffHealthAmount, int64_t{35 * kFpOne});
         tick();
@@ -315,7 +333,7 @@ struct EngineFixture {
         assert(verified.items.number(kOffItemCount) == 2); // no item or HP writes
         verified.health.put(32 + kOffHealthAmount, int64_t{90 * kFpOne});
         tick();
-        worker.coopMonitor.nextSupply = 0;
+        worker.coopMonitor.nextFood = 0;
         predicted.equipment.put(32 + kOffEquipCompItems + kFoodSlot * 8, ItemRefHandle{77, 1});
         verified.health.put(32 + kOffHealthAmount, int64_t{35 * kFpOne});
         tick();
@@ -324,10 +342,50 @@ struct EngineFixture {
         tick();
         tick();
         assert(sentCount == 2 && lastKey == L'C'); // single request
+        auto shortcuts = std::make_shared<std::vector<ShortcutSnapshot>>(1);
+        auto& s = shortcuts->front();
+        s.instanceGuid = 12;
+        s.entityIndex = 23;
+        s.entityVersion = -42;
+        s.distance = 1.5f;
+        online.shortcuts = shortcuts;
+        assert(!online.NearbyInteraction());
+        online.heroPosValid = true;
+        s.isDisabled = true;
+        assert(!online.NearbyInteraction());
+        s.isDisabled = false;
+        s.distance = 2.1f;
+        assert(!online.NearbyInteraction());
+        s.distance = 1.9f;
+        shortcuts->push_back(s);
+        assert(!online.NearbyInteraction());
+        shortcuts->pop_back();
+        assert(online.NearbyInteraction());
+        worker.snapshot = online;
+        worker.nextManualMs = 0;
+        assert(!engine.RequestCoopInteract(rev - 1, 12, 23, -42));
+        assert(!engine.RequestCoopInteract(rev, 12, 23, 99));
+        assert(engine.RequestCoopInteract(rev, 12, 23, -42));
+        auto request = worker.manualControl;
+        worker.manualControl = {};
+        worker.UpdateCoopAssists(online, request);
+        assert(sentCount == 3 && lastKey == L'E');
+        shortcuts->front().entityVersion++;
+        worker.UpdateCoopAssists(online, request);
+        assert(sentCount == 3); // entity version changed after admission
+        shortcuts->front().entityVersion--;
+        request.expires = 1;
+        worker.UpdateCoopAssists(online, request);
+        assert(sentCount == 3); // no late key
+        worker.nextManualMs = 0;
+        assert(engine.RequestCoopInteract(rev, 12, 23, -42));
+        tick(); // fixture has no live transforms
+        assert(sentCount == 3);
         verified.wallet.put(32 + kOffHeroInvGold, 447);
         verified.entries.put(kOffIl2CppArrData + 0x18, 2); // temporary count > capacity
         engine.RequestRefreshBag();
-        assert(tick().gold == 447);
+        auto trade = tick();
+        assert(trade.gold == 447 && trade.bagItems.empty() && !trade.supplyMask);
         verified.wallet.put(32 + kOffHeroInvGold, 0);
         verified.entries.put(kOffIl2CppArrData + 0x18, 1);
         worker.compIds.inventory = worker.compIds.heroInventory = worker.compIds.equipment = 0;

@@ -49,6 +49,7 @@ void CheckHttp(TrainerEngine& engine) {
     const auto rev = std::to_string(snap.worldRevision);
     post("/api/coop/assist", R"({"action":0,"enabled":true,"worldRevision":)" + rev + "}",
          snap.coopAvailable ? 200 : 409);
+    post("/api/coop/interact", R"({"instanceGuid":12,"entityIndex":23,"entityVersion":-42,"worldRevision":)" + rev + "}", 409);
     if (snap.coopAvailable) {
         post("/api/coop/assist", R"({"action":2,"enabled":true,"worldRevision":0})", 409);
         post("/api/coop/assist", R"({"action":6,"enabled":true,"worldRevision":)" + rev + "}", 400);

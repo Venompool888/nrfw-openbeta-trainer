@@ -56,7 +56,8 @@ inline const BagItemSnapshot* EquippedSupply(const LiveSnapshot& snap, CoopAssis
 // loss, respawn, invalid sample, new session or competing higher priority action.
 struct CoopMonitor {
     uint32_t armed = 0;
-    uint64_t nextSupply = 0;
+    uint64_t nextFood = 0;
+    uint64_t nextQuick = 0;
     uint64_t nextWarning = 0;
 
     struct Decision {
@@ -91,10 +92,11 @@ struct CoopMonitor {
         }
 
         auto choose = [&](CoopAssist action, float current, float maxValue, int limit) {
-            if (crossed(action, current, maxValue, limit) && now >= nextSupply &&
+            auto& readyAt = action == CoopAssist::Food ? nextFood : nextQuick;
+            if (crossed(action, current, maxValue, limit) && now >= readyAt &&
                 result.action == CoopAssist::Count && EquippedSupply(snap, action)) {
                 result.action = action;
-                nextSupply = now + (action == CoopAssist::Food ? 10000 : 30000);
+                readyAt = now + (action == CoopAssist::Food ? 10000 : 30000);
             }
         };
         choose(CoopAssist::Food, snap.hp, snap.maxHp, 40);

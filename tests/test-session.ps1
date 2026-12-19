@@ -22,6 +22,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Engine or HTTP session tests failed.' }
     & node tests/session_companion.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Companion session tests failed.' }
+    if (Test-Path -LiteralPath 'obj/dom/node_modules/jsdom/package.json') {
+        foreach ($view in 'pc', 'mobile') {
+            & node tests/session_views.mjs $view
+            if ($LASTEXITCODE -ne 0) { throw "$view UI event tests failed." }
+        }
+    } else {
+        Write-Host 'Optional UI tests skipped. Install jsdom@26.1.0 under obj/dom to run them.'
+    }
 } finally {
     Pop-Location
 }

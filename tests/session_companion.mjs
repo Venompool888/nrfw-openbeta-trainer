@@ -50,12 +50,16 @@ for (const [index, key] of keys.entries()) {
   await api.setCoopAssist(index, true, 10);
   assert.deepEqual(sent.at(-1), { path: '/api/coop/assist', body: { worldRevision: 10, action: index, enabled: true } });
 }
+const nearby = { instanceGuid: 31, entityIndex: 1, entityVersion: -3 };
+await api.interactInCoop(nearby, 10);
+assert.deepEqual(sent.at(-1), { path: '/api/coop/interact', body: { ...nearby, worldRevision: 10 } });
+await assert.rejects(api.interactInCoop(nearby, 7), { status: 409 });
 await assert.rejects(api.setCoopAssist(1, true, 7), { status: 409 });
 await assert.rejects(api.setToggles({ lockHp: true }), { status: 409 });
 api._handleSnapshot({ worldRevision: 11, writeAllowed: true, coopAvailable: false });
 assert.equal(coopTile(api.lastSnapshot, keys[0], language), null);
 await assert.rejects(api.setCoopAssist(0, true, 11), { status: 409 });
-assert.equal(sent.length, 13);
+assert.equal(sent.length, 14);
 
 // Check the files actually shipped to desktop and Android.
 const read = (name) => fs.readFileSync(new URL('../' + name, import.meta.url));

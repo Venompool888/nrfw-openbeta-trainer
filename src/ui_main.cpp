@@ -2290,7 +2290,7 @@ private:
     std::wstring RegisterGlobalHotkeys() {
         std::wstring failed;
         auto tryReg = [&](int id, UINT vk, const wchar_t* name) {
-            if (!RegisterHotKey(hwnd_, id, 0, vk)) {
+            if (!RegisterHotKey(hwnd_, id, MOD_NOREPEAT, vk)) {
                 if (!failed.empty()) failed += L"/";
                 failed += name;
             }
@@ -3909,6 +3909,18 @@ private:
             true);
 
         const auto* sel = GetSelectedShortcut();
+        if (snapshot_.coopAvailable) {
+            const auto* nearby = snapshot_.NearbyInteraction();
+            auto matches = [&](const nrfw::ShortcutSnapshot* sc) {
+                return nearby && sc && nearby->instanceGuid == sc->instanceGuid && nearby->entityIndex == sc->entityIndex &&
+                       nearby->entityVersion == sc->entityVersion;
+            };
+            const auto action = std::wstring(T(L"游戏互动键 ", L"Interact ")) + snapshot_.coopKeys[3];
+            SetButtonTitleAndEnabled(ID_BTN_SC_TRIGGER, hBtnScTrigger_, action, matches(sel));
+            SetButtonTitleAndEnabled(ID_BTN_SC_TRIGGER_NEAREST, hBtnScTriggerNearest_,
+                T(L"附近互动 · 2 米内", L"Nearby · 2 m"), matches(FindNearestClosedShortcut()));
+            return;
+        }
         const bool bridgeOk = snapshot_.writeAllowed && snapshot_.shortcutBridgeReady;
         bool canTriggerSel = false;
         std::wstring trigLabel = T(L"触发互动（放下/开启）", L"Trigger Interact");
@@ -4027,6 +4039,11 @@ private:
     }
 
     void TriggerShortcutEntry(const nrfw::ShortcutSnapshot& sc) {
+        if (snapshot_.coopAvailable) {
+            if (!moonknightEngine_.RequestCoopInteract(snapshot_.worldRevision, sc.instanceGuid, sc.entityIndex, sc.entityVersion))
+                SetToast(T(L"请靠近单个可互动机关，距离需在 2 米内", L"Stand within 2 m of one interactable shortcut."), false);
+            return;
+        }
         if (!CanEditWorld()) return;
         if (!snapshot_.inWorld) {
             SetToast(T(L"请先进入游戏世界后再触发捷径互动", L"Enter the game world before triggering shortcuts"), false);
@@ -4082,8 +4099,10 @@ private:
         static_assert(ID_TOGGLE_DURABILITY - ID_TOGGLE_HP + 1 == int(nrfw::CoopAssist::Count));
         for (int i = 0; i < int(nrfw::CoopAssist::Count); ++i) {
             const int id = ID_TOGGLE_HP + i;
-            SetButtonTitleAndEnabled(id, GetDlgItem(hwnd_, id), snap.coopAvailable ? coop[i] : solo[i],
-                                     snap.writeAllowed || snap.coopAvailable);
+            std::wstring title = snap.coopAvailable ? coop[i] : solo[i];
+            if (snap.coopAvailable && i != int(nrfw::CoopAssist::Warning) && i != int(nrfw::CoopAssist::Sneak) &&
+                !(snap.supplyMask & (1u << i))) title += T(L" · 缺", L" · N/A");
+            SetButtonTitleAndEnabled(id, GetDlgItem(hwnd_, id), title, snap.writeAllowed || snap.coopAvailable);
         }
     }
 
@@ -4346,10 +4365,11 @@ private:
                                    (next.hasRecipeProgress != snapshot_.hasRecipeProgress) ||
                                    (next.learnedRecipeCount != snapshot_.learnedRecipeCount) ||
                                    (next.totalScribeRecipeCount != snapshot_.totalScribeRecipeCount);
+        const bool suppliesChanged = snapshot_.supplyMask != next.supplyMask;
         snapshot_ = std::move(next);
+        if (suppliesChanged || worldChanged) SyncAssistLabels(snapshot_);
         if (worldChanged) {
             SyncEditPermissions();
-            SyncAssistLabels(snapshot_);
             InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
         }
 
@@ -6265,7 +6285,9 @@ private:
                                venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
                 std::wstring hintLine;
-                if (!snapshot_.writeAllowed) {
+                if (snapshot_.coopAvailable) {
+                    hintLine = T(L"靠近后确认游戏内提示。伴侣可按互动键，目标由游戏决定。", L"Check the in-game prompt. The game chooses the interaction target.");
+                } else if (!snapshot_.writeAllowed) {
                     hintLine = T(L"根据方位和高差到达机关，再按游戏内互动键。", L"Follow the bearing and height, then interact in game.");
                 } else if (sel->isDisabled) {
                     hintLine = T(L"⚠ 该机关受剧情或前置条件锁定，游戏当前禁止互动。",

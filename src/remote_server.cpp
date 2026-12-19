@@ -1036,6 +1036,8 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.coopAvailable);
     out += ",\"coopMask\":";
     AppendJsonU64(out, snap.coopMask);
+    out += ",\"supplyMask\":";
+    AppendJsonU64(out, snap.supplyMask);
     out += ",\"coopKeys\":";
     AppendJsonWide(out, snap.coopKeys);
     out += ",\"localPlayer\":";
@@ -1234,6 +1236,7 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     if (includeLists) {
         out += ",\"shortcuts\":[";
         if (snap.shortcuts) {
+            const auto* nearby = snap.NearbyInteraction();
             for (size_t i = 0; i < snap.shortcuts->size(); ++i) {
                 const ShortcutSnapshot& sc = (*snap.shortcuts)[i];
                 if (i > 0) out.push_back(',');
@@ -1243,6 +1246,8 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
                 AppendJsonI64(out, sc.entityVersion);
                 out += ",\"instanceGuid\":";
                 AppendJsonI64(out, sc.instanceGuid);
+                out += ",\"canInteract\":";
+                AppendJsonBool(out, nearby == &sc);
                 out += ",\"kind\":";
                 AppendJsonI64(out, static_cast<uint8_t>(sc.kind));
                 out += ",\"isCore\":";
@@ -2385,7 +2390,7 @@ struct RemoteServer::Impl {
             path != "/api/zh-patch/hot-reload" && path != "/api/lang";
         if (editsGame) {
             const LiveSnapshot snap = engine->GetSnapshot();
-            const bool coopRequest = path == "/api/coop/assist";
+            const bool coopRequest = path == "/api/coop/assist" || path == "/api/coop/interact";
             if (coopRequest ? !snap.coopAvailable : !snap.writeAllowed) {
                 SendJsonError(s, 409, "Conflict", snap.coopAvailable
                     ? (englishUi.load() ? "This edit requires solo mode" : "此修改仅支持单人模式")
@@ -2404,6 +2409,19 @@ struct RemoteServer::Impl {
             }
         }
 
+        if (path == "/api/coop/interact") {
+            int32_t guid = 0, index = -1, version = 0;
+            if (!TryGetInt32(root, "instanceGuid", guid) || !TryGetInt32(root, "entityIndex", index) ||
+                !TryGetInt32(root, "entityVersion", version)) {
+                SendJsonError(s, 400, "Bad Request", "missing_shortcut_id");
+            } else if (engine->RequestCoopInteract(revision, guid, index, version)) {
+                SendJsonOk(s);
+            } else {
+                SendJsonError(s, 409, "Conflict", englishUi.load()
+                    ? "Stand within 2 m of one interactable shortcut." : "请靠近单个可互动机关，距离需在 2 米内");
+            }
+            return;
+        }
         if (path == "/api/coop/assist") {
             int32_t action = -1;
             bool enabled = false;

@@ -555,7 +555,7 @@ function updateStatusPill() {
   } else if (api.connectionState === 'offline') {
     txt.textContent = t('离线', 'Offline');
   } else if (snap && snap.connected && snap.inWorld) {
-    txt.textContent = snap.coopAvailable ? t('联机', 'Co-op') + ' · P' + snap.localPlayer + ' / ' + snap.playerCount
+    txt.textContent = snap.coopAvailable ? t('联机', 'Co-op') + ' · P' + snap.localPlayer + ' · ' + snap.playerCount + t('人', ' active')
       : snap.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
     pill.classList.add(snap.writeAllowed || snap.coopAvailable ? 'is-online' : 'is-waiting');
   } else if (snap && snap.connected) {
@@ -816,6 +816,7 @@ function renderVitals(snap) {
       if (label && assist) label.textContent = assist.label;
     }
   }
+  $('hint-toggles').textContent = snap.coopAvailable ? t('缺 = 未装备', 'N/A = unequipped') : 'F1–F6';
   if (snap.coopAvailable) {
     const bindings = snap.coopKeys || 'FQC';
     $('title-toggles').textContent = t('联机辅助 · 消耗补给 ', 'Co-op · Uses items ') + bindings[0] + '/' + bindings[1];
@@ -1602,7 +1603,10 @@ function getFilteredShortcuts(snap) {
 
 function renderShortcuts(snap, force = false) {
   const bridge = $('badge-shortcut-bridge');
-  if (snap?.inWorld && !snap.writeAllowed) {
+  if (snap?.coopAvailable) {
+    bridge.textContent = t('互动 · 2 米内', 'Interact · 2 m');
+    bridge.style.color = '';
+  } else if (snap?.inWorld && !snap.writeAllowed) {
     bridge.textContent = t('只读', 'Read only');
     bridge.style.color = '';
   } else if (snap && snap.shortcutBridgeReady) {
@@ -1635,6 +1639,10 @@ function renderShortcuts(snap, force = false) {
   clearNode(list);
 
   const filtered = getFilteredShortcuts(snap);
+  const nearest = filtered.find(sc => !sc.isOpen && !sc.isDisabled);
+  $('btn-trigger-nearest').textContent = snap?.coopAvailable ? t('附近互动 ', 'Interact ') + (snap.coopKeys?.[3] || 'E')
+    : t('触发最近未开', 'Trigger Nearest');
+  $('btn-trigger-nearest').disabled = !snap?.writeAllowed && !nearest?.canInteract;
   if (!filtered.length) {
     empty.hidden = false;
     return;
@@ -1686,11 +1694,13 @@ function renderShortcuts(snap, force = false) {
 
     const trig = el('button', 'sc-trigger-btn', sc.isOpen && sc.isReusable ? t('再次', 'Again') : t('触发', 'Open'));
     trig.type = 'button';
-    trig.disabled = !snap?.writeAllowed || Boolean(sc.isDisabled || (sc.isOpen && !sc.isReusable));
+    if (snap?.coopAvailable) trig.textContent = t('互动 ', 'Use ') + (snap.coopKeys?.[3] || 'E');
+    trig.disabled = (!snap?.writeAllowed && !sc.canInteract) || Boolean(sc.isDisabled || (sc.isOpen && !sc.isReusable));
     trig.addEventListener('click', () => {
       playSfx('primary');
       haptic('success');
-      api.triggerShortcut(sc).catch(() => {});
+      const req = snap?.coopAvailable ? api.interactInCoop(sc, snap.worldRevision) : api.triggerShortcut(sc);
+      req.catch(() => {});
     });
 
     card.appendChild(main);
@@ -2020,7 +2030,9 @@ function bindEvents() {
     candidates.sort((a, b) => (Number(a.distance) || 0) - (Number(b.distance) || 0));
     playSfx('primary');
     haptic('success');
-    api.triggerShortcut(candidates[0]).catch(() => {});
+    const snap = api.lastSnapshot;
+    const req = snap.coopAvailable ? api.interactInCoop(candidates[0], snap.worldRevision) : api.triggerShortcut(candidates[0]);
+    req.catch(() => {});
   });
 
   // Updates tab

@@ -3121,11 +3121,16 @@ struct TrainerEngine::Impl {
     std::deque<TrainerCommand> commandQueue;
     uint64_t coopRevision = 0; // protected by commandLock
     std::atomic<uint32_t> coopMask{0};
-    std::atomic<uint64_t> sneakUntil{0};
+    struct ManualControl {
+        uint64_t expires = 0;
+        int32_t guid = 0, index = -1, version = 0;
+    };
+    ManualControl manualControl{}; // protected by commandLock
+    uint64_t nextManualMs = 0;
     CoopMonitor coopMonitor{};
     std::wstring coopKeys = LoadCoopKeys();
     static std::wstring LoadCoopKeys() {
-        std::wstring keys = L"FQC";
+        std::wstring keys = L"FQCE";
         wchar_t exe[MAX_PATH]{};
         const auto n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
         if (!n || n >= MAX_PATH) return keys;
@@ -3133,7 +3138,7 @@ struct TrainerEngine::Impl {
         path.resize(path.find_last_of(L"\\/") + 1);
         path += L"nrfw_coop.ini";
         int i = 0;
-        for (const auto* name : {L"Food", L"QuickItem", L"Sneak"}) {
+        for (const auto* name : {L"Food", L"QuickItem", L"Sneak", L"Interact"}) {
             wchar_t value[8]{};
             const auto length = GetPrivateProfileStringW(L"Controls", name, L"", value, 8, path.c_str());
             if (length) {
@@ -3376,8 +3381,10 @@ struct TrainerEngine::Impl {
         if (!running || stopRequested || !revision || revision != coopRevision || action >= CoopAssist::Count) return false;
         const auto bit = CoopBit(action);
         if (action == CoopAssist::Sneak) {
-            if (!enabled) return false;
-            sneakUntil = GetTickCount64() + 250;
+            const auto now = GetTickCount64();
+            if (!enabled || now < nextManualMs || manualControl.expires) return false;
+            manualControl = {now + 250};
+            nextManualMs = now + 400;
         } else {
             if (enabled) coopMask.fetch_or(bit);
             else coopMask.fetch_and(~bit);
@@ -3385,6 +3392,21 @@ struct TrainerEngine::Impl {
                 : action == CoopAssist::Warning ? Tr(L"生命降至 20% 时提醒", L"Low HP alert at 20%")
                 : Tr(L"已开启，需装备对应补给并保持游戏在前台", L"Enabled. Equip the matching supply and keep the game in front."));
         }
+        WakeWorker();
+        return true;
+    }
+
+    bool RequestCoopInteract(uint64_t revision, int32_t guid, int32_t index, int32_t version) {
+        SrwExclusiveLock guard(commandLock);
+        const auto now = GetTickCount64();
+        if (!running || stopRequested || !revision || revision != coopRevision ||
+            index < 0 || now < nextManualMs || manualControl.expires) return false;
+        SrwSharedLock read(snapshotLock);
+        const auto* target = snapshot.NearbyInteraction();
+        if (!target || target->instanceGuid != guid || target->entityIndex != index ||
+            target->entityVersion != version) return false;
+        manualControl = {now + 300, guid, index, version};
+        nextManualMs = now + 500;
         WakeWorker();
         return true;
     }
@@ -3404,25 +3426,38 @@ struct TrainerEngine::Impl {
                proc.Read(addr + kOffItemCount, count) && count && VerifyItemSlotUnchanged(proc, addr, supply.itemRef);
     }
 
-    void UpdateCoopAssists(LiveSnapshot& snap) {
+    void UpdateCoopAssists(LiveSnapshot& snap, ManualControl request) {
         const auto now = GetTickCount64();
-        const auto manual = sneakUntil.exchange(0);
+        for (auto a : {CoopAssist::Food, CoopAssist::Stamina, CoopAssist::Focus, CoopAssist::Repair}) {
+            if (EquippedSupply(snap, a)) snap.supplyMask |= CoopBit(a);
+        }
         const auto decision = coopMonitor.Update(snap, coopMask.load(), now);
-        const bool sneak = manual && manual >= now && snap.hp > 0;
-        const auto action = sneak ? CoopAssist::Sneak : decision.action;
-        if (action != CoopAssist::Count) {
-            const auto* supply = EquippedSupply(snap, action);
+        const bool interact = request.index >= 0;
+        const auto* target = interact ? snap.NearbyInteraction() : nullptr;
+        const bool manual = request.expires > 0;
+        const bool validManual = request.expires >= now && snap.hp > 0 && (!interact ||
+            (target && target->instanceGuid == request.guid && target->entityIndex == request.index &&
+             target->entityVersion == request.version));
+        const auto action = decision.action;
+        if (manual && !validManual) {
+            PublishActionFeedback(false, Tr(L"目标或会话已变化，已取消按键", L"Input cancelled. Target changed or expired."));
+        } else if (manual || action != CoopAssist::Count) {
+            const auto* supply = manual ? nullptr : EquippedSupply(snap, action);
             ActiveWorldContext fresh{};
             bool ver = false, pred = false;
-            const auto key = coopKeys[sneak ? 2 : action == CoopAssist::Food ? 0 : 1];
-            if (!stopRequested && ResolveActiveWorld(fresh, ver, pred) &&
-                fresh.access == WorldAccess::Coop && fresh == activeWorld &&
-                (sneak || (supply && SupplyStillEquipped(fresh, *supply) && (coopMask & CoopBit(action))))) {
+            const auto key = coopKeys[manual ? (interact ? 3 : 2) : (action == CoopAssist::Food ? 0 : 1)];
+            const bool current = !stopRequested && ResolveActiveWorld(fresh, ver, pred) &&
+                fresh.access == WorldAccess::Coop && fresh == activeWorld;
+            const bool valid = current && (manual ? GetTickCount64() <= request.expires
+                : supply && SupplyStillEquipped(fresh, *supply) && (coopMask & CoopBit(action)));
+            if (valid && !stopRequested) {
                 const bool sent = sendCoopKey(proc.Pid(), key);
                 PublishActionFeedback(sent, sent
                     ? Tr(L"已发送游戏按键，实际效果以游戏为准", L"Key sent. Check the effect in game.")
                     : Tr(L"未发送按键，请检查游戏焦点和键位", L"Input skipped. Check focus and controls."));
                 if (sent) forceBagRefresh = true;
+            } else {
+                PublishActionFeedback(false, Tr(L"会话或装备已变化，已取消按键", L"Input cancelled. Session or supply changed."));
             }
         }
         if (decision.warn && (coopMask & CoopBit(CoopAssist::Warning))) {
@@ -3473,7 +3508,8 @@ struct TrainerEngine::Impl {
             writableRevision = coopRevision = 0;
             coopMask = 0;
             coopMonitor = {};
-            sneakUntil = 0;
+            manualControl = {};
+            nextManualMs = 0;
             if (!commandQueue.empty() || lockHp || lockStamina || infiniteFocus ||
                 invincible || invisible || infiniteDurability) {
                 PublishActionFeedback(false, Tr(L"会话已变化，已取消排队操作并关闭保护",
@@ -6625,23 +6661,23 @@ struct TrainerEngine::Impl {
         return false;
     }
 
-    void RefreshShortcuts(const ActiveWorldContext& world, bool heroPosValid, float hx, float hy, float hz) {
-        if (!compIds.ShortcutsValid()) {
-            return;
+    bool RefreshShortcuts(const ActiveWorldContext& world, bool heroPosValid, float hx, float hy, float hz) {
+        if (!heroPosValid || !compIds.ShortcutsValid()) {
+            return false;
         }
 
         uintptr_t storage = 0;
         if (!proc.ReadPointer(world.verifiedFrame + kOffFrameInstanceDataStorage, storage) ||
             !ProcessMemory::IsValidUserAddress(storage)) {
-            return;
+            return false;
         }
         uintptr_t linkHolder = 0;
         if (!proc.ReadPointer(storage + kOffStorageLinkedEntityData, linkHolder)) {
-            return;
+            return false;
         }
         std::vector<uintptr_t> linkObjs;
         if (!ReadManagedPointerList(proc, linkHolder, linkObjs, 65536)) {
-            return;
+            return false;
         }
 
         std::vector<uintptr_t> edObjs;
@@ -6655,7 +6691,7 @@ struct TrainerEngine::Impl {
         SparseSetReader entReader;
         if (!txReader.Load(proc, world.verEcs, compIds.transformComp, 0x0C) ||
             !d128Reader.Load(proc, world.verEcs, compIds.entityInstData128, 0x70)) {
-            return;
+            return false;
         }
         if (compIds.entityComp > 0) {
             entReader.Load(proc, world.verEcs, compIds.entityComp, 0x1C);
@@ -6665,13 +6701,13 @@ struct TrainerEngine::Impl {
         if (!proc.Read<SparseSetRaw>(
                 world.verEcs.pSparseSets + static_cast<size_t>(compIds.linkedEntity) * kSparseSetStride,
                 ssLink)) {
-            return;
+            return false;
         }
         if (ssLink.componentId != compIds.linkedEntity || ssLink.componentStride < 0x0C || ssLink.componentStride > 4096 ||
             ssLink.denseBlockCapacity <= 0 || ssLink.denseBlockCapacity > 4096 || ssLink.denseBlockOffset < 0 ||
             ssLink.count <= 0 || ssLink.count > 262144 || ssLink.denseBlockArrayCount <= 0 || ssLink.denseBlockArrayCount > 8192 ||
             !ProcessMemory::IsValidUserAddress(static_cast<uintptr_t>(ssLink.denseBlockArray))) {
-            return;
+            return false;
         }
 
         std::vector<uintptr_t> linkBlockPtrs(static_cast<size_t>(ssLink.denseBlockArrayCount));
@@ -6679,7 +6715,7 @@ struct TrainerEngine::Impl {
                 static_cast<uintptr_t>(ssLink.denseBlockArray),
                 linkBlockPtrs.data(),
                 linkBlockPtrs.size() * sizeof(uintptr_t))) {
-            return;
+            return false;
         }
 
         auto listPtr = std::make_shared<std::vector<ShortcutSnapshot>>();
@@ -6731,16 +6767,13 @@ struct TrainerEngine::Impl {
                     continue;
                 }
 
-                float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+                // A failed transform read must never fabricate a zero-metre target.
                 const uintptr_t txAddr = txReader.ResolveCompAddr(proc, ent);
-                if (txAddr != 0) {
-                    int32_t lpos[3]{};
-                    if (proc.ReadBytes(txAddr + kOffTransformLPosition, lpos, sizeof(lpos))) {
-                        sx = static_cast<float>(static_cast<double>(lpos[0]) / 65536.0);
-                        sy = static_cast<float>(static_cast<double>(lpos[1]) / 65536.0);
-                        sz = static_cast<float>(static_cast<double>(lpos[2]) / 65536.0);
-                    }
-                }
+                int32_t lpos[3]{};
+                if (!txAddr || !proc.ReadBytes(txAddr + kOffTransformLPosition, lpos, sizeof(lpos))) continue;
+                const float sx = static_cast<float>(lpos[0]) / 65536.0f;
+                const float sy = static_cast<float>(lpos[1]) / 65536.0f;
+                const float sz = static_cast<float>(lpos[2]) / 65536.0f;
 
                 int64_t assetGuid = 0;
                 if (entReader.valid && !edObjs.empty()) {
@@ -6832,7 +6865,7 @@ struct TrainerEngine::Impl {
                 }
 
                 // Tier 2: nearest world-position catalog fallback
-                if (cat == nullptr && txAddr != 0) {
+                if (cat == nullptr) {
                     cat = FindShortcutByPos(sx, sy, sz, kindHint, 3.0f, 1.5f);
                 }
 
@@ -6901,6 +6934,8 @@ struct TrainerEngine::Impl {
             h = Fnv1a64(&s.instanceGuid, sizeof(s.instanceGuid), h);
             h = Fnv1a64(&s.entityIndex, sizeof(s.entityIndex), h);
             h = Fnv1a64(&s.entityVersion, sizeof(s.entityVersion), h);
+            const bool inReach = s.distance <= 2.0f;
+            h = Fnv1a64(&inReach, sizeof(inReach), h);
             const uint8_t bits = static_cast<uint8_t>(
                 (s.isOpen ? 1u : 0u) |
                 (s.isDisabled ? 2u : 0u) |
@@ -6914,6 +6949,7 @@ struct TrainerEngine::Impl {
             lastShortcutsHash = h;
             ++shortcutsRevision;
         }
+        return true;
     }
 
     void ExecuteTriggerShortcut(const ActiveWorldContext& world, const TrainerCommand& cmd) {
@@ -7147,9 +7183,9 @@ struct TrainerEngine::Impl {
         }
     }
 
-    void RefreshBagAndCurrency(const ActiveWorldContext& world) {
+    bool RefreshBagAndCurrency(const ActiveWorldContext& world) {
         if (!compIds.InventoryValid()) {
-            return;
+            return false;
         }
         EnsureItemTablesResolved(world);
 
@@ -7170,14 +7206,14 @@ struct TrainerEngine::Impl {
 
         ResolvedInventory inv{};
         if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, inv)) {
-            return;
+            return false;
         }
 
         std::vector<uint8_t> rawItems;
         if (inv.count > 0) {
             rawItems.resize(static_cast<size_t>(inv.count) * kInventoryItemStride);
             if (!proc.ReadBytes(inv.itemsPtr, rawItems.data(), rawItems.size())) {
-                return;
+                return false;
             }
         }
 
@@ -7186,7 +7222,7 @@ struct TrainerEngine::Impl {
         ResolvedInventory after{};
         if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, after) || after != inv) {
             forceBagRefresh = true;
-            return;
+            return false;
         }
 
         uint64_t h = Fnv1a64(&gold, sizeof(gold));
@@ -7202,7 +7238,7 @@ struct TrainerEngine::Impl {
         h = Fnv1a64(&gemTableSz, sizeof(gemTableSz), h);
 
         if (h == lastBagHash && bagRevision != 0) {
-            return;
+            return true;
         }
 
         auto itemsPtr = std::make_shared<std::vector<BagItemSnapshot>>();
@@ -7293,11 +7329,10 @@ struct TrainerEngine::Impl {
             itemsPtr->push_back(b);
         }
 
-        cachedGold = gold;
-        cachedCrucible = crucible;
         cachedBagItems = SharedBagList(std::move(itemsPtr));
         lastBagHash = h;
         ++bagRevision;
+        return true;
     }
 
     // P1-1: Single bulk ReadBytes per component + reuse cached verHealthLoc
@@ -7407,7 +7442,14 @@ struct TrainerEngine::Impl {
         // Bag & Currency (~6-10Hz or immediately on forceBagRefresh)
         const uint32_t bagPeriod = HasAnyActiveOrPendingToggle() ? 6u : 2u;
         if (forceBagRefresh.exchange(false) || (tickCounter % bagPeriod == 0)) {
-            RefreshBagAndCurrency(world);
+            if (!RefreshBagAndCurrency(world) && world.access == WorldAccess::Coop && !cachedBagItems.empty()) {
+                // A transfer can temporarily invalidate the inventory without
+                // changing session identity. Do not keep armed supply slots.
+                cachedBagItems = {};
+                lastBagHash = 0;
+                ++bagRevision;
+                forceBagRefresh = true;
+            }
         }
         // Scribe recipe progress (low-frequency ~0.5Hz when healthy, 500ms retry on read failure)
         const ULONGLONG recipeNow = GetTickCount64();
@@ -7445,6 +7487,11 @@ struct TrainerEngine::Impl {
         }
 
         // Phase 3: Nearby Shortcuts Radar (throttled ~5Hz when Shortcuts tab active, 0Hz when inactive)
+        if (!out.heroPosValid && cachedShortcuts) {
+            cachedShortcuts.reset();
+            lastShortcutsHash = lastShortcutScanMs = 0;
+            ++shortcutsRevision;
+        }
         if (shortcutsScanEnabled.load() || forceShortcutRefresh.load()) {
             const ULONGLONG now = GetTickCount64();
             const bool forced = forceShortcutRefresh.exchange(false);
@@ -7454,7 +7501,11 @@ struct TrainerEngine::Impl {
             }
             if (forced || followUpDue || (shortcutsScanEnabled.load() && (lastShortcutScanMs == 0 || now - lastShortcutScanMs >= 200))) {
                 lastShortcutScanMs = now;
-                RefreshShortcuts(world, out.heroPosValid, out.heroPosX, out.heroPosY, out.heroPosZ);
+                if (!RefreshShortcuts(world, out.heroPosValid, out.heroPosX, out.heroPosY, out.heroPosZ) && cachedShortcuts) {
+                    cachedShortcuts.reset();
+                    lastShortcutsHash = 0;
+                    ++shortcutsRevision;
+                }
             }
         }
         out.shortcutBridgeReady = simBridgeInstalled && simTargets.shortcutReady;
@@ -7718,8 +7769,15 @@ struct TrainerEngine::Impl {
             next.statusMessage = Tr(L"联机辅助", L"Co-op") + std::wstring(L" · P") +
                 std::to_wstring(world.playerRef) + L" · " + std::to_wstring(world.playerCount) + Tr(L" 人", L" active");
             next.attachDiagnosticDetail = next.statusMessage;
+            ManualControl request{};
+            {
+                SrwExclusiveLock lock(commandLock);
+                request = manualControl;
+                manualControl = {};
+            }
+            if (request.index >= 0) forceShortcutRefresh = true;
             ReadHeroSnapshot(world, next);
-            UpdateCoopAssists(next);
+            UpdateCoopAssists(next, request);
             CommitSnapshot(next);
             return;
         }
@@ -7842,6 +7900,10 @@ LiveSnapshot TrainerEngine::GetSnapshot() const {
 
 bool TrainerEngine::SetCoopAssist(uint64_t revision, CoopAssist action, bool enabled) {
     return impl_->SetCoopAssist(revision, action, enabled);
+}
+
+bool TrainerEngine::RequestCoopInteract(uint64_t revision, int32_t guid, int32_t index, int32_t version) {
+    return impl_->RequestCoopInteract(revision, guid, index, version);
 }
 
 bool TrainerEngine::SetLockHp(uint64_t revision, bool enabled) {

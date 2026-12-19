@@ -147,6 +147,8 @@ struct EntityRef {
 
 ### Ownership and access for build 36823
 
+The local edit gate and co-op controls have separate capabilities. A validated live Multiplayer simulation can opt into [ordinary foreground game inputs](multiplayer.md) without installing the simulation bridge or editing gameplay memory. Reconnection, replay, spectating and ambiguous ownership do not enable those inputs.
+
 1. Follow `Session + 0x450` to DeterministicSession. Its `_game` at `+0x108` and PlayerViewsAPI.Game must equal Session.Game. Read the local player map at `+0x10`, then its Players list at `+0x10`. Require exactly one 1-based PlayerRef in 1..32.
 2. On **each** frame require the corresponding ActivePlayers bit. Scan the PlayerControllerComponent sparse set for exactly one match at `+0x248`. Its Hero at `+0x1E8` must be active in that frame, with an in-bounds index and matching entity version. Both frames must agree on Hero and the positive HeroComponent.CharacterRef at `+0xCAC`. A single controller may still belong to someone else.
 3. PlayerViewsAPI.m_localPlayerState may be null in solo play. When present, require its Player at `+0x20` and Hero at `+0x18` to agree with the map and frames. A mismatch invalidates the snapshot.

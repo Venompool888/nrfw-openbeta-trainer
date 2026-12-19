@@ -33,7 +33,9 @@ export function coopTile(snap, key, translate) {
   const action = assistTiles.findIndex(row => row[0] === key);
   if (action < 0) return null;
   const [, zh, en] = assistTiles[action];
-  return { action, label: translate(zh, en), active: Boolean(snap.coopMask & (1 << action)) };
+  const missing = action !== 3 && action !== 4 && !(snap.supplyMask & (1 << action));
+  const label = translate(zh, en) + (missing ? translate(' · 缺', ' · N/A') : '');
+  return { action, label, active: Boolean(snap.coopMask & (1 << action)) };
 }
 
 function stripTrailingSlash(url) {
@@ -232,7 +234,7 @@ export class TrainerApiClient {
     try {
       if (!NON_GAME_ACTIONS.has(path)) {
         const snap = this.lastSnapshot;
-        const assist = path === '/api/coop/assist';
+        const assist = path === '/api/coop/assist' || path === '/api/coop/interact';
         const allowed = assist ? snap?.coopAvailable : snap?.writeAllowed;
         if (!allowed || !Number.isSafeInteger(snap.worldRevision)) {
           const err = new Error(snap?.coopAvailable && !assist ? '此项仅支持单人模式 / Solo only'
@@ -671,6 +673,12 @@ export class TrainerApiClient {
 
   refreshShortcuts() {
     return this._postAction('/api/shortcuts/refresh', {});
+  }
+
+  interactInCoop(req, worldRevision) {
+    return this._postAction('/api/coop/interact', {
+      instanceGuid: req.instanceGuid, entityIndex: req.entityIndex, entityVersion: req.entityVersion, worldRevision,
+    });
   }
 
   triggerShortcut(req) {
