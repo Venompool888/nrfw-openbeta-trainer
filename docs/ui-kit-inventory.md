@@ -167,10 +167,10 @@ All 24 playable Open Beta classes from `src/class_catalog.hpp` plus Cerim (`clas
 
 ## 5. Regenerating the Asset Pack
 
-Run from repo root or `mods/OpenBetaTrainer`:
+Run from the repository root:
 
 ```powershell
-& "C:\Users\yuri\AppData\Local\Programs\nodejs\node.exe" "mods\OpenBetaTrainer\scripts\pack_assets.mjs"
+node scripts/pack_assets.mjs
 ```
 
 Outputs overwritten deterministically:

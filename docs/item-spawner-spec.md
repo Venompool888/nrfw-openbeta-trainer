@@ -2,7 +2,7 @@
 
 > **Status**: Verified read-only against live `NoRestForTheWicked.exe` (**Build `27503322` / BuildID `36823` / SVN `184862`**, Unity 6, IL2CPP metadata v39, Photon Quantum Open Beta) and `GameAssembly.dll` (`moon.quantum.forsaken.dll` = `43,700` methods).
 > **Scope**: Pure external Windows `.exe` (`OpenProcess` + `ReadProcessMemory` / `WriteProcessMemory`, **zero DLL injection into game folder**, **zero game-folder modifications**). Native item spawning / gold mutations use a clean W^X (`PAGE_READWRITE -> PAGE_EXECUTE_READ`) vtable bridge (`SimBridge v3`) on `CommandProcessingSystem.Update`, restored cleanly on exit.
-> **Prerequisite**: Reuses the `ViewFrame -> SessionHost -> BaseSession -> MoonQuantumGame -> CachedFrames (Verified + Predicted)` and Quantum ECS sparse-set lookup specified in [quantum-memory-spec.md](file:///c:/Users/yuri/Desktop/nrfw-encyclopedia/mods/OpenBetaTrainer/docs/quantum-memory-spec.md).
+> **Prerequisite**: Reuses the `ViewFrame -> SessionHost -> BaseSession -> MoonQuantumGame -> CachedFrames (Verified + Predicted)` and Quantum ECS sparse-set lookup specified in [quantum-memory-spec.md](quantum-memory-spec.md).
 
 ---
 
@@ -49,7 +49,7 @@
 
 ### 2.1 Hero Inventory Components (via ECS `get_comp(frame, heroRef, compId)`)
 
-All component IDs verified on the live Open Beta build (can also be resolved dynamically by `ComponentTypeId` name as in [quantum-memory-spec.md](file:///c:/Users/yuri/Desktop/nrfw-encyclopedia/mods/OpenBetaTrainer/docs/quantum-memory-spec.md)):
+All component IDs verified on the live Open Beta build (can also be resolved dynamically by `ComponentTypeId` name as in [quantum-memory-spec.md](quantum-memory-spec.md)):
 
 | Component | `ComponentTypeId` | Unboxed Size | Key Fields (Offsets from unboxed component ptr) |
 |---|---|---|---|
