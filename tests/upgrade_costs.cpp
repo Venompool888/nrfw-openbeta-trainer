@@ -66,6 +66,8 @@ struct Image {
         nt->Signature = IMAGE_NT_SIGNATURE;
         nt->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
         nt->FileHeader.TimeDateStamp = kTimeStamp;
+        nt->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
+        nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
         nt->OptionalHeader.SizeOfImage = kImageSize;
         for (const auto& s : kSites) {
             auto address = data + s.rva;
@@ -94,6 +96,17 @@ void Transactions(const ProcessMemory& proc) {
             CHECK(!edits.Enable(fail, base));
             CHECK(!edits.Pending());
             CHECK(Changes::Matches(proc, base, State::Original));
+        }
+    }
+    // Failure of any restore step must retain ownership until a successful retry.
+    for (int i = 1; i <= int(std::size(kSites)); ++i) {
+        for (const auto& fail : {Faults{proc, i}, Faults{proc, -1, i}, Faults{proc, -1, -1, i}}) {
+            Journal journal{};
+            CHECK(edits.Enable(proc, base, &journal));
+            CHECK(!edits.Restore(fail, base, &journal));
+            CHECK(journal.Read() == (1u << (std::size(kSites) - i)));
+            CHECK(edits.Restore(proc, base, &journal));
+            CHECK(!journal.Read() && Changes::Matches(proc, base, State::Original));
         }
     }
     const auto& s = kSites[2];
@@ -172,6 +185,11 @@ struct Realm {
     }
 };
 
+void WaitReady(Guard& guard) {
+    while (guard.Alive() && !guard.TimedOut() && !guard.Ready()) Sleep(5);
+    CHECK(guard.Ready());
+}
+
 void Lifecycle(TrainerEngine& trainer, Image& image) {
     auto& e = *trainer.impl_;
     LiveSnapshot snap{};
@@ -183,20 +201,95 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
         CHECK(snap.freeUpgradesAvailable && !snap.freeUpgrades);
         trainer.SetFreeUpgrades(true);
         tick();
+        CHECK(!snap.freeUpgrades && snap.freeUpgradesStarting);
+        CHECK(e.HasAnyActiveOrPendingToggle());
+        CHECK(Changes::Matches(e.proc, image.base, State::Original));
+        WaitReady(e.upgradeGuard);
+        tick();
+        CHECK(!snap.freeUpgradesStarting && e.HasAnyActiveOrPendingToggle());
         CHECK(snap.freeUpgrades && Changes::Matches(e.proc, image.base, State::Free));
     };
     auto restored = [&] {
         CHECK(!snap.freeUpgrades && Changes::Matches(e.proc, image.base, State::Original));
     };
     CHECK(!snap.freeUpgrades && !snap.freeUpgradesAvailable);
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(image.data + 0x100);
+    CHECK(IsSupportedImage(e.proc, e.gameAssembly));
+    nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR32_MAGIC;
+    CHECK(!IsSupportedImage(e.proc, e.gameAssembly));
+    nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    --nt->FileHeader.SizeOfOptionalHeader;
+    CHECK(!IsSupportedImage(e.proc, e.gameAssembly));
+    ++nt->FileHeader.SizeOfOptionalHeader;
+    --nt->FileHeader.TimeDateStamp;
+    CHECK(!IsSupportedImage(e.proc, e.gameAssembly));
+    ++nt->FileHeader.TimeDateStamp;
     --e.gameAssembly.size;
     tick();
     CHECK(!snap.freeUpgradesAvailable);
     ++e.gameAssembly.size;
+    e.upgrades.lastProbe = 0;
+    tick();
+    trainer.SetFreeUpgrades(true);
+    tick();
+    WaitReady(e.upgradeGuard);
+    // A different valid realm appears before the guard is ready. The old
+    // realm's data remains readable, so checking it again would not suffice.
+    Realm newRealm(e);
+    e.UpdateUpgradeCosts(&newRealm.world, snap);
+    restored();
+    CHECK(!snap.freeUpgradesStarting && !e.upgradeGuard.Alive());
+    e.upgrades.networkClass = uintptr_t(realm.network);
+    tick();
+    trainer.SetFreeUpgrades(true);
+    tick();
+    CHECK(snap.freeUpgradesStarting);
+    trainer.SetFreeUpgrades(false);
+    tick();
+    restored();
+    CHECK(!snap.freeUpgradesStarting && !e.HasAnyActiveOrPendingToggle());
     enable();
     trainer.SetFreeUpgrades(false);
     tick();
     restored();
+    trainer.SetFreeUpgrades(true);
+    tick();
+    WaitReady(e.upgradeGuard);
+    e.upgradeGuard.started_ -= 3001;
+    tick();
+    restored();
+    CHECK(!snap.freeUpgradesStarting && !e.upgradeGuard.Alive());
+    enable();
+    // Simulate loss of the guard while the owner is still running.
+    CHECK(TerminateProcess(e.upgradeGuard.watcher_, 42));
+    CHECK(WaitForSingleObject(e.upgradeGuard.watcher_, 3000) == WAIT_OBJECT_0);
+    tick();
+    restored();
+    enable();
+    const auto& s = kSites[3];
+    image.data[s.rva] ^= 0x40;
+    tick();
+    CHECK(!snap.freeUpgrades && !snap.freeUpgradesAvailable && snap.freeUpgradesRestorePending);
+    CHECK(e.HasAnyActiveOrPendingToggle());
+    CHECK(e.upgradeGuard.Record()->Read() == (1u << 3));
+    image.data[s.rva] ^= 0x40;
+    tick();
+    restored();
+    CHECK(!snap.freeUpgradesRestorePending && !e.HasAnyActiveOrPendingToggle());
+    enable();
+    trainer.SetFreeUpgrades(false);
+    tick();
+    restored();
+    enable();
+    realm.quantum[0x90] = 2; // non-local transport
+    tick();
+    restored();
+    realm.quantum[0x90] = 1;
+    enable();
+    realm.network[0] ^= 1; // unknown network class
+    tick();
+    restored();
+    realm.network[0] ^= 1;
     enable();
     realm.session[0x2B4] = 2; // shared, even though there is one player
     tick();
@@ -250,10 +343,27 @@ void Self(ProcessMemory& memory) {
     CHECK(memory.IsAttached());
 }
 
-void ForcedExit(const ProcessMemory& memory, const Image& image) {
+// Pause inside WriteBytes, before its caller can verify the write.
+struct PausingWriter {
+    const ProcessMemory& proc;
+    int pauseAt;
+    mutable int writes = 0;
+    bool ReadBytes(uintptr_t addr, void* out, size_t n) const { return proc.ReadBytes(addr, out, n); }
+    bool FlushRemoteInstructionCache(uintptr_t addr, size_t n) const {
+        return proc.FlushRemoteInstructionCache(addr, n);
+    }
+    bool WriteBytes(uintptr_t addr, const void* in, size_t n) const {
+        if (!proc.WriteBytes(addr, in, n)) return false;
+        if (++writes == pauseAt) Sleep(10000);
+        return true;
+    }
+};
+
+void ForcedExit(const ProcessMemory& memory, const Image& image, int pauseAt) {
     wchar_t path[MAX_PATH]{};
     CHECK(GetModuleFileNameW(nullptr, path, MAX_PATH));
-    auto cmd = std::wstring(L"\"") + path + L"\" --test-writer " + std::to_wstring(GetCurrentProcessId());
+    auto cmd = std::wstring(L"\"") + path + L"\" --test-writer " +
+               std::to_wstring(GetCurrentProcessId()) + L" " + std::to_wstring(pauseAt);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -261,13 +371,17 @@ void ForcedExit(const ProcessMemory& memory, const Image& image) {
                          nullptr, nullptr, &si, &pi));
     CloseHandle(pi.hThread);
     ScopedHandle child(pi.hProcess);
-    for (int i = 0; i < 500 && !Changes::Matches(memory, image.base, State::Free); ++i) Sleep(10);
-    CHECK(Changes::Matches(memory, image.base, State::Free));
+    const auto reached = [&] {
+        return Inspect(memory, image.base, kSites[pauseAt - 1]) == State::Free;
+    };
+    for (int i = 0; i < 500 && !reached(); ++i) Sleep(10);
+    CHECK(reached());
+    for (int i = pauseAt; i < int(std::size(kSites)); ++i)
+        CHECK(Inspect(memory, image.base, kSites[i]) == State::Original);
     CHECK(TerminateProcess(child.h, 42));
     CHECK(WaitForSingleObject(child.h, 5000) == WAIT_OBJECT_0);
     for (int i = 0; i < 200 && !Changes::Matches(memory, image.base, State::Original); ++i) Sleep(10);
     CHECK(Changes::Matches(memory, image.base, State::Original));
-    std::puts("PASS forced writer exit restores all eight cost sites");
 }
 } // namespace
 
@@ -281,14 +395,16 @@ int main(int argc, char** argv) {
             return true;
         });
     }
-    if (argc == 3 && std::string_view(argv[1]) == "--test-writer") {
+    if (argc == 4 && std::string_view(argv[1]) == "--test-writer") {
         DWORD host = std::strtoul(argv[2], nullptr, 10);
         Image image(host);
         ProcessMemory p;
         Self(p);
         Guard guard;
         Changes changes;
-        CHECK(guard.Start(host) && changes.Enable(p, image.base));
+        CHECK(guard.Launch(host));
+        WaitReady(guard);
+        CHECK(changes.Enable(PausingWriter{p, std::atoi(argv[3])}, image.base, guard.Record()));
         Sleep(10000);
         return 2;
     }
@@ -298,6 +414,33 @@ int main(int argc, char** argv) {
     e.gameAssembly = {image.base, kImageSize, L"fixture"};
     Self(e.proc);
     Transactions(e.proc);
-    ForcedExit(e.proc, image);
+    // Simulate the guard's first read hitting a transient I/O failure.
+    {
+        Journal journal{};
+        Changes writer;
+        CHECK(writer.Enable(e.proc, image.base, &journal));
+        CHECK(journal.Read() == (1u << std::size(kSites)) - 1);
+        Faults failFirst{e.proc};
+        failFirst.verify = true;
+        failFirst.failVerify = 0;
+        Changes recovered = Changes::FromJournal(journal);
+        CHECK(!recovered.Restore(failFirst, image.base, &journal));
+        CHECK(journal.Read() == (1u << (std::size(kSites) - 1)));
+        CHECK(recovered.Restore(e.proc, image.base, &journal));
+        CHECK(!journal.Read() && Changes::Matches(e.proc, image.base, State::Original));
+    }
+    {
+        Guard idle;
+        CHECK(idle.Launch(GetCurrentProcessId()));
+        WaitReady(idle);
+        const auto& s = kSites[0];
+        CHECK(e.proc.WriteBytes(image.base + s.rva + s.offset, s.replacement.data(), s.replacement.size()));
+        idle.Close();
+        CHECK(Inspect(e.proc, image.base, s) == State::Free);
+        std::puts("PASS guard retries transient read failure and preserves unowned identical edits");
+        std::memcpy(image.data+s.rva, s.original.data(), s.original.size());
+    }
+    for (int n = 1; n <= int(std::size(kSites)); ++n) ForcedExit(e.proc, image, n);
+    std::puts("PASS forced exit during every one of the eight writes restores the full image");
     Lifecycle(trainer, image);
 }

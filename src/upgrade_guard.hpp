@@ -23,7 +23,8 @@ namespace nrfw::upgrade_costs {
 inline constexpr wchar_t kGuardArg[] = L"--watch-upgrade-costs ";
 
 struct Signals {
-    HANDLE ready = nullptr, done = nullptr;
+    HANDLE ready = nullptr, done = nullptr, mapping = nullptr;
+    Journal* journal = nullptr;
     bool Open(DWORD owner, bool create) {
         const auto name = L"Local\\NRFW_UpgradeCosts_" + std::to_wstring(owner);
         const auto get = [&](const wchar_t* suffix) {
@@ -38,12 +39,23 @@ struct Signals {
         };
         ready = get(L"_ready");
         done = get(L"_done");
-        return ready && done;
+        if (!ready || !done) return false;
+        const auto key = name + L"_journal";
+        mapping = create
+            ? CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Journal), key.c_str())
+            : OpenFileMappingW(FILE_MAP_WRITE, FALSE, key.c_str());
+        if (!mapping || (create && GetLastError() == ERROR_ALREADY_EXISTS)) return false;
+        journal = static_cast<Journal*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(Journal)));
+        if (create && journal) journal->Publish(0);
+        return journal != nullptr;
     }
     void Close() {
         if (ready) CloseHandle(ready);
         if (done) CloseHandle(done);
-        ready = done = nullptr;
+        if (journal) UnmapViewOfFile(journal);
+        if (mapping) CloseHandle(mapping);
+        ready = done = mapping = nullptr;
+        journal = nullptr;
     }
     ~Signals() { Close(); }
 };
@@ -51,6 +63,7 @@ struct Signals {
 class Guard {
     Signals signals_;
     HANDLE watcher_ = nullptr;
+    ULONGLONG started_ = 0;
 public:
     Guard() = default;
     Guard(const Guard&) = delete;
@@ -58,6 +71,12 @@ public:
     ~Guard() { Close(); }
 
     bool Alive() const { return watcher_ && WaitForSingleObject(watcher_, 0) == WAIT_TIMEOUT; }
+
+    bool Ready() const {
+        return Alive() && WaitForSingleObject(signals_.ready, 0) == WAIT_OBJECT_0;
+    }
+    bool TimedOut() const { return GetTickCount64() - started_ >= 3000; }
+    Journal* Record() const { return signals_.journal; }
 
     void Close() {
         if (watcher_) {
@@ -69,7 +88,9 @@ public:
         signals_.Close();
     }
 
-    bool Start(DWORD gamePid) {
+    // Return to the worker loop immediately. Only a subsequent, freshly
+    // resolved world may authorize the first write after Ready().
+    bool Launch(DWORD gamePid) {
         Close();
         wchar_t path[32768]{};
         const auto length = GetModuleFileNameW(nullptr, path, DWORD(std::size(path)));
@@ -83,10 +104,8 @@ public:
                             nullptr, nullptr, &si, &pi)) return false;
         CloseHandle(pi.hThread);
         watcher_ = pi.hProcess;
-        HANDLE events[]{signals_.ready, watcher_};
-        if (WaitForMultipleObjects(2, events, FALSE, 3000) == WAIT_OBJECT_0 && Alive()) return true;
-        Close();
-        return false;
+        started_ = GetTickCount64();
+        return true;
     }
 };
 
@@ -110,10 +129,9 @@ inline int Watch(DWORD ownerPid, DWORD gamePid, auto openGame) {
     // Also check on graceful shutdown. The worker's own game handle may
     // have become unusable before it could finish a requested restore.
     if ((result != WAIT_OBJECT_0 && result != WAIT_OBJECT_0 + 1) || !proc.IsProcessAlive()) return 0;
-    Changes pending;
-    pending.AdoptVerifiedChanges(proc, module.base);
+    Changes pending = Changes::FromJournal(*signals.journal);
     for (int i = 0; i < 10 && proc.IsProcessAlive(); ++i) {
-        if (pending.Restore(proc, module.base)) return 0;
+        if (pending.Restore(proc, module.base, signals.journal)) return 0;
         Sleep(25);
     }
     return 2;

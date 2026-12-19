@@ -1290,6 +1290,10 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     out += "}";
     out += ",\"freeUpgradesAvailable\":";
     AppendJsonBool(out, snap.freeUpgradesAvailable);
+    out += ",\"freeUpgradesStarting\":";
+    AppendJsonBool(out, snap.freeUpgradesStarting);
+    out += ",\"freeUpgradesRestorePending\":";
+    AppendJsonBool(out, snap.freeUpgradesRestorePending);
 
     out += ",\"lastActionSeq\":";
     AppendJsonU64(out, snap.lastActionSeq);

@@ -91,6 +91,8 @@ inline bool IsSupportedImage(const ProcessMemory& proc, const ModuleInfo& module
            dos.e_magic == IMAGE_DOS_SIGNATURE && dos.e_lfanew > 0 && dos.e_lfanew < 4096 &&
            proc.Read(module.base + dos.e_lfanew, nt) && nt.Signature == IMAGE_NT_SIGNATURE &&
            nt.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
+           nt.FileHeader.SizeOfOptionalHeader == sizeof(IMAGE_OPTIONAL_HEADER64) &&
+           nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
            nt.OptionalHeader.SizeOfImage == kImageSize && nt.FileHeader.TimeDateStamp == kTimeStamp;
 }
 
@@ -108,10 +110,22 @@ inline State Inspect(const auto& proc, uintptr_t base, const Site& s) {
     return State::Unknown;
 }
 
+// Only the writer publishes ownership. The guard reads it after handoff or
+// owner death, even if it cannot read one of the game pages at that instant.
+struct Journal {
+    LONG mask;
+    void Publish(uint32_t value) { InterlockedExchange(&mask, static_cast<LONG>(value)); }
+    uint32_t Read() { return static_cast<uint32_t>(InterlockedCompareExchange(&mask, 0, 0)); }
+};
+static_assert(std::size(kSites) <= 31);
+
 // Only the worker thread owns a set of applied changes. A failed write,
 // readback or cache flush never translates into an "enabled" snapshot.
 class Changes {
-    std::array<bool, std::size(kSites)> owned_{};
+    uint32_t owned_ = 0;
+    void Publish(Journal* journal) const {
+        if (journal) journal->Publish(owned_);
+    }
 
     static bool Write(const auto& proc, uintptr_t base, const Site& s, bool enable) {
         const uintptr_t address = base + s.rva + s.offset;
@@ -123,14 +137,12 @@ class Changes {
     }
 
 public:
-    bool Pending() const {
-        for (bool owned : owned_) if (owned) return true;
-        return false;
-    }
+    bool Pending() const { return owned_ != 0; }
 
-    void AdoptVerifiedChanges(const auto& proc, uintptr_t base) {
-        for (size_t i = 0; i < owned_.size(); ++i)
-            owned_[i] = Inspect(proc, base, kSites[i]) == State::Free;
+    static Changes FromJournal(Journal& journal) {
+        Changes pending;
+        pending.owned_ = journal.Read() & ((1u << std::size(kSites)) - 1);
+        return pending;
     }
 
     static bool Matches(const auto& proc, uintptr_t base, State expected) {
@@ -139,29 +151,33 @@ public:
         return true;
     }
 
-    bool Enable(const auto& proc, uintptr_t base) {
+    bool Enable(const auto& proc, uintptr_t base, Journal* journal = nullptr) {
         if (Pending() || !Matches(proc, base, State::Original)) return false;
-        for (size_t i = 0; i < owned_.size(); ++i) {
+        for (size_t i = 0; i < std::size(kSites); ++i) {
             const Site& s = kSites[i];
             if (Inspect(proc, base, s) != State::Original) break;
-            owned_[i] = true;
+            // Publish *before* the write. A terminated writer may not return
+            // from WriteBytes, even when the bytes were already copied.
+            owned_ |= 1u << i;
+            Publish(journal);
             if (!Write(proc, base, s, true)) break;
-            if (i + 1 == owned_.size() && Matches(proc, base, State::Free)) return true;
+            if (i + 1 == std::size(kSites) && Matches(proc, base, State::Free)) return true;
         }
-        Restore(proc, base);
+        Restore(proc, base, journal);
         return false;
     }
 
-    bool Restore(const auto& proc, uintptr_t base) {
-        for (size_t i = owned_.size(); i-- > 0;) {
-            if (!owned_[i]) continue;
+    bool Restore(const auto& proc, uintptr_t base, Journal* journal = nullptr) {
+        for (size_t i = std::size(kSites); i-- > 0;) {
+            if (!(owned_ & (1u << i))) continue;
             const Site& s = kSites[i];
             const auto state = Inspect(proc, base, s);
             // Never overwrite a foreign change. Keep failed restores for retry.
             if ((state == State::Original &&
                  proc.FlushRemoteInstructionCache(base + s.rva + s.offset, s.replacement.size())) ||
                 (state == State::Free && Write(proc, base, s, false))) {
-                owned_[i] = false;
+                owned_ &= ~(1u << i);
+                Publish(journal);
             }
         }
         return !Pending();

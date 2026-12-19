@@ -79,6 +79,7 @@ export class TrainerApiClient {
     this._sseRetryTimer = null;
     this._sseRetryDelay = 1500;
     this._stopped = true;
+    this._connectionId = 0;
     this._authBlocked = false;
 
     this._shortcutsActive = false;
@@ -114,7 +115,9 @@ export class TrainerApiClient {
   }
 
   setApiBase(apiBase) {
-    this.apiBase = stripTrailingSlash(apiBase);
+    const next = stripTrailingSlash(apiBase);
+    if (next !== this.apiBase) this.disconnect();
+    this.apiBase = next;
     initSprites(this.apiBase, this.assetBase || this.apiBase);
   }
 
@@ -166,6 +169,7 @@ export class TrainerApiClient {
     const method = options.method || 'GET';
     const hasBody = options.body !== undefined;
     const url = `${this.apiBase}${path}`;
+    const connectionId = this._connectionId;
     const res = await fetch(url, {
       method,
       headers: {
@@ -176,6 +180,7 @@ export class TrainerApiClient {
       cache: 'no-store',
     });
 
+    if (connectionId !== this._connectionId) throw new Error('Connection changed');
     if (res.status === 401) {
       this._authBlocked = true;
       this._setConnectionState('auth');
@@ -188,6 +193,7 @@ export class TrainerApiClient {
 
     let data = null;
     const text = await res.text();
+    if (connectionId !== this._connectionId) throw new Error('Connection changed');
     if (text) {
       try {
         data = JSON.parse(text);
@@ -228,6 +234,7 @@ export class TrainerApiClient {
 
   _setConnectionState(state) {
     if (this.connectionState === state) return;
+    if (state === 'auth' || state === 'offline') this.lastSnapshot = null;
     this.connectionState = state;
     this._emit('status', { state, snapshot: this.lastSnapshot, info: this.info });
   }
@@ -364,14 +371,14 @@ export class TrainerApiClient {
       this._eventSource = es;
 
       es.addEventListener('open', () => {
-        if (this._stopped) return;
+        if (this._stopped || this._eventSource !== es) return;
         this._sseRetryDelay = 1500;
         this._stopPolling();
         this._setConnectionState('sse');
       });
 
       es.addEventListener('snapshot', (ev) => {
-        if (this._stopped) return;
+        if (this._stopped || this._eventSource !== es) return;
         this._setConnectionState('sse');
         try {
           this._handleSnapshot(JSON.parse(ev.data));
@@ -381,7 +388,7 @@ export class TrainerApiClient {
       });
 
       es.addEventListener('vitals', (ev) => {
-        if (this._stopped) return;
+        if (this._stopped || this._eventSource !== es) return;
         this._setConnectionState('sse');
         try {
           this._handleVitals(JSON.parse(ev.data));
@@ -391,7 +398,7 @@ export class TrainerApiClient {
       });
 
       es.addEventListener('error', () => {
-        if (this._stopped) return;
+        if (this._stopped || this._eventSource !== es) return;
         this._closeEventSource();
         if (this._authBlocked) return;
         this._startPolling();
@@ -436,16 +443,21 @@ export class TrainerApiClient {
     if (this._pollTimer || this._stopped || this._authBlocked) return;
     this._setConnectionState('polling');
 
+    let inFlight = false;
     const tick = async () => {
+      if (inFlight) return;
       if (this._stopped || this._authBlocked) {
         this._stopPolling();
         return;
       }
+      inFlight = true;
       try {
         const snap = await this._fetchJson('/api/snapshot');
+        if (this._pollTimer !== timer || this._stopped || this._authBlocked) return;
         this._setConnectionState('polling');
         this._handleSnapshot(snap);
       } catch (err) {
+        if (this._pollTimer !== timer || this._stopped) return;
         if (err.authRequired) {
           this._stopPolling();
           this._clearSseRetry();
@@ -453,11 +465,14 @@ export class TrainerApiClient {
         }
         this._setConnectionState('offline');
         this._emit('error', err);
+      } finally {
+        inFlight = false;
       }
     };
 
+    const timer = setInterval(tick, 1000);
+    this._pollTimer = timer;
     tick();
-    this._pollTimer = setInterval(tick, 1000);
   }
 
   _stopPolling() {
@@ -468,7 +483,10 @@ export class TrainerApiClient {
   }
 
   disconnect() {
+    ++this._connectionId;
     this._stopped = true;
+    this.lastSnapshot = null;
+    this._setConnectionState('offline');
     this._closeEventSource();
     this._stopPolling();
     this._clearSseRetry();
@@ -477,10 +495,19 @@ export class TrainerApiClient {
 
   // ---- Core & Progression ----
 
-  get canSetFreeUpgrades() {
-    const connected = this.connectionState === 'sse' || this.connectionState === 'polling';
-    const s = this.lastSnapshot;
-    return connected && Boolean(s?.freeUpgradesAvailable || s?.toggles?.freeUpgrades);
+  get freeUpgradesControl() {
+    const connected = !this._stopped && !this._authBlocked &&
+      (this.connectionState === 'sse' || this.connectionState === 'polling');
+    const s = connected ? this.lastSnapshot : null;
+    const on = s?.toggles?.freeUpgrades === true;
+    const starting = s?.freeUpgradesStarting === true;
+    const restoring = s?.freeUpgradesRestorePending === true;
+    const available = !restoring && (on || starting ||
+      (s?.connected === true && s.inWorld === true && s.freeUpgradesAvailable === true));
+    const hint = restoring ? t('正在还原费用，请暂停交易', 'Restoring costs. Pause purchases.')
+      : starting ? t('正在核验，再按一次取消', 'Checking realm. Press again to cancel.')
+      : t('免材料和金钱 · 仅限离线单人', 'No materials or coins · Offline single-player only');
+    return { on, available, next: !on && !starting, hint };
   }
 
   setToggles(patch) {

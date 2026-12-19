@@ -343,6 +343,8 @@ struct LiveSnapshot {
     bool infiniteDurability = false;
     bool freeUpgradesAvailable = false;
     bool freeUpgrades = false;
+    bool freeUpgradesStarting = false;
+    bool freeUpgradesRestorePending = false;
 
     // Monotonic action feedback for UI toast display
     uint64_t lastActionSeq = 0;

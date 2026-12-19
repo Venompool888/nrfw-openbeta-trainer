@@ -115,7 +115,7 @@ uint64_t Fnv1a64(const void* data, size_t len, uint64_t seed = 14695981039346656
 
 constexpr const wchar_t* kTargetProcessName = L"NoRestForTheWicked.exe";
 constexpr const wchar_t* kGameAssemblyName  = L"GameAssembly.dll";
-constexpr DWORD kActiveTickIntervalMs       = 16; // ~60 Hz while any toggle F1-F6 is ON
+constexpr DWORD kActiveTickIntervalMs       = 16; // ~60 Hz while toggles or a fee change are active
 constexpr DWORD kIdleTickIntervalMs         = 80; // ~12.5 Hz when all toggles are OFF (wakes instantly on command/toggle)
 
 // ============================================================================
@@ -3117,6 +3117,7 @@ struct TrainerEngine::Impl {
         uintptr_t game = 0;
         EntityRef hero{};
         bool active = false;
+        bool starting = false;
         bool available = false;
         ULONGLONG lastProbe = 0;
     } upgrades;
@@ -3299,7 +3300,8 @@ struct TrainerEngine::Impl {
     bool HasAnyActiveOrPendingToggle() const noexcept {
         return lockHp.load() || lockStamina.load() || infiniteFocus.load() ||
                invincible.load() || invisible.load() || infiniteDurability.load() ||
-               publishedToggles != 0;
+               publishedToggles != 0 || upgrades.starting || upgrades.changes.Pending() ||
+               costRequest.load() != CostRequest::None;
     }
 
     void ResetSessionState() {
@@ -4153,7 +4155,7 @@ struct TrainerEngine::Impl {
 
         // Probe idle availability at most once a second. Never rely on the
         // cached result to authorize a write or keep it active after a swap.
-        if (u.active || request != CostRequest::None || !sameWorld || now - u.lastProbe >= 1000) {
+        if (u.starting || u.active || request != CostRequest::None || !sameWorld || now - u.lastProbe >= 1000) {
             u.lastProbe = now;
             const bool supported = world && IsSupportedImage(proc, gameAssembly);
             if (supported && !u.networkClass) {
@@ -4164,41 +4166,64 @@ struct TrainerEngine::Impl {
                           Changes::Matches(proc, base, u.active ? State::Free : State::Original);
         }
 
-        if (u.active && (!u.available || !sameWorld || !upgradeGuard.Alive() || request == CostRequest::Disable)) {
+        const auto cancelled = [&] {
+            return stopRequested.load() || request == CostRequest::Disable ||
+                   costRequest.load() == CostRequest::Disable;
+        };
+        const bool wasActive = u.active;
+        if (u.active && (!u.available || !sameWorld || !upgradeGuard.Alive() || cancelled()))
             u.active = false;
-            if (!u.changes.Restore(proc, base)) {
-                u.available = false;
-                PublishActionFeedback(false, Tr(L"F7 费用还原未完成，正在重试，请暂停操作",
-                                                L"F7 restore incomplete. Please pause purchases while it retries."));
-            } else {
+
+        if (!u.active && u.changes.Pending()) {
+            if (u.changes.Restore(proc, base, upgradeGuard.Record())) {
                 PublishActionFeedback(true, Tr(L"F7 已关闭，已恢复原费用，请重新打开商人界面",
                                                L"F7 off. Normal costs restored. Reopen the vendor screen."));
+            } else if (wasActive) {
+                PublishActionFeedback(false, Tr(L"F7 费用还原未完成，正在重试，请暂停操作",
+                                                L"F7 restore incomplete. Please pause purchases while it retries."));
             }
-        } else if (u.changes.Pending() && !u.active) {
-            u.available = false;
-            if (u.changes.Restore(proc, base)) {
-                PublishActionFeedback(true, Tr(L"F7 原费用已恢复", L"F7 normal costs restored."));
+        } else if (u.starting) {
+            // The worker has resolved a fresh world on this tick. Never use
+            // cached frame pointers from before the guard process launched.
+            if (cancelled()) {
+                u.starting = false;
+                PublishActionFeedback(true, Tr(L"已取消开启 F7", L"F7 activation cancelled."));
+            } else if (!sameWorld || !u.available || !upgradeGuard.Alive() || upgradeGuard.TimedOut()) {
+                u.starting = false;
+                u.available = false;
+                PublishActionFeedback(false, Tr(L"F7 未开启，单人王国或还原进程状态已改变",
+                                                L"F7 not activated. The local realm or recovery process changed."));
+            } else if (upgradeGuard.Ready()) {
+                u.starting = false;
+                if (u.changes.Enable(proc, base, upgradeGuard.Record()) &&
+                    upgradeGuard.Alive() && !cancelled()) {
+                    u.active = true;
+                    PublishActionFeedback(true, Tr(L"F7 已开启，升级、附魔与达诺斯建造免费，请重新打开商人界面",
+                                                   L"F7 on. Free upgrades, enchants and Danos projects. Reopen the vendor screen."));
+                } else {
+                    u.available = false;
+                    const bool restored = u.changes.Restore(proc, base, upgradeGuard.Record());
+                    PublishActionFeedback(false, restored
+                        ? Tr(L"F7 开启已中止，费用未更改", L"F7 activation stopped. Costs unchanged.")
+                        : Tr(L"F7 未能完整还原，正在重试，请暂停操作", L"F7 rollback incomplete. Retrying. Please pause purchases."));
+                }
             }
         } else if (request == CostRequest::Enable && !u.active) {
-            if (enable && u.available && upgradeGuard.Start(proc.Pid()) &&
-                !stopRequested.load() && costRequest.load() != CostRequest::Disable &&
-                LocalUpgradeSession(*world) && u.changes.Enable(proc, base)) {
-                u.active = true;
-                PublishActionFeedback(true, Tr(L"F7 已开启，升级、附魔与达诺斯建造免费，请重新打开商人界面",
-                                               L"F7 on. Free upgrades, enchants and Danos projects. Reopen the vendor screen."));
-            } else {
+            u.starting = enable && u.available && !cancelled() && upgradeGuard.Launch(proc.Pid());
+            if (!u.starting) {
                 u.available = false;
-                PublishActionFeedback(false, u.changes.Pending()
-                    ? Tr(L"F7 未能完整还原，正在重试，请暂停操作", L"F7 rollback incomplete. Retrying. Please pause purchases.")
-                    : Tr(L"F7 未开启，请检查游戏版本及单人王国状态", L"F7 unavailable. Check the game build and local realm."));
+                PublishActionFeedback(false, Tr(L"F7 未开启，请检查游戏版本及单人王国状态",
+                                                L"F7 unavailable. Check the game build and local realm."));
             }
         }
-        if (!u.changes.Pending()) upgradeGuard.Close();
+        if (!u.starting && !u.changes.Pending()) upgradeGuard.Close();
         u.session = world ? world->sessionHandle : 0;
         u.game = world ? world->game : 0;
         u.hero = world ? world->hero : EntityRef{};
         next.freeUpgrades = u.active;
-        next.freeUpgradesAvailable = u.available;
+        next.freeUpgradesStarting = u.starting;
+        next.freeUpgradesRestorePending = !u.active && u.changes.Pending();
+        next.freeUpgradesAvailable = u.available && !next.freeUpgradesRestorePending;
     }
 
     uintptr_t ToggleAddress() const {
@@ -7324,7 +7349,7 @@ struct TrainerEngine::Impl {
 
         if (proc.IsAttached() && proc.IsProcessAlive()) {
             // Restoration only needs the original process, even while loading.
-            for (int i = 0; i < 4 && !upgrades.changes.Restore(proc, gameAssembly.base); ++i) Sleep(10);
+            for (int i = 0; i < 4 && !upgrades.changes.Restore(proc, gameAssembly.base, upgradeGuard.Record()); ++i) Sleep(10);
             RestoreAllToggledFlags();
             UninstallSimBridge();
         }

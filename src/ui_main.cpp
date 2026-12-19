@@ -4095,9 +4095,13 @@ private:
         updateToggle(ID_TOGGLE_INVISIBLE,  hToggleInvisible_,  snap.invisible);
         updateToggle(ID_TOGGLE_DURABILITY, hToggleDurability_, snap.infiniteDurability);
         updateToggle(ID_TOGGLE_FREE_UPGRADES, hToggleFreeUpgrades_, snap.freeUpgrades);
-        SetButtonTitleAndEnabled(ID_TOGGLE_FREE_UPGRADES, hToggleFreeUpgrades_,
-                                 buttonMeta_[ID_TOGGLE_FREE_UPGRADES].title,
-                                 snap.freeUpgradesAvailable || snap.freeUpgrades);
+        const auto* costTitle = snap.freeUpgradesRestorePending
+            ? T(L"正在还原费用，请暂停交易", L"Restoring costs. Pause purchases.")
+            : snap.freeUpgradesStarting
+                ? T(L"正在核验，再按一次取消", L"Checking realm. Press to cancel.")
+                : T(L"装备升级、附魔与达诺斯建造免费", L"Free upgrades, enchants & projects");
+        SetButtonTitleAndEnabled(ID_TOGGLE_FREE_UPGRADES, hToggleFreeUpgrades_, costTitle,
+                                 snap.freeUpgradesAvailable || snap.freeUpgrades || snap.freeUpgradesStarting);
     }
 
     void SyncUpdaterButtons() {
@@ -4491,13 +4495,18 @@ private:
             }
             case ID_TOGGLE_FREE_UPGRADES: {
                 const auto latest = moonknightEngine_.GetSnapshot();
-                if (!latest.freeUpgradesAvailable && !latest.freeUpgrades) {
+                if (latest.freeUpgradesRestorePending) {
+                    SetToast(T(L"F7 还原未完成，请暂停交易。若持续失败，请重启游戏。",
+                               L"F7 restoration pending. Pause purchases and restart the game if this persists."), false);
+                    break;
+                }
+                if (!latest.freeUpgradesAvailable && !latest.freeUpgrades && !latest.freeUpgradesStarting) {
                     SetToast(T(L"F7 暂不可用，请进入受支持的离线单人王国",
                                L"F7 unavailable. Enter a supported offline realm."), false);
                     break;
                 }
                 // The engine reports the result once the game state has been checked.
-                moonknightEngine_.SetFreeUpgrades(!latest.freeUpgrades);
+                moonknightEngine_.SetFreeUpgrades(!latest.freeUpgrades && !latest.freeUpgradesStarting);
                 break;
             }
             default:

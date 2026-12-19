@@ -760,6 +760,17 @@ function updateBarFill(clipId, fallbackId, val, max) {
   if (fb) fb.style.width = `${pct}%`;
 }
 
+function renderUpgradeControl() {
+  const input = $('tgl-freeUpgrades');
+  const control = api.freeUpgradesControl;
+  input.disabled = !control.available;
+  input.checked = control.on;
+  input.closest('.m3-toggle-tile').classList.toggle('is-on', control.on);
+  const label = $('hint-tgl-free-upgrades');
+  const hint = 'F7 · ' + control.hint;
+  if (label.textContent !== hint) label.textContent = hint;
+}
+
 function renderVitals(snap) {
   if (!snap) return;
   updateStatusPill();
@@ -801,8 +812,11 @@ function renderVitals(snap) {
   for (const k of TOGGLE_KEYS) {
     const input = $(`tgl-${k}`);
     if (!input) continue;
+    if (k === 'freeUpgrades') {
+      renderUpgradeControl();
+      continue;
+    }
     const on = Boolean(tgl[k]);
-    if (k === 'freeUpgrades') input.disabled = !api.canSetFreeUpgrades;
     if (input.checked !== on) input.checked = on;
     const tile = input.closest('.m3-toggle-tile');
     if (tile) tile.classList.toggle('is-on', on);
@@ -1802,8 +1816,9 @@ function bindEvents() {
       const next = input.checked;
       if (k === 'freeUpgrades') {
         // Only a confirmed engine snapshot may change this switch.
-        input.checked = Boolean(api.lastSnapshot?.toggles?.freeUpgrades);
-        api.setToggles({ [k]: next }).catch(() => {});
+        const control = api.freeUpgradesControl;
+        input.checked = control.on;
+        if (control.available) api.setToggles({ freeUpgrades: control.next }).catch(() => {});
         return;
       }
       const tile = input.closest('.m3-toggle-tile');
@@ -2224,7 +2239,7 @@ function bindEvents() {
   api.on('status', () => {
     updateStatusPill();
     renderConnectionInfo();
-    $('tgl-freeUpgrades').disabled = !api.canSetFreeUpgrades;
+    renderUpgradeControl();
   });
   api.on('vitals', (snap) => {
     renderVitals(snap);

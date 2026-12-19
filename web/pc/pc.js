@@ -636,6 +636,15 @@ function describeAttachDiagnostics(s) {
   return { text: parts.join(' · '), isError };
 }
 
+function renderUpgradeControl() {
+  const btn = $('btnFreeUpgrades');
+  const control = api.freeUpgradesControl;
+  btn.disabled = !control.available;
+  btn.setAttribute('aria-pressed', String(control.on));
+  const label = btn.querySelector('.hint');
+  if (label.textContent !== control.hint) label.textContent = control.hint;
+}
+
 function renderVitalsAndToggles() {
   const s = state.snapshot;
   if (!s) return;
@@ -673,8 +682,8 @@ function renderVitalsAndToggles() {
   const toggles = s.toggles || {};
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
     const key = btn.dataset.toggle;
-    btn.setAttribute('aria-pressed', toggles[key] ? 'true' : 'false');
-    if (key === 'freeUpgrades') btn.disabled = !api.canSetFreeUpgrades;
+    if (key === 'freeUpgrades') renderUpgradeControl();
+    else btn.setAttribute('aria-pressed', toggles[key] ? 'true' : 'false');
   }
 
   // SSE can report a completed toggle on a vitals-only update.
@@ -1660,9 +1669,14 @@ function bindEvents() {
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
     btn.addEventListener('click', () => {
       const key = btn.dataset.toggle;
+      if (key === 'freeUpgrades') {
+        const control = api.freeUpgradesControl;
+        if (control.available) api.setToggles({ freeUpgrades: control.next }).catch(() => {});
+        return;
+      }
       const cur = btn.getAttribute('aria-pressed') === 'true';
       const next = !cur;
-      if (key !== 'freeUpgrades') btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+      btn.setAttribute('aria-pressed', next ? 'true' : 'false');
       playSfx(next ? 'toggleOn' : 'toggleOff');
       api.setToggles({ [key]: next }).catch(() => {});
     });
@@ -2067,7 +2081,7 @@ function bindEvents() {
 function wireApiEvents() {
   api.on('status', () => {
     renderConnectionPill();
-    $('btnFreeUpgrades').disabled = !api.canSetFreeUpgrades;
+    renderUpgradeControl();
   });
 
   api.on('auth-required', () => {
