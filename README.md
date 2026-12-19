@@ -1,5 +1,13 @@
 # NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.5`)
 
+> **⚠️ 版权与防倒卖严正声明 / COPYRIGHT & ANTI-RESALE NOTICE**
+>
+> - **原创作者 / Original Author**: **MoonKnight (`Venompool888` / `venompool`)**
+> - **★ 允许免费传播与非商业二次开发（须完整保留原作者 `MoonKnight / Venompool888` 署名并保持同等免费无偿）。严禁任何形式的盈利、倒卖、收费整合打包及去除作者署名！若您花钱买到本工具，请立刻申请退款并举报倒卖商！**
+> - **★ 100% FREEWARE · Non-commercial sharing & forks permitted ONLY with full author attribution & free terms · NO MONETIZATION / NO RESALE / NO ATTRIBUTION REMOVAL. If you paid for this tool, demand a refund immediately!**
+> - **许可协议 / License**: Non-Commercial Attribution License（非商业署名许可协议，保留所有权利，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。未经作者明确书面授权，严禁使用人工或 AI 工具移除、篡改作者署名与免费声明。
+> - **官方唯一免费渠道**: [GitHub Releases](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) · [夸克网盘（永久免提取码）](https://pan.quark.cn/s/1815c6081126)
+
 A standalone, zero-dependency, pure-external Windows desktop trainer for **No Rest for the Wicked — Open Beta** (Unity 6 / IL2CPP / Photon Quantum), with automatic **Chinese / English** OS language detection and instant 1-click live UI switching.
 
 适用于 **《恶意不息》（No Rest for the Wicked）Open Beta** 的纯外部单文件 Windows 桌面修改器，支持**自动识别系统语言（中文 / English）与界面一键实时切换**。
@@ -87,6 +95,9 @@ Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Tr
 - Intended for single-player / offline save testing and experimentation; back up your character and realm saves before editing progression or gear.
 - If the inventory or class screen is open during external edits, close and reopen the panel (or switch tabs) to refresh Unity UI tooltips/icons; simulation stats recalculate automatically on the next tick.
 
-## License
+## License / 许可协议
 
-MIT License
+**Non-Commercial Attribution License (BY-NC-SA Freeware)** — **允许免费传播与非商业二次开发（须保留完整署名并保持同等免费无偿）；严禁任何形式的盈利、倒卖、收费打包及去除作者署名。**
+
+Copyright (c) 2026 **MoonKnight (`Venompool888` / `venompool`)**. All Rights Reserved.
+See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full terms. This license applies from this commit and all subsequent versions forward.

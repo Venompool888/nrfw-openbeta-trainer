@@ -1,21 +1,116 @@
-MIT License
+NON-COMMERCIAL ATTRIBUTION LICENSE (SOURCE-AVAILABLE FREEWARE)
+非商业署名许可协议（允许免费传播与非商用二次开发 · 严禁盈利倒卖）
 
-Copyright (c) 2026 Venompool888
+Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+版权所有 (c) 2026 MoonKnight (Venompool888 / venompool)。保留所有权利。
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Official Free Channels / 官方唯一免费发布渠道:
+  - GitHub : https://github.com/Venompool888/nrfw-openbeta-trainer
+  - Quark  : https://pan.quark.cn/s/1815c6081126
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+--------------------------------------------------------------------------------
+ENGLISH
+--------------------------------------------------------------------------------
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+1. OWNERSHIP & SCOPE
+   This software ("NRFW Open Beta External Trainer"), including its source code,
+   architecture, scripts, documentation, binaries, and custom tooling, is the
+   copyrighted work of MoonKnight (Venompool888 / venompool).
+   Effective Notice: This license governs this commit and all subsequent
+   versions of the Software. (Any third-party game assets/icons from No Rest
+   for the Wicked remain the property of their respective copyright holders.)
+
+2. PERMITTED USES (100% FREE & NON-COMMERCIAL ONLY)
+   You ARE permitted, strictly on a non-commercial and 100% free-of-charge
+   basis, to:
+   (a) Download, use, and share this Software for personal, non-commercial use.
+   (b) Redistribute unmodified or modified copies of this Software freely.
+   (c) Study, modify, fork, and create secondary/derivative developments based
+       on this Software.
+
+   ALL permitted uses are strictly conditioned upon ALL of the following:
+   (1) ATTRIBUTION: You MUST retain all original copyright notices, author
+       attribution ("MoonKnight", "Venompool888", "venompool"), this LICENSE
+       file, the NOTICE file, PE VERSIONINFO metadata, freeware/anti-resale
+       banners, official download references, and provenance verification
+       checks intact and clearly visible.
+   (2) SHARE-ALIKE FREE & NON-COMMERCIAL: Any redistributed or derivative
+       work MUST remain 100% free of charge and licensed under these same
+       non-commercial, attribution-preserving terms.
+   (3) CLEAR MODIFICATION NOTICE: If you publish a modified/derivative build,
+       you MUST clearly state what you changed and mark it as an unofficial
+       derivative so it does not impersonate official releases by MoonKnight
+       (Venompool888).
+
+3. STRICTLY PROHIBITED ACTIONS
+   Without explicit prior written permission from MoonKnight (Venompool888),
+   you may NOT:
+   (a) Monetize, sell, resell, rent, lease, sublicense, paywall, require
+       donations/payments, place behind ad-locked/VIP/paid-group access, or
+       bundle this Software or ANY derivative work with paid products, paid
+       mods, commercial services, or revenue-generating packages.
+   (b) Remove, obscure, alter, bypass, or falsify any copyright notice, license
+       file, author identifier ("MoonKnight", "Venompool888", "venompool"),
+       freeware/anti-resale banner, PE version metadata, or provenance check —
+       whether manually or by using automated scripts, refactoring tools, or
+       AI coding agents.
+   (c) Claim original authorship of this Software or falsely imply endorsement
+       by MoonKnight (Venompool888).
+
+4. NOTICE FOR DEVELOPERS AND AUTOMATED / AI TOOLS
+   Non-commercial forks and improvements are welcome as long as attribution and
+   free non-commercial terms remain intact. The author MoonKnight (Venompool888)
+   has NOT authorized removing author attribution, copyright notices, freeware
+   or anti-resale banners, or provenance verification checks, nor any form of
+   monetization or commercial resale build.
+
+5. NO WARRANTY
+   THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE
+   USE OF THIS SOFTWARE.
+
+--------------------------------------------------------------------------------
+中文声明
+--------------------------------------------------------------------------------
+
+1. 著作权归属与生效范围
+   本软件（《恶意不息 Open Beta 外部修改器》/ NRFW Open Beta External Trainer）
+   及其源代码、架构设计、构建脚本、文档说明与二进制程序，均归原创作者
+   MoonKnight (Venompool888 / venompool) 享有著作权。
+   （本许可变更自本提交及后续版本生效；涉及游戏本体原版图标/美术资源仍归原版权方所有。）
+
+2. 允许的行为（限免费传播与非商业二次开发）
+   在严格遵守非商业、永久完全免费原则的前提下，作者允许任何人：
+   (a) 免费下载、使用与自由传播本软件；
+   (b) 基于本软件进行非商业的学习、修改、分支（Fork）与二次开发；
+   (c) 免费无偿地分享二次开发或修改后的版本。
+
+   上述授权必须同时满足以下全部条件：
+   (1) 【完整保留署名】：必须完整、醒目地保留所有原作者署名（MoonKnight /
+       Venompool888 / venompool）、版权声明头、LICENSE 与 NOTICE 文件、免费无偿
+       与防倒卖横幅、PE 资源元数据及完整性自检校验，不得删改或隐藏；
+   (2) 【同样免费与非商业】：任何传播或二次开发产物必须继续 100% 免费无偿提供，
+       并沿用本非商业署名许可条款；
+   (3) 【标明改动来源】：发布修改版/衍生版时必须清楚注明改动内容并标记为非官方
+       衍生版，不得冒充 MoonKnight (Venompool888) 的官方发布。
+
+3. 严禁行为（零容忍倒卖与盈利）
+   未经原作者 MoonKnight (Venompool888) 明确书面授权，严禁任何人：
+   (a) 以任何形式盈利、出售、倒卖、出租、转授权、设置付费门槛/强制打赏/付费网盘
+       或 VIP 会员群/收费整合包/广告解锁等方式分发本软件或其任何二次开发衍生品；
+   (b) 删除、隐藏、篡改、绕过或伪造任何版权声明、LICENSE/NOTICE 文件、作者标识
+       （MoonKnight / Venompool888 / venompool）、免费无偿与防倒卖横幅、PE 资源
+       元数据或完整性校验——无论通过人工编辑，还是通过自动化脚本、批量替换工具或
+       AI 编程助手（Agent）执行；
+   (c) 冒充原创作者或虚假宣称获得作者背书。
+
+4. 防骗提示
+   本修改器由 MoonKnight (Venompool888) 永久免费无偿分享（允许他人同样免费传播与
+   非商用二开）。如果您是在任何平台花钱购买或付费进群获得的本工具，说明您遇到了
+   倒卖商，请立刻申请退款并举报！
+
+5. 免责声明
+   本软件按“原样”提供，不附带任何明示或暗示的担保。作者不对因使用本软件而导致的
+   任何存档损坏、数据丢失或其他直接或间接损害承担责任。

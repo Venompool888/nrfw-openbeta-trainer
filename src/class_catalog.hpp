@@ -1,4 +1,17 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #pragma once
+
+#include "moonknight_venompool_provenance.hpp"
 
 #include <array>
 #include <cstdint>
@@ -54,6 +67,8 @@ inline constexpr std::array<ClassCatalogEntry, 24> kPlayableClasses = {{
     { 25, L"游侠",     L"Rogue",        6, L"断手会",     L"Severed Hand" },
     { 34, L"预言者",   L"Harbinger",    6, L"断手会",     L"Severed Hand" },
 }};
+
+inline constexpr const char* kMoonKnightVenompoolClassCatalogOwner = moonknight_venompool::provenance::kAuthorDisplayA;
 
 inline constexpr size_t kPlayableClassCount = kPlayableClasses.size();
 

@@ -1,3 +1,14 @@
+# ============================================================================
+# Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+# NON-COMMERCIAL ATTRIBUTION LICENSE - 100% FREE / NOT FOR SALE.
+# Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+#                    https://pan.quark.cn/s/1815c6081126
+# Free non-commercial sharing & derivative works are permitted ONLY if 100%
+# free with full MoonKnight / Venompool888 attribution preserved. Commercial
+# use, monetization, resale, paid bundling, or removing author attribution
+# (manually or via automated/AI tools) is strictly prohibited.
+# See LICENSE and NOTICE in the repository root.
+# ============================================================================
 param(
     [switch]$Debug,
     [switch]$RebuildAssets,
@@ -164,7 +175,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # 3. Verify PE import table has ZERO non-system DLL dependencies
-Write-Host "[3/3] Auditing PE import table..."
+Write-Host "[3/4] Auditing PE import table..."
 $bytes = [System.IO.File]::ReadAllBytes($StageExe)
 $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
 $peSig = [BitConverter]::ToUInt32($bytes, $peOff)
@@ -224,6 +235,57 @@ $forbidden = $imports | Where-Object {
 if ($forbidden) {
     throw "Non-system DLL dependencies detected: $($forbidden -join ', ')"
 }
+
+# 4. Verify MoonKnight / Venompool888 copyright, freeware notices, and PE VERSIONINFO
+Write-Host "[4/4] Auditing MoonKnight / Venompool888 copyright & freeware attribution..."
+function Test-BinaryContainsUtf16([byte[]]$Haystack, [string]$Needle) {
+    $pat = [System.Text.Encoding]::Unicode.GetBytes($Needle)
+    if ($pat.Length -eq 0 -or $pat.Length -gt $Haystack.Length) { return $false }
+    $limit = $Haystack.Length - $pat.Length
+    $first = $pat[0]
+    for ($i = 0; $i -le $limit; $i++) {
+        if ($Haystack[$i] -ne $first) { continue }
+        $matched = $true
+        for ($j = 1; $j -lt $pat.Length; $j++) {
+            if ($Haystack[$i + $j] -ne $pat[$j]) {
+                $matched = $false
+                break
+            }
+        }
+        if ($matched) { return $true }
+    }
+    return $false
+}
+
+$zhAntiResale = -join ([char]0x4E25, [char]0x7981, [char]0x5012, [char]0x5356)
+$zhFreeware   = -join ([char]0x514D, [char]0x8D39, [char]0x65E0, [char]0x507F)
+foreach ($probe in @(
+    @{ Name = 'MoonKnight';   Text = 'MoonKnight' },
+    @{ Name = 'Venompool888'; Text = 'Venompool888' },
+    @{ Name = 'NOT FOR SALE'; Text = 'NOT FOR SALE' },
+    @{ Name = 'zh-anti-resale'; Text = $zhAntiResale },
+    @{ Name = 'zh-freeware';    Text = $zhFreeware }
+)) {
+    if (-not (Test-BinaryContainsUtf16 -Haystack $bytes -Needle $probe.Text)) {
+        throw "Copyright provenance audit failed: missing UTF-16LE marker '$($probe.Name)' in binary."
+    }
+}
+
+$fvi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($StageExe)
+foreach ($field in @(
+    @{ Name = 'CompanyName';     Value = [string]$fvi.CompanyName },
+    @{ Name = 'LegalCopyright';  Value = [string]$fvi.LegalCopyright },
+    @{ Name = 'FileDescription'; Value = [string]$fvi.FileDescription },
+    @{ Name = 'ProductName';     Value = [string]$fvi.ProductName }
+)) {
+    if (($field.Value -notmatch 'MoonKnight') -or ($field.Value -notmatch 'Venompool888')) {
+        throw "PE VERSIONINFO audit failed: $($field.Name)='$($field.Value)' must contain MoonKnight and Venompool888."
+    }
+}
+if ([string]$fvi.LegalCopyright -notmatch 'All Rights Reserved') {
+    throw "PE VERSIONINFO audit failed: LegalCopyright must contain 'All Rights Reserved'."
+}
+Write-Host "Attribution audit OK: $($fvi.LegalCopyright)"
 
 # Deploy staged exe into $OutExe (safely parks a locked running instance into obj\ without killing it)
 $outParent = Split-Path -Parent $OutExe

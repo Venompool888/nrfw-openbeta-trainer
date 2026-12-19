@@ -1,4 +1,17 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #pragma once
+
+#include "moonknight_venompool_provenance.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -48,6 +61,12 @@ inline constexpr COLORREF kFocusHighlight   = RGB(0xEA, 0xB8, 0x60);
 inline constexpr COLORREF kStatusConnected = RGB(0x58, 0xB0, 0x6E);
 inline constexpr COLORREF kStatusWaiting   = RGB(0xDE, 0xAC, 0x50);
 inline constexpr COLORREF kStatusOffline   = RGB(0xC0, 0x4D, 0x4D);
+
+// MoonKnight / Venompool888 Freeware & Anti-Resale Ribbon Palette
+inline constexpr COLORREF kMoonKnightBannerBg     = RGB(0x28, 0x1F, 0x12);
+inline constexpr COLORREF kVenompoolBannerBorder  = RGB(0xB8, 0x8F, 0x42);
+inline constexpr COLORREF kMoonKnightBannerText   = RGB(0xF8, 0xDF, 0x9C);
+inline constexpr COLORREF kVenompoolStampGold     = RGB(0xDF, 0xBC, 0x70);
 
 // Toggle / Switch colors
 inline constexpr COLORREF kToggleOffBg     = RGB(0x21, 0x1D, 0x19);
