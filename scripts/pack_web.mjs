@@ -12,11 +12,13 @@
  * ============================================================================ */
 
 // Zero-dependency Node.js packer for NRFW Open Beta Trainer LAN Web Companion.
-// 1. Generates crisp painterly composite app icons from src/nrfw_assets.pak (NPAK v1):
+// 1. Generates official Cerim Whisper (低语) app icons from src/whisper_icon.png + src/nrfw_assets.pak:
 //      - web/icons/icon-192.png (192x192)
 //      - web/icons/icon-512.png (512x512)
 //      - web/icons/apple-touch-icon.png (180x180)
 //      - src/app.ico (multi-res Windows icon: 16/24/32/48 DIB + 64/128/256 PNG)
+//      - android/app/src/main/res/drawable-nodpi/ic_launcher_{background,foreground,monochrome}.png (432x432 Adaptive Icon)
+//      - android/app/src/main/res/mipmap-{mdpi..xxxhdpi}/ic_launcher{,_round}.png (legacy fallbacks)
 // 2. Packs everything under web/ into src/web_assets.pak using WPAK v1 format:
 //      16B header: "WPAK", uint32 LE version=1, uint32 LE entryCount, uint32 LE reserved=0
 //      N * 20B dir entries: uint32 LE pathOffset, pathLen, dataOffset, dataLen, mimeTypeId
@@ -34,6 +36,8 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIR = path.join(REPO_ROOT, 'web');
 const ICONS_DIR = path.join(WEB_DIR, 'icons');
 const NPAK_PATH = path.join(REPO_ROOT, 'src', 'nrfw_assets.pak');
+const WHISPER_ICON_PATH = path.join(REPO_ROOT, 'src', 'whisper_icon.png');
+const ANDROID_RES_DIR = path.join(REPO_ROOT, 'android', 'app', 'src', 'main', 'res');
 const OUT_ICO = path.join(REPO_ROOT, 'src', 'app.ico');
 const OUT_PAK = path.join(REPO_ROOT, 'src', 'web_assets.pak');
 
@@ -140,10 +144,10 @@ function decodePngRgba(buf) {
     }
   }
 
-  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2 && colorType !== 3)) {
+  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2 && colorType !== 3 && colorType !== 4 && colorType !== 0)) {
     throw new Error(`Unsupported PNG format (bitDepth=${bitDepth}, colorType=${colorType})`);
   }
-  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 1;
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
   const stride = width * bpp;
   const raw = zlib.inflateSync(Buffer.concat(idatChunks));
   const decoded = new Uint8Array(width * height * bpp);
@@ -174,6 +178,22 @@ function decodePngRgba(buf) {
       rgba[i * 4] = decoded[j];
       rgba[i * 4 + 1] = decoded[j + 1];
       rgba[i * 4 + 2] = decoded[j + 2];
+      rgba[i * 4 + 3] = 255;
+    }
+  } else if (colorType === 4) {
+    for (let i = 0, j = 0; i < width * height; i++, j += 2) {
+      const g = decoded[j];
+      rgba[i * 4] = g;
+      rgba[i * 4 + 1] = g;
+      rgba[i * 4 + 2] = g;
+      rgba[i * 4 + 3] = decoded[j + 1];
+    }
+  } else if (colorType === 0) {
+    for (let i = 0; i < width * height; i++) {
+      const g = decoded[i];
+      rgba[i * 4] = g;
+      rgba[i * 4 + 1] = g;
+      rgba[i * 4 + 2] = g;
       rgba[i * 4 + 3] = 255;
     }
   } else {
@@ -264,45 +284,105 @@ function blitScaled(dst, dstSize, src, dx, dy, dw, dh, opacity = 1) {
   }
 }
 
-function composePainterlyIconRgba(size, backdropImg, ringImg, ichorImg, rounded = false) {
+// Create a luminous cerulean-white tinted version of CerimWhispersMapIcon.png
+// (keeps its crisp inner spiral and soft dark halo shadow for depth)
+function makeTintedWhisperSprite(src) {
+  const out = new Uint8Array(src.width * src.height * 4);
+  for (let i = 0; i < src.width * src.height; i++) {
+    const o = i * 4;
+    const r = src.rgba[o];
+    const g = src.rgba[o + 1];
+    const b = src.rgba[o + 2];
+    const a = src.rgba[o + 3];
+    if (a === 0) continue;
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    // Bright pixels -> icy celestial white-blue (#EDF9FF); dark halo pixels -> deep navy shadow (#07131E)
+    const bright = Math.pow(lum, 0.85);
+    out[o] = Math.round(7 + (238 - 7) * bright);
+    out[o + 1] = Math.round(19 + (248 - 19) * bright);
+    out[o + 2] = Math.round(30 + (255 - 30) * bright);
+    out[o + 3] = a;
+  }
+  return { width: src.width, height: src.height, rgba: out };
+}
+
+// Pure white alpha-only silhouette for Android 13+ Material You <monochrome> icon
+function makeMonochromeWhisperSprite(src) {
+  const out = new Uint8Array(src.width * src.height * 4);
+  for (let i = 0; i < src.width * src.height; i++) {
+    const o = i * 4;
+    const r = src.rgba[o];
+    const g = src.rgba[o + 1];
+    const b = src.rgba[o + 2];
+    const a = src.rgba[o + 3];
+    if (a === 0) continue;
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    // Extract the bright spiral stroke only (strip the black outer drop shadow)
+    const stroke = Math.max(0, Math.min(1, (lum - 0.35) / 0.5));
+    const finalA = Math.round(a * stroke);
+    if (finalA > 0) {
+      out[o] = 255;
+      out[o + 1] = 255;
+      out[o + 2] = 255;
+      out[o + 3] = finalA;
+    }
+  }
+  return { width: src.width, height: src.height, rgba: out };
+}
+
+function renderWhisperBackgroundLayer(size, backdropImg) {
   const out = new Uint8Array(size * size * 4);
   const cx = size / 2;
   const cy = size / 2;
 
-  // 1. Deep obsidian base (#12100E) with warm torchlit amber radial glow
+  // Deep obsidian (#100E0C) with rich Cerim Whisper cerulean-blue radial aura (#1B5E94 / #3BA8E8)
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const nx = (x + 0.5 - cx) / cx;
       const ny = (y + 0.5 - cy) / cy;
       const dist = Math.sqrt(nx * nx + ny * ny);
-      const glow = Math.pow(Math.max(0, 1 - dist * 0.92), 2.1);
+      const wideGlow = Math.pow(Math.max(0, 1 - dist * 0.85), 1.9);
+      const coreGlow = Math.pow(Math.max(0, 1 - dist * 1.15), 2.8);
       const i = (y * size + x) * 4;
-      out[i] = Math.round(Math.min(255, 0x12 + glow * 44));
-      out[i + 1] = Math.round(Math.min(255, 0x10 + glow * 32));
-      out[i + 2] = Math.round(Math.min(255, 0x0e + glow * 14));
+      out[i] = Math.round(Math.min(255, 0x0e + wideGlow * 22 + coreGlow * 38));
+      out[i + 1] = Math.round(Math.min(255, 0x10 + wideGlow * 66 + coreGlow * 92));
+      out[i + 2] = Math.round(Math.min(255, 0x14 + wideGlow * 116 + coreGlow * 130));
       out[i + 3] = 255;
     }
   }
 
-  // 2. Subtle dark painterly Cerim backdrop texture
-  const padBg = size * 0.03;
-  blitScaled(out, size, backdropImg, padBg, padBg, size - padBg * 2, size - padBg * 2, 0.34);
+  // Subtle dark painterly Cerim texture overlay
+  const padBg = size * 0.02;
+  blitScaled(out, size, backdropImg, padBg, padBg, size - padBg * 2, size - padBg * 2, 0.24);
+  return out;
+}
 
-  // 3. Antique gold circular halo (TabSelectionRing)
-  const ringSz = rounded ? size * 0.80 : size * 0.78;
-  blitScaled(out, size, ringImg, (size - ringSz) / 2, (size - ringSz) / 2, ringSz, ringSz, 0.90);
+// Soft cerulean glow ring behind the Whisper spiral
+function addWhisperCoreBloom(dst, size, strength = 1.0, radiusScale = 0.44) {
+  const cx = size / 2;
+  const cy = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = (x + 0.5 - cx) / (size * radiusScale);
+      const ny = (y + 0.5 - cy) / (size * radiusScale);
+      const d = Math.sqrt(nx * nx + ny * ny);
+      if (d >= 1.2) continue;
+      // Soft glowing ring peeking under the spiral arms
+      const ring = Math.exp(-Math.pow((d - 0.62) / 0.28, 2)) * 0.34 * strength;
+      const core = Math.exp(-Math.pow(d / 0.55, 2)) * 0.16 * strength;
+      const a = Math.min(0.65, ring + core);
+      if (a > 0.002) {
+        blendPixel(dst, (y * size + x) * 4, 0x5c, 0xc8, 0xff, a);
+      }
+    }
+  }
+}
 
-  // 4. Centered official Plague Ichor emblem (aspect ratio 40:48)
-  const crestH = rounded ? size * 0.62 : size * 0.56;
-  const crestW = crestH * (ichorImg.width / ichorImg.height);
-  blitScaled(out, size, ichorImg, (size - crestW) / 2, (size - crestH) / 2, crestW, crestH, 1.0);
-
-  if (!rounded) {
-    // 5a. Crisp square antique-gold double border (#DEBE78 outer, #967A48 inner bevel)
+function applyShapeMaskAndBorder(out, size, shape /* 'square' | 'rounded' | 'circle' */) {
+  if (shape === 'square') {
     const outerT = Math.max(2, Math.round(size * 0.022));
     const innerGap = outerT + Math.max(2, Math.round(size * 0.018));
     const innerT = Math.max(1, Math.round(size * 0.008));
-
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const dEdge = Math.min(x, y, size - 1 - x, size - 1 - y);
@@ -317,22 +397,28 @@ function composePainterlyIconRgba(size, backdropImg, ringImg, ichorImg, rounded 
     return out;
   }
 
-  // 5b. Anti-aliased rounded-square mask + antique-gold double border for Windows desktop icon
-  const radius = Math.max(2.5, size * 0.18);
+  const half = size / 2;
+  const radius = shape === 'circle' ? half - 0.5 : Math.max(2.5, size * 0.19);
+  const rx = half - radius;
+  const ry = half - radius;
   const outerT = size <= 24 ? 1.2 : Math.max(1.5, size * 0.036);
   const innerGap = outerT + (size <= 32 ? 0 : Math.max(1.2, size * 0.026));
   const innerT = size <= 32 ? 0 : Math.max(1.0, size * 0.012);
-  const half = size / 2;
-  const rx = half - radius;
-  const ry = half - radius;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const px = Math.abs(x + 0.5 - half);
-      const py = Math.abs(y + 0.5 - half);
-      const qx = Math.max(px - rx, 0);
-      const qy = Math.max(py - ry, 0);
-      const outside = Math.sqrt(qx * qx + qy * qy) + Math.min(Math.max(px - rx, py - ry), 0) - radius;
+      let outside;
+      if (shape === 'circle') {
+        const dx = x + 0.5 - half;
+        const dy = y + 0.5 - half;
+        outside = Math.sqrt(dx * dx + dy * dy) - radius;
+      } else {
+        const px = Math.abs(x + 0.5 - half);
+        const py = Math.abs(y + 0.5 - half);
+        const qx = Math.max(px - rx, 0);
+        const qy = Math.max(py - ry, 0);
+        outside = Math.sqrt(qx * qx + qy * qy) + Math.min(Math.max(px - rx, py - ry), 0) - radius;
+      }
       const coverage = Math.max(0, Math.min(1, 0.5 - outside));
       const i = (y * size + x) * 4;
       if (coverage <= 0.001) {
@@ -342,7 +428,6 @@ function composePainterlyIconRgba(size, backdropImg, ringImg, ichorImg, rounded 
         out[i + 3] = 0;
         continue;
       }
-
       const dIn = -outside;
       if (dIn <= outerT) {
         const edgeFade = Math.max(0, Math.min(1, outerT - dIn + 0.5));
@@ -356,8 +441,31 @@ function composePainterlyIconRgba(size, backdropImg, ringImg, ichorImg, rounded 
   return out;
 }
 
-function composePainterlyIcon(size, backdropImg, ringImg, ichorImg) {
-  return encodePngRgba(size, size, composePainterlyIconRgba(size, backdropImg, ringImg, ichorImg, false));
+function composePainterlyIconRgba(size, backdropImg, ringImg, emblemImg, isWhisper, shape = 'square') {
+  const out = renderWhisperBackgroundLayer(size, backdropImg);
+
+  if (isWhisper) {
+    addWhisperCoreBloom(out, size, 1.0, 0.44);
+    // Subtle antique gold ring subtly framing the spiral
+    const ringSz = shape === 'rounded' || shape === 'circle' ? size * 0.80 : size * 0.78;
+    blitScaled(out, size, ringImg, (size - ringSz) / 2, (size - ringSz) / 2, ringSz, ringSz, 0.34);
+
+    // Centered Cerim Whisper spiral
+    const wSize = shape === 'rounded' || shape === 'circle' ? size * 0.70 : size * 0.68;
+    blitScaled(out, size, emblemImg, (size - wSize) / 2, (size - wSize) / 2, wSize, wSize, 1.0);
+  } else {
+    const ringSz = shape === 'rounded' || shape === 'circle' ? size * 0.80 : size * 0.78;
+    blitScaled(out, size, ringImg, (size - ringSz) / 2, (size - ringSz) / 2, ringSz, ringSz, 0.90);
+    const crestH = shape === 'rounded' || shape === 'circle' ? size * 0.62 : size * 0.56;
+    const crestW = crestH * (emblemImg.width / emblemImg.height);
+    blitScaled(out, size, emblemImg, (size - crestW) / 2, (size - crestH) / 2, crestW, crestH, 1.0);
+  }
+
+  return applyShapeMaskAndBorder(out, size, shape);
+}
+
+function composePainterlyIcon(size, backdropImg, ringImg, emblemImg, isWhisper) {
+  return encodePngRgba(size, size, composePainterlyIconRgba(size, backdropImg, ringImg, emblemImg, isWhisper, 'square'));
 }
 
 function encodeIcoDibFrame(size, rgba) {
@@ -399,7 +507,7 @@ function encodeIcoDibFrame(size, rgba) {
   return buf;
 }
 
-function buildWindowsIco(backdropImg, ringImg, ichorImg) {
+function buildWindowsIco(backdropImg, ringImg, emblemImg, isWhisper) {
   const specs = [
     { size: 16, png: false },
     { size: 24, png: false },
@@ -410,7 +518,7 @@ function buildWindowsIco(backdropImg, ringImg, ichorImg) {
     { size: 256, png: true },
   ];
   const frames = specs.map((spec) => {
-    const rgba = composePainterlyIconRgba(spec.size, backdropImg, ringImg, ichorImg, true);
+    const rgba = composePainterlyIconRgba(spec.size, backdropImg, ringImg, emblemImg, isWhisper, 'rounded');
     const data = spec.png ? encodePngRgba(spec.size, spec.size, rgba) : encodeIcoDibFrame(spec.size, rgba);
     return { size: spec.size, data };
   });
@@ -442,6 +550,75 @@ function buildWindowsIco(backdropImg, ringImg, ichorImg) {
   return { buffer: out, count: frames.length };
 }
 
+function generateAndroidAdaptiveIcons(backdropImg, ringImg, rawWhisperImg, tintedEmblemImg, isWhisper) {
+  if (!fs.existsSync(ANDROID_RES_DIR)) return;
+
+  const drawableDir = path.join(ANDROID_RES_DIR, 'drawable-nodpi');
+  fs.mkdirSync(drawableDir, { recursive: true });
+
+  // Adaptive icon layers (108dp = 432px @ xxxhdpi; inner safe zone = 66dp = 264px -> ~61%)
+  const adSize = 432;
+
+  // 1. Background layer (full-bleed obsidian + Cerim backdrop + Whisper cerulean aura, no outer border)
+  const bgRgba = renderWhisperBackgroundLayer(adSize, backdropImg);
+  if (isWhisper) {
+    addWhisperCoreBloom(bgRgba, adSize, 0.85, 0.34);
+  }
+  const bgPng = encodePngRgba(adSize, adSize, bgRgba);
+  fs.writeFileSync(path.join(drawableDir, 'ic_launcher_background.png'), bgPng);
+
+  // 2. Foreground layer (transparent, strictly inside 66dp/108dp safe zone)
+  const fgRgba = new Uint8Array(adSize * adSize * 4);
+  if (isWhisper) {
+    const ringSz = adSize * 0.56; // 242px (< 264px safe circle)
+    blitScaled(fgRgba, adSize, ringImg, (adSize - ringSz) / 2, (adSize - ringSz) / 2, ringSz, ringSz, 0.42);
+    const wSize = adSize * 0.52; // 225px (< 264px safe circle)
+    blitScaled(fgRgba, adSize, tintedEmblemImg, (adSize - wSize) / 2, (adSize - wSize) / 2, wSize, wSize, 1.0);
+  } else {
+    const ringSz = adSize * 0.56;
+    blitScaled(fgRgba, adSize, ringImg, (adSize - ringSz) / 2, (adSize - ringSz) / 2, ringSz, ringSz, 0.85);
+    const h = adSize * 0.42;
+    const w = h * (tintedEmblemImg.width / tintedEmblemImg.height);
+    blitScaled(fgRgba, adSize, tintedEmblemImg, (adSize - w) / 2, (adSize - h) / 2, w, h, 1.0);
+  }
+  const fgPng = encodePngRgba(adSize, adSize, fgRgba);
+  fs.writeFileSync(path.join(drawableDir, 'ic_launcher_foreground.png'), fgPng);
+
+  // 3. Monochrome layer for Android 13–17 Material You themed icons
+  const monoSrc = isWhisper ? makeMonochromeWhisperSprite(rawWhisperImg) : tintedEmblemImg;
+  const monoRgba = new Uint8Array(adSize * adSize * 4);
+  const mSize = adSize * 0.52;
+  blitScaled(monoRgba, adSize, monoSrc, (adSize - mSize) / 2, (adSize - mSize) / 2, mSize, mSize, 1.0);
+  const monoPng = encodePngRgba(adSize, adSize, monoRgba);
+  fs.writeFileSync(path.join(drawableDir, 'ic_launcher_monochrome.png'), monoPng);
+
+  console.log(
+    `[pack_web] Generated Android adaptive layers (432x432): bg=${bgPng.length}B, fg=${fgPng.length}B, mono=${monoPng.length}B`
+  );
+
+  // 4. Legacy mipmap-{mdpi..xxxhdpi} icons (regular rounded-square & round)
+  const densities = [
+    ['mipmap-mdpi', 48],
+    ['mipmap-hdpi', 72],
+    ['mipmap-xhdpi', 96],
+    ['mipmap-xxhdpi', 144],
+    ['mipmap-xxxhdpi', 192],
+  ];
+  for (const [folder, sz] of densities) {
+    const outDir = path.join(ANDROID_RES_DIR, folder);
+    fs.mkdirSync(outDir, { recursive: true });
+    const sqPng = encodePngRgba(
+      sz, sz, composePainterlyIconRgba(sz, backdropImg, ringImg, tintedEmblemImg, isWhisper, 'rounded')
+    );
+    const rdPng = encodePngRgba(
+      sz, sz, composePainterlyIconRgba(sz, backdropImg, ringImg, tintedEmblemImg, isWhisper, 'circle')
+    );
+    fs.writeFileSync(path.join(outDir, 'ic_launcher.png'), sqPng);
+    fs.writeFileSync(path.join(outDir, 'ic_launcher_round.png'), rdPng);
+  }
+  console.log('[pack_web] Generated Android legacy mipmaps (mdpi..xxxhdpi regular & round)');
+}
+
 function generateIcons() {
   if (!fs.existsSync(NPAK_PATH)) {
     throw new Error(`src/nrfw_assets.pak not found at ${NPAK_PATH}`);
@@ -449,7 +626,13 @@ function generateIcons() {
   const npak = fs.readFileSync(NPAK_PATH);
   const backdropImg = decodePngRgba(readNpakEntry(npak, SPRITE_PANEL_BACKDROP_SQ));
   const ringImg = decodePngRgba(readNpakEntry(npak, SPRITE_TAB_SELECTION_RING));
-  const ichorImg = decodePngRgba(readNpakEntry(npak, SPRITE_ICON_ICHOR));
+  const isWhisper = fs.existsSync(WHISPER_ICON_PATH);
+  const rawWhisperImg = isWhisper ? decodePngRgba(fs.readFileSync(WHISPER_ICON_PATH)) : null;
+  const emblemImg = isWhisper
+    ? makeTintedWhisperSprite(rawWhisperImg)
+    : decodePngRgba(readNpakEntry(npak, SPRITE_ICON_ICHOR));
+
+  console.log(`[pack_web] Icon emblem source: ${isWhisper ? 'src/whisper_icon.png (Cerim Whisper)' : 'NPAK IconIchor fallback'}`);
 
   fs.mkdirSync(ICONS_DIR, { recursive: true });
   const targets = [
@@ -458,15 +641,17 @@ function generateIcons() {
     ['apple-touch-icon.png', 180],
   ];
   for (const [name, size] of targets) {
-    const png = composePainterlyIcon(size, backdropImg, ringImg, ichorImg);
+    const png = composePainterlyIcon(size, backdropImg, ringImg, emblemImg, isWhisper);
     const outPath = path.join(ICONS_DIR, name);
     fs.writeFileSync(outPath, png);
     console.log(`[pack_web] Generated ${path.relative(REPO_ROOT, outPath)} (${size}x${size}, ${png.length} B)`);
   }
 
-  const ico = buildWindowsIco(backdropImg, ringImg, ichorImg);
+  const ico = buildWindowsIco(backdropImg, ringImg, emblemImg, isWhisper);
   fs.writeFileSync(OUT_ICO, ico.buffer);
   console.log(`[pack_web] Generated ${path.relative(REPO_ROOT, OUT_ICO)} (${ico.count} frames: 16..256, ${ico.buffer.length} B)`);
+
+  generateAndroidAdaptiveIcons(backdropImg, ringImg, rawWhisperImg, emblemImg, isWhisper);
 }
 
 function mimeTypeIdFor(relPath) {

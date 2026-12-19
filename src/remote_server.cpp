@@ -2157,6 +2157,13 @@ struct RemoteServer::Impl {
         const WebAssetView view = webAssets.Find(lookup);
         if (!view.valid()) {
             if (req.path == "/favicon.ico") {
+                const WebAssetView fav = webAssets.Find("icons/icon-192.png");
+                if (fav.valid()) {
+                    SendHttpResponse(s, 200, "OK", fav.contentType,
+                                     reinterpret_cast<const char*>(fav.data), fav.size, false,
+                                     "Cache-Control: public, max-age=86400\r\n");
+                    return;
+                }
                 const uint8_t* pngData = nullptr;
                 uint32_t pngSize = 0;
                 if (npak.GetPng(GetUiSpriteAssetIndex(UiSprite::IconIchor), pngData, pngSize)) {

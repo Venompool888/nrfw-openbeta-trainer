@@ -72,143 +72,34 @@ function New-RoundedRectPath([float]$x, [float]$y, [float]$w, [float]$h, [float]
 }
 
 function Generate-LauncherIcons([string]$pakFile, [string]$resRoot) {
-    Write-Step "Generating launcher icons from NPAK entry 59 (IconIchor)..."
-    Add-Type -AssemblyName System.Drawing
+    Write-Step "Generating Cerim Whisper adaptive & legacy launcher icons via scripts/pack_web.mjs..."
+    $packWeb = Join-Path $PSScriptRoot "scripts\pack_web.mjs"
+    $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
+    if (-not $nodeExe) {
+        $cand = Join-Path $env:LOCALAPPDATA "Programs\nodejs\node.exe"
+        if (Test-Path $cand) { $nodeExe = $cand }
+    }
+    if (-not $nodeExe -or -not (Test-Path $packWeb)) {
+        throw "Node.js or scripts/pack_web.mjs not found for Whisper icon generation."
+    }
+    & $nodeExe $packWeb
+    if ($LASTEXITCODE -ne 0) {
+        throw "pack_web.mjs failed with exit code $LASTEXITCODE"
+    }
 
-    $pngBytes = Extract-NpakEntry -pakFile $pakFile -entryIndex 59
-    $ms = New-Object System.IO.MemoryStream(,$pngBytes)
-    $srcImg = [System.Drawing.Image]::FromStream($ms)
-
-    try {
-        $bgColor = [System.Drawing.Color]::FromArgb(255, 18, 16, 14)       # #12100E
-        $surfaceColor = [System.Drawing.Color]::FromArgb(255, 34, 28, 22)  # warm obsidian center
-        $goldColor = [System.Drawing.Color]::FromArgb(255, 222, 190, 120)  # #DEBE78
-        $goldDim = [System.Drawing.Color]::FromArgb(140, 150, 122, 72)
-
-        $densities = @{
-            "mipmap-mdpi"    = 48
-            "mipmap-hdpi"    = 72
-            "mipmap-xhdpi"   = 96
-            "mipmap-xxhdpi"  = 144
-            "mipmap-xxxhdpi" = 192
-        }
-
-        foreach ($folder in $densities.Keys) {
-            $sz = $densities[$folder]
-            $outDir = Join-Path $resRoot $folder
-            New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-
-            foreach ($round in @($false, $true)) {
-                $bmp = New-Object System.Drawing.Bitmap($sz, $sz, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-                $g = [System.Drawing.Graphics]::FromImage($bmp)
-                try {
-                    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
-                    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-                    $g.Clear([System.Drawing.Color]::Transparent)
-
-                    $pad = [float]([Math]::Max(1, [Math]::Round($sz * 0.04)))
-                    $box = $sz - ($pad * 2)
-                    $borderW = [float]([Math]::Max(1.5, $sz * 0.042))
-
-                    if ($round) {
-                        $clipPath = New-Object System.Drawing.Drawing2D.GraphicsPath
-                        $clipPath.AddEllipse($pad, $pad, $box, $box)
-                    } else {
-                        $clipPath = New-RoundedRectPath -x $pad -y $pad -w $box -h $box -r ($sz * 0.22)
-                    }
-
-                    $g.SetClip($clipPath)
-                    $g.Clear($bgColor)
-
-                    $glowPath = New-Object System.Drawing.Drawing2D.GraphicsPath
-                    $glowPath.AddEllipse([float](-$sz * 0.1), [float](-$sz * 0.1), [float]($sz * 1.2), [float]($sz * 1.2))
-                    $pgb = New-Object System.Drawing.Drawing2D.PathGradientBrush($glowPath)
-                    $pgb.CenterColor = $surfaceColor
-                    $pgb.SurroundColors = @($bgColor)
-                    $g.FillPath($pgb, $glowPath)
-                    $pgb.Dispose()
-                    $glowPath.Dispose()
-
-                    # Draw IconIchor centered with generous breathing room
-                    $maxH = $box * 0.68
-                    $maxW = $box * 0.68
-                    $scale = [Math]::Min($maxW / $srcImg.Width, $maxH / $srcImg.Height)
-                    $dw = [float]($srcImg.Width * $scale)
-                    $dh = [float]($srcImg.Height * $scale)
-                    $dx = [float](($sz - $dw) / 2.0)
-                    $dy = [float](($sz - $dh) / 2.0)
-                    $g.DrawImage($srcImg, $dx, $dy, $dw, $dh)
-                    $g.ResetClip()
-
-                    $pen = New-Object System.Drawing.Pen($goldColor, $borderW)
-                    $g.DrawPath($pen, $clipPath)
-                    $pen.Dispose()
-
-                    $clipPath.Dispose()
-
-                    $fileName = if ($round) { "ic_launcher_round.png" } else { "ic_launcher.png" }
-                    $bmp.Save((Join-Path $outDir $fileName), [System.Drawing.Imaging.ImageFormat]::Png)
-                } finally {
-                    $g.Dispose()
-                    $bmp.Dispose()
-                }
-            }
-        }
-
-        # Adaptive icon foreground (432x432, safe zone inner 66%)
-        $fgDir = Join-Path $resRoot "drawable-nodpi"
-        New-Item -ItemType Directory -Force -Path $fgDir | Out-Null
-        $fgSize = 432
-        $fgBmp = New-Object System.Drawing.Bitmap($fgSize, $fgSize, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-        $fg = [System.Drawing.Graphics]::FromImage($fgBmp)
-        try {
-            $fg.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
-            $fg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-            $fg.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-            $fg.Clear([System.Drawing.Color]::Transparent)
-
-            # Subtle antique gold ring inside adaptive safe zone
-            $ringR = 236.0
-            $ringX = ($fgSize - $ringR) / 2.0
-            $ringPen = New-Object System.Drawing.Pen($goldColor, 8.0)
-            $fg.DrawEllipse($ringPen, [float]$ringX, [float]$ringX, [float]$ringR, [float]$ringR)
-            $ringPen.Dispose()
-
-            $innerPen = New-Object System.Drawing.Pen($goldDim, 2.5)
-            $fg.DrawEllipse($innerPen, [float]($ringX + 12), [float]($ringX + 12), [float]($ringR - 24), [float]($ringR - 24))
-            $innerPen.Dispose()
-
-            $maxH = 166.0
-            $maxW = 166.0
-            $scale = [Math]::Min($maxW / $srcImg.Width, $maxH / $srcImg.Height)
-            $dw = [float]($srcImg.Width * $scale)
-            $dh = [float]($srcImg.Height * $scale)
-            $dx = [float](($fgSize - $dw) / 2.0)
-            $dy = [float](($fgSize - $dh) / 2.0)
-            $fg.DrawImage($srcImg, $dx, $dy, $dw, $dh)
-
-            $fgBmp.Save((Join-Path $fgDir "ic_launcher_foreground.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-        } finally {
-            $fg.Dispose()
-            $fgBmp.Dispose()
-        }
-
-        # Extract additional official painterly UI PNGs for native Android Connection Hub
-        $extraSprites = @{
-            "img_logo_horizontal.png"    = 42
-            "img_divider_wicked.png"     = 36
-            "img_ornament_top.png"       = 38
-            "img_header_banner_gold.png" = 35
-        }
-        foreach ($name in $extraSprites.Keys) {
-            $idx = $extraSprites[$name]
-            $raw = Extract-NpakEntry -pakFile $pakFile -entryIndex $idx
-            [System.IO.File]::WriteAllBytes((Join-Path $fgDir $name), $raw)
-        }
-    } finally {
-        $srcImg.Dispose()
-        $ms.Dispose()
+    $fgDir = Join-Path $resRoot "drawable-nodpi"
+    New-Item -ItemType Directory -Force -Path $fgDir | Out-Null
+    # Extract additional official painterly UI PNGs for native Android Connection Hub
+    $extraSprites = @{
+        "img_logo_horizontal.png"    = 42
+        "img_divider_wicked.png"     = 36
+        "img_ornament_top.png"       = 38
+        "img_header_banner_gold.png" = 35
+    }
+    foreach ($name in $extraSprites.Keys) {
+        $idx = $extraSprites[$name]
+        $raw = Extract-NpakEntry -pakFile $pakFile -entryIndex $idx
+        [System.IO.File]::WriteAllBytes((Join-Path $fgDir $name), $raw)
     }
 }
 
