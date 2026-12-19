@@ -13,7 +13,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 - **Bilingual Auto-Detect & Live Switch (`中文 / EN`)**: Automatically opens in Chinese on Chinese Windows and **English** on non-Chinese Windows, with a 1-click **`EN` / `中文`** toggle button in the top bar (preference persisted to `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`).
 - **Tab 1 — Core & Classes**:
   - Real-time 20Hz painterly **HP / Stamina / Focus** bars.
-  - Global hotkeys (**F1–F5**, avoiding F8/F9): **Lock HP**, **Lock Stamina**, **Infinite Focus**, **Invincible / Prevent Death**, **Invisibility** — all cleanly restored on toggle-off or exit.
+  - Global hotkeys (**F1–F6**, avoiding F8/F9): **Lock HP**, **Lock Stamina**, **Infinite Focus**, **Invincible / Prevent Death**, **Invisibility**, **Infinite Durability** — all cleanly restored on toggle-off or exit. **Infinite Durability (F6)** continuously keeps equipped gear, tools, torches, fishing rods, and damaged bag items at max durability so all active `*ScalesWithDurability` affixes stay at maximum bonus (items already broken at `0` durability before enabling F6 may need to be unequipped and re-equipped to refresh modifiers).
   - **Level Editor (1–60)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
 - **Tab 2 — Visual Inventory & Affixes**:
   - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
@@ -45,7 +45,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 - **零外部运行库依赖**：Zig C++20 静态编译，仅依赖 Windows 系统 DLL，无 `libstdc++` / `libgcc` / `winpthread` / `vcruntime` 外部依赖。
 - **游戏原版暗黑手绘视觉风格**：内置官方 Open Beta UI 套件、**2,234 个物品实景图标**与 **25 个职业徽章**（通过 Windows 原生 WIC + `AlphaBlend` + 256 项有界 LRU 缓存渲染），高 DPI 自适应（支持 100%–250% 缩放），闲置 CPU 占用 `< 1%`。
 - **双帧同步与安全还原**：后台自适应内存引擎同时同步 Quantum **Verified + Predicted** 帧；关闭保护开关或退出修改器时自动恢复游戏原始标记。
-- **完全兼容汉化补丁（`nrfw_zh`）**：全局热键使用 `F1–F5` 避让 `F8/F9`，并支持一键 **F9 零重启热重载汉化** 与游戏运行中词库 JSON 实时热更新。
+- **完全兼容汉化补丁（`nrfw_zh`）**：全局热键使用 `F1–F6` 避让 `F8/F9`，并支持一键 **F9 零重启热重载汉化** 与游戏运行中词库 JSON 实时热更新。
 
 ### 功能总览
 
@@ -54,7 +54,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 | --- | --- | --- |
 | 顶部状态栏 | 连接状态 / PID / 语言切换 / 窗口置顶 | 自动检测并附加 `NoRestForTheWicked.exe`，支持 `EN/中文` 一键切换与置顶显示 |
 | 实时状态 | 原版手绘 HP / 体力 / 专注条 | 20Hz 实时监控当前值与上限 |
-| 实时保护开关 | `F1` 实时锁血 / `F2` 实时锁体力 / `F3` 无限专注 / `F4` 无敌防死 / `F5` 隐身模式 | 关闭开关或退出修改器时自动恢复游戏原始标记 |
+| 实时保护开关 | `F1` 实时锁血 / `F2` 实时锁体力 / `F3` 无限专注 / `F4` 无敌防死 / `F5` 隐身模式 / `F6` 无限耐久 | 关闭开关或退出修改器时自动恢复默认状态与游戏原始标记；`F6` 实时将已装备装备、工具、火把、鱼竿及背包内受损物品保持满耐久，使所有 `*ScalesWithDurability` 词条始终保持最高加成（开启 `F6` 前已归 `0` 损坏的物品如需恢复词条加成请卸下重装） |
 | 角色等级编辑 | 等级修改（1–60） | 实时显示当前等级与经验，支持输入目标等级或 `-1` / `+1` / `+5` / `设为 60` |
 | 职业洞察编辑 | 当前装备职业快捷栏 + 全部 24 职业完整列表 | 含实景职业徽章，上限 `60000`，支持单项修改、`全部职业 +10000 洞察`、`解锁全部职业发现` |
 

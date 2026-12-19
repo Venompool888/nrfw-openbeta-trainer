@@ -269,6 +269,7 @@ struct LiveSnapshot {
     bool infiniteFocus = false;
     bool invincible = false;
     bool invisible = false;
+    bool infiniteDurability = false;
 
     // Monotonic action feedback for UI toast display
     uint64_t lastActionSeq = 0;
@@ -320,6 +321,7 @@ public:
     void SetInfiniteFocus(bool enabled);
     void SetInvincible(bool enabled);
     void SetInvisible(bool enabled);
+    void SetInfiniteDurability(bool enabled);
 
     // Queued one-shot mutations (non-blocking; result reported via lastActionSeq / lastActionMessage)
     bool RequestSetLevel(int32_t level);
