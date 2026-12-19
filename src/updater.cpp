@@ -44,7 +44,7 @@ constexpr const wchar_t* kZhDllFileName        = L"version.dll";
 constexpr const wchar_t* kZhJsonFileName       = L"runtime_patch_delta.json";
 constexpr const wchar_t* kZhLogFileName        = L"nrfw_zh_patch.log";
 constexpr const wchar_t* kAppDataSubDir        = L"NRFWOpenBetaTrainer";
-constexpr const wchar_t* kMoonKnightVenompoolUserAgent = L"MoonKnight-Venompool888-NRFW-OpenBeta-Trainer/0.3.7";
+constexpr const wchar_t* kMoonKnightVenompoolUserAgent = L"MoonKnight-Venompool888-NRFW-OpenBeta-Trainer/0.3.8";
 constexpr const wchar_t* kDefaultTrainerQuarkUrl   = L"https://pan.quark.cn/s/1815c6081126";
 constexpr const wchar_t* kDefaultZhPatchQuarkUrl   = L"https://pan.quark.cn/s/41f4b68413eb";
 constexpr const wchar_t* kDefaultTrainerGitHubUrl  = L"https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest";
@@ -83,11 +83,64 @@ constexpr const char* kBuiltinDefaultConfigJson = R"json({
   "remotePin": ""
 })json";
 
-// Known v0.2.5 standalone patch hashes (auto-recognized when nrfw_zh_version.json is absent)
-constexpr const wchar_t* kKnownV025VersionDllSha256 =
-    L"664a84368f24e91a12778e1f1ab2c1d54d1c3cfec5cc01074976ea1d35eb2eca";
-constexpr const wchar_t* kKnownV025DeltaJsonSha256 =
-    L"197d8cd208508f158228e62ca38da40546008c81056d22c07b3eaa9c07e648c5";
+// Known official nrfw_zh standalone release file hashes (exact version.dll + runtime_patch_delta.json pairs).
+// Also complemented by PE VS_VERSION_INFO, embedded proxy version marker, metadata JSON, patch log,
+// and dynamic GitHub Release SHA-256 verification for future releases.
+struct KnownZhReleaseHash {
+    const wchar_t* version;
+    const wchar_t* dllSha256;
+    const wchar_t* jsonSha256;
+};
+
+constexpr KnownZhReleaseHash kKnownZhReleases[] = {
+    {
+        L"0.3.2",
+        L"43000a858c36452e45594018c02532827838bbbeb5d2dc05501b1f039c604e3f",
+        L"4f3584753bb327853e623b26a77757fc36eada9d60e1b7acb5c27137e07f0542",
+    },
+    {
+        L"0.3.1",
+        L"a0514a6fc7b26cea3a6b8f119806c14045436d52a541be948aa23c3ad74dd015",
+        L"d980c9860969059974380f83e548fbe512e21224845bb48d63952bad36f602ce",
+    },
+    {
+        L"0.3.0",
+        L"ec4ae0a1fb7be9138687f5034d7c8c7aebcea963641743b7e3e1c980bc730414",
+        L"2b3a454b82815c1a3ea31208d0b0556457240cb0805c3376d3f3202e3e11f2cd",
+    },
+    {
+        L"0.2.9",
+        L"0b9c03893b3a3eb3fe9cc7cb2cf7921ac690e5f33d11977962d24812a59b1aac",
+        L"2ce77102cf2f59de040c5849885284354352437ec0cb3883ab0ab7e62c6fcc5a",
+    },
+    {
+        L"0.2.8",
+        L"0b9c03893b3a3eb3fe9cc7cb2cf7921ac690e5f33d11977962d24812a59b1aac",
+        L"197d8cd208508f158228e62ca38da40546008c81056d22c07b3eaa9c07e648c5",
+    },
+    {
+        L"0.2.7",
+        L"c3fb8977adab9b8b0af8548fadbe6fdff1d4148e4c3b4b9947121f981870b8fa",
+        L"197d8cd208508f158228e62ca38da40546008c81056d22c07b3eaa9c07e648c5",
+    },
+    {
+        L"0.2.5",
+        L"664a84368f24e91a12778e1f1ab2c1d54d1c3cfec5cc01074976ea1d35eb2eca",
+        L"197d8cd208508f158228e62ca38da40546008c81056d22c07b3eaa9c07e648c5",
+    },
+};
+
+std::wstring MatchKnownZhReleaseVersion(const std::wstring& dllSha256, const std::wstring& jsonSha256) {
+    if (dllSha256.empty() || jsonSha256.empty()) {
+        return {};
+    }
+    for (const auto& entry : kKnownZhReleases) {
+        if (dllSha256 == entry.dllSha256 && jsonSha256 == entry.jsonSha256) {
+            return entry.version;
+        }
+    }
+    return {};
+}
 
 constexpr size_t kMaxManifestBytes = 2u * 1024u * 1024u; // 2 MiB
 
@@ -854,13 +907,38 @@ bool ComputeFileSha256(const std::wstring& filePath, std::wstring& outHexLower, 
     return ComputeFileHash(filePath, BCRYPT_SHA256_ALGORITHM, 32, outHexLower, outError);
 }
 
-std::wstring NormalizePeVersionString(std::wstring raw) {
+bool EndsWithIgnoreCase(std::wstring_view text, std::wstring_view suffix) noexcept {
+    if (text.size() < suffix.size()) {
+        return false;
+    }
+    const size_t offset = text.size() - suffix.size();
+    for (size_t i = 0; i < suffix.size(); ++i) {
+        const wchar_t a = (text[offset + i] >= L'A' && text[offset + i] <= L'Z')
+                              ? static_cast<wchar_t>(text[offset + i] - L'A' + L'a')
+                              : text[offset + i];
+        const wchar_t b = (suffix[i] >= L'A' && suffix[i] <= L'Z')
+                              ? static_cast<wchar_t>(suffix[i] - L'A' + L'a')
+                              : suffix[i];
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::wstring NormalizeZhVersionString(std::wstring raw) {
     raw = TrimWide(raw);
     if (raw.empty()) {
         return {};
     }
     if (raw.front() == L'v' || raw.front() == L'V') {
         raw.erase(raw.begin());
+        raw = TrimWide(raw);
+    }
+    // Strip nrfw_zh standalone build suffix ("0.3.2-standalone" -> "0.3.2") so CompareSemVer
+    // does not treat it as a prerelease older than release tag "0.3.2".
+    if (EndsWithIgnoreCase(raw, L"-standalone")) {
+        raw.resize(raw.size() - 11);
         raw = TrimWide(raw);
     }
     // Convert comma-separated RC versions ("0, 2, 6, 0") to dotted form ("0.2.6.0")
@@ -873,23 +951,72 @@ std::wstring NormalizePeVersionString(std::wstring raw) {
             clean.push_back(ch);
         }
     }
-    // Trim redundant trailing ".0" when 4-part version ends in .0 (e.g. "0.2.6.0" -> "0.2.6")
-    int dotCount = 0;
-    for (wchar_t ch : clean) {
-        if (ch == L'.') ++dotCount;
+    if (clean.empty() || clean.size() > 32) {
+        return {};
     }
-    if (dotCount == 3 && clean.size() > 2 && clean.ends_with(L".0")) {
-        clean.resize(clean.size() - 2);
-    }
-    // Reject all-zero versions like "0.0.0" or "0.0.0.0"
+
+    // Validate strict dotted numeric prefix (at least 2 components, max 4 components)
+    // optionally followed by a real SemVer prerelease suffix like "-beta.1".
+    size_t i = 0;
+    int parts = 0;
     bool hasNonZeroDigit = false;
-    for (wchar_t ch : clean) {
-        if (ch >= L'1' && ch <= L'9') {
-            hasNonZeroDigit = true;
+    while (i < clean.size() && parts < 4) {
+        const size_t segStart = i;
+        while (i < clean.size() && clean[i] >= L'0' && clean[i] <= L'9') {
+            if (clean[i] != L'0') {
+                hasNonZeroDigit = true;
+            }
+            ++i;
+        }
+        const size_t segLen = i - segStart;
+        if (segLen == 0 || segLen > 6) {
+            return {};
+        }
+        ++parts;
+        if (i < clean.size() && clean[i] == L'.') {
+            ++i;
+            if (i >= clean.size() || clean[i] < L'0' || clean[i] > L'9') {
+                return {};
+            }
+        } else {
             break;
         }
     }
-    return hasNonZeroDigit ? clean : std::wstring{};
+    if (parts < 2 || !hasNonZeroDigit) {
+        return {};
+    }
+
+    std::wstring core = clean.substr(0, i);
+    std::wstring suffix;
+    if (i < clean.size()) {
+        if (clean[i] != L'-') {
+            return {};
+        }
+        suffix = clean.substr(i);
+        if (suffix.size() <= 1) {
+            return {};
+        }
+        for (size_t k = 1; k < suffix.size(); ++k) {
+            const wchar_t c = suffix[k];
+            const bool ok = (c >= L'0' && c <= L'9') ||
+                            (c >= L'a' && c <= L'z') ||
+                            (c >= L'A' && c <= L'Z') ||
+                            c == L'.' || c == L'-';
+            if (!ok) {
+                return {};
+            }
+        }
+    }
+
+    // Trim redundant trailing ".0" when 4-part version ends in .0 (e.g. "0.2.6.0" -> "0.2.6")
+    if (parts == 4 && core.size() > 2 && core.ends_with(L".0")) {
+        core.resize(core.size() - 2);
+    }
+    return core + suffix;
+}
+
+std::wstring NormalizePeVersionString(std::wstring raw) {
+    return NormalizeZhVersionString(std::move(raw));
 }
 
 // Safely reads PE VS_VERSION_INFO using System32\version.dll (immune to proxy version.dll in game dir).
@@ -935,7 +1062,7 @@ std::wstring ReadPeFileVersion(const std::wstring& filePath) {
         return {};
     }
 
-    // 1. Try StringFileInfo (ProductVersion, then FileVersion) across translation blocks
+    // 1. Collect StringFileInfo translation blocks
     struct LangCp { WORD lang; WORD cp; };
     std::vector<LangCp> langList;
     LPVOID transPtr = nullptr;
@@ -950,9 +1077,9 @@ std::wstring ReadPeFileVersion(const std::wstring& filePath) {
     }
     langList.push_back({0x0409, 0x04B0}); // en-US Unicode
     langList.push_back({0x0804, 0x04B0}); // zh-CN Unicode
+    langList.push_back({0x0000, 0x04B0}); // Neutral Unicode
 
-    const wchar_t* const keys[] = {L"ProductVersion", L"FileVersion"};
-    for (const wchar_t* key : keys) {
+    auto queryStringKey = [&](const wchar_t* key) -> std::wstring {
         for (const auto& lc : langList) {
             wchar_t subBlock[96] = {};
             swprintf(subBlock, 96, L"\\StringFileInfo\\%04x%04x\\%ls", lc.lang, lc.cp, key);
@@ -961,11 +1088,30 @@ std::wstring ReadPeFileVersion(const std::wstring& filePath) {
             if (pVerQuery(buffer.data(), subBlock, &strPtr, &strChars) && strPtr && strChars > 0) {
                 const auto* wptr = static_cast<const wchar_t*>(strPtr);
                 const size_t boundedLen = wcsnlen(wptr, static_cast<size_t>(strChars));
-                std::wstring val(wptr, boundedLen);
-                std::wstring norm = NormalizePeVersionString(std::move(val));
-                if (!norm.empty()) {
-                    return norm;
+                std::wstring val = TrimWide(std::wstring_view(wptr, boundedLen));
+                if (!val.empty()) {
+                    return val;
                 }
+            }
+        }
+        return {};
+    };
+
+    // Guard: ignore Windows system version.dll if a user accidentally copied System32\version.dll into game dir.
+    const std::wstring companyLower = ToLowerWide(queryStringKey(L"CompanyName"));
+    const std::wstring productLower = ToLowerWide(queryStringKey(L"ProductName"));
+    if (companyLower.find(L"microsoft") != std::wstring::npos &&
+        productLower.find(L"windows") != std::wstring::npos) {
+        return {};
+    }
+
+    const wchar_t* const keys[] = {L"ProductVersion", L"FileVersion"};
+    for (const wchar_t* key : keys) {
+        std::wstring raw = queryStringKey(key);
+        if (!raw.empty()) {
+            std::wstring norm = NormalizePeVersionString(std::move(raw));
+            if (!norm.empty()) {
+                return norm;
             }
         }
     }
@@ -995,6 +1141,357 @@ std::wstring ReadPeFileVersion(const std::wstring& filePath) {
                     swprintf(buf, 64, L"%u.%u.%u", v0, v1, v2);
                 }
                 return buf;
+            }
+        }
+    }
+    return {};
+}
+
+bool ReadFilePrefixBytes(const std::wstring& path, size_t maxBytes, std::string& out) {
+    out.clear();
+    ScopedHandle file(CreateFileW(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    if (!file.Valid()) {
+        return false;
+    }
+    LARGE_INTEGER sizeLi{};
+    if (!GetFileSizeEx(file.h, &sizeLi) || sizeLi.QuadPart <= 0) {
+        return false;
+    }
+    const size_t toRead = static_cast<size_t>(std::min<uint64_t>(static_cast<uint64_t>(sizeLi.QuadPart), maxBytes));
+    out.resize(toRead);
+    size_t offset = 0;
+    while (offset < toRead) {
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(toRead - offset, 65536));
+        DWORD readNow = 0;
+        if (!ReadFile(file.h, out.data() + offset, chunk, &readNow, nullptr) || readNow == 0) {
+            break;
+        }
+        offset += readNow;
+    }
+    out.resize(offset);
+    return !out.empty();
+}
+
+// Reads embedded kProxyVersion string ("v0.3.2-standalone") from nrfw_zh's native proxy version.dll.
+// nrfw_zh builds version.dll via zig without a PE VS_VERSION_INFO resource, so the embedded ASCII
+// version marker is the primary offline version source for v0.2.6+ releases.
+std::wstring ReadEmbeddedZhProxyVersion(const std::wstring& dllPath) {
+    std::string bytes;
+    if (!ReadFileToUtf8String(dllPath, 8u * 1024u * 1024u, bytes) || bytes.empty()) {
+        return {};
+    }
+
+    // Confirm this DLL is genuinely the nrfw_zh standalone proxy before scanning markers.
+    const bool looksLikeNrfwZh =
+        (bytes.find("NRFW Open Beta Standalone ZH Proxy") != std::string::npos) ||
+        (bytes.find("runtime_patch_delta.json") != std::string::npos);
+    if (!looksLikeNrfwZh) {
+        return {};
+    }
+
+    auto isBoundary = [](char c) noexcept {
+        const unsigned char u = static_cast<unsigned char>(c);
+        return u == 0 || u < 0x20 || u == ' ' || u == '(' || u == ')' || u == '"' || u == '\'' || u == ']';
+    };
+
+    // Pass 1: Look for exact "v<digits>.<digits>.<digits>[.<digits>]-standalone" literal (kProxyVersion).
+    static constexpr std::string_view kStandaloneTag = "-standalone";
+    size_t searchPos = 0;
+    while (searchPos < bytes.size()) {
+        const size_t hit = bytes.find(kStandaloneTag, searchPos);
+        if (hit == std::string::npos) {
+            break;
+        }
+        searchPos = hit + kStandaloneTag.size();
+
+        const size_t afterEnd = hit + kStandaloneTag.size();
+        if (afterEnd < bytes.size() && !isBoundary(bytes[afterEnd])) {
+            continue;
+        }
+        // Walk backwards over version digits/dots to find leading 'v'/'V' or boundary
+        size_t start = hit;
+        while (start > 0) {
+            const char c = bytes[start - 1];
+            if ((c >= '0' && c <= '9') || c == '.') {
+                --start;
+            } else {
+                break;
+            }
+        }
+        if (start > 0 && (bytes[start - 1] == 'v' || bytes[start - 1] == 'V')) {
+            --start;
+        }
+        if (start > 0 && !isBoundary(bytes[start - 1])) {
+            continue;
+        }
+        if (hit > start && hit - start <= 24) {
+            std::wstring candidate = Utf8ToWide(std::string_view(bytes.data() + start, afterEnd - start));
+            std::wstring norm = NormalizeZhVersionString(std::move(candidate));
+            if (!norm.empty()) {
+                return norm;
+            }
+        }
+    }
+
+    // Pass 2: Look for inline banner "NRFW Open Beta Standalone ZH Proxy (vX.Y.Z...)"
+    static constexpr std::string_view kBannerPrefix = "NRFW Open Beta Standalone ZH Proxy (";
+    searchPos = 0;
+    while (searchPos < bytes.size()) {
+        const size_t hit = bytes.find(kBannerPrefix, searchPos);
+        if (hit == std::string::npos) {
+            break;
+        }
+        const size_t valStart = hit + kBannerPrefix.size();
+        searchPos = valStart;
+        const size_t closePos = bytes.find(')', valStart);
+        if (closePos != std::string::npos && closePos > valStart && closePos - valStart <= 32) {
+            std::wstring candidate = Utf8ToWide(std::string_view(bytes.data() + valStart, closePos - valStart));
+            std::wstring norm = NormalizeZhVersionString(std::move(candidate));
+            if (!norm.empty()) {
+                return norm;
+            }
+        }
+    }
+    return {};
+}
+
+// Fast O(1) prefix scan of runtime_patch_delta.json top-level metadata fields
+// (avoids parsing the entire multi-megabyte localization table).
+std::wstring ReadDeltaJsonMetaVersion(const std::wstring& jsonPath) {
+    std::string prefix;
+    if (!ReadFilePrefixBytes(jsonPath, 8192, prefix) || prefix.empty()) {
+        return {};
+    }
+    if (prefix.size() >= 3 &&
+        static_cast<unsigned char>(prefix[0]) == 0xEF &&
+        static_cast<unsigned char>(prefix[1]) == 0xBB &&
+        static_cast<unsigned char>(prefix[2]) == 0xBF) {
+        prefix.erase(0, 3);
+    }
+
+    // Limit scan strictly to top-level metadata before the localization dictionary keys begin.
+    size_t scanEnd = prefix.size();
+    static constexpr const char* kDictBoundaries[] = {
+        "\"by_id\"", "\"zh_tw\"", "\"by_en\"", "\"by_ui_text\"", "\"by_ui_named_text\"", "\"text_assets\""
+    };
+    for (const char* marker : kDictBoundaries) {
+        const size_t pos = prefix.find(marker);
+        if (pos != std::string::npos && pos < scanEnd) {
+            scanEnd = pos;
+        }
+    }
+    const std::string_view header(prefix.data(), scanEnd);
+
+    static constexpr const char* kMetaKeys[] = {
+        "\"patch_version\"", "\"release_version\"", "\"nrfw_zh_version\"", "\"version\"", "\"tag\"", "\"tag_name\""
+    };
+    for (const char* key : kMetaKeys) {
+        const std::string_view keySv(key);
+        size_t pos = 0;
+        while ((pos = header.find(keySv, pos)) != std::string_view::npos) {
+            size_t cur = pos + keySv.size();
+            pos = cur;
+            while (cur < header.size() && (header[cur] == ' ' || header[cur] == '\t' || header[cur] == '\r' || header[cur] == '\n')) {
+                ++cur;
+            }
+            if (cur >= header.size() || header[cur] != ':') {
+                continue;
+            }
+            ++cur;
+            while (cur < header.size() && (header[cur] == ' ' || header[cur] == '\t' || header[cur] == '\r' || header[cur] == '\n')) {
+                ++cur;
+            }
+            if (cur >= header.size() || header[cur] != '"') {
+                continue;
+            }
+            ++cur;
+            const size_t valStart = cur;
+            while (cur < header.size() && header[cur] != '"' && header[cur] != '\\') {
+                ++cur;
+            }
+            if (cur < header.size() && header[cur] == '"' && cur > valStart && cur - valStart <= 32) {
+                std::wstring norm = NormalizeZhVersionString(Utf8ToWide(header.substr(valStart, cur - valStart)));
+                if (!norm.empty()) {
+                    return norm;
+                }
+            }
+        }
+    }
+    return {};
+}
+
+// Parses the latest version banner written by nrfw_zh to nrfw_zh_patch.log.
+std::wstring ReadZhPatchLogVersion(const std::wstring& gameDir) {
+    if (gameDir.empty()) {
+        return {};
+    }
+    const std::wstring logPath = JoinPath(gameDir, kZhLogFileName);
+    if (!FileExists(logPath)) {
+        return {};
+    }
+
+    auto extractFromContent = [](const std::string& content) -> std::wstring {
+        if (content.empty()) {
+            return {};
+        }
+        // Scan lines bottom-to-top so the most recent game launch banner wins.
+        size_t end = content.size();
+        while (end > 0) {
+            size_t lineStart = content.rfind('\n', end - 1);
+            if (lineStart == std::string::npos) {
+                lineStart = 0;
+            } else {
+                ++lineStart;
+            }
+            const std::string_view line(content.data() + lineStart, end - lineStart);
+
+            // Pattern 1: "=== NRFW Open Beta Standalone ZH Proxy (v0.3.2-standalone) ==="
+            static constexpr std::string_view kBanner = "NRFW Open Beta Standalone ZH Proxy (";
+            const size_t bpos = line.find(kBanner);
+            if (bpos != std::string_view::npos) {
+                const size_t vStart = bpos + kBanner.size();
+                const size_t vEnd = line.find(')', vStart);
+                if (vEnd != std::string_view::npos && vEnd > vStart && vEnd - vStart <= 32) {
+                    std::wstring norm = NormalizeZhVersionString(Utf8ToWide(line.substr(vStart, vEnd - vStart)));
+                    if (!norm.empty()) {
+                        return norm;
+                    }
+                }
+            }
+
+            // Pattern 2: "nrfw_zh v0.3.2" / "nrfw_zh/0.3.2"
+            std::string lowLine(line.size(), '\0');
+            for (size_t i = 0; i < line.size(); ++i) {
+                const char c = line[i];
+                lowLine[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+            }
+            const size_t zpos = lowLine.find("nrfw_zh");
+            if (zpos != std::string::npos) {
+                size_t p = zpos + 7;
+                while (p < lowLine.size() && (lowLine[p] == ' ' || lowLine[p] == ':' || lowLine[p] == '/' || lowLine[p] == '-')) {
+                    ++p;
+                }
+                if (p < lowLine.size() && (lowLine[p] == 'v' || (lowLine[p] >= '0' && lowLine[p] <= '9'))) {
+                    size_t q = p;
+                    while (q < lowLine.size() && !std::isspace(static_cast<unsigned char>(lowLine[q])) &&
+                           lowLine[q] != ')' && lowLine[q] != ']' && lowLine[q] != ',') {
+                        ++q;
+                    }
+                    if (q > p && q - p <= 32) {
+                        std::wstring norm = NormalizeZhVersionString(Utf8ToWide(line.substr(p, q - p)));
+                        if (!norm.empty()) {
+                            return norm;
+                        }
+                    }
+                }
+            }
+
+            if (lineStart == 0) {
+                break;
+            }
+            end = lineStart - 1;
+        }
+        return {};
+    };
+
+    // Read full file if <= 256 KiB; otherwise check tail (latest session) then head (startup banner).
+    std::string content;
+    if (ReadFileToUtf8String(logPath, 256u * 1024u, content)) {
+        return extractFromContent(content);
+    }
+
+    // Large log: read tail up to 128 KiB, then head 16 KiB if needed
+    {
+        ScopedHandle file(CreateFileW(
+            logPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (file.Valid()) {
+            LARGE_INTEGER sizeLi{};
+            if (GetFileSizeEx(file.h, &sizeLi) && sizeLi.QuadPart > 0) {
+                const uint64_t total = static_cast<uint64_t>(sizeLi.QuadPart);
+                const uint64_t tailBytes = std::min<uint64_t>(total, 128u * 1024u);
+                LARGE_INTEGER seekPos{};
+                seekPos.QuadPart = static_cast<LONGLONG>(total - tailBytes);
+                if (SetFilePointerEx(file.h, seekPos, nullptr, FILE_BEGIN)) {
+                    std::string tail(static_cast<size_t>(tailBytes), '\0');
+                    DWORD readNow = 0;
+                    if (ReadFile(file.h, tail.data(), static_cast<DWORD>(tailBytes), &readNow, nullptr) && readNow > 0) {
+                        tail.resize(readNow);
+                        std::wstring ver = extractFromContent(tail);
+                        if (!ver.empty()) {
+                            return ver;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::string head;
+    if (ReadFilePrefixBytes(logPath, 16384, head)) {
+        return extractFromContent(head);
+    }
+    return {};
+}
+
+// Extracts a 64-hex SHA-256 digest for targetFileName from GitHub Release markdown tables
+// (e.g. "| `version.dll` | 347648 字节 | `4300...` |") or SHA256SUMS.txt lines ("<sha256>  version.dll").
+std::wstring ExtractSha256ForFileFromText(const std::wstring& text, const std::wstring& targetFileName) {
+    if (text.empty() || targetFileName.empty()) {
+        return {};
+    }
+    const std::wstring lowTarget = ToLowerWide(targetFileName);
+    auto isHex = [](wchar_t c) noexcept {
+        return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F');
+    };
+    auto isFileBoundaryBefore = [](wchar_t c) noexcept {
+        return std::iswspace(c) != 0 || c == L'`' || c == L'|' || c == L'/' || c == L'\\' || c == L'*' || c == L'"' || c == L'\'';
+    };
+    auto isFileBoundaryAfter = [](wchar_t c) noexcept {
+        return std::iswspace(c) != 0 || c == L'`' || c == L'|' || c == L':' || c == L')' || c == L'"' || c == L'\'' || c == L',';
+    };
+
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t eol = text.find(L'\n', pos);
+        if (eol == std::wstring::npos) {
+            eol = text.size();
+        }
+        std::wstring line = ToLowerWide(text.substr(pos, eol - pos));
+        pos = (eol < text.size()) ? (eol + 1) : text.size();
+
+        // Check if this line mentions targetFileName with clean token boundaries
+        bool fileMatched = false;
+        size_t search = 0;
+        while ((search = line.find(lowTarget, search)) != std::wstring::npos) {
+            const bool okBefore = (search == 0) || isFileBoundaryBefore(line[search - 1]);
+            const size_t after = search + lowTarget.size();
+            const bool okAfter = (after == line.size()) || isFileBoundaryAfter(line[after]);
+            if (okBefore && okAfter) {
+                fileMatched = true;
+                break;
+            }
+            search = after;
+        }
+        if (!fileMatched) {
+            continue;
+        }
+
+        // Scan for a standalone 64-hex-character SHA-256 token on this line
+        size_t i = 0;
+        while (i < line.size()) {
+            if (!isHex(line[i])) {
+                ++i;
+                continue;
+            }
+            const size_t runStart = i;
+            while (i < line.size() && isHex(line[i])) {
+                ++i;
+            }
+            if (i - runStart == 64) {
+                return line.substr(runStart, 64);
             }
         }
     }
@@ -1512,6 +2009,8 @@ struct ParsedChannelManifest {
     std::wstring externalUrl;
     std::wstring externalLabel;
     std::wstring githubUrl;
+    std::wstring remoteDllSha256;
+    std::wstring remoteJsonSha256;
 };
 
 bool MoonKnightFetchGitHubRelease(UpdateChannel ch,
@@ -1553,7 +2052,51 @@ bool MoonKnightFetchGitHubRelease(UpdateChannel ch,
         pub.resize(10); // YYYY-MM-DD
     }
 
-    std::wstring notes = TrimWide(root.GetWString("body"));
+    const std::wstring fullNotes = TrimWide(root.GetWString("body"));
+    if (ch == UpdateChannel::ZhPatch) {
+        // Extract expected SHA-256 hashes from full untruncated release notes table
+        out.remoteDllSha256 = ExtractSha256ForFileFromText(fullNotes, kZhDllFileName);
+        out.remoteJsonSha256 = ExtractSha256ForFileFromText(fullNotes, kZhJsonFileName);
+
+        // Fallback: if release attaches a SHA256SUMS.txt / checksums.txt asset, best-effort fetch it
+        if (out.remoteDllSha256.empty() || out.remoteJsonSha256.empty()) {
+            if (const JsonValue* assets = root.Get("assets"); assets && assets->type == JsonValue::Type::Array) {
+                std::wstring checksumUrl;
+                for (const auto& asset : assets->arrVal) {
+                    if (asset.type != JsonValue::Type::Object) continue;
+                    const std::wstring nameLow = ToLowerWide(TrimWide(asset.GetWString("name")));
+                    const bool isChecksumFile =
+                        (nameLow == L"sha256sums.txt" || nameLow == L"sha256sums" ||
+                         nameLow == L"checksums.txt" ||
+                         (nameLow.find(L"sha256") != std::wstring::npos &&
+                          (EndsWithIgnoreCase(nameLow, L".txt") || nameLow.find(L'.') == std::wstring::npos)));
+                    if (isChecksumFile) {
+                        const std::wstring dlUrl = TrimWide(asset.GetWString("browser_download_url"));
+                        if (IsAllowedGitHubReleaseUrl(dlUrl)) {
+                            checksumUrl = dlUrl;
+                            break;
+                        }
+                    }
+                }
+                if (!checksumUrl.empty()) {
+                    std::string sumRaw;
+                    std::wstring sumErr;
+                    if (HttpGetToString(checksumUrl, 65536, cancelFlag, cancelSlot, en, sumRaw, sumErr,
+                                        L"Accept: text/plain\r\nCache-Control: no-cache\r\n")) {
+                        const std::wstring sumText = Utf8ToWide(sumRaw);
+                        if (out.remoteDllSha256.empty()) {
+                            out.remoteDllSha256 = ExtractSha256ForFileFromText(sumText, kZhDllFileName);
+                        }
+                        if (out.remoteJsonSha256.empty()) {
+                            out.remoteJsonSha256 = ExtractSha256ForFileFromText(sumText, kZhJsonFileName);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::wstring notes = fullNotes;
     if (notes.size() > 600) {
         size_t cut = 600;
         if (notes[cut - 1] >= 0xD800u && notes[cut - 1] <= 0xDBFFu) {
@@ -1577,31 +2120,79 @@ bool MoonKnightFetchGitHubRelease(UpdateChannel ch,
     return true;
 }
 
-std::wstring ReadLocalZhMetaVersion(const std::wstring& gameDir) {
-    auto tryRead = [](const std::wstring& metaPath) -> std::wstring {
-        std::string raw;
-        if (!ReadFileToUtf8String(metaPath, 65536, raw)) {
-            return {};
-        }
-        JsonValue root;
-        JsonParser parser(raw);
-        if (!parser.Parse(root) || root.type != JsonValue::Type::Object) {
-            return {};
-        }
-        return TrimWide(root.GetWString("version"));
-    };
+std::wstring ReadZhMetaFileVersion(const std::wstring& metaPath,
+                                   const std::wstring& expectedGameDir,
+                                   const std::wstring& localDllSha256,
+                                   const std::wstring& localJsonSha256,
+                                   bool requireScopeMatch) {
+    std::string raw;
+    if (!ReadFileToUtf8String(metaPath, 65536, raw)) {
+        return {};
+    }
+    JsonValue root;
+    JsonParser parser(raw);
+    if (!parser.Parse(root) || root.type != JsonValue::Type::Object) {
+        return {};
+    }
 
+    bool scopeMatched = false;
+    const std::wstring metaDir = StripTrailingSlashes(TrimWide(root.GetWString("gameDir")));
+    if (!metaDir.empty()) {
+        if (!expectedGameDir.empty() &&
+            ToLowerWide(metaDir) != ToLowerWide(StripTrailingSlashes(TrimWide(expectedGameDir)))) {
+            return {}; // Stale metadata belonging to a different game directory
+        }
+        scopeMatched = true;
+    }
+
+    if (const JsonValue* files = root.Get("files"); files && files->type == JsonValue::Type::Object) {
+        const std::wstring metaDllHash = ToLowerWide(TrimWide(files->GetWString("version.dll")));
+        const std::wstring metaJsonHash = ToLowerWide(TrimWide(files->GetWString("runtime_patch_delta.json")));
+        if (!metaDllHash.empty() && !localDllSha256.empty() && metaDllHash != localDllSha256) {
+            return {}; // Stale metadata: version.dll on disk has changed
+        }
+        if (!metaJsonHash.empty() && !localJsonSha256.empty() && metaJsonHash != localJsonSha256) {
+            return {}; // Stale metadata: runtime_patch_delta.json on disk has changed
+        }
+        if ((!metaDllHash.empty() && metaDllHash == localDllSha256) ||
+            (!metaJsonHash.empty() && metaJsonHash == localJsonSha256)) {
+            scopeMatched = true;
+        }
+    }
+
+    if (requireScopeMatch && !scopeMatched) {
+        return {};
+    }
+
+    static constexpr const char* kKeys[] = {"version", "patch_version", "release_version", "tag"};
+    for (const char* key : kKeys) {
+        std::wstring norm = NormalizeZhVersionString(root.GetWString(key));
+        if (!norm.empty()) {
+            return norm;
+        }
+    }
+    return {};
+}
+
+std::wstring ReadLocalZhMetaVersion(const std::wstring& gameDir,
+                                    const std::wstring& localDllSha256,
+                                    const std::wstring& localJsonSha256,
+                                    bool includeAppData = true) {
     if (!gameDir.empty()) {
-        std::wstring ver = tryRead(JoinPath(gameDir, kZhVersionMetaFileName));
+        std::wstring ver = ReadZhMetaFileVersion(
+            JoinPath(gameDir, kZhVersionMetaFileName), gameDir, localDllSha256, localJsonSha256, false);
         if (!ver.empty()) {
             return ver;
         }
     }
-    const std::wstring appDir = GetAppDataDir();
-    if (!appDir.empty()) {
-        std::wstring ver = tryRead(JoinPath(appDir, kZhVersionMetaFileName));
-        if (!ver.empty()) {
-            return ver;
+    if (includeAppData) {
+        const std::wstring appDir = GetAppDataDir();
+        if (!appDir.empty()) {
+            std::wstring ver = ReadZhMetaFileVersion(
+                JoinPath(appDir, kZhVersionMetaFileName), gameDir, localDllSha256, localJsonSha256, true);
+            if (!ver.empty()) {
+                return ver;
+            }
         }
     }
     return {};
@@ -1626,7 +2217,7 @@ std::wstring FormatZhLocalVersion(ZhLocalState st, const std::wstring& knownVer,
         case ZhLocalState::NotFound:         return LText(en, L"未检测到游戏目录", L"Game Folder Not Found");
         case ZhLocalState::NotInstalled:     return LText(en, L"未安装", L"Not Installed");
         case ZhLocalState::Incomplete:       return LText(en, L"文件不完整", L"Incomplete");
-        case ZhLocalState::InstalledUnknown: return LText(en, L"已安装(版本未知)", L"Installed (Unknown)");
+        case ZhLocalState::InstalledUnknown: return LText(en, L"已安装 (版本未识别)", L"Installed (Version Unverified)");
         case ZhLocalState::InstalledKnown:   return knownVer;
     }
     return LText(en, L"未安装", L"Not Installed");
@@ -1637,9 +2228,12 @@ struct SharedState {
     UpdaterSnapshot snapshot{};
     std::wstring moonknightConfigFilePath;
 
-    // Cached local nrfw_zh state so SetEnglishUi never runs SHA-256 on the UI thread
+    // Cached local nrfw_zh state & file hashes so SetEnglishUi never runs SHA-256 on the UI thread
+    // and RunCheck can dynamically verify local files against GitHub Release SHA-256 checksums.
     ZhLocalState zhLocalState = ZhLocalState::NotFound;
     std::wstring zhCachedVersion;
+    std::wstring zhCachedDllSha256;
+    std::wstring zhCachedJsonSha256;
 
     std::atomic<bool> cancelRequested{false};
     std::atomic<bool> englishUi{false};
@@ -1772,6 +2366,8 @@ struct SharedState {
         bool zhDetected = false;
         ZhLocalState st = ZhLocalState::NotFound;
         std::wstring knownVer;
+        std::wstring dllHash;
+        std::wstring jsonHash;
 
         if (!gameDir.empty()) {
             const std::wstring dllPath = JoinPath(gameDir, kZhDllFileName);
@@ -1780,27 +2376,43 @@ struct SharedState {
             const bool hasJson = FileExists(jsonPath);
             if (hasDll && hasJson) {
                 zhDetected = true;
-                std::wstring peVer = ReadPeFileVersion(dllPath);
-                if (!peVer.empty()) {
+                std::wstring dummyErr;
+                ComputeFileSha256(dllPath, dllHash, dummyErr);
+                ComputeFileSha256(jsonPath, jsonHash, dummyErr);
+
+                // Layered local version resolution:
+                // 1. Exact known (version.dll, runtime_patch_delta.json) SHA-256 release pair
+                // 2. PE VS_VERSION_INFO on version.dll (future-proof if .rc is added)
+                // 3. Embedded kProxyVersion ("vX.Y.Z-standalone") in version.dll (v0.2.6..v0.3.2+)
+                // 4. Local nrfw_zh_version.json inside gameDir
+                // 5. Top-level metadata fields in runtime_patch_delta.json
+                // 6. Latest startup banner in nrfw_zh_patch.log
+                // 7. %LOCALAPPDATA%\NRFWOpenBetaTrainer\nrfw_zh_version.json fallback
+                std::wstring resolved = MatchKnownZhReleaseVersion(dllHash, jsonHash);
+                if (resolved.empty()) {
+                    resolved = ReadPeFileVersion(dllPath);
+                }
+                if (resolved.empty()) {
+                    resolved = ReadEmbeddedZhProxyVersion(dllPath);
+                }
+                if (resolved.empty()) {
+                    resolved = ReadLocalZhMetaVersion(gameDir, dllHash, jsonHash, false);
+                }
+                if (resolved.empty()) {
+                    resolved = ReadDeltaJsonMetaVersion(jsonPath);
+                }
+                if (resolved.empty()) {
+                    resolved = ReadZhPatchLogVersion(gameDir);
+                }
+                if (resolved.empty()) {
+                    resolved = ReadLocalZhMetaVersion(gameDir, dllHash, jsonHash, true);
+                }
+
+                if (!resolved.empty()) {
                     st = ZhLocalState::InstalledKnown;
-                    knownVer = std::move(peVer);
+                    knownVer = std::move(resolved);
                 } else {
-                    std::wstring metaVer = ReadLocalZhMetaVersion(gameDir);
-                    if (!metaVer.empty()) {
-                        st = ZhLocalState::InstalledKnown;
-                        knownVer = std::move(metaVer);
-                    } else {
-                        std::wstring dllHash, jsonHash, dummyErr;
-                        if (ComputeFileSha256(dllPath, dllHash, dummyErr) &&
-                            ComputeFileSha256(jsonPath, jsonHash, dummyErr) &&
-                            dllHash == kKnownV025VersionDllSha256 &&
-                            jsonHash == kKnownV025DeltaJsonSha256) {
-                            st = ZhLocalState::InstalledKnown;
-                            knownVer = L"0.2.5";
-                        } else {
-                            st = ZhLocalState::InstalledUnknown;
-                        }
-                    }
+                    st = ZhLocalState::InstalledUnknown;
                 }
             } else if (hasDll || hasJson) {
                 zhDetected = false;
@@ -1814,6 +2426,8 @@ struct SharedState {
         SrwExclusiveLock guard(lock);
         zhLocalState = st;
         zhCachedVersion = knownVer;
+        zhCachedDllSha256 = zhDetected ? std::move(dllHash) : std::wstring{};
+        zhCachedJsonSha256 = zhDetected ? std::move(jsonHash) : std::wstring{};
         snapshot.detectedGameDir = std::move(gameDir);
         snapshot.gameRunning = running;
         snapshot.trainer.channel = UpdateChannel::Trainer;
@@ -1839,12 +2453,16 @@ struct SharedState {
         std::wstring localVer;
         bool zhDetected = false;
         ZhLocalState zhState = ZhLocalState::NotFound;
+        std::wstring localDllSha256;
+        std::wstring localJsonSha256;
         {
             SrwExclusiveLock guard(lock);
             auto& st = ChannelRefLocked(ch);
-            localVer = st.localVersion;
+            localVer = (ch == UpdateChannel::Trainer) ? std::wstring(kTrainerVersion) : zhCachedVersion;
             zhDetected = st.zhPatchDetected;
             zhState = zhLocalState;
+            localDllSha256 = zhCachedDllSha256;
+            localJsonSha256 = zhCachedJsonSha256;
             st.phase = UpdatePhase::Checking;
             st.lastSuccess = true;
             st.statusMessage = (ch == UpdateChannel::Trainer)
@@ -1879,18 +2497,52 @@ struct SharedState {
         }
 
         bool hasUpdate = false;
+        bool matchedRemoteReleaseHash = false;
+        bool zhUnverifiedInstalled = false;
         if (ch == UpdateChannel::Trainer) {
             hasUpdate = (UpdateManager::CompareSemVer(kTrainerVersion, parsed.version) < 0);
         } else {
-            if (!zhDetected || zhState != ZhLocalState::InstalledKnown) {
+            // Dynamic SHA-256 verification against the GitHub Release's published checksums.
+            // Automatically identifies future releases (including JSON-only updates where version.dll
+            // was not recompiled) without hardcoding hashes.
+            if (zhDetected) {
+                const bool haveRemoteDll = !parsed.remoteDllSha256.empty();
+                const bool haveRemoteJson = !parsed.remoteJsonSha256.empty();
+                const bool dllMatches = haveRemoteDll && !localDllSha256.empty() &&
+                                        localDllSha256 == parsed.remoteDllSha256;
+                const bool jsonMatches = haveRemoteJson && !localJsonSha256.empty() &&
+                                         localJsonSha256 == parsed.remoteJsonSha256;
+                if (haveRemoteDll && haveRemoteJson) {
+                    matchedRemoteReleaseHash = (dllMatches && jsonMatches);
+                } else if (haveRemoteDll && zhState == ZhLocalState::InstalledUnknown) {
+                    matchedRemoteReleaseHash = dllMatches;
+                } else if (haveRemoteJson && zhState == ZhLocalState::InstalledUnknown) {
+                    matchedRemoteReleaseHash = jsonMatches;
+                }
+            }
+
+            if (matchedRemoteReleaseHash) {
+                zhState = ZhLocalState::InstalledKnown;
+                localVer = parsed.version;
+                hasUpdate = false;
+            } else if (!zhDetected) {
                 hasUpdate = true;
-            } else {
+            } else if (zhState == ZhLocalState::InstalledKnown) {
                 hasUpdate = (UpdateManager::CompareSemVer(localVer, parsed.version) < 0);
+            } else {
+                // Both files are installed locally, but version could not be verified by any source
+                // or remote release hash. Do NOT falsely claim UpdateAvailable / badge dot.
+                zhUnverifiedInstalled = true;
+                hasUpdate = false;
             }
         }
 
         const bool enNow = englishUi.load(std::memory_order_acquire);
         SrwExclusiveLock guard(lock);
+        if (ch == UpdateChannel::ZhPatch && matchedRemoteReleaseHash) {
+            zhLocalState = ZhLocalState::InstalledKnown;
+            zhCachedVersion = parsed.version;
+        }
         auto& st = ChannelRefLocked(ch);
         st.localVersion = (ch == UpdateChannel::Trainer)
                               ? std::wstring(kTrainerVersion)
@@ -1905,7 +2557,13 @@ struct SharedState {
         st.updateAvailable = hasUpdate;
         st.lastSuccess = true;
 
-        if (!hasUpdate) {
+        if (zhUnverifiedInstalled) {
+            st.phase = UpdatePhase::Idle;
+            st.statusMessage = LStr(
+                enNow,
+                L"已检测到本地汉化包（版本未识别）；GitHub 最新版本为 v" + parsed.version + L"（可点击 GitHub Release 或夸克网盘核对）",
+                L"Local ZH patch detected (version unverified); GitHub latest is v" + parsed.version);
+        } else if (!hasUpdate) {
             st.phase = UpdatePhase::UpToDate;
             st.statusMessage = (ch == UpdateChannel::Trainer)
                                    ? LStr(enNow,
@@ -2193,9 +2851,17 @@ void UpdateManager::SetEnglishUi(bool english) {
     auto refreshChannelText = [&](ChannelUpdateStatus& ch, bool isTrainer) {
         ch.externalLabel = english ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
         if (ch.phase == UpdatePhase::Idle) {
-            ch.statusMessage = isTrainer
-                ? LText(english, L"点击“检测更新”连接 GitHub 检查最新版本", L"Click \"Check Update\" to check GitHub Releases")
-                : LText(english, L"点击“检测更新”连接 GitHub 检查汉化包版本", L"Click \"Check Update\" to check GitHub Releases");
+            if (!isTrainer && st->zhLocalState == ZhLocalState::InstalledUnknown &&
+                ch.githubReachable && !ch.remoteVersion.empty()) {
+                ch.statusMessage = LStr(
+                    english,
+                    L"已检测到本地汉化包（版本未识别）；GitHub 最新版本为 v" + ch.remoteVersion + L"（可点击 GitHub Release 或夸克网盘核对）",
+                    L"Local ZH patch detected (version unverified); GitHub latest is v" + ch.remoteVersion);
+            } else {
+                ch.statusMessage = isTrainer
+                    ? LText(english, L"点击“检测更新”连接 GitHub 检查最新版本", L"Click \"Check Update\" to check GitHub Releases")
+                    : LText(english, L"点击“检测更新”连接 GitHub 检查汉化包版本", L"Click \"Check Update\" to check GitHub Releases");
+            }
             ch.statusSeq++;
         } else if (ch.phase == UpdatePhase::UpToDate && !ch.localVersion.empty()) {
             ch.statusMessage = isTrainer

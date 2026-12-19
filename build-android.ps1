@@ -26,7 +26,7 @@ $ResDir = Join-Path $AndroidDir "app\src\main\res"
 $PakPath = Join-Path $RepoRoot "src\nrfw_assets.pak"
 $WebDir = Join-Path $RepoRoot "web"
 $DistDir = Join-Path $RepoRoot "dist"
-$TrainerVersion = "0.3.7"
+$TrainerVersion = "0.3.8"
 $UpdaterApiPath = Join-Path $RepoRoot "src\updater_api.hpp"
 if (Test-Path $UpdaterApiPath) {
     $apiText = Get-Content -LiteralPath $UpdaterApiPath -Raw -Encoding UTF8
@@ -212,6 +212,23 @@ if (-not (Test-Path (Join-Path $mobileSrc "index.html"))) {
 if (-not (Test-Path (Join-Path $sharedSrc "api.js"))) {
     throw "Missing web/shared/api.js."
 }
+$sfxSrc = Join-Path $sharedSrc "sfx"
+if (-not (Test-Path $sfxSrc)) {
+    throw "Missing web/shared/sfx directory — official game UI audio clips are required."
+}
+$expectedSfxRoles = @("tap", "tab", "primary", "toggleOn", "toggleOff", "coin", "sheetOpen", "sheetClose", "success", "error")
+$sfxClips = @()
+foreach ($role in $expectedSfxRoles) {
+    $mp3File = Join-Path $sfxSrc "$role.mp3"
+    $wavFile = Join-Path $sfxSrc "$role.wav"
+    if (Test-Path $mp3File) {
+        $sfxClips += [PSCustomObject]@{ Role = $role; FileName = "$role.mp3"; FullPath = $mp3File }
+    } elseif (Test-Path $wavFile) {
+        $sfxClips += [PSCustomObject]@{ Role = $role; FileName = "$role.wav"; FullPath = $wavFile }
+    } else {
+        throw "Missing official SFX clip for role '$role' in $sfxSrc (.mp3 or .wav)"
+    }
+}
 
 $webDst = Join-Path $AssetsDir "web"
 if (Test-Path $webDst) {
@@ -224,6 +241,14 @@ New-Item -ItemType Directory -Force -Path (Join-Path $webDst "shared") | Out-Nul
 Copy-Item -Force $PakPath (Join-Path $AssetsDir "nrfw_assets.pak")
 Copy-Item -Recurse -Force (Join-Path $mobileSrc "*") (Join-Path $webDst "mobile")
 Copy-Item -Recurse -Force (Join-Path $sharedSrc "*") (Join-Path $webDst "shared")
+$sfxDst = Join-Path $webDst "shared\sfx"
+foreach ($clip in $sfxClips) {
+    $dstClip = Join-Path $sfxDst $clip.FileName
+    if (-not (Test-Path $dstClip)) {
+        throw "Failed to sync official SFX clip to assets: $dstClip"
+    }
+}
+Write-Host ("  OK  Synced {0} official game UI audio clips into assets/web/shared/sfx/" -f $sfxClips.Count)
 $iconsSrc = Join-Path $WebDir "icons"
 if (Test-Path $iconsSrc) {
     New-Item -ItemType Directory -Force -Path (Join-Path $webDst "icons") | Out-Null
@@ -276,7 +301,8 @@ try {
         "classes.dex",
         "assets/nrfw_assets.pak",
         "assets/web/mobile/index.html",
-        "assets/web/shared/api.js"
+        "assets/web/shared/api.js",
+        "assets/web/shared/sfx.js"
     )
     foreach ($entryName in $required) {
         $e = $zip.GetEntry($entryName)
@@ -296,6 +322,24 @@ try {
     } else {
         Write-Host "  OK  assets/nrfw_assets.pak is stored uncompressed (zero-copy mmap enabled)"
     }
+
+    $sfxTotalBytes = 0L
+    foreach ($clip in $sfxClips) {
+        $sfxEntryName = "assets/web/shared/sfx/$($clip.FileName)"
+        $sfxEntry = $zip.GetEntry($sfxEntryName)
+        if ($null -eq $sfxEntry) {
+            throw "APK verification failed: missing official audio entry '$sfxEntryName'"
+        }
+        $srcLen = (Get-Item $clip.FullPath).Length
+        if ($sfxEntry.Length -ne $srcLen -or $sfxEntry.Length -le 0) {
+            throw "APK audio size mismatch for '$sfxEntryName': apk=$($sfxEntry.Length) src=$srcLen"
+        }
+        if ($sfxEntry.CompressedLength -ne $sfxEntry.Length) {
+            throw "APK audio entry '$sfxEntryName' is compressed ($($sfxEntry.CompressedLength) != $($sfxEntry.Length)); noCompress is required for SoundPool openFd()"
+        }
+        $sfxTotalBytes += $sfxEntry.Length
+    }
+    Write-Host ("  OK  assets/web/shared/sfx/* ({0} official clips, {1:N0} bytes total, all stored uncompressed for zero-copy SoundPool)" -f $sfxClips.Count, $sfxTotalBytes)
 } finally {
     $zip.Dispose()
 }

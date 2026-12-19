@@ -115,6 +115,30 @@ const UI_SPRITES = [
   { name: 'IconSearch',             rel: '07-icons-hud-input-glyphs/界面标记/uiSearchIcon.png',                  w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Distressed painterly search magnifying glass' },
   { name: 'IconIchor',              rel: '07-icons-hud-input-glyphs/界面标记/ichorIcon.png',                     w: 40, h: 48, mode: 'contain',         rgba: true, desc: 'Plague Ichor crest emblem' },
   { name: 'IconPlagueSkull',        rel: '01-ui-frames-panels/通知与提示/uiPlagueToastSkull.png',                w: 48, h: 48, mode: 'iconPad', pad: 2, rgba: true, desc: 'Plague skull emblem' },
+
+  // --- Calm Atmospheric Canvas Washes, Tab 3 Shortcuts, LAN & De-Boxing Ornaments (v0.3.8+) ---
+  { name: 'CanvasWashUmber',        rel: '01-ui-frames-panels/边框与面板/uiDanosProjectsBackground.png',         w: 640, h: 332, mode: 'cropInset', insetPct: 0.035, rgba: false, quality: 90, desc: 'Full-bleed warm dark umber-parchment painterly canvas wash (edge-cropped seamless)' },
+  { name: 'CanvasWashMist',         rel: '02-backgrounds-loading-realms/主菜单与国度/uiFoggyBg.png',             w: 640, h: 360, mode: 'fitInside',     rgba: false, quality: 90, desc: 'Full-bleed calm dark obsidian-charcoal atmospheric mist backdrop' },
+  { name: 'NavTabShortcuts',        rel: '04-maps-minimap/地图标记/mapIcon.png',                                 w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Navigation icon: Nearby Shortcuts / Map scroll (matches uiMenuHub style)' },
+  { name: 'IconShortcutDoor',       rel: '04-maps-minimap/地图标记/DoorwayMapIcon.png',                          w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Hand-painted arched stone shortcut doorway icon' },
+  { name: 'IconWhisperSwirl',       rel: '04-maps-minimap/地图标记/CerimWhispersMapIcon.png',                    w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official Cerim Whisper circular swirl emblem' },
+  { name: 'IconLanOnline',          rel: '07-icons-hud-input-glyphs/界面标记/uiOnlineIcon.png',                  w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Hand-painted golden globe with Cerim compass filigree (LAN active)' },
+  { name: 'IconLanOffline',         rel: '07-icons-hud-input-glyphs/界面标记/uiOfflineIcon.png',                 w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Muted silver-ash slashed globe with filigree (LAN stopped)' },
+  { name: 'IconRealmGlobe',         rel: '07-icons-hud-input-glyphs/界面标记/uiMenuHubRealmIcon.png',            w: 40, h: 40, mode: 'iconPad', pad: 2, rgba: true, desc: 'Distressed cream-silver globe icon for quiet top-bar LAN control' },
+  { name: 'TabActiveWash',          rel: '01-ui-frames-panels/按钮与槽位/buttonSelectedBackground.png',          w: 150, h: 52, mode: 'fitInside',    rgba: true, desc: 'Borderless soft warm champagne-gold painterly highlight wash (faded edges)' },
+  { name: 'RowSelectedLines',       rel: '01-ui-frames-panels/按钮与槽位/uiQuestSelected.png',                   w: 360, h: 66, mode: 'fitInside',    rgba: true, desc: 'Border-light fading top & bottom antique-cream whisper lines (no vertical walls)' },
+  { name: 'HeaderBannerEmber',      rel: '01-ui-frames-panels/通知与提示/uiHudNotificationBackTextureGold2.png', w: 512, h: 54, mode: 'fitInside',    rgba: true, desc: 'Warm translucent ember-gold painterly banner with glowing chevron tip' },
+  { name: 'DividerFiligreeGold',    rel: '01-ui-frames-panels/花纹与分隔线/ichorOrnament02.png',                 w: 480, h: 22, mode: 'trimFitInside', rgba: true, desc: 'Warm antique-gold distressed hairline with intertwined Cerim knot flourish' },
+  { name: 'DividerTitleDiamond',    rel: '01-ui-frames-panels/花纹与分隔线/uiBoonScreenTitleOrnament.png',       w: 420, h: 48, mode: 'trimFitInside', rgba: true, desc: 'Left-anchored delicate Cerim diamond crest extending into a fading hairline' },
+  { name: 'OrnamentTabFleur',       rel: '01-ui-frames-panels/花纹与分隔线/uiTabOrnamentLeft.png',               w: 56,  h: 26, mode: 'trimFitInside', rgba: true, desc: 'Minimalist champagne-gold Cerim chevron-fleur accent' },
+  { name: 'ToggleDiamondOff',       rel: '07-icons-hud-input-glyphs/界面标记/UIChallengesDailyDiamondEmpty.png', w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Dark recessed obsidian diamond with delicate filigree (toggle OFF)' },
+  { name: 'ToggleDiamondOn',        rel: '07-icons-hud-input-glyphs/界面标记/UIChallengesDailyDiamondFilled.png', w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Burnished antique-gold painterly filled diamond (toggle ON)' },
+  { name: 'PipDiamondOff',          rel: '07-icons-hud-input-glyphs/界面标记/uiMenuPagePip.png',                 w: 24, h: 24, mode: 'iconPad', pad: 2, rgba: true, desc: 'Hollow distressed antique-cream diamond pip (inactive indicator)' },
+  { name: 'PipDiamondOn',           rel: '01-ui-frames-panels/按钮与槽位/uiMenuPagePipSelected.png',             w: 24, h: 24, mode: 'iconPad', pad: 2, rgba: true, desc: 'Luminous softly glowing warm-cream/gold diamond pip (active tab/status)' },
+  { name: 'IconArrowChevron',       rel: '01-ui-frames-panels/按钮与槽位/uiSettingsSelectedIcon.png',            w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Warm-parchment Cerim right-pointing double-chevron indicator' },
+  { name: 'IconVitalHealth',        rel: '07-icons-hud-input-glyphs/界面标记/uiHudStatusHealthIcon.png',         w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Painterly dusty-rose diamond heart icon for HP bar' },
+  { name: 'IconVitalStamina',       rel: '07-icons-hud-input-glyphs/界面标记/uiHudStatusStaminaIcon.png',        w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Painterly moss-green stamina boot icon for Stamina bar' },
+  { name: 'IconVitalFocus',         rel: '07-icons-hud-input-glyphs/界面标记/uiHudStatusFocusIcon.png',          w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Painterly burnished-amber focus diamond icon for Focus bar' },
 ];
 
 // Fallback icon files for items whose icon column in items.tsv is blank (or added in Build 27503322) but a real texture exists.
@@ -193,6 +217,17 @@ async function encodeUiSprite(spec) {
     pipe = pipe.resize(spec.w, spec.h, { fit: 'contain', background: TRANSPARENT, kernel: sharp.kernel.lanczos3 });
   } else if (spec.mode === 'fitInside') {
     pipe = pipe.resize(spec.w, spec.h, { fit: 'inside', withoutEnlargement: true, kernel: sharp.kernel.lanczos3 });
+  } else if (spec.mode === 'trimFitInside') {
+    const trimmed = await pipe.trim({ threshold: 4 }).toBuffer();
+    pipe = sharp(trimmed).resize(spec.w, spec.h, { fit: 'inside', withoutEnlargement: true, kernel: sharp.kernel.lanczos3 });
+  } else if (spec.mode === 'cropInset') {
+    const meta = await sharp(srcPath).metadata();
+    const pct = spec.insetPct ?? 0.03;
+    const dx = Math.round(meta.width * pct);
+    const dy = Math.round(meta.height * pct);
+    pipe = pipe
+      .extract({ left: dx, top: dy, width: Math.max(1, meta.width - dx * 2), height: Math.max(1, meta.height - dy * 2) })
+      .resize(spec.w, spec.h, { fit: 'inside', withoutEnlargement: true, kernel: sharp.kernel.lanczos3 });
   } else {
     throw new Error(`Unknown resize mode: ${spec.mode}`);
   }

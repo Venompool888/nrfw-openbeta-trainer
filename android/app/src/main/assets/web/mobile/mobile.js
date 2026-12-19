@@ -43,6 +43,8 @@ import {
   formatHeightDelta,
   BAG_FILTER_TABS,
   matchesBagFilter,
+  soundToggleLabel,
+  soundToggleToast,
 } from '../shared/i18n.js';
 import { TrainerApiClient, coopTile } from '../shared/api.js';
 
@@ -52,7 +54,7 @@ const KEEP_SCREEN_KEY = 'nrfw_keep_screen_on';
 const PAGE_SIZE = 60;
 const MAX_AFFIXES = 6;
 
-const RARITY_COLORS = ['#F0ECE2', '#6CB4FF', '#C88AFF', '#EEC264'];
+const RARITY_COLORS = ['#CBC3B6', '#74B2FA', '#C484F8', '#E6B458'];
 const RARITY_BG_SPRITES = ['SlotBgNormal', 'SlotBgMagical', 'SlotBgPlagued', 'SlotBgUnique'];
 
 const SHORTCUT_KIND_COLORS = {
@@ -116,8 +118,22 @@ function isAndroidApp() {
   }
 }
 
+function playSfx(kind, opts) {
+  try {
+    if (typeof window !== 'undefined' && window.NrfwSfx && typeof window.NrfwSfx.play === 'function') {
+      window.NrfwSfx.play(kind, opts);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function haptic(type = 'click') {
   try {
+    // When AndroidSfx native bridge is present, NrfwSfx.play() already dispatches semantic haptics
+    if (typeof window !== 'undefined' && window.AndroidSfx && typeof window.AndroidSfx.haptic === 'function') {
+      return;
+    }
     const br = safeAndroidBridge();
     if (br && typeof br.haptic === 'function') {
       br.haptic(type);
@@ -125,6 +141,16 @@ function haptic(type = 'click') {
   } catch {
     // ignore
   }
+}
+
+function syncSfxButton() {
+  const btn = $('btn-sfx-toggle');
+  if (!btn) return;
+  const on = typeof window !== 'undefined' && window.NrfwSfx ? window.NrfwSfx.isEnabled() : true;
+  const label = soundToggleLabel(on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
 }
 
 function getInitialApiBase() {
@@ -247,7 +273,7 @@ const state = {
 };
 
 // ==================== TOASTS ====================
-function showToast(message, tone = 'info') {
+function showToast(message, tone = 'info', opts = {}) {
   const region = $('toast-region');
   if (!region || !message) return;
   const item = el('div', 'toast-item', message);
@@ -257,6 +283,10 @@ function showToast(message, tone = 'info') {
   while (region.children.length > 3) {
     region.removeChild(region.firstChild);
   }
+  if (!opts.silentSfx) {
+    if (tone === 'error') playSfx('error');
+    else if (tone === 'ok') playSfx('success', { haptic: false });
+  }
   setTimeout(() => {
     if (item.parentNode === region) region.removeChild(item);
   }, 2600);
@@ -264,6 +294,11 @@ function showToast(message, tone = 'info') {
 
 // ==================== DIALOG LIGHT-DISMISS FALLBACK ====================
 function installDialogLightDismissFallback() {
+  for (const dialog of document.querySelectorAll('dialog.bottom-sheet')) {
+    dialog.addEventListener('close', () => {
+      playSfx('sheetClose', { haptic: false });
+    });
+  }
   if ('closedBy' in HTMLDialogElement.prototype) return;
   const outside = (e, dialog) => {
     const r = dialog.getBoundingClientRect();
@@ -281,9 +316,10 @@ function installDialogLightDismissFallback() {
   }
 }
 
-function openSheet(dialogId) {
+function openSheet(dialogId, opts = {}) {
   const d = $(dialogId);
   if (!d || d.open) return;
+  if (!opts.silent) playSfx('sheetOpen', { haptic: false });
   d.showModal();
 }
 
@@ -343,6 +379,7 @@ function applyTranslations() {
   const en = getLang() === 'en';
   document.documentElement.lang = en ? 'en' : 'zh-CN';
   $('btn-lang-toggle').textContent = en ? '中文' : 'EN';
+  syncSfxButton();
   $('label-pc-link').textContent = 'PC';
   $('freeware-ribbon-text').textContent = t(FREEWARE_BANNER_ZH, FREEWARE_BANNER_EN);
 
@@ -396,6 +433,7 @@ function applyTranslations() {
   $('lbl-conn-mdns').textContent = t('mDNS 发现', 'mDNS Service');
   $('lbl-conn-pin').textContent = t('PIN 验证', 'PIN Auth');
   $('lbl-conn-ver').textContent = t('服务端版本', 'Server Version');
+  if ($('lbl-conn-diag')) $('lbl-conn-diag').textContent = t('附加诊断', 'Attach Diagnostics');
   $('lbl-conn-endpoints').textContent = t('局域网 / VPN 端点', 'LAN / VPN Endpoints');
   $('lbl-keep-screen').textContent = t('保持屏幕常亮', 'Keep Screen On');
   $('btn-updates-open-hub').textContent = t('打开原生局域网发现页', 'Open Native LAN Hub');
@@ -531,6 +569,41 @@ function updateStatusPill() {
   }
 }
 
+function describeAttachDiagnostics(snap) {
+  if (!snap) return null;
+  const code = Number(snap.attachError);
+  const win32 = Number(snap.lastAttachWin32Error) || 0;
+  const detail = typeof snap.attachDiagnosticDetail === 'string' ? snap.attachDiagnosticDetail.trim() : '';
+  const hasCode = Number.isFinite(code) && code > 0;
+  if (!hasCode && !detail && !win32) return null;
+  if (snap.connected && snap.inWorld && (!hasCode || code === 0)) return null;
+  if (code === 1 && !detail && !win32) return null;
+
+  const labels = {
+    1: t('未找到游戏进程', 'Game process not found'),
+    2: t('进程快照枚举失败', 'Process snapshot failed'),
+    3: t('进程访问被拒绝 (请以管理员运行修改器)', 'OpenProcess access denied (run trainer as Administrator)'),
+    4: t('无法打开游戏进程', 'OpenProcess failed'),
+    5: t('进程句柄权限不足或被拦截', 'Process handle stripped or restricted'),
+    6: t('未找到游戏核心模块 (GameAssembly)', 'Game module not found'),
+    7: t('运行时符号解析失败', 'Runtime resolve failed'),
+    8: t('已附加进程，等待进入游戏世界', 'Attached, waiting to enter world'),
+  };
+  const label = labels[code] || '';
+  const parts = [];
+  if (detail) {
+    parts.push(detail);
+  } else if (label) {
+    parts.push(label);
+  }
+  if (win32 > 0) {
+    parts.push(`Win32=${win32}`);
+  }
+  if (!parts.length) return null;
+  const isError = code === 2 || code === 3 || code === 4 || code === 5 || code === 6 || code === 7 || win32 > 0;
+  return { text: parts.join(' · '), isError };
+}
+
 function renderConnectionInfo() {
   const apiUrl = api.apiBase || window.location.origin;
   $('val-conn-api').textContent = apiUrl;
@@ -558,6 +631,18 @@ function renderConnectionInfo() {
   $('val-conn-ver').textContent = (api.info && api.info.version)
     || (api.lastSnapshot && api.lastSnapshot.version)
     || '--';
+
+  const diagRow = $('row-conn-diag');
+  const diagVal = $('val-conn-diag');
+  if (diagRow && diagVal) {
+    const diag = describeAttachDiagnostics(api.lastSnapshot);
+    if (diag) {
+      diagVal.textContent = diag.text;
+      diagRow.hidden = false;
+    } else {
+      diagRow.hidden = true;
+    }
+  }
 
   const epBox = $('conn-endpoints-box');
   const epList = $('conn-endpoints-list');
@@ -617,9 +702,10 @@ function renderUpdaterInfo() {
 }
 
 // ==================== TAB NAVIGATION ====================
-function setTab(tabName) {
+function setTab(tabName, opts = {}) {
   const valid = ['core', 'inventory', 'shortcuts', 'updates'];
   const next = valid.includes(tabName) ? tabName : 'core';
+  const changed = state.activeTab !== next;
   state.activeTab = next;
 
   for (const btn of document.querySelectorAll('.nav-dest')) {
@@ -644,7 +730,10 @@ function setTab(tabName) {
     refreshUpdaterStatus();
     renderConnectionInfo();
   }
-  haptic('click');
+  if (!opts.silent) {
+    playSfx(changed ? 'tab' : 'tap');
+    haptic('click');
+  }
 }
 
 function syncShortcutsScanLease() {
@@ -685,7 +774,22 @@ function renderVitals(snap) {
     snap.simBridgeReady ? 'Sim' : '',
   ].filter(Boolean).join('+') || '--';
   $('badge-frame').textContent = frameTag;
-  $('live-status-msg').textContent = snap.statusMessage || t('等待游戏连接…', 'Waiting for game…');
+  const statusText = (snap.statusMessage || t('等待游戏连接…', 'Waiting for game…')).trim();
+  const statusEl = $('live-status-msg');
+  statusEl.textContent = statusText;
+  statusEl.hidden = false;
+  const diagNote = $('attach-diag-note');
+  if (diagNote) {
+    const diag = describeAttachDiagnostics(snap);
+    if (diag && (diag.isError || diag.text !== statusText)) {
+      diagNote.textContent = diag.text;
+      diagNote.classList.toggle('is-error', diag.isError);
+      diagNote.hidden = false;
+      if (diag.text === statusText) statusEl.hidden = true;
+    } else {
+      diagNote.hidden = true;
+    }
+  }
 
   $('val-hp').textContent = `${Math.round(snap.hp || 0)} / ${Math.round(snap.maxHp || 0)}`;
   $('val-stamina').textContent = `${Math.round(snap.stamina || 0)} / ${Math.round(snap.maxStamina || 0)}`;
@@ -828,6 +932,7 @@ function renderClasses(snap) {
     const btnUnlock = el('button', 'm3-mini-btn mini-gold', ins && ins.discovered ? t('满点', 'Max') : t('解锁', 'Unlock'));
     btnUnlock.type = 'button';
     btnUnlock.addEventListener('click', () => {
+      playSfx('primary');
       haptic('success');
       if (ins && ins.discovered) {
         api.setClassInsight(cid, 60000, true).catch(() => {});
@@ -1205,7 +1310,7 @@ function renderInspectorAffixes() {
 }
 
 // ==================== SPAWNER SHEET ====================
-function openSpawner(mode = 'give') {
+function openSpawner(mode = 'give', opts = {}) {
   state.spawnerMode = mode;
   state.spawnerPage = 1;
   state.spawnerSelectedGuid = '';
@@ -1238,7 +1343,7 @@ function openSpawner(mode = 'give') {
 
   renderSpawnerCatChips();
   renderSpawnerResults();
-  openSheet('sheet-spawner');
+  openSheet('sheet-spawner', { silent: Boolean(opts.silentSheet) });
 }
 
 function renderSpawnerCatChips() {
@@ -1583,6 +1688,7 @@ function renderShortcuts(snap, force = false) {
     trig.type = 'button';
     trig.disabled = !snap?.writeAllowed || Boolean(sc.isDisabled || (sc.isOpen && !sc.isReusable));
     trig.addEventListener('click', () => {
+      playSfx('primary');
       haptic('success');
       api.triggerShortcut(sc).catch(() => {});
     });
@@ -1629,9 +1735,21 @@ async function bootstrapConnection() {
 // ==================== EVENT WIRING ====================
 function bindEvents() {
   // Top bar
+  const sfxBtn = $('btn-sfx-toggle');
+  if (sfxBtn) {
+    sfxBtn.addEventListener('click', () => {
+      const next = window.NrfwSfx ? window.NrfwSfx.toggle() : true;
+      syncSfxButton();
+      haptic('toggle');
+      showToast(soundToggleToast(next), 'info', { silentSfx: true });
+    });
+  }
+  window.addEventListener('nrfw-sfx-change', syncSfxButton);
+
   $('btn-lang-toggle').addEventListener('click', () => {
     const next = getLang() === 'en' ? 'zh' : 'en';
     setLang(next);
+    playSfx('tap');
     haptic('click');
     applyTranslations();
     api.setServerLang(next).catch(() => {});
@@ -1670,8 +1788,13 @@ function bindEvents() {
       try { localStorage.setItem(KEEP_SCREEN_KEY, state.keepScreenOn ? '1' : '0'); } catch { /* ignore */ }
       try { safeAndroidBridge()?.keepScreenOn?.(state.keepScreenOn); } catch { /* ignore */ }
       syncWakeUi();
+      playSfx(state.keepScreenOn ? 'toggleOn' : 'toggleOff');
       haptic('toggle');
-      showToast(state.keepScreenOn ? t('已开启常亮', 'Screen will stay on') : t('已关闭常亮', 'Screen timeout restored'), 'ok');
+      showToast(
+        state.keepScreenOn ? t('已开启常亮', 'Screen will stay on') : t('已关闭常亮', 'Screen timeout restored'),
+        'ok',
+        { silentSfx: true }
+      );
     };
     $('btn-android-wake').addEventListener('click', toggleWake);
     $('tgl-keep-screen').addEventListener('change', toggleWake);
@@ -1699,6 +1822,7 @@ function bindEvents() {
       const next = input.checked;
       const tile = input.closest('.m3-toggle-tile');
       if (tile) tile.classList.toggle('is-on', next);
+      playSfx(next ? 'toggleOn' : 'toggleOff');
       haptic('toggle');
       const snap = api.lastSnapshot;
       const assist = coopTile(snap, k, t);
@@ -1716,18 +1840,21 @@ function bindEvents() {
   $('btn-lvl-minus').addEventListener('click', () => {
     const v = clampInt($('input-level').value, 1, 60, 1) - 1;
     $('input-level').value = String(Math.max(1, v));
+    playSfx('tap');
     haptic('click');
     api.setLevel(Math.max(1, v)).catch(() => {});
   });
   $('btn-lvl-plus').addEventListener('click', () => {
     const v = clampInt($('input-level').value, 1, 60, 1) + 1;
     $('input-level').value = String(Math.min(60, v));
+    playSfx('tap');
     haptic('click');
     api.setLevel(Math.min(60, v)).catch(() => {});
   });
   $('btn-lvl-apply').addEventListener('click', () => {
     const v = clampInt($('input-level').value, 1, 60, 1);
     $('input-level').value = String(v);
+    playSfx('primary');
     haptic('success');
     api.setLevel(v).catch(() => {});
   });
@@ -1735,12 +1862,14 @@ function bindEvents() {
     b.addEventListener('click', () => {
       const v = clampInt(b.dataset.lvlSet, 1, 60, 1);
       $('input-level').value = String(v);
+      playSfx(b.classList.contains('pill-gold') ? 'primary' : 'tap');
       haptic('click');
       api.setLevel(v).catch(() => {});
     });
   }
   for (const b of document.querySelectorAll('[data-lvl-add]')) {
     b.addEventListener('click', () => {
+      playSfx('tap');
       haptic('click');
       api.addLevel(clampInt(b.dataset.lvlAdd, -60, 60, 1)).catch(() => {});
     });
@@ -1750,23 +1879,27 @@ function bindEvents() {
   $('btn-cerim-minus').addEventListener('click', () => {
     const v = Math.max(0, clampInt($('input-cerim').value, 0, 99999, 0) - 1);
     $('input-cerim').value = String(v);
+    playSfx('tap');
     haptic('click');
     api.setCerimCore(v).catch(() => {});
   });
   $('btn-cerim-plus').addEventListener('click', () => {
     const v = Math.min(99999, clampInt($('input-cerim').value, 0, 99999, 0) + 1);
     $('input-cerim').value = String(v);
+    playSfx('tap');
     haptic('click');
     api.setCerimCore(v).catch(() => {});
   });
   $('btn-cerim-apply').addEventListener('click', () => {
     const v = clampInt($('input-cerim').value, 0, 99999, 0);
     $('input-cerim').value = String(v);
+    playSfx('primary');
     haptic('success');
     api.setCerimCore(v).catch(() => {});
   });
   for (const b of document.querySelectorAll('[data-cerim-add]')) {
     b.addEventListener('click', () => {
+      playSfx('tap');
       haptic('click');
       api.addCerimCore(clampInt(b.dataset.cerimAdd, -99999, 99999, 1)).catch(() => {});
     });
@@ -1775,6 +1908,7 @@ function bindEvents() {
     b.addEventListener('click', () => {
       const v = clampInt(b.dataset.cerimSet, 0, 99999, 0);
       $('input-cerim').value = String(v);
+      playSfx('primary');
       haptic('success');
       api.setCerimCore(v).catch(() => {});
     });
@@ -1782,25 +1916,30 @@ function bindEvents() {
 
   // Class batch actions
   $('btn-classes-add-all').addEventListener('click', () => {
+    playSfx('primary');
     haptic('success');
     api.addAllClassesInsight(10000).catch(() => {});
   });
   $('btn-classes-unlock-all').addEventListener('click', () => {
+    playSfx('primary');
     haptic('success');
     api.unlockAllClasses().catch(() => {});
   });
 
   // Currency actions
   $('btn-gold-10g').addEventListener('click', () => {
+    playSfx('coin');
     haptic('success');
     api.addGoldCopper(10 * 10000).catch(() => {});
   });
   $('btn-gold-100g').addEventListener('click', () => {
+    playSfx('coin');
     haptic('success');
     api.addGoldCopper(100 * 10000).catch(() => {});
   });
   $('btn-crucible-1k').addEventListener('click', () => {
     const cur = Number(api.lastSnapshot?.crucibleCurrency || 0);
+    playSfx('coin');
     haptic('success');
     api.setCrucible(Math.min(999999999, cur + 1000)).catch(() => {});
   });
@@ -1815,9 +1954,11 @@ function bindEvents() {
       $('input-cur-c').value = String(copper);
       $('input-cur-crucible').value = String(api.lastSnapshot.crucibleCurrency ?? 0);
     }
+    playSfx('tap');
     haptic('click');
   });
   $('btn-cur-gold-set').addEventListener('click', () => {
+    playSfx('coin');
     haptic('success');
     api.setGoldSplit(
       clampInt($('input-cur-g').value, 0, 99999, 0),
@@ -1826,6 +1967,7 @@ function bindEvents() {
     ).catch(() => {});
   });
   $('btn-cur-crucible-set').addEventListener('click', () => {
+    playSfx('coin');
     haptic('success');
     api.setCrucible(clampInt($('input-cur-crucible').value, 0, 999999999, 0)).catch(() => {});
   });
@@ -1840,16 +1982,19 @@ function bindEvents() {
     }, 100);
   });
   $('btn-bag-refresh').addEventListener('click', () => {
+    playSfx('tap');
     haptic('click');
     api.refreshBag().catch(() => {});
   });
   $('btn-unlock-recipes').addEventListener('click', () => {
+    playSfx('primary');
     haptic('success');
     api.unlockAllRecipes().catch(() => {});
   });
   $('btn-fab-spawn').addEventListener('click', () => {
+    playSfx('primary');
     haptic('click');
-    openSpawner('give');
+    openSpawner('give', { silentSheet: true });
   });
 
   // Shortcuts toolbar
@@ -1862,16 +2007,18 @@ function bindEvents() {
     }, 100);
   });
   $('btn-sc-refresh').addEventListener('click', () => {
+    playSfx('tap');
     haptic('click');
     api.refreshShortcuts().catch(() => {});
   });
   $('btn-trigger-nearest').addEventListener('click', () => {
     const candidates = getFilteredShortcuts(api.lastSnapshot).filter((sc) => !sc.isOpen && !sc.isDisabled);
     if (!candidates.length) {
-      showToast(t('附近没有未开启的捷径', 'No closed shortcuts nearby'));
+      showToast(t('附近没有未开启的捷径', 'No closed shortcuts nearby'), 'error');
       return;
     }
     candidates.sort((a, b) => (Number(a.distance) || 0) - (Number(b.distance) || 0));
+    playSfx('primary');
     haptic('success');
     api.triggerShortcut(candidates[0]).catch(() => {});
   });
@@ -1884,6 +2031,7 @@ function bindEvents() {
     openSheet('sheet-connection');
   });
   $('btn-check-updates').addEventListener('click', async () => {
+    playSfx('primary');
     haptic('click');
     try {
       await api.checkUpdates();
@@ -1894,6 +2042,7 @@ function bindEvents() {
     }
   });
   $('btn-hot-reload-zh').addEventListener('click', () => {
+    playSfx('primary');
     haptic('success');
     api.hotReloadZhPatch().catch(() => {});
   });
@@ -1931,12 +2080,14 @@ function bindEvents() {
       req.setRarity = true;
       req.rarity = clampInt($('select-insp-rarity').value, 0, cap.maxRarity >= 0 ? cap.maxRarity : 3, 0);
     }
+    playSfx('primary');
     haptic('success');
     api.editItemStats(req).catch(() => {});
   });
   $('btn-insp-repair').addEventListener('click', () => {
     const bi = state.inspItem;
     if (!bi) return;
+    playSfx('primary');
     haptic('success');
     api.editItemStats({ refIndex: bi.refIndex, refVersion: bi.refVersion, repairDurability: true }).catch(() => {});
   });
@@ -1964,6 +2115,7 @@ function bindEvents() {
       req.setExtraGemSlots = true;
       req.extraGemSlots = clampInt($('input-pot-extra').value, 0, 3, 0);
     }
+    playSfx('primary');
     haptic('success');
     api.editItemStats(req).catch(() => {});
   });
@@ -1972,12 +2124,13 @@ function bindEvents() {
       s.level = 10;
       s.exaltStacks = 3;
     }
+    playSfx('tap');
     haptic('click');
     renderInspectorAffixes();
   });
   $('btn-affix-add').addEventListener('click', () => {
     if (state.inspAffixesDraft.length >= MAX_AFFIXES) {
-      showToast(t('最多支持 6 条词缀', 'Maximum 6 affixes'));
+      showToast(t('最多支持 6 条词缀', 'Maximum 6 affixes'), 'error');
       return;
     }
     openAffixPicker({ kind: 'add' });
@@ -1985,6 +2138,7 @@ function bindEvents() {
   $('btn-insp-save-affixes').addEventListener('click', () => {
     const bi = state.inspItem;
     if (!bi) return;
+    playSfx('primary');
     haptic('success');
     api.editItemAffixes({
       refIndex: bi.refIndex,
@@ -2011,6 +2165,7 @@ function bindEvents() {
     if (!meta) return;
     const lvl = clampInt($('input-spawn-lvl').value, 0, 40, 0);
     const rar = clampInt($('select-spawn-rar').value, -1, 3, -1);
+    playSfx('primary');
     haptic('success');
     api.giveItem({
       itemGuid: String(meta.guid),
@@ -2029,6 +2184,7 @@ function bindEvents() {
     const curMeta = api.itemsByGuid.get(String(bi.itemGuid || '0'));
     const lvl = clampInt($('input-spawn-lvl').value, 0, 40, 0);
     const rar = clampInt($('select-spawn-rar').value, -1, 3, -1);
+    playSfx('primary');
     haptic('success');
     api.transformItem({
       refIndex: bi.refIndex,
@@ -2070,6 +2226,7 @@ function bindEvents() {
         applyStaticSprites();
       }
     }
+    playSfx('primary');
     haptic('success');
     closeSheet('sheet-connection');
     api.disconnect();
@@ -2193,6 +2350,7 @@ window.nrfwMobileApp = {
 
 // Initial UI setup
 $('btn-fab-spawn').hidden = true;
+window.NrfwSfx?.bindAutoDelegation?.();
 installDialogLightDismissFallback();
 applyStaticSprites();
 applyTranslations();

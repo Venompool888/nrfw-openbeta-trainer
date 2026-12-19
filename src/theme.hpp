@@ -26,64 +26,100 @@
 
 namespace trainer::theme {
 
-// Authentic No Rest for the Wicked Torchlit Dark Painterly Palette
-inline constexpr COLORREF kBgWindow        = RGB(0x12, 0x10, 0x0E); // #12100E deep warm umber-obsidian
-inline constexpr COLORREF kBgCard          = RGB(0x1A, 0x17, 0x14); // #1A1714 wrought-iron / dark smoked oak
-inline constexpr COLORREF kBgCardElevated  = RGB(0x23, 0x1F, 0x1A); // #231F1A elevated warm bronze-slate
-inline constexpr COLORREF kBgInput         = RGB(0x10, 0x0E, 0x0C); // #100E0C sunken recessed well
-inline constexpr COLORREF kBgRowAlt        = RGB(0x16, 0x13, 0x11); // #161311 subtle zebra row
-inline constexpr COLORREF kBgRowSelected   = RGB(0x2E, 0x26, 0x1A); // #2E261A burnished antique highlight
-inline constexpr COLORREF kBgPopover       = RGB(0x20, 0x1B, 0x16); // #201B16 floating inline popover surface
+// Authentic No Rest for the Wicked Calm Painterly Sacrament Obsidian/Umber Palette
+// 4-level warm tonal hierarchy designed for low visual fatigue and border-light grouping
+inline constexpr COLORREF kBgWindow        = RGB(0x13, 0x12, 0x11); // #131211 Level 0: deep matte umber-obsidian canvas
+inline constexpr COLORREF kBgCard          = RGB(0x1A, 0x18, 0x16); // #1A1816 Level 1: calm borderless tonal surface
+inline constexpr COLORREF kBgCardElevated  = RGB(0x21, 0x1E, 0x1B); // #211E1B Level 2: gently elevated warm slate-oak
+inline constexpr COLORREF kBgInput         = RGB(0x14, 0x12, 0x10); // #141210 recessed dark-stone well
+inline constexpr COLORREF kBgRowAlt        = RGB(0x17, 0x15, 0x13); // #171513 subtle zebra row tint (replaces row lines)
+inline constexpr COLORREF kBgRowSelected   = RGB(0x29, 0x23, 0x19); // #292319 warm torchlit umber selection
+inline constexpr COLORREF kBgPopover       = RGB(0x22, 0x1E, 0x1A); // #221E1A floating inline popover surface
+inline constexpr COLORREF kBgSubtleStrip   = RGB(0x17, 0x15, 0x13); // #171513 quiet borderless whisper/toast strip
 
-inline constexpr COLORREF kBorderSubtle    = RGB(0x36, 0x2F, 0x27); // #362F27 hammered dark bronze border
-inline constexpr COLORREF kBorderHover     = RGB(0x57, 0x4B, 0x3B); // #574B3B warm hover bronze
-inline constexpr COLORREF kBorderGold      = RGB(0x96, 0x7A, 0x48); // #967A48 antique burnished gold border
+inline constexpr COLORREF kBorderWindow    = RGB(0x26, 0x22, 0x1E); // #26221E calm outer OS frame hairline
+inline constexpr COLORREF kBorderSubtle    = RGB(0x28, 0x24, 0x20); // #282420 ultra-soft recessed hairline (used sparingly)
+inline constexpr COLORREF kBorderHover     = RGB(0x4A, 0x40, 0x34); // #4A4034 gentle warm bronze on hover
+inline constexpr COLORREF kBorderGold      = RGB(0x8C, 0x72, 0x44); // #8C7244 muted antique brass focus/highlight edge
 
-inline constexpr COLORREF kAccentGold      = RGB(0xDE, 0xBE, 0x78); // #DEBE78 molten antique gold
-inline constexpr COLORREF kAccentGoldHover = RGB(0xEE, 0xD2, 0x92); // #EED292 brightened gold
-inline constexpr COLORREF kAccentGoldDim   = RGB(0x3B, 0x30, 0x1E); // #3B301E warm gold tint fill
+inline constexpr COLORREF kAccentGold      = RGB(0xCF, 0xA6, 0x5B); // #CFA65B antique Cerim gold (focal points only)
+inline constexpr COLORREF kAccentGoldHover = RGB(0xDF, 0xB9, 0x6F); // #DFB96F soft brightened gold
+inline constexpr COLORREF kAccentGoldDim   = RGB(0x2F, 0x26, 0x19); // #2F2619 subtle warm brass wash
+inline constexpr COLORREF kTextSection     = RGB(0xDC, 0xD2, 0xC1); // #DCD2C1 calm champagne-ivory card heading
 
-inline constexpr COLORREF kTextPrimary     = RGB(0xF0, 0xEC, 0xE2); // #F0ECE2 crisp warm parchment
-inline constexpr COLORREF kTextSecondary   = RGB(0xA9, 0x9F, 0x90); // #A99F90 muted warm stone
-inline constexpr COLORREF kTextMuted       = RGB(0x73, 0x6A, 0x5E); // #736A5E aged ink hint text
-inline constexpr COLORREF kTextDark        = RGB(0x14, 0x11, 0x0E); // dark ink on bright gold button
+inline constexpr COLORREF kTextPrimary     = RGB(0xE8, 0xE0, 0xD2); // #E8E0D2 soft warm ivory (low-fatigue primary)
+inline constexpr COLORREF kTextSecondary   = RGB(0xA3, 0x98, 0x89); // #A39889 calm weathered stone
+inline constexpr COLORREF kTextMuted       = RGB(0x73, 0x6A, 0x5F); // #736A5F quiet ash hint text
+inline constexpr COLORREF kTextDark        = RGB(0x14, 0x11, 0x0D); // #14110D crisp deep-obsidian ink on burnished brass CTA
+inline constexpr COLORREF kTextAlert       = RGB(0xDF, 0x80, 0x80); // #DF8080 calm muted crimson alert text
 
-// Vitals Fallback Colors (used when painterly sprites unavailable or for accents)
-inline constexpr COLORREF kBarTrack         = RGB(0x0E, 0x0C, 0x0A);
-inline constexpr COLORREF kHpColor          = RGB(0xBA, 0x3A, 0x3A);
-inline constexpr COLORREF kHpHighlight      = RGB(0xD8, 0x56, 0x52);
-inline constexpr COLORREF kStaminaColor     = RGB(0x53, 0x9E, 0x5C);
-inline constexpr COLORREF kStaminaHighlight = RGB(0x72, 0xBA, 0x7A);
-inline constexpr COLORREF kFocusColor       = RGB(0xD2, 0x9A, 0x3F); // burnished amber matching official focus bar
-inline constexpr COLORREF kFocusHighlight   = RGB(0xEA, 0xB8, 0x60);
+// Vitals Fallback Colors (used when painterly sprites unavailable or for smooth progress tracks)
+inline constexpr COLORREF kBarTrack         = RGB(0x12, 0x10, 0x0E);
+inline constexpr COLORREF kHpColor          = RGB(0xBD, 0x46, 0x44);
+inline constexpr COLORREF kHpHighlight      = RGB(0xD6, 0x5F, 0x5B);
+inline constexpr COLORREF kStaminaColor     = RGB(0x55, 0x9B, 0x61);
+inline constexpr COLORREF kStaminaHighlight = RGB(0x70, 0xB4, 0x7B);
+inline constexpr COLORREF kFocusColor       = RGB(0xC9, 0x97, 0x44); // warm burnished amber matching official focus bar
+inline constexpr COLORREF kFocusHighlight   = RGB(0xDF, 0xB2, 0x62);
 
-// Status Indicators
-inline constexpr COLORREF kStatusConnected = RGB(0x58, 0xB0, 0x6E);
-inline constexpr COLORREF kStatusWaiting   = RGB(0xDE, 0xAC, 0x50);
-inline constexpr COLORREF kStatusOffline   = RGB(0xC0, 0x4D, 0x4D);
+// Status Indicators (softened for long-session eye comfort)
+inline constexpr COLORREF kStatusConnected = RGB(0x63, 0xAD, 0x77);
+inline constexpr COLORREF kStatusWaiting   = RGB(0xD4, 0xA4, 0x54);
+inline constexpr COLORREF kStatusOffline   = RGB(0xC2, 0x5A, 0x5A);
 
-// MoonKnight / Venompool888 Freeware & Anti-Resale Ribbon Palette
-inline constexpr COLORREF kMoonKnightBannerBg     = RGB(0x28, 0x1F, 0x12);
-inline constexpr COLORREF kVenompoolBannerBorder  = RGB(0xB8, 0x8F, 0x42);
-inline constexpr COLORREF kMoonKnightBannerText   = RGB(0xF8, 0xDF, 0x9C);
-inline constexpr COLORREF kVenompoolStampGold     = RGB(0xDF, 0xBC, 0x70);
+// MoonKnight / Venompool888 Freeware & Anti-Resale Quiet Whisper Strip Palette
+inline constexpr COLORREF kMoonKnightBannerBg     = RGB(0x17, 0x15, 0x12);
+inline constexpr COLORREF kVenompoolBannerBorder  = RGB(0x2D, 0x26, 0x1C);
+inline constexpr COLORREF kMoonKnightBannerText   = RGB(0xBF, 0xA4, 0x75);
+inline constexpr COLORREF kVenompoolStampGold     = RGB(0xB8, 0x9C, 0x6A);
 
-// Toggle / Switch colors
-inline constexpr COLORREF kToggleOffBg     = RGB(0x21, 0x1D, 0x19);
-inline constexpr COLORREF kToggleOffHover  = RGB(0x2B, 0x26, 0x20);
-inline constexpr COLORREF kToggleOnBg      = RGB(0x30, 0x26, 0x19);
-inline constexpr COLORREF kToggleOnHover   = RGB(0x3C, 0x30, 0x1F);
-inline constexpr COLORREF kSwitchTrackOff  = RGB(0x3A, 0x33, 0x2B);
-inline constexpr COLORREF kSwitchTrackOn   = RGB(0xD8, 0xB4, 0x6C);
-inline constexpr COLORREF kSwitchKnob      = RGB(0xF5, 0xF1, 0xE6);
+// Toggle / Switch colors (borderless sleek tonal rows)
+inline constexpr COLORREF kToggleOffBg     = RGB(0x16, 0x14, 0x12);
+inline constexpr COLORREF kToggleOffHover  = RGB(0x21, 0x1E, 0x1A);
+inline constexpr COLORREF kToggleOnBg      = RGB(0x25, 0x20, 0x17);
+inline constexpr COLORREF kToggleOnHover   = RGB(0x2E, 0x27, 0x1C);
+inline constexpr COLORREF kSwitchTrackOff  = RGB(0x2E, 0x2A, 0x25);
+inline constexpr COLORREF kSwitchTrackOn   = RGB(0xBA, 0x94, 0x4E);
+inline constexpr COLORREF kSwitchKnob      = RGB(0xEC, 0xE5, 0xD8);
 
-// Buttons
-inline constexpr COLORREF kBtnBg           = RGB(0x24, 0x20, 0x1B);
-inline constexpr COLORREF kBtnHover        = RGB(0x31, 0x2B, 0x24);
-inline constexpr COLORREF kBtnPressed      = RGB(0x18, 0x15, 0x12);
-inline constexpr COLORREF kBtnPrimaryBg    = RGB(0xBD, 0x97, 0x50);
-inline constexpr COLORREF kBtnPrimaryHover = RGB(0xDE, 0xBE, 0x78);
-inline constexpr COLORREF kBtnPrimaryPress = RGB(0x9A, 0x79, 0x3D);
+// Buttons (borderless tonal at rest, gentle warm lift on hover)
+inline constexpr COLORREF kBtnBg                 = RGB(0x23, 0x20, 0x1C);
+inline constexpr COLORREF kBtnHover              = RGB(0x2E, 0x29, 0x23);
+inline constexpr COLORREF kBtnPressed            = RGB(0x19, 0x17, 0x14);
+inline constexpr COLORREF kBtnPrimaryBg          = RGB(0xB4, 0x90, 0x4C);
+inline constexpr COLORREF kBtnPrimaryHover       = RGB(0xC5, 0xA1, 0x5B);
+inline constexpr COLORREF kBtnPrimaryPress       = RGB(0x80, 0x63, 0x2E);
+
+// Burnished Sacrament Brass Primary CTA vertical gradient tokens
+inline constexpr COLORREF kBtnPrimaryTop         = RGB(0xC9, 0xA4, 0x5A); // #C9A45A warm burnished brass top
+inline constexpr COLORREF kBtnPrimaryBot         = RGB(0x9F, 0x7D, 0x3E); // #9F7D3E rich antique bronze bottom
+inline constexpr COLORREF kBtnPrimaryHoverTop    = RGB(0xD8, 0xB6, 0x6D); // #D8B66D lifted brass hover top
+inline constexpr COLORREF kBtnPrimaryHoverBot    = RGB(0xB1, 0x8C, 0x49); // #B18C49 lifted bronze hover bottom
+inline constexpr COLORREF kBtnPrimaryPressTop    = RGB(0x8C, 0x6D, 0x34); // #8C6D34 recessed pressed top
+inline constexpr COLORREF kBtnPrimaryPressBot    = RGB(0x74, 0x59, 0x29); // #745929 recessed pressed bottom
+inline constexpr COLORREF kBtnPrimarySpecular    = RGB(0xDF, 0xC2, 0x80); // #DFC280 1px warm top inner specular highlight
+inline constexpr COLORREF kBtnPrimaryEdge        = RGB(0x7A, 0x5F, 0x30); // #7A5F30 subtle cast-brass bevel edge
+
+// Secondary Accent Tonal (elevated warm bronze-umber with calm gold text)
+inline constexpr COLORREF kBtnAccentBg           = RGB(0x28, 0x22, 0x19); // #282219 warm bronze-umber surface
+inline constexpr COLORREF kBtnAccentHover        = RGB(0x33, 0x2B, 0x1F); // #332B1F gently lifted bronze
+inline constexpr COLORREF kBtnAccentPress        = RGB(0x1D, 0x19, 0x13); // #1D1913 pressed bronze
+inline constexpr COLORREF kBtnAccentBorder       = RGB(0x5A, 0x4A, 0x2F); // #5A4A2F muted antique brass rim
+inline constexpr COLORREF kBtnAccentBorderHover  = RGB(0x80, 0x69, 0x40); // #806940 warm hover rim
+inline constexpr COLORREF kBtnAccentText         = RGB(0xD8, 0xB4, 0x6A); // #D8B46A calm warm gold label
+
+// Subtle Crimson Danger Tonal (for active Stop Server action)
+inline constexpr COLORREF kBtnDangerBg           = RGB(0x2B, 0x1B, 0x1A); // #2B1B1A muted oxblood-umber
+inline constexpr COLORREF kBtnDangerHover        = RGB(0x38, 0x22, 0x21); // #382221 lifted muted crimson
+inline constexpr COLORREF kBtnDangerPress        = RGB(0x20, 0x14, 0x13); // #201413 pressed crimson
+inline constexpr COLORREF kBtnDangerBorder       = RGB(0x66, 0x36, 0x34); // #663634 subtle crimson rim
+inline constexpr COLORREF kBtnDangerText         = RGB(0xE6, 0x90, 0x8C); // #E6908C calm coral-crimson text
+
+// Tab 4 Sleek Hairline Status Bar Tones (softened desaturated palette)
+inline constexpr COLORREF kUpdateBarOk           = RGB(0x4E, 0x94, 0x60); // #4E9460 calm desaturated sage
+inline constexpr COLORREF kUpdateBarAvail        = RGB(0xC4, 0x9A, 0x4E); // #C49A4E calm desaturated brass-gold
+inline constexpr COLORREF kUpdateBarChecking     = RGB(0x9E, 0x7E, 0x46); // #9E7E46 muted checking brass
+inline constexpr COLORREF kUpdateBarErr          = RGB(0xA6, 0x4E, 0x4E); // #A64E4E calm muted crimson
 
 struct FontSet {
     HFONT title     = nullptr;
@@ -207,7 +243,7 @@ inline void ApplyDarkTitleBar(HWND hwnd) noexcept {
 
     COLORREF captionColor = kBgWindow;
     COLORREF textColor    = kTextPrimary;
-    COLORREF borderColor  = kBorderSubtle;
+    COLORREF borderColor  = kBorderWindow;
     setAttr(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &captionColor, sizeof(captionColor));
     setAttr(hwnd, 36 /* DWMWA_TEXT_COLOR */,    &textColor,    sizeof(textColor));
     setAttr(hwnd, 34 /* DWMWA_BORDER_COLOR */,  &borderColor,  sizeof(borderColor));
@@ -282,6 +318,37 @@ inline void DrawHLine(HDC hdc, int x1, int x2, int y, COLORREF color) noexcept {
     SelectObject(hdc, oldPen);
 }
 
+inline void DrawDiamond(HDC hdc, int cx, int cy, int r, COLORREF fill) noexcept {
+    if (r <= 0) return;
+    POINT pts[4] = {
+        { cx, cy - r },
+        { cx + r, cy },
+        { cx, cy + r },
+        { cx - r, cy }
+    };
+    HGDIOBJ oldBr  = SelectObject(hdc, GetStockObject(DC_BRUSH));
+    HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    SetDCBrushColor(hdc, fill);
+    Polygon(hdc, pts, 4);
+    SelectObject(hdc, oldBr);
+    SelectObject(hdc, oldPen);
+}
+
+inline void DrawInputWell(HDC hdc, const RECT& rc, int radius, bool focused, bool enabled = true) noexcept {
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return;
+    const COLORREF fill = enabled ? kBgInput : RGB(0x16, 0x14, 0x12);
+    const COLORREF edge = (focused && enabled) ? kBorderGold : CLR_INVALID;
+    DrawRoundRect(hdc, rc, radius, fill, edge, (focused && enabled) ? 1 : 0);
+    if (!focused) {
+        // Ultra-quiet bottom accent underline instead of a full 4-sided harsh box
+        const int inset = std::max(2, radius);
+        if (rc.right - rc.left > inset * 2) {
+            DrawHLine(hdc, rc.left + inset, rc.right - inset, rc.bottom - 1,
+                      enabled ? RGB(0x2B, 0x26, 0x20) : RGB(0x20, 0x1D, 0x19));
+        }
+    }
+}
+
 inline void DrawTextStyled(HDC hdc, const wchar_t* text, RECT rc, HFONT font, COLORREF color, UINT flags) noexcept {
     if (!text) return;
     HGDIOBJ oldFont = SelectObject(hdc, font);
@@ -301,35 +368,35 @@ inline void DrawTextShadowed(HDC hdc, const wchar_t* text, RECT rc, HFONT font, 
     DrawTextStyled(hdc, text, rc, font, color, flags);
 }
 
-inline void DrawCardPanel(HDC hdc, const RECT& rc, const wchar_t* title, const FontSet& fonts, UINT dpi, int titleRightBound = 0) noexcept {
-    const int rad = Scale(8, dpi);
-    DrawRoundRect(hdc, rc, rad, kBgCard, kBorderSubtle, 1);
+inline void DrawCardPanel(HDC hdc, const RECT& rc, const wchar_t* title, const FontSet& fonts, UINT dpi, int titleRightBound = 0, bool drawFallbackDivider = true) noexcept {
+    const int rad = Scale(10, dpi);
+    // Borderless soft tonal surface (pure luminance separation, zero 1px cage!)
+    DrawRoundRect(hdc, rc, rad, kBgCard, CLR_INVALID, 0);
 
     const int padX = Scale(14, dpi);
     const int padY = Scale(9, dpi);
-    // Warm antique diamond-accent bar
-    RECT accentRc = {
-        rc.left + padX,
-        rc.top + padY + Scale(3, dpi),
-        rc.left + padX + Scale(3, dpi),
-        rc.top + padY + Scale(15, dpi)
-    };
-    FillSolidRect(hdc, accentRc, kAccentGold);
+    const int dRad = std::max(3, Scale(3, dpi));
+    const int dCx  = rc.left + padX + dRad;
+    const int dCy  = rc.top + padY + Scale(9, dpi);
+    DrawDiamond(hdc, dCx, dCy, dRad, kAccentGold);
 
     const int defaultRight = rc.right - padX;
-    const int titleRight = (titleRightBound > accentRc.right + Scale(12, dpi) && titleRightBound < defaultRight)
+    const int titleLeft = dCx + dRad + Scale(7, dpi);
+    const int titleRight = (titleRightBound > titleLeft + Scale(12, dpi) && titleRightBound < defaultRight)
         ? titleRightBound
         : defaultRight;
     RECT titleRc = {
-        accentRc.right + Scale(8, dpi),
+        titleLeft,
         rc.top + padY,
         titleRight,
         rc.top + padY + Scale(19, dpi)
     };
-    DrawTextStyled(hdc, title, titleRc, fonts.section, kAccentGold,
+    DrawTextStyled(hdc, title, titleRc, fonts.section, kTextSection,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    DrawHLine(hdc, rc.left + padX, rc.right - padX, rc.top + Scale(33, dpi), kBorderSubtle);
+    if (drawFallbackDivider) {
+        DrawHLine(hdc, rc.left + padX, rc.right - padX, rc.top + Scale(33, dpi), RGB(0x25, 0x21, 0x1D));
+    }
 }
 
 inline void DrawVitalBar(
@@ -341,8 +408,10 @@ inline void DrawVitalBar(
     UINT dpi) noexcept
 {
     ratio = std::clamp(ratio, 0.0f, 1.0f);
-    const int rad = Scale(4, dpi);
-    DrawRoundRect(hdc, trackRc, rad, kBarTrack, kBorderSubtle, 1);
+    const int trackH = std::max(1, static_cast<int>(trackRc.bottom - trackRc.top));
+    const int rad = std::min(Scale(5, dpi), trackH / 2);
+    // Borderless recessed pill track
+    DrawRoundRect(hdc, trackRc, rad, kBarTrack, CLR_INVALID, 0);
 
     const int innerW = (trackRc.right - trackRc.left) - 2;
     const int innerH = (trackRc.bottom - trackRc.top) - 2;
@@ -374,6 +443,122 @@ inline void DrawVitalBar(
 
     RestoreDC(hdc, saved);
     DeleteObject(clipRgn);
+}
+
+inline void AlphaFillRect(HDC hdc, const RECT& rc, COLORREF color, BYTE alpha) noexcept {
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0 || alpha == 0) return;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth       = 1;
+    bmi.bmiHeader.biHeight      = -1;
+    bmi.bmiHeader.biPlanes      = 1;
+    bmi.bmiHeader.biBitCount    = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    uint32_t* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        return;
+    }
+    const uint32_t r = GetRValue(color);
+    const uint32_t g = GetGValue(color);
+    const uint32_t b = GetBValue(color);
+    bits[0] = (0xFFu << 24) | (r << 16) | (g << 8) | b;
+
+    HDC srcDc = CreateCompatibleDC(hdc);
+    if (srcDc) {
+        HGDIOBJ old = SelectObject(srcDc, bmp);
+        BLENDFUNCTION bf{};
+        bf.BlendOp             = AC_SRC_OVER;
+        bf.BlendFlags          = 0;
+        bf.SourceConstantAlpha = alpha;
+        bf.AlphaFormat         = 0;
+        AlphaBlend(hdc, rc.left, rc.top, w, h, srcDc, 0, 0, 1, 1, bf);
+        SelectObject(srcDc, old);
+        DeleteDC(srcDc);
+    }
+    DeleteObject(bmp);
+}
+
+inline void DrawBurnishedBrassButton(
+    HDC hdc,
+    const RECT& rc,
+    int radius,
+    bool hovered,
+    bool pressed,
+    bool disabled) noexcept
+{
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return;
+    if (disabled) {
+        DrawRoundRect(hdc, rc, radius, RGB(0x1D, 0x1A, 0x17), CLR_INVALID, 0);
+        return;
+    }
+
+    const COLORREF topCol = pressed ? kBtnPrimaryPressTop : (hovered ? kBtnPrimaryHoverTop : kBtnPrimaryTop);
+    const COLORREF botCol = pressed ? kBtnPrimaryPressBot : (hovered ? kBtnPrimaryHoverBot : kBtnPrimaryBot);
+
+    HRGN clipRgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, radius * 2, radius * 2);
+    int saved = SaveDC(hdc);
+    if (clipRgn) SelectClipRgn(hdc, clipRgn);
+
+    TRIVERTEX verts[2]{};
+    verts[0].x     = rc.left;
+    verts[0].y     = rc.top;
+    verts[0].Red   = static_cast<COLOR16>(GetRValue(topCol) << 8);
+    verts[0].Green = static_cast<COLOR16>(GetGValue(topCol) << 8);
+    verts[0].Blue  = static_cast<COLOR16>(GetBValue(topCol) << 8);
+    verts[0].Alpha = 0xFF00;
+
+    verts[1].x     = rc.right;
+    verts[1].y     = rc.bottom;
+    verts[1].Red   = static_cast<COLOR16>(GetRValue(botCol) << 8);
+    verts[1].Green = static_cast<COLOR16>(GetGValue(botCol) << 8);
+    verts[1].Blue  = static_cast<COLOR16>(GetBValue(botCol) << 8);
+    verts[1].Alpha = 0xFF00;
+
+    GRADIENT_RECT gRect = { 0, 1 };
+    GradientFill(hdc, verts, 2, &gRect, 1, GRADIENT_FILL_RECT_V);
+
+    if (!pressed && (rc.bottom - rc.top) >= 6) {
+        // Subtle 1px inner warm top specular highlight for hammered-brass sheen
+        const int inset = std::max(2, radius / 2);
+        RECT specRc = { rc.left + inset, rc.top + 1, rc.right - inset, rc.top + 2 };
+        AlphaFillRect(hdc, specRc, kBtnPrimarySpecular, hovered ? 125 : 95);
+    }
+
+    RestoreDC(hdc, saved);
+    if (clipRgn) DeleteObject(clipRgn);
+
+    const COLORREF rimCol = pressed ? RGB(0x63, 0x4B, 0x22)
+                                    : (hovered ? RGB(0x9E, 0x7F, 0x45) : kBtnPrimaryEdge);
+    DrawRoundRect(hdc, rc, radius, CLR_INVALID, rimCol, 1);
+}
+
+inline void DrawSleekStatusBar(
+    HDC hdc,
+    const RECT& trackRc,
+    float ratio,
+    COLORREF fillCol) noexcept
+{
+    if (trackRc.right <= trackRc.left || trackRc.bottom <= trackRc.top) return;
+    ratio = std::clamp(ratio, 0.0f, 1.0f);
+    const int trackH = std::max(1, static_cast<int>(trackRc.bottom - trackRc.top));
+    const int rad = std::max(2, trackH / 2);
+
+    DrawRoundRect(hdc, trackRc, rad, kBarTrack, CLR_INVALID, 0);
+    if (ratio <= 0.001f) return;
+
+    const int trackW = trackRc.right - trackRc.left;
+    int fillW = static_cast<int>(static_cast<float>(trackW) * ratio + 0.5f);
+    if (fillW < trackH && ratio > 0.0f) {
+        fillW = std::min(trackW, trackH);
+    }
+    RECT fillRc = { trackRc.left, trackRc.top, trackRc.left + fillW, trackRc.bottom };
+    DrawRoundRect(hdc, fillRc, rad, fillCol, CLR_INVALID, 0);
 }
 
 } // namespace trainer::theme

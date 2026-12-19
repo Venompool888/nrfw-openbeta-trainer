@@ -7,20 +7,20 @@ All sprites and icons below are sourced directly from the official Open Beta UI 
 
 ## 1. Binary Archive Summary (`src/nrfw_assets.pak`)
 
-Built deterministically via `node mods/OpenBetaTrainer/scripts/pack_assets.mjs` (~17.5s using `sharp` Lanczos3 resampling + PNG optimization):
+Built deterministically via `node scripts/pack_assets.mjs` (~13s using `sharp` Lanczos3 resampling + PNG optimization):
 
 | Metric | Value |
 | --- | --- |
 | Resource ID (`app.rc`) | `201 RCDATA "nrfw_assets.pak"` (`nrfw::kAssetPakResourceId = 201`) |
 | Archive Format | `NPAK` v1 (`16 B` header + `12 B/entry` directory + 4-byte aligned raw PNG blobs) |
-| Total `.pak` Size | **5,980,128 bytes (5.70 MB)** (well within the 12 MB budget) |
-| Total Packed PNG Entries | **1,716** |
-| Official UI Kit Sprites | **61** (`376.0 KB`, `UiSprite` enum `0..60`) |
+| Total `.pak` Size | **6,149,424 bytes (5.86 MB)** (well within the 10 MB budget) |
+| Total Packed PNG Entries | **1,744** |
+| Official UI Kit Sprites | **83** (`525.5 KB`, `UiSprite` enum `0..82`) |
 | Class Crest Icons | **25** (`64.3 KB`, `48x48` RGBA PNG — **24/24 playable classes + Cerim ID 42**, 100% coverage) |
-| Deduplicated Item Icons | **1,630** unique `72x72` Lanczos3 PNGs (`5.25 MB`, SHA-256 content-deduplicated) |
-| Catalog Item Coverage | **2,232 / 2,245 items (99.42%)** |
+| Deduplicated Item Icons | **1,636** unique `72x72` Lanczos3 PNGs (`5.27 MB`, SHA-256 content-deduplicated) |
+| Catalog Item Coverage | **2,234 / 2,246 items (99.47%)** |
 
-> Only 13 catalog items have no icon texture in the Open Beta game assets (`unarmed`, 4 starter `shackles*` pieces, 3 unused elemental runes `iceFlurry`/`fireUpswing`/`shockTriple`, `plagueWhip`, `sandLimeBrick`, `mudClayBrick`, `noteA`, `houseArtificerTable`). `FindItemIconAssetIndex(guid)` returns `-1` for those so the UI falls back cleanly to a category glyph.
+> Only 12 catalog items have no icon texture in the Open Beta game assets (`plagueWhip`, 4 starter `shackles*` pieces, 3 unused elemental runes `iceFlurry`/`fireUpswing`/`shockTriple`, `sandLimeBrick`, `mudClayBrick`, `noteA`, `houseArtificerTable`). `FindItemIconAssetIndex(guid)` returns `-1` for those so the UI falls back cleanly to a category glyph.
 
 ---
 
@@ -33,7 +33,7 @@ Defined in `src/asset_manifest.hpp` / `src/asset_manifest.cpp` (`namespace nrfw`
 struct PakHeader {
     char     magic[4];   // "NPAK"
     uint32_t version;    // 1
-    uint32_t entryCount; // 1716
+    uint32_t entryCount; // 1744
     uint32_t reserved;   // 0
 };
 
@@ -48,9 +48,9 @@ struct PakEntry {
 
 Lookup functions:
 - `uint32_t GetUiSpriteAssetIndex(UiSprite s) noexcept` — O(1) index for any `UiSprite`.
-- `int32_t FindItemIconAssetIndex(int64_t itemGuid) noexcept` — O(log N) binary search over 2,232 sorted GUIDs (`-1` if none).
+- `int32_t FindItemIconAssetIndex(int64_t itemGuid) noexcept` — O(log N) binary search over 2,234 sorted GUIDs (`-1` if none).
 - `int32_t FindClassIconAssetIndex(int32_t classId) noexcept` — O(1)/linear lookup over 25 class IDs (`-1` if none).
-- `uint32_t GetTotalPackedAssetCount() noexcept` — returns total directory entry count (`1716`).
+- `uint32_t GetTotalPackedAssetCount() noexcept` — returns total directory entry count (`1744`).
 
 Recommended Win32 loading path (`asset_loader.cpp`):
 1. `FindResourceW(hInst, MAKEINTRESOURCEW(nrfw::kAssetPakResourceId), RT_RCDATA)` -> `LoadResource` -> `LockResource` -> `SizeofResource`.
@@ -149,6 +149,38 @@ All UI sprites were visually inspected in `open beta/ui-kit/NRFW-Open-Beta-UI` t
 | 59 | `IconIchor` | 40x48 | 3,959 | `07-icons-hud-input-glyphs/界面标记/ichorIcon.png` | Plague Ichor emblem |
 | 60 | `IconPlagueSkull` | 48x48 | 3,094 | `01-ui-frames-panels/通知与提示/uiPlagueToastSkull.png` | Plague skull emblem |
 
+### F. Calm Canvas Washes, Tab 3 Shortcuts, LAN & De-Boxing Ornaments (v0.3.8+)
+
+| Index | `UiSprite` Enum | Size | Bytes | Official Source | Recommended Usage & Alpha |
+| ---: | --- | :---: | ---: | --- | --- |
+| 61 | `CanvasWashUmber` | 639x332 | 36,343 | `01-ui-frames-panels/边框与面板/uiDanosProjectsBackground.png` | Edge-cropped seamless warm umber-parchment wash over `#111010`/`#131211` canvas (`alpha 35–65`) |
+| 62 | `CanvasWashMist` | 640x360 | 2,535 | `02-backgrounds-loading-realms/主菜单与国度/uiFoggyBg.png` | Full-bleed dark obsidian-charcoal atmospheric mist backdrop (`alpha 110–170`) |
+| 63 | `NavTabShortcuts` | 40x40 | 1,971 | `04-maps-minimap/地图标记/mapIcon.png` | Tab 3 (`附近捷径`) top-nav icon — matches `uiMenuHub*` cream-silver distressed style (`alpha 185` rest / `255` active) |
+| 64 | `IconShortcutDoor` | 40x40 | 3,452 | `04-maps-minimap/地图标记/DoorwayMapIcon.png` | Hand-painted stone arched doorway icon for Shortcuts header / gate badges (`alpha 220–255`) |
+| 65 | `IconWhisperSwirl` | 40x40 | 3,229 | `04-maps-minimap/地图标记/CerimWhispersMapIcon.png` | Official Cerim Whisper circular swirl emblem for radar/waypoint accents (`alpha 210–245`) |
+| 66 | `IconLanOnline` | 40x40 | 3,221 | `07-icons-hud-input-glyphs/界面标记/uiOnlineIcon.png` | Golden globe with Cerim compass filigree — LAN server active / LAN dialog header (`alpha 240–255`) |
+| 67 | `IconLanOffline` | 40x40 | 2,852 | `07-icons-hud-input-glyphs/界面标记/uiOfflineIcon.png` | Silver-ash slashed globe with filigree — LAN server stopped (`alpha 180–215`) |
+| 68 | `IconRealmGlobe` | 40x40 | 3,285 | `07-icons-hud-input-glyphs/界面标记/uiMenuHubRealmIcon.png` | Distressed cream-silver globe for quiet top-bar LAN button at rest (`alpha 190–230`) |
+| 69 | `TabActiveWash` | 150x52 | 7,268 | `01-ui-frames-panels/按钮与槽位/buttonSelectedBackground.png` | Borderless warm champagne-gold brushed highlight wash with faded edges — active tab or primary CTA wash (`alpha 65–120`) |
+| 70 | `RowSelectedLines` | 359x66 | 7,754 | `01-ui-frames-panels/按钮与槽位/uiQuestSelected.png` | Delicate fading top & bottom antique-cream whisper lines (no vertical walls!) — active tab/row (`alpha 110–170`) |
+| 71 | `HeaderBannerEmber` | 512x54 | 52,725 | `01-ui-frames-panels/通知与提示/uiHudNotificationBackTextureGold2.png` | Warm translucent ember-gold painterly banner with glowing chevron tip (`alpha 170–220`) |
+| 72 | `DividerFiligreeGold` | 480x17 | 6,604 | `01-ui-frames-panels/花纹与分隔线/ichorOrnament02.png` | Warm antique-gold distressed hairline with Cerim knot flourish (`alpha 130–190`) |
+| 73 | `DividerTitleDiamond` | 401x48 | 6,151 | `01-ui-frames-panels/花纹与分隔线/uiBoonScreenTitleOrnament.png` | Left-anchored delicate Cerim diamond crest extending into a fading hairline under section titles (`alpha 140–200`) |
+| 74 | `OrnamentTabFleur` | 56x25 | 1,690 | `01-ui-frames-panels/花纹与分隔线/uiTabOrnamentLeft.png` | Minimalist champagne-gold Cerim chevron-fleur accent (`alpha 150–210`) |
+| 75 | `ToggleDiamondOff` | 36x36 | 2,645 | `07-icons-hud-input-glyphs/界面标记/UIChallengesDailyDiamondEmpty.png` | Recessed dark obsidian diamond with filigree — F1–F6 toggle OFF (`alpha 200–230`) |
+| 76 | `ToggleDiamondOn` | 36x36 | 2,433 | `07-icons-hud-input-glyphs/界面标记/UIChallengesDailyDiamondFilled.png` | Burnished antique-gold filled painterly diamond — F1–F6 toggle ON (`alpha 240–255`) |
+| 77 | `PipDiamondOff` | 24x24 | 848 | `07-icons-hud-input-glyphs/界面标记/uiMenuPagePip.png` | Hollow distressed cream diamond pip — quiet bullet / inactive indicator (`alpha 130–175`) |
+| 78 | `PipDiamondOn` | 24x24 | 1,186 | `01-ui-frames-panels/按钮与槽位/uiMenuPagePipSelected.png` | Luminous softly glowing warm-cream/gold diamond pip — active tab underline / active dot (`alpha 220–255`) |
+| 79 | `IconArrowChevron` | 32x32 | 1,434 | `01-ui-frames-panels/按钮与槽位/uiSettingsSelectedIcon.png` | Warm-parchment Cerim right-pointing double-chevron for active row / CTA cue (`alpha 200–245`) |
+| 80 | `IconVitalHealth` | 32x32 | 2,220 | `07-icons-hud-input-glyphs/界面标记/uiHudStatusHealthIcon.png` | Painterly dusty-rose diamond heart glyph next to HP bar (`alpha 220–245`) |
+| 81 | `IconVitalStamina` | 32x32 | 1,823 | `07-icons-hud-input-glyphs/界面标记/uiHudStatusStaminaIcon.png` | Painterly moss-green stamina boot glyph next to Stamina bar (`alpha 220–245`) |
+| 82 | `IconVitalFocus` | 32x32 | 1,409 | `07-icons-hud-input-glyphs/界面标记/uiHudStatusFocusIcon.png` | Painterly burnished-amber focus diamond glyph next to Focus bar (`alpha 220–245`) |
+
+> **Visual Audit Notes for Existing Sprites (`33..42`)**:
+> - **Cleanest for calm, border-light design**: `LogoHorizontal` (crisp molten gold), `DividerInventory` (subtle distressed line, alpha `90–140`), `DividerWicked` (centered V-chevron, alpha `110–160`), `OrnamentTopCentre` (refined top crest, alpha `120–170`), `HeaderBannerGold` (warm bronze-sepia with gold rim & right diamond, alpha `180–225`, keep natural wide aspect ratio), and `ButtonHighlightFrame` (light champagne hairline with pointed diamond endcaps & transparent center, alpha `110–170` on hover/active only).
+> - **Use sparingly / low alpha**: `PanelBackdropWide` (`alpha 28–50`) and `PanelBackdropSquare` (`alpha 22–40`) have torn outer ink rims; prefer `CanvasWashUmber` (`61`) or `CanvasWashMist` (`62`) for full-bleed backgrounds.
+> - **Avoid for de-boxed aesthetic**: `ButtonDoubleDiamondFrame` (`41`, `uiMenuButtonFrameTexture.png`) has an opaque pure-black interior with harsh pure-white geometric lines — prefer `TabActiveWash` (`69`), `RowSelectedLines` (`70`), or `ButtonHighlightFrame` (`40`).
+
 ---
 
 ## 4. Class Crest Icons (25 / 25 — 100%)
@@ -174,6 +206,6 @@ node scripts/pack_assets.mjs
 ```
 
 Outputs overwritten deterministically:
-- `mods/OpenBetaTrainer/src/nrfw_assets.pak`
-- `mods/OpenBetaTrainer/src/asset_manifest.hpp`
-- `mods/OpenBetaTrainer/src/asset_manifest.cpp`
+- `src/nrfw_assets.pak`
+- `src/asset_manifest.hpp`
+- `src/asset_manifest.cpp`

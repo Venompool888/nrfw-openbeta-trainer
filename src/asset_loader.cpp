@@ -335,6 +335,48 @@ bool AssetLoader::DrawSpriteCover(HDC hdc, uint32_t assetIndex, const RECT& dstR
     return res != FALSE;
 }
 
+bool AssetLoader::DrawSpriteRoundedCover(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
+                                         int radius, BYTE alpha, bool pin) {
+    const int dstW = dstRc.right - dstRc.left;
+    const int dstH = dstRc.bottom - dstRc.top;
+    if (!hdc || dstW <= 0 || dstH <= 0 || alpha == 0) return false;
+    if (radius <= 0) {
+        return DrawSpriteCover(hdc, assetIndex, dstRc, alpha, pin);
+    }
+    HRGN clipRgn = CreateRoundRectRgn(dstRc.left, dstRc.top, dstRc.right + 1, dstRc.bottom + 1,
+                                      radius * 2, radius * 2);
+    if (!clipRgn) {
+        return DrawSpriteCover(hdc, assetIndex, dstRc, alpha, pin);
+    }
+    const int saved = SaveDC(hdc);
+    ExtSelectClipRgn(hdc, clipRgn, RGN_AND);
+    const bool ok = DrawSpriteCover(hdc, assetIndex, dstRc, alpha, pin);
+    RestoreDC(hdc, saved);
+    DeleteObject(clipRgn);
+    return ok;
+}
+
+bool AssetLoader::DrawSpriteStretchRounded(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
+                                           int radius, BYTE alpha, bool pin) {
+    const int dstW = dstRc.right - dstRc.left;
+    const int dstH = dstRc.bottom - dstRc.top;
+    if (!hdc || dstW <= 0 || dstH <= 0 || alpha == 0) return false;
+    if (radius <= 0) {
+        return DrawSprite(hdc, assetIndex, dstRc, alpha, false, pin);
+    }
+    HRGN clipRgn = CreateRoundRectRgn(dstRc.left, dstRc.top, dstRc.right + 1, dstRc.bottom + 1,
+                                      radius * 2, radius * 2);
+    if (!clipRgn) {
+        return DrawSprite(hdc, assetIndex, dstRc, alpha, false, pin);
+    }
+    const int saved = SaveDC(hdc);
+    ExtSelectClipRgn(hdc, clipRgn, RGN_AND);
+    const bool ok = DrawSprite(hdc, assetIndex, dstRc, alpha, false, pin);
+    RestoreDC(hdc, saved);
+    DeleteObject(clipRgn);
+    return ok;
+}
+
 bool AssetLoader::DrawSpriteBarFill(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
                                     float ratio, BYTE alpha, bool pin) {
     ratio = std::clamp(ratio, 0.0f, 1.0f);

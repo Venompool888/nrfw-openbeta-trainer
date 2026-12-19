@@ -90,6 +90,14 @@ class TrainerWebViewClient(
                     rawBytes
                 }
                 val encoding = if (isTextMime(mime)) "UTF-8" else null
+                if (mime.startsWith("audio/")) {
+                    Log.d(TAG, "Served audio asset: $fullAssetPath ($mime, ${finalBytes.size} B)")
+                }
+                val cacheControl = when {
+                    mime.startsWith("text/html") -> "no-store"
+                    mime.startsWith("audio/") -> "public, max-age=86400"
+                    else -> "no-cache"
+                }
                 WebResourceResponse(
                     mime.substringBefore(';'),
                     encoding,
@@ -97,7 +105,7 @@ class TrainerWebViewClient(
                     "OK",
                     mapOf(
                         "Access-Control-Allow-Origin" to "*",
-                        "Cache-Control" to if (mime.startsWith("text/html")) "no-store" else "no-cache"
+                        "Cache-Control" to cacheControl
                     ),
                     ByteArrayInputStream(finalBytes)
                 )
@@ -112,7 +120,8 @@ class TrainerWebViewClient(
         super.onPageFinished(view, url)
         view.evaluateJavascript(
             "document.documentElement.classList.add('android-native-insets');" +
-                "window.__nrfwSetNativeInsets?.(true,0,0,0,0);",
+                "window.__nrfwSetNativeInsets?.(true,0,0,0,0);" +
+                "try{var _s=localStorage.getItem('nrfw_ui_sfx_enabled');if(_s==='0'||_s==='1'){window.AndroidSfx?.setSoundEnabled?.(_s==='1');}}catch(_e){}",
             null
         )
     }
@@ -201,6 +210,9 @@ class TrainerWebViewClient(
             lower.endsWith(".ico") -> "image/x-icon"
             lower.endsWith(".webp") -> "image/webp"
             lower.endsWith(".woff2") -> "font/woff2"
+            lower.endsWith(".mp3") -> "audio/mpeg"
+            lower.endsWith(".wav") -> "audio/wav"
+            lower.endsWith(".ogg") -> "audio/ogg"
             else -> "application/octet-stream"
         }
     }

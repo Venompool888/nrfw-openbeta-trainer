@@ -13,7 +13,8 @@ param(
     [switch]$Debug,
     [switch]$RebuildAssets,
     [switch]$RebuildWeb,
-    [string]$OutputPath = ""
+    [string]$OutputPath = "",
+    [switch]$TestToggles
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,7 +25,7 @@ $ScriptsDir = Join-Path $RootDir "scripts"
 $ObjDir     = Join-Path $RootDir "obj"
 $DistDir    = Join-Path $RootDir "dist"
 
-$TrainerVersion = "0.3.7"
+$TrainerVersion = "0.3.8"
 $UpdaterApiPath = Join-Path $SrcDir "updater_api.hpp"
 if (Test-Path $UpdaterApiPath) {
     $apiText = Get-Content -LiteralPath $UpdaterApiPath -Raw -Encoding UTF8
@@ -87,6 +88,26 @@ $NodeExe = Resolve-NodeExe
 New-Item -ItemType Directory -Force -Path $ObjDir  | Out-Null
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
+if ($TestToggles) {
+    # This test includes memory_engine.cpp directly to exercise the production
+    # bridge against its own in-process fixture, without searching for a game.
+    $TestExe = Join-Path $ObjDir "toggle_lifetime.exe"
+    $TestSources = @(
+        (Join-Path $RootDir "tests\toggle_lifetime.cpp"),
+        (Join-Path $SrcDir "toggle_update.S"),
+        (Join-Path $SrcDir "il2cpp_resolver.cpp"),
+        (Join-Path $SrcDir "item_catalog.cpp"),
+        (Join-Path $SrcDir "shortcut_catalog.cpp")
+    )
+    & $ZigExe c++ -target x86_64-windows-gnu -std=c++20 -O2 -s -static -Wall -Wextra `
+        -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -fno-access-control `
+        "-I$SrcDir" @TestSources -o $TestExe -luser32 -ladvapi32
+    if ($LASTEXITCODE -ne 0) { throw "Toggle tests failed to build ($LASTEXITCODE)" }
+    & $TestExe
+    if ($LASTEXITCODE -ne 0) { throw "Toggle lifetime tests failed ($LASTEXITCODE)" }
+    return
+}
+
 # Clean up any previously parked old running binaries that have since exited
 Get-ChildItem -Path $ObjDir -Filter "NRFW_OpenBeta_Trainer.*.bak" -ErrorAction SilentlyContinue | ForEach-Object {
     Remove-Item -Force -Path $_.FullName -ErrorAction SilentlyContinue
@@ -141,6 +162,7 @@ $Sources = @()
 foreach ($optional in @(
     "il2cpp_resolver.cpp",
     "memory_engine.cpp",
+    "toggle_update.S",
     "updater.cpp",
     "item_catalog.cpp",
     "shortcut_catalog.cpp",
@@ -152,7 +174,7 @@ foreach ($optional in @(
     $full = Join-Path $SrcDir $optional
     if (Test-Path $full) {
         $Sources += $full
-    } elseif ($optional -in @("memory_engine.cpp", "ui_main.cpp")) {
+    } elseif ($optional -in @("memory_engine.cpp", "toggle_update.S", "ui_main.cpp")) {
         throw "Missing required source file: $full"
     }
 }

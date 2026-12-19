@@ -23,6 +23,8 @@ import {
   setLang,
   shortcutKindLong,
   shortcutKindShort,
+  soundToggleLabel,
+  soundToggleToast,
   t,
 } from '../shared/i18n.js';
 import {
@@ -212,6 +214,7 @@ const I18N_DICT = {
   mdnsService: ['mDNS 服务', 'mDNS Service'],
   lanEndpoints: ['局域网 / VPN 地址', 'LAN / VPN Endpoints'],
   pinAuth: ['PIN 验证', 'PIN Auth'],
+  attachDiag: ['进程附加诊断', 'Attach Diagnostics'],
   configPin: ['设置 / 清除 PIN', 'Set / Clear PIN'],
   reconnect: ['重新连接', 'Reconnect'],
   pinDialogTitle: ['输入访问 PIN', 'Enter Access PIN'],
@@ -262,13 +265,36 @@ const state = {
   dirtyInputs: new Set(),
 };
 
+function playSfx(kind, opts) {
+  try {
+    if (typeof window !== 'undefined' && window.NrfwSfx && typeof window.NrfwSfx.play === 'function') {
+      window.NrfwSfx.play(kind, opts);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function syncSfxButton() {
+  const btn = $('btnSfx');
+  if (!btn) return;
+  const on = typeof window !== 'undefined' && window.NrfwSfx ? window.NrfwSfx.isEnabled() : true;
+  const label = soundToggleLabel(on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
+}
+
 let toastTimer = null;
-function showToast(message, ok = true) {
+function showToast(message, ok = true, opts = {}) {
   const toastEl = $('toast');
   if (!toastEl || !message) return;
   toastEl.textContent = message;
   toastEl.className = `toast ${ok ? 'toast-ok' : 'toast-err'}`;
   toastEl.hidden = false;
+  if (!opts.silentSfx) {
+    playSfx(ok ? 'success' : 'error', { haptic: false });
+  }
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toastEl.hidden = true;
@@ -324,9 +350,10 @@ function applyStaticI18n() {
     'NRFW Open Beta Trainer [100% FREE] — MoonKnight (Venompool888)'
   );
   $('appTitle').textContent = t('恶意不息 Open Beta 修改器', 'NRFW Open Beta Trainer');
-  const ver = state.info?.version || state.snapshot?.version || '0.3.7';
+  const ver = state.info?.version || state.snapshot?.version || '0.3.8';
   $('appSubtitle').textContent = t(`LAN Web 控制端 · v${ver}`, `LAN Web Companion · v${ver}`);
   $('btnLang').textContent = lang === 'en' ? '中文' : 'EN';
+  syncSfxButton();
   $('freewareBanner').textContent = lang === 'en' ? FREEWARE_BANNER_EN : FREEWARE_BANNER_ZH;
   $('footerStamp').textContent = lang === 'en' ? FOOTER_STAMP_EN : FOOTER_STAMP_ZH;
   $('copyrightText').textContent = lang === 'en' ? UPDATES_COPYRIGHT_EN : UPDATES_COPYRIGHT_ZH;
@@ -523,7 +550,8 @@ function renderConnectionPill() {
 }
 
 // ---- Tab Switching ----
-function switchTab(tabKey, { skipFocus } = {}) {
+function switchTab(tabKey, { skipFocus, silent } = {}) {
+  const changed = state.activeTab !== tabKey;
   state.activeTab = tabKey;
   const mapping = {
     core: ['tabBtnCore', 'panelCore'],
@@ -551,6 +579,9 @@ function switchTab(tabKey, { skipFocus } = {}) {
   if (tabKey === 'shortcuts') {
     renderShortcuts();
   }
+  if (!silent) {
+    playSfx(changed ? 'tab' : 'tap');
+  }
 }
 
 // ---- Tab 0 Rendering: Vitals, Toggles, Progression, Classes ----
@@ -568,9 +599,57 @@ function setVitalBar(clipId, textId, cur, max) {
   }
 }
 
+function describeAttachDiagnostics(s) {
+  if (!s) return null;
+  const code = Number(s.attachError);
+  const win32 = Number(s.lastAttachWin32Error) || 0;
+  const detail = typeof s.attachDiagnosticDetail === 'string' ? s.attachDiagnosticDetail.trim() : '';
+  const hasCode = Number.isFinite(code) && code > 0;
+  if (!hasCode && !detail && !win32) return null;
+  if (s.connected && s.inWorld && (!hasCode || code === 0)) return null;
+  // Hide routine idle "ProcessNotFound" when no detail/win32 error is reported
+  if (code === 1 && !detail && !win32) return null;
+
+  const labels = {
+    1: t('未找到游戏进程', 'Game process not found'),
+    2: t('进程快照枚举失败', 'Process snapshot failed'),
+    3: t('进程访问被拒绝 (请以管理员运行修改器)', 'OpenProcess access denied (run trainer as Administrator)'),
+    4: t('无法打开游戏进程', 'OpenProcess failed'),
+    5: t('进程句柄权限不足或被拦截', 'Process handle stripped or restricted'),
+    6: t('未找到游戏核心模块 (GameAssembly)', 'Game module not found'),
+    7: t('运行时符号解析失败', 'Runtime resolve failed'),
+    8: t('已附加进程，等待进入游戏世界', 'Attached, waiting to enter world'),
+  };
+  const label = labels[code] || '';
+  const parts = [];
+  if (detail) {
+    parts.push(detail);
+  } else if (label) {
+    parts.push(label);
+  }
+  if (win32 > 0) {
+    parts.push(`Win32=${win32}`);
+  }
+  if (parts.length === 0) return null;
+  const isError = code === 2 || code === 3 || code === 4 || code === 5 || code === 6 || code === 7 || win32 > 0;
+  return { text: parts.join(' · '), isError };
+}
+
 function renderVitalsAndToggles() {
   const s = state.snapshot;
   if (!s) return;
+
+  const diagEl = $('attachDiagBanner');
+  if (diagEl) {
+    const diag = describeAttachDiagnostics(s);
+    if (diag) {
+      diagEl.textContent = diag.text;
+      diagEl.className = `attach-diag-banner${diag.isError ? ' is-error' : ''}`;
+      diagEl.hidden = false;
+    } else {
+      diagEl.hidden = true;
+    }
+  }
 
   setVitalBar('barHpClip', 'valHp', s.hp, s.maxHp);
   setVitalBar('barStaminaClip', 'valStamina', s.stamina, s.maxStamina);
@@ -852,17 +931,21 @@ function renderBagGrid() {
 
 function openQtyPopover(bi, meta) {
   if (!state.snapshot?.writeAllowed) return;
+  const wasHidden = $('qtyPopover').hidden;
   state.popoverRef = { refIndex: bi.refIndex, refVersion: bi.refVersion };
   $('qtyPopoverTitle').textContent = meta ? itemDisplayName(meta) : t('修改数量', 'Edit Quantity');
   $('qtyPopoverInput').value = String(bi.count || 1);
   $('qtyPopover').hidden = false;
+  if (wasHidden) playSfx('sheetOpen', { haptic: false });
   $('qtyPopoverInput').focus();
   $('qtyPopoverInput').select();
 }
 
 function closeQtyPopover() {
+  const wasOpen = !$('qtyPopover').hidden;
   state.popoverRef = null;
   $('qtyPopover').hidden = true;
+  if (wasOpen) playSfx('sheetClose', { haptic: false });
 }
 
 function syncDraftFromSelectedBagItem(force = false) {
@@ -1374,7 +1457,7 @@ function renderUpdatesAndLan() {
   if (upd) {
     const tr = upd.trainer || {};
     const zh = upd.zhPatch || {};
-    $('trainerVerBadge').textContent = `v${tr.localVersion || state.info?.version || '0.3.7'}`;
+    $('trainerVerBadge').textContent = `v${tr.localVersion || state.info?.version || '0.3.8'}`;
     $('updTrainerLocal').textContent = tr.localVersion || '—';
     $('updTrainerRemote').textContent = tr.remoteVersion || '—';
     $('updTrainerStatus').textContent = tr.statusMessage || (tr.updateAvailable ? t('有新版本可用', 'Update available') : t('已是最新', 'Up to date'));
@@ -1395,6 +1478,18 @@ function renderUpdatesAndLan() {
     $('infoPinState').textContent = info.pinRequired
       ? t('已启用 PIN 验证', 'PIN Required')
       : t('未启用 PIN', 'No PIN');
+
+    const diagRow = $('updAttachDiagRow');
+    const diagVal = $('infoAttachDiag');
+    if (diagRow && diagVal) {
+      const diag = describeAttachDiagnostics(state.snapshot);
+      if (diag) {
+        diagVal.textContent = diag.text;
+        diagRow.hidden = false;
+      } else {
+        diagRow.hidden = true;
+      }
+    }
 
     const epWrap = $('infoEndpoints');
     clearEl(epWrap);
@@ -1443,7 +1538,10 @@ function openPinDialog(errorMsg = '') {
   } else {
     errEl.hidden = true;
   }
-  if (!dlg.open) dlg.showModal();
+  if (!dlg.open) {
+    playSfx('sheetOpen', { haptic: false });
+    dlg.showModal();
+  }
   $('inputPin').focus();
   $('inputPin').select();
 }
@@ -1463,15 +1561,28 @@ function setupDialogFallbacks() {
   }
   dlg.addEventListener('close', () => {
     dlg.returnValue = '';
+    playSfx('sheetClose', { haptic: false });
   });
 }
 
 // ---- Event Bindings ----
 function bindEvents() {
+  // UI Sound toggle
+  const sfxBtn = $('btnSfx');
+  if (sfxBtn) {
+    sfxBtn.addEventListener('click', () => {
+      const next = window.NrfwSfx ? window.NrfwSfx.toggle() : true;
+      syncSfxButton();
+      showToast(soundToggleToast(next), true, { silentSfx: true });
+    });
+  }
+  window.addEventListener('nrfw-sfx-change', syncSfxButton);
+
   // Language switch
   $('btnLang').addEventListener('click', () => {
     const next = getLang() === 'en' ? 'zh' : 'en';
     setLang(next);
+    playSfx('tap');
     applyStaticI18n();
     api.setServerLang(next).catch(() => {});
   });
@@ -1556,58 +1667,77 @@ function bindEvents() {
         return;
       }
       const cur = btn.getAttribute('aria-pressed') === 'true';
-      btn.setAttribute('aria-pressed', cur ? 'false' : 'true');
-      api.setToggles({ [key]: !cur }).catch(() => {});
+      const next = !cur;
+      btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+      playSfx(next ? 'toggleOn' : 'toggleOff');
+      api.setToggles({ [key]: next }).catch(() => {});
     });
   }
 
   // Level controls
   $('btnLevelApply').addEventListener('click', () => {
     state.dirtyInputs.delete('inputLevel');
+    playSfx('primary');
     api.setLevel(clamp($('inputLevel').value, 1, 60)).catch(() => {});
   });
   $('btnLevelMax').addEventListener('click', () => {
     state.dirtyInputs.delete('inputLevel');
+    playSfx('primary');
     api.setLevel(60).catch(() => {});
   });
   for (const btn of document.querySelectorAll('[data-level-delta]')) {
-    btn.addEventListener('click', () => api.addLevel(Number(btn.dataset.levelDelta)).catch(() => {}));
+    btn.addEventListener('click', () => {
+      playSfx('tap');
+      api.addLevel(Number(btn.dataset.levelDelta)).catch(() => {});
+    });
   }
 
   // Cerim Core controls
   $('btnCerimApply').addEventListener('click', () => {
     state.dirtyInputs.delete('inputCerim');
+    playSfx('primary');
     api.setCerimCore(clamp($('inputCerim').value, 0, 99999)).catch(() => {});
   });
   for (const btn of document.querySelectorAll('[data-cerim-delta]')) {
-    btn.addEventListener('click', () => api.addCerimCore(Number(btn.dataset.cerimDelta)).catch(() => {}));
+    btn.addEventListener('click', () => {
+      playSfx('tap');
+      api.addCerimCore(Number(btn.dataset.cerimDelta)).catch(() => {});
+    });
   }
 
   // Active class controls
   $('btnActiveSet').addEventListener('click', () => {
     const cid = Number(state.snapshot?.activeClassId) || state.selectedClassId;
+    playSfx('primary');
     api.setClassInsight(cid, clamp($('inputActiveInsight').value, 0, 60000), true).catch(() => {});
   });
   $('btnActiveMax').addEventListener('click', () => {
     const cid = Number(state.snapshot?.activeClassId) || state.selectedClassId;
+    playSfx('primary');
     api.setClassInsight(cid, 60000, true).catch(() => {});
   });
   for (const btn of document.querySelectorAll('[data-active-delta]')) {
     btn.addEventListener('click', () => {
       const cid = Number(state.snapshot?.activeClassId) || state.selectedClassId;
+      playSfx('tap');
       api.addClassInsight(cid, Number(btn.dataset.activeDelta)).catch(() => {});
     });
   }
 
   // Selected class & batch controls
   $('btnClassSet').addEventListener('click', () => {
+    playSfx('primary');
     api.setClassInsight(state.selectedClassId, clamp($('inputClassInsight').value, 0, 60000), true).catch(() => {});
   });
   $('btnClassMax').addEventListener('click', () => {
+    playSfx('primary');
     api.setClassInsight(state.selectedClassId, 60000, true).catch(() => {});
   });
   for (const btn of document.querySelectorAll('[data-class-delta]')) {
-    btn.addEventListener('click', () => api.addClassInsight(state.selectedClassId, Number(btn.dataset.classDelta)).catch(() => {}));
+    btn.addEventListener('click', () => {
+      playSfx('tap');
+      api.addClassInsight(state.selectedClassId, Number(btn.dataset.classDelta)).catch(() => {});
+    });
   }
   $('btnSelectActiveClass').addEventListener('click', () => {
     const cid = Number(state.snapshot?.activeClassId);
@@ -1616,22 +1746,36 @@ function bindEvents() {
       renderClasses();
     }
   });
-  $('btnAllAdd10k').addEventListener('click', () => api.addAllClassesInsight(10000).catch(() => {}));
-  $('btnUnlockAllClasses').addEventListener('click', () => api.unlockAllClasses().catch(() => {}));
+  $('btnAllAdd10k').addEventListener('click', () => {
+    playSfx('primary');
+    api.addAllClassesInsight(10000).catch(() => {});
+  });
+  $('btnUnlockAllClasses').addEventListener('click', () => {
+    playSfx('primary');
+    api.unlockAllClasses().catch(() => {});
+  });
 
   // Currency & recipes
   $('btnGoldSet').addEventListener('click', () => {
     state.dirtyInputs.delete('currencySplit');
+    playSfx('coin');
     api.setGoldSplit($('inputGold').value, $('inputSilver').value, $('inputCopper').value).catch(() => {});
   });
   for (const btn of document.querySelectorAll('[data-gold-delta]')) {
-    btn.addEventListener('click', () => api.addGoldCopper(Number(btn.dataset.goldDelta)).catch(() => {}));
+    btn.addEventListener('click', () => {
+      playSfx('coin');
+      api.addGoldCopper(Number(btn.dataset.goldDelta)).catch(() => {});
+    });
   }
   $('btnCrucibleSet').addEventListener('click', () => {
     state.dirtyInputs.delete('inputCrucible');
+    playSfx('coin');
     api.setCrucible(clamp($('inputCrucible').value, 0, 999999999)).catch(() => {});
   });
-  $('btnUnlockRecipes').addEventListener('click', () => api.unlockAllRecipes().catch(() => {}));
+  $('btnUnlockRecipes').addEventListener('click', () => {
+    playSfx('primary');
+    api.unlockAllRecipes().catch(() => {});
+  });
 
   // Bag search & refresh
   $('inputBagSearch').addEventListener('input', (e) => {
@@ -1719,12 +1863,14 @@ function bindEvents() {
 
   // Mode switcher (Spawner vs Affix Editor)
   const setEditorMode = (mode) => {
+    const changed = state.editorMode !== mode;
     state.editorMode = mode;
     const isSpawn = mode === 'spawn';
     $('btnModeSpawn').setAttribute('aria-selected', isSpawn ? 'true' : 'false');
     $('btnModeAffix').setAttribute('aria-selected', isSpawn ? 'false' : 'true');
     $('paneSpawn').hidden = !isSpawn;
     $('paneAffix').hidden = isSpawn;
+    playSfx(changed ? 'tab' : 'tap');
   };
   $('btnModeSpawn').addEventListener('click', () => setEditorMode('spawn'));
   $('btnModeAffix').addEventListener('click', () => setEditorMode('affix'));
@@ -2021,6 +2167,7 @@ async function bootstrapConnection() {
 }
 
 // ---- Entrypoint ----
+window.NrfwSfx?.bindAutoDelegation?.();
 hydrateSprites();
 setupDialogFallbacks();
 bindEvents();

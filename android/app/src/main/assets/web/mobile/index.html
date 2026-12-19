@@ -15,8 +15,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#12100E">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#131211">
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -39,6 +39,16 @@
         </button>
       </div>
       <div class="top-bar-actions">
+        <button type="button" class="icon-chip-btn sfx-toggle-btn" id="btn-sfx-toggle" data-sfx="none" aria-pressed="true" aria-label="音效开 (点击静音)" title="音效开 (点击静音)">
+          <svg class="ui-svg sfx-icon-on" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M11 5 6.5 9H3.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3L11 19V5Z" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>
+            <path d="M15.2 9.2a4.3 4.3 0 0 1 0 5.6M18.1 6.7a8 8 0 0 1 0 10.6" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>
+          </svg>
+          <svg class="ui-svg sfx-icon-off" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M11 5 6.5 9H3.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3L11 19V5Z" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>
+            <path d="m15.5 9.5 5 5M20.5 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>
+          </svg>
+        </button>
         <button type="button" class="icon-chip-btn" id="btn-lang-toggle" aria-label="Switch language">EN</button>
         <a class="icon-chip-btn link-btn" id="btn-pc-link" href="/pc" aria-label="Desktop view">
           <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
@@ -81,6 +91,7 @@
             </div>
           </div>
           <p class="status-subline" id="live-status-msg">未检测到游戏</p>
+          <p class="attach-diag-note" id="attach-diag-note" role="status" hidden></p>
 
           <div class="vital-bars">
             <div class="vital-row">
@@ -395,6 +406,10 @@
               <span class="kv-k" id="lbl-conn-ver">服务端版本</span>
               <span class="kv-v" id="val-conn-ver">--</span>
             </div>
+            <div class="kv-row kv-row-diag" id="row-conn-diag" hidden>
+              <span class="kv-k" id="lbl-conn-diag">附加诊断</span>
+              <span class="kv-v" id="val-conn-diag">--</span>
+            </div>
           </div>
           <div class="endpoints-box" id="conn-endpoints-box" hidden>
             <div class="endpoints-title" id="lbl-conn-endpoints">局域网 / VPN 端点</div>
@@ -665,6 +680,7 @@
     </div>
   </dialog>
 
+  <script src="../shared/sfx.js"></script>
   <script type="module" src="./mobile.js"></script>
 </body>
 </html>

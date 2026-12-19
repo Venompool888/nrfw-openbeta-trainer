@@ -32,6 +32,10 @@ class ConnectionStore(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_CONNECT, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CONNECT, value).apply()
 
+    var soundEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SOUND_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_SOUND_ENABLED, value).apply()
+
     fun getRecentConnections(): List<SavedConnection> {
         val raw = prefs.getString(KEY_RECENT, null) ?: return emptyList()
         return try {
@@ -95,6 +99,7 @@ class ConnectionStore(context: Context) {
         private const val PREFS_NAME = "nrfw_companion_prefs"
         private const val KEY_RECENT = "recent_connections_v1"
         private const val KEY_AUTO_CONNECT = "auto_connect"
+        private const val KEY_SOUND_ENABLED = "ui_sfx_enabled"
         private const val MAX_RECENT = 8
     }
 }
