@@ -1,4 +1,4 @@
-# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.6`)
+# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.7`)
 
 > **⚠️ 版权与防倒卖严正声明 / COPYRIGHT & ANTI-RESALE NOTICE**
 >
@@ -16,7 +16,8 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ## Quick Overview (English)
 
-- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, 235 shortcut `InstanceGuid` entries (182 fixed world shortcuts across 56 zone bounds), and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer_v0.3.6.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge cleanly restored on exit; zero DLL injection, zero remote threads, and zero game-folder modifications).
+- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, 235 shortcut `InstanceGuid` entries (182 fixed world shortcuts across 56 zone bounds), device-aware LAN Web UIs, multi-res **Cerim Whisper** icon, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer_v0.3.7.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge cleanly restored on exit; zero DLL injection, zero remote threads, and zero game-folder modifications).
+- **Real-Time LAN / VPN Web & Android Companion App (`v0.3.7`)**: Remote control is **strictly OFF by default** on every launch. Enable it manually from the top-bar **`LAN`** button to spin up a zero-dependency WinSock2 HTTP/SSE server on an **OS-assigned dynamic port** with **mDNS (`_nrfw-trainer._tcp.local.`)** auto-discovery, optional 4-digit pairing PIN, **LAN/VPN adapter selector + multi-IP QR pairing**, and built-in **Windows Firewall UAC allow/remove** buttons. Includes both a **PC Web UI (`/pc/`)** matching the desktop trainer and a **Material Design 3 Mobile Web UI (`/mobile/`)**, plus the native Kotlin **`NRFW_OpenBeta_Companion_v0.3.7.apk`** (Cerim Whisper Adaptive Icon, bundled icons, punch-hole cutout safe areas).
 - **Single-Instance Guard**: Prevents running two trainer processes simultaneously (cross-UAC aware via named kernel mutex + UIPI-safe window activation) to avoid memory bridge, flag-restore, and hotkey conflicts.
 - **Bilingual Auto-Detect & Live Switch (`中文 / EN`)**: Automatically opens in Chinese on Chinese Windows and **English** on non-Chinese Windows, with a 1-click **`EN` / `中文`** toggle button in the top bar (preference persisted to `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`).
 - **Tab 1 — Core & Classes**:
@@ -41,8 +42,43 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 | Package | International (GitHub Releases) | China Mainland (Quark Drive · No Passcode) |
 | --- | --- | --- |
-| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.3.6.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) |
+| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.3.7.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) |
+| **Android Companion App (`NRFW_OpenBeta_Companion_v0.3.7.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | — |
 | **Companion Chinese Patch (`nrfw_zh`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/41f4b68413eb) |
+
+---
+
+## Mobile App & Web Companion Connection Guide / 手机 App 与网页版连接教程
+
+> **Recommended / 推荐网络环境**：**Please connect your PC and phone to the same Wi-Fi or same LAN (local area network)** — PC on Ethernet + phone on the same router's Wi-Fi works seamlessly.  
+> **请将电脑与手机连接到同一 Wi-Fi 或同一局域网下使用**（电脑插网线 + 手机连接同一路由器 Wi-Fi 同属一个局域网）。
+
+### English Steps
+1. **Enable Remote Control on PC (OFF by default on every launch)**:
+   - Open `NRFW_OpenBeta_Trainer_v0.3.7.exe` and click **`LAN`** in the top bar (or Tab 4 → `LAN Companion`).
+   - **First-time Firewall Setup**: Click **`Allow Firewall (UAC)`** to add program-based inbound rules for TCP and mDNS (`UDP 5353`) across Private/Domain/Public profiles (works with dynamic ports & VPN adapters; click **`Remove Rule`** anytime to undo).
+   - Click **`Start`** — port `0` automatically picks a free dynamic port; optionally set/clear the 4-digit pairing PIN.
+2. **Connect from Your Phone or Another PC (Choose Any)**:
+   - **Android Companion App (Recommended — Auto Discovery)**: Install `NRFW_OpenBeta_Companion_v0.3.7.apk` (bundled icons, Material 3 × Dark Painterly UI, Cerim Whisper Adaptive Icon). Open it on the **same Wi-Fi / LAN** → it automatically discovers your PC via **mDNS (`_nrfw-trainer._tcp.local.`)** → tap **Connect**.
+   - **QR Code / Zero-Install Web**: Scan the QR code from the PC panel using the Android App (**Scan QR**) or your phone camera/browser. The server automatically detects mobile vs desktop and opens `/mobile/` (Material 3 touch UI) or `/pc/` (desktop UI).
+   - **VPN Mesh (Tailscale / ZeroTier / WireGuard)**: Select the `[VPN]` adapter in the PC LAN panel dropdown and scan the QR code (encodes primary + alternate IPs `&ips=...` for automatic fastest-IP failover), or enter `VPN IP + Dynamic Port + PIN` manually.
+3. **Troubleshooting**:
+   - Disable **AP Isolation / Guest Wi-Fi** on your router so devices on the same Wi-Fi can reach each other.
+   - If the phone finds the PC via mDNS but cannot connect, click **`Allow Firewall (UAC)`** in the PC LAN panel.
+   - For security, remote control always resets to **OFF** when you restart the trainer.
+
+### 中文步骤
+1. **电脑端开启远程服务（默认严格关闭，每次重启需手动开启）**：
+   - 运行 `NRFW_OpenBeta_Trainer_v0.3.7.exe`，点击顶栏 **`网页`** 按钮（或在「检测升级」页签点击 **`手机/网页伴侣`**）。
+   - **首次放行防火墙**：点击 **`申请放行防火墙 (UAC)`**，一键为当前 `.exe` 添加 **TCP 入站**与 **mDNS（UDP 5353）入站**规则（覆盖 `Private / Domain / Public` 配置文件，动态端口与 VPN 网卡均有效；随时可点 **`移除放行规则`** 撤销）。
+   - 点击 **`启动服务`**：端口留 `0` 由系统自动分配空闲动态端口，可按需设置或清空 4 位配对 PIN 码。
+2. **手机 / 其他设备连接（三种方式任选其一）**：
+   - **方式 A — 安卓伴侣 App 自动发现（推荐）**：安装 `NRFW_OpenBeta_Companion_v0.3.7.apk`（内置完整 2,234 物品实景图标、低语 Adaptive Icon、挖孔/状态栏安全区适配）。保持与电脑**同一 Wi-Fi / 同一局域网**打开 App → 通过 **mDNS（`_nrfw-trainer._tcp.local.`）** 自动发现电脑 → 点击 **连接**。
+   - **方式 B — 二维码扫码 / 免安装网页版**：用安卓 App 的 **扫码配对** 或手机相机/浏览器扫描电脑端二维码。网页版自动识别设备类型并跳转至 **Material 3 手机版 (`/mobile/`)** 或 **桌面版 (`/pc/`)**。
+   - **方式 C — VPN 组网（Tailscale / ZeroTier / WireGuard）**：在电脑面板的网卡下拉框切换到 **`[VPN]`** 地址后重新扫码（二维码内含主备多 IP，手机自动探测最快可达线路），或手动填写 `VPN IP + 动态端口 + PIN`。
+3. **常见问题排查**：
+   - 若手机搜不到电脑，请确认双方在**同一 Wi-Fi / 同一局域网**下，且路由器未开启 **AP 隔离 / 访客网络**；也可直接用二维码配对。
+   - 若能发现电脑但无法连上，请在电脑端点击 **`申请放行防火墙 (UAC)`**，或检查第三方安全软件是否拦截了局域网入站。
 
 ---
 
@@ -50,7 +86,8 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ### 核心特点
 
-- **真正单文件 `.exe` · 开箱即用**：所有图标资源、182 处全地图固定捷径双语索引（235 个运行时 `InstanceGuid`）与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.3.6.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
+- **真正单文件 `.exe` · 开箱即用**：所有图标资源、182 处全地图固定捷径双语索引（235 个运行时 `InstanceGuid`）、双端局域网网页、官方「低语」多分辨率图标与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.3.7.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
+- **手机 App 与局域网/VPN 实时网页版 (`v0.3.7`)**：远程服务默认严格关闭，手动开启后采用**系统动态随机端口 + mDNS（`_nrfw-trainer._tcp.local.`）自动发现**、可选 4 位 PIN 码、**LAN/VPN 网卡选择与多 IP 二维码**、内置 **Windows 防火墙 UAC 一键放行/移除**；提供还原桌面风格的 PC 网页版、融合 Material 3 质感的手机网页版，以及内置全量图标与低语 Adaptive Icon 的安卓伴侣 App。
 - **防多开保护 / Single-Instance Guard**：内置跨 UAC 权限单实例互斥锁与跨 UIPI 窗口唤醒机制，自动禁止同时运行两个修改器进程（重复启动时自动唤起并切换到已有窗口），避免双份内存桥接与热键冲突。
 - **适配最新 Open Beta Build `27503322` (36823)**：兼容新版 `GameAssembly.dll` 的 `il2cpp_image_get_class` 指令序列并动态解析全部 Quantum 偏移。
 - **自动识别系统语言 + 一键切换中/英文 (`中文 / EN`)**：中文系统默认中文，非中文系统自动显示全英文界面；点击顶栏 `EN` / `中文` 按钮可零重启实时切换并自动记住偏好。
@@ -101,7 +138,13 @@ Requirements: Windows x64 + [Zig 0.17.1](https://ziglang.org/) (`zig` in `PATH` 
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Trainer_v0.3.6.exe`) and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
+Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Trainer_v0.3.7.exe`) and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
+
+To build the Android Companion APK (`dist\NRFW_OpenBeta_Companion_v0.3.7.apk`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-android.ps1
+```
 
 ## Safety Notes / 免责与提示
 

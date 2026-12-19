@@ -1,0 +1,3398 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <windows.h>
+
+#include "remote_server.hpp"
+#include "moonknight_venompool_provenance.hpp"
+#include "asset_manifest.hpp"
+#include "class_catalog.hpp"
+#include "i18n.hpp"
+#include "item_catalog.hpp"
+#include "shortcut_catalog.hpp"
+#include "trainer_api.hpp"
+#include "updater_api.hpp"
+#include "web_assets_loader.hpp"
+
+static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
+              "MoonKnight / Venompool888 copyright provenance integrity check failed");
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace nrfw {
+
+namespace {
+
+inline constexpr size_t kMaxHeaderBytes = 16384;
+inline constexpr size_t kMaxBodyBytes   = 65536;
+inline constexpr int    kMaxClients     = 32;
+inline constexpr DWORD  kSocketTimeoutMs = 10000;
+inline constexpr DWORD  kUdpRecvTimeoutMs = 500;
+inline constexpr uint64_t kShortcutsLeaseMs = 15000ULL;
+inline constexpr int    kSseIntervalMs  = 150;
+inline constexpr int    kSsePingEveryMs = 10000;
+
+// ============================================================================
+// String / UTF-8 / JSON encoding helpers
+// ============================================================================
+
+std::string WideToUtf8(std::wstring_view ws) {
+    if (ws.empty()) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(
+        CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) {
+        return {};
+    }
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::string WidePtrToUtf8(const wchar_t* ws) {
+    return ws ? WideToUtf8(ws) : std::string{};
+}
+
+std::string ToLowerAscii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (unsigned char c : sv) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
+bool IEqualsAscii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string_view TrimAscii(std::string_view sv) noexcept {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+        sv.remove_suffix(1);
+    }
+    return sv;
+}
+
+void AppendJsonEscaped(std::string& out, std::string_view s) {
+    out.push_back('"');
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    out.push_back('"');
+}
+
+void AppendJsonWide(std::string& out, std::wstring_view ws) {
+    AppendJsonEscaped(out, WideToUtf8(ws));
+}
+
+void AppendJsonWidePtr(std::string& out, const wchar_t* ws) {
+    if (!ws) {
+        out += "\"\"";
+        return;
+    }
+    AppendJsonEscaped(out, WideToUtf8(ws));
+}
+
+void AppendJsonI64Str(std::string& out, int64_t v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "\"%lld\"", static_cast<long long>(v));
+    out += buf;
+}
+
+void AppendJsonI64(std::string& out, int64_t v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(v));
+    out += buf;
+}
+
+void AppendJsonU64(std::string& out, uint64_t v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(v));
+    out += buf;
+}
+
+void AppendJsonFloat(std::string& out, float v) {
+    if (!std::isfinite(v)) {
+        out += "0";
+        return;
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.4g", static_cast<double>(v));
+    out += buf;
+}
+
+void AppendJsonFloatExact(std::string& out, float v) {
+    if (!std::isfinite(v)) {
+        out += "0";
+        return;
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.2f", static_cast<double>(v));
+    out += buf;
+}
+
+void AppendJsonBool(std::string& out, bool v) {
+    out += v ? "true" : "false";
+}
+
+bool HexVal(char c, uint8_t& out) noexcept {
+    if (c >= '0' && c <= '9') { out = static_cast<uint8_t>(c - '0'); return true; }
+    if (c >= 'a' && c <= 'f') { out = static_cast<uint8_t>(10 + c - 'a'); return true; }
+    if (c >= 'A' && c <= 'F') { out = static_cast<uint8_t>(10 + c - 'A'); return true; }
+    return false;
+}
+
+bool UrlDecode(std::string_view in, std::string& out) {
+    out.clear();
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        const char c = in[i];
+        if (c == '%') {
+            if (i + 2 >= in.size()) {
+                return false;
+            }
+            uint8_t hi = 0, lo = 0;
+            if (!HexVal(in[i + 1], hi) || !HexVal(in[i + 2], lo)) {
+                return false;
+            }
+            out.push_back(static_cast<char>((hi << 4) | lo));
+            i += 2;
+        } else if (c == '+') {
+            out.push_back(' ');
+        } else {
+            out.push_back(c);
+        }
+    }
+    return true;
+}
+
+std::string UrlEncodePin(std::string_view in) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(in.size());
+    for (unsigned char c : in) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[(c >> 4) & 0xFu]);
+            out.push_back(kHex[c & 0xFu]);
+        }
+    }
+    return out;
+}
+
+std::string GetQueryParam(std::string_view query, std::string_view name) {
+    size_t pos = 0;
+    while (pos < query.size()) {
+        const size_t amp = query.find('&', pos);
+        const std::string_view pair = (amp == std::string_view::npos)
+                                          ? query.substr(pos)
+                                          : query.substr(pos, amp - pos);
+        const size_t eq = pair.find('=');
+        const std::string_view key = (eq == std::string_view::npos) ? pair : pair.substr(0, eq);
+        std::string decodedKey;
+        if (UrlDecode(key, decodedKey) && decodedKey == name) {
+            if (eq == std::string_view::npos) {
+                return {};
+            }
+            std::string decodedVal;
+            if (UrlDecode(pair.substr(eq + 1), decodedVal)) {
+                return decodedVal;
+            }
+            return {};
+        }
+        if (amp == std::string_view::npos) {
+            break;
+        }
+        pos = amp + 1;
+    }
+    return {};
+}
+
+bool HasQueryParam(std::string_view query, std::string_view name) {
+    size_t pos = 0;
+    while (pos < query.size()) {
+        const size_t amp = query.find('&', pos);
+        const std::string_view pair = (amp == std::string_view::npos)
+                                          ? query.substr(pos)
+                                          : query.substr(pos, amp - pos);
+        const size_t eq = pair.find('=');
+        const std::string_view key = (eq == std::string_view::npos) ? pair : pair.substr(0, eq);
+        std::string decodedKey;
+        if (UrlDecode(key, decodedKey) && decodedKey == name) {
+            return true;
+        }
+        if (amp == std::string_view::npos) {
+            break;
+        }
+        pos = amp + 1;
+    }
+    return false;
+}
+
+bool IsSafeUrlPath(std::string_view decodedPath) noexcept {
+    if (decodedPath.empty() || decodedPath.front() != '/') {
+        return false;
+    }
+    for (size_t i = 0; i < decodedPath.size(); ++i) {
+        const char c = decodedPath[i];
+        if (c == '\0' || c == '\\') {
+            return false;
+        }
+        if (c == '.' && i + 1 < decodedPath.size() && decodedPath[i + 1] == '.') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ConstantTimeEquals(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+std::string GetComputerNameUtf8() {
+    wchar_t buf[MAX_COMPUTERNAME_LENGTH + 1]{};
+    DWORD len = MAX_COMPUTERNAME_LENGTH + 1;
+    if (GetComputerNameW(buf, &len) && len > 0) {
+        return WideToUtf8(std::wstring_view(buf, len));
+    }
+    return "NRFW-PC";
+}
+
+// ============================================================================
+// Minimal RFC 8259 JSON parser (preserves exact 64-bit integers as raw tokens)
+// ============================================================================
+
+struct JsonValue {
+    enum class Type : uint8_t { Null, Bool, Number, String, Array, Object };
+
+    Type type = Type::Null;
+    bool boolVal = false;
+    std::string strVal; // String value OR raw number token
+    std::vector<JsonValue> arrVal;
+    std::vector<std::pair<std::string, JsonValue>> objVal;
+
+    const JsonValue* Find(std::string_view key) const noexcept {
+        if (type != Type::Object) {
+            return nullptr;
+        }
+        for (const auto& kv : objVal) {
+            if (kv.first == key) {
+                return &kv.second;
+            }
+        }
+        return nullptr;
+    }
+};
+
+class JsonParser {
+public:
+    explicit JsonParser(std::string_view input) : s_(input) {}
+
+    bool Parse(JsonValue& out) {
+        SkipWs();
+        if (!ParseValue(out, 0)) {
+            return false;
+        }
+        SkipWs();
+        return pos_ == s_.size();
+    }
+
+private:
+    static constexpr int kMaxDepth = 16;
+
+    void SkipWs() noexcept {
+        while (pos_ < s_.size()) {
+            const char c = s_[pos_];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++pos_;
+            } else {
+                break;
+            }
+        }
+    }
+
+    static void AppendUtf8(std::string& out, uint32_t cp) {
+        if (cp <= 0x7Fu) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFu) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0x10FFFFu) {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+
+    bool ParseHex4(uint32_t& out) noexcept {
+        if (pos_ + 4 > s_.size()) {
+            return false;
+        }
+        uint32_t val = 0;
+        for (int i = 0; i < 4; ++i) {
+            uint8_t d = 0;
+            if (!HexVal(s_[pos_++], d)) {
+                return false;
+            }
+            val = (val << 4) | d;
+        }
+        out = val;
+        return true;
+    }
+
+    bool ParseString(std::string& out) {
+        if (pos_ >= s_.size() || s_[pos_] != '"') {
+            return false;
+        }
+        ++pos_;
+        out.clear();
+        while (pos_ < s_.size()) {
+            const char c = s_[pos_++];
+            if (c == '"') {
+                return true;
+            }
+            if (static_cast<unsigned char>(c) < 0x20) {
+                return false;
+            }
+            if (c == '\\') {
+                if (pos_ >= s_.size()) {
+                    return false;
+                }
+                const char esc = s_[pos_++];
+                switch (esc) {
+                    case '"':  out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/':  out.push_back('/'); break;
+                    case 'b':  out.push_back('\b'); break;
+                    case 'f':  out.push_back('\f'); break;
+                    case 'n':  out.push_back('\n'); break;
+                    case 'r':  out.push_back('\r'); break;
+                    case 't':  out.push_back('\t'); break;
+                    case 'u': {
+                        uint32_t cp = 0;
+                        if (!ParseHex4(cp)) {
+                            return false;
+                        }
+                        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                            if (pos_ + 2 > s_.size() || s_[pos_] != '\\' || s_[pos_ + 1] != 'u') {
+                                return false;
+                            }
+                            pos_ += 2;
+                            uint32_t low = 0;
+                            if (!ParseHex4(low) || low < 0xDC00u || low > 0xDFFFu) {
+                                return false;
+                            }
+                            cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                            return false;
+                        }
+                        AppendUtf8(out, cp);
+                        break;
+                    }
+                    default:
+                        return false;
+                }
+            } else {
+                out.push_back(c);
+            }
+        }
+        return false;
+    }
+
+    bool ParseNumber(std::string& out) {
+        const size_t start = pos_;
+        if (pos_ < s_.size() && s_[pos_] == '-') {
+            ++pos_;
+        }
+        if (pos_ >= s_.size()) {
+            return false;
+        }
+        if (s_[pos_] == '0') {
+            ++pos_;
+        } else if (s_[pos_] >= '1' && s_[pos_] <= '9') {
+            while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') {
+                ++pos_;
+            }
+        } else {
+            return false;
+        }
+        if (pos_ < s_.size() && s_[pos_] == '.') {
+            ++pos_;
+            if (pos_ >= s_.size() || s_[pos_] < '0' || s_[pos_] > '9') {
+                return false;
+            }
+            while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') {
+                ++pos_;
+            }
+        }
+        if (pos_ < s_.size() && (s_[pos_] == 'e' || s_[pos_] == 'E')) {
+            ++pos_;
+            if (pos_ < s_.size() && (s_[pos_] == '+' || s_[pos_] == '-')) {
+                ++pos_;
+            }
+            if (pos_ >= s_.size() || s_[pos_] < '0' || s_[pos_] > '9') {
+                return false;
+            }
+            while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') {
+                ++pos_;
+            }
+        }
+        out.assign(s_.substr(start, pos_ - start));
+        return true;
+    }
+
+    bool ParseValue(JsonValue& out, int depth) {
+        if (depth > kMaxDepth) {
+            return false;
+        }
+        SkipWs();
+        if (pos_ >= s_.size()) {
+            return false;
+        }
+        const char c = s_[pos_];
+        if (c == '{') {
+            ++pos_;
+            out.type = JsonValue::Type::Object;
+            SkipWs();
+            if (pos_ < s_.size() && s_[pos_] == '}') {
+                ++pos_;
+                return true;
+            }
+            while (true) {
+                SkipWs();
+                std::string key;
+                if (!ParseString(key)) {
+                    return false;
+                }
+                SkipWs();
+                if (pos_ >= s_.size() || s_[pos_] != ':') {
+                    return false;
+                }
+                ++pos_;
+                JsonValue val;
+                if (!ParseValue(val, depth + 1)) {
+                    return false;
+                }
+                out.objVal.emplace_back(std::move(key), std::move(val));
+                SkipWs();
+                if (pos_ >= s_.size()) {
+                    return false;
+                }
+                if (s_[pos_] == '}') {
+                    ++pos_;
+                    return true;
+                }
+                if (s_[pos_] != ',') {
+                    return false;
+                }
+                ++pos_;
+            }
+        }
+        if (c == '[') {
+            ++pos_;
+            out.type = JsonValue::Type::Array;
+            SkipWs();
+            if (pos_ < s_.size() && s_[pos_] == ']') {
+                ++pos_;
+                return true;
+            }
+            while (true) {
+                JsonValue elem;
+                if (!ParseValue(elem, depth + 1)) {
+                    return false;
+                }
+                out.arrVal.push_back(std::move(elem));
+                SkipWs();
+                if (pos_ >= s_.size()) {
+                    return false;
+                }
+                if (s_[pos_] == ']') {
+                    ++pos_;
+                    return true;
+                }
+                if (s_[pos_] != ',') {
+                    return false;
+                }
+                ++pos_;
+            }
+        }
+        if (c == '"') {
+            out.type = JsonValue::Type::String;
+            return ParseString(out.strVal);
+        }
+        if (c == 't' && s_.substr(pos_, 4) == "true") {
+            pos_ += 4;
+            out.type = JsonValue::Type::Bool;
+            out.boolVal = true;
+            return true;
+        }
+        if (c == 'f' && s_.substr(pos_, 5) == "false") {
+            pos_ += 5;
+            out.type = JsonValue::Type::Bool;
+            out.boolVal = false;
+            return true;
+        }
+        if (c == 'n' && s_.substr(pos_, 4) == "null") {
+            pos_ += 4;
+            out.type = JsonValue::Type::Null;
+            return true;
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) {
+            out.type = JsonValue::Type::Number;
+            return ParseNumber(out.strVal);
+        }
+        return false;
+    }
+
+    std::string_view s_;
+    size_t pos_ = 0;
+};
+
+bool ParseJson(std::string_view body, JsonValue& out) {
+    JsonParser p(body);
+    return p.Parse(out);
+}
+
+bool TryGetBool(const JsonValue& obj, std::string_view key, bool& out) noexcept {
+    const JsonValue* v = obj.Find(key);
+    if (!v || v->type != JsonValue::Type::Bool) {
+        return false;
+    }
+    out = v->boolVal;
+    return true;
+}
+
+bool TryGetString(const JsonValue& obj, std::string_view key, std::string& out) {
+    const JsonValue* v = obj.Find(key);
+    if (!v || v->type != JsonValue::Type::String) {
+        return false;
+    }
+    out = v->strVal;
+    return true;
+}
+
+bool ParseInt64Token(std::string_view tok, int64_t& out) noexcept {
+    tok = TrimAscii(tok);
+    if (tok.empty()) {
+        return false;
+    }
+    int64_t val = 0;
+    const auto [ptr, ec] = std::from_chars(tok.data(), tok.data() + tok.size(), val);
+    if (ec != std::errc{} || ptr != tok.data() + tok.size()) {
+        return false;
+    }
+    out = val;
+    return true;
+}
+
+bool TryGetInt64(const JsonValue& obj, std::string_view key, int64_t& out) noexcept {
+    const JsonValue* v = obj.Find(key);
+    if (!v) {
+        return false;
+    }
+    if (v->type == JsonValue::Type::Number || v->type == JsonValue::Type::String) {
+        return ParseInt64Token(v->strVal, out);
+    }
+    return false;
+}
+
+bool TryGetInt32(const JsonValue& obj, std::string_view key, int32_t& out) noexcept {
+    int64_t v64 = 0;
+    if (!TryGetInt64(obj, key, v64)) {
+        return false;
+    }
+    out = static_cast<int32_t>(std::clamp<int64_t>(v64, -2147483648LL, 2147483647LL));
+    return true;
+}
+
+// ============================================================================
+// Read-only NPAK (RCDATA 201) accessor (zero COM / zero GDI)
+// ============================================================================
+
+struct RawNpakView {
+    const uint8_t* base = nullptr;
+    uint32_t size = 0;
+    uint32_t entryCount = 0;
+    const PakEntry* dir = nullptr;
+
+    void LoadFromModule(HMODULE hMod) noexcept {
+        base = nullptr;
+        size = 0;
+        entryCount = 0;
+        dir = nullptr;
+
+        HRSRC hRes = FindResourceW(hMod, MAKEINTRESOURCEW(kAssetPakResourceId), RT_RCDATA);
+        if (!hRes) {
+            return;
+        }
+        const DWORD resSize = SizeofResource(hMod, hRes);
+        HGLOBAL hMem = LoadResource(hMod, hRes);
+        if (!hMem || resSize < sizeof(PakHeader)) {
+            return;
+        }
+        const auto* ptr = static_cast<const uint8_t*>(LockResource(hMem));
+        if (!ptr) {
+            return;
+        }
+        PakHeader hdr{};
+        std::memcpy(&hdr, ptr, sizeof(PakHeader));
+        if (std::memcmp(hdr.magic, "NPAK", 4) != 0 || hdr.version != kAssetPakVersion) {
+            return;
+        }
+        const uint64_t dirBytes = static_cast<uint64_t>(hdr.entryCount) * sizeof(PakEntry);
+        if (sizeof(PakHeader) + dirBytes > resSize) {
+            return;
+        }
+        base = ptr;
+        size = resSize;
+        entryCount = hdr.entryCount;
+        dir = reinterpret_cast<const PakEntry*>(ptr + sizeof(PakHeader));
+    }
+
+    bool GetPng(uint32_t index, const uint8_t*& outData, uint32_t& outSize) const noexcept {
+        if (!base || !dir || index >= entryCount) {
+            return false;
+        }
+        const PakEntry& e = dir[index];
+        if (e.size == 0 || static_cast<uint64_t>(e.offset) + static_cast<uint64_t>(e.size) > size) {
+            return false;
+        }
+        outData = base + e.offset;
+        outSize = e.size;
+        return true;
+    }
+};
+
+struct SpriteNamePair {
+    const char* name;
+    UiSprite sprite;
+};
+
+inline constexpr SpriteNamePair kAllUiSprites[static_cast<size_t>(UiSprite::Count)] = {
+    { "CatAll",                   UiSprite::CatAll },
+    { "CatGear",                  UiSprite::CatGear },
+    { "CatGearSelected",          UiSprite::CatGearSelected },
+    { "CatWeapon",                UiSprite::CatWeapon },
+    { "CatWeaponSelected",        UiSprite::CatWeaponSelected },
+    { "CatArmor",                 UiSprite::CatArmor },
+    { "CatArmorSelected",         UiSprite::CatArmorSelected },
+    { "CatTools",                 UiSprite::CatTools },
+    { "CatToolsSelected",         UiSprite::CatToolsSelected },
+    { "CatFood",                  UiSprite::CatFood },
+    { "CatFoodSelected",          UiSprite::CatFoodSelected },
+    { "CatConsumables",           UiSprite::CatConsumables },
+    { "CatConsumablesSelected",   UiSprite::CatConsumablesSelected },
+    { "CatCrafting",              UiSprite::CatCrafting },
+    { "CatCraftingSelected",      UiSprite::CatCraftingSelected },
+    { "CatMisc",                  UiSprite::CatMisc },
+    { "CatMiscSelected",          UiSprite::CatMiscSelected },
+    { "CatKeys",                  UiSprite::CatKeys },
+    { "CatKeysSelected",          UiSprite::CatKeysSelected },
+    { "CatTrinkets",              UiSprite::CatTrinkets },
+    { "CatTrinketsSelected",      UiSprite::CatTrinketsSelected },
+    { "TabSelectionRing",         UiSprite::TabSelectionRing },
+    { "SlotBgNormal",             UiSprite::SlotBgNormal },
+    { "SlotBgMasterwork",         UiSprite::SlotBgMasterwork },
+    { "SlotBgMagical",            UiSprite::SlotBgMagical },
+    { "SlotBgPlagued",            UiSprite::SlotBgPlagued },
+    { "SlotBgUnique",             UiSprite::SlotBgUnique },
+    { "SlotSelectedFrame",        UiSprite::SlotSelectedFrame },
+    { "SlotSelectedGlow",         UiSprite::SlotSelectedGlow },
+    { "SlotEquippedBadge",        UiSprite::SlotEquippedBadge },
+    { "SlotCountBackdrop",        UiSprite::SlotCountBackdrop },
+    { "SlotExaltedIndicator",     UiSprite::SlotExaltedIndicator },
+    { "GemSocketEmpty",           UiSprite::GemSocketEmpty },
+    { "PanelBackdropWide",        UiSprite::PanelBackdropWide },
+    { "PanelBackdropSquare",      UiSprite::PanelBackdropSquare },
+    { "HeaderBannerGold",         UiSprite::HeaderBannerGold },
+    { "DividerWicked",            UiSprite::DividerWicked },
+    { "DividerInventory",         UiSprite::DividerInventory },
+    { "OrnamentTopCentre",        UiSprite::OrnamentTopCentre },
+    { "OrnamentGoldFiligree",     UiSprite::OrnamentGoldFiligree },
+    { "ButtonHighlightFrame",     UiSprite::ButtonHighlightFrame },
+    { "ButtonDoubleDiamondFrame", UiSprite::ButtonDoubleDiamondFrame },
+    { "LogoHorizontal",           UiSprite::LogoHorizontal },
+    { "BarHpBack",                UiSprite::BarHpBack },
+    { "BarHpFill",                UiSprite::BarHpFill },
+    { "BarStaminaBack",           UiSprite::BarStaminaBack },
+    { "BarStaminaFill",           UiSprite::BarStaminaFill },
+    { "BarFocusBack",             UiSprite::BarFocusBack },
+    { "BarFocusFill",             UiSprite::BarFocusFill },
+    { "BarMeterFrame",            UiSprite::BarMeterFrame },
+    { "CurrencyGold",             UiSprite::CurrencyGold },
+    { "CurrencySilver",           UiSprite::CurrencySilver },
+    { "CurrencyBronze",           UiSprite::CurrencyBronze },
+    { "CurrencyCrucible",         UiSprite::CurrencyCrucible },
+    { "NavTabStats",              UiSprite::NavTabStats },
+    { "NavTabClasses",            UiSprite::NavTabClasses },
+    { "NavTabInventory",          UiSprite::NavTabInventory },
+    { "NavTabSettings",           UiSprite::NavTabSettings },
+    { "IconSearch",               UiSprite::IconSearch },
+    { "IconIchor",                UiSprite::IconIchor },
+    { "IconPlagueSkull",          UiSprite::IconPlagueSkull },
+};
+
+// ============================================================================
+// Socket helpers
+// ============================================================================
+
+bool SendAll(SOCKET s, const char* data, size_t len) noexcept {
+    size_t sent = 0;
+    while (sent < len) {
+        const size_t chunk = std::min<size_t>(len - sent, 65536u);
+        const int n = ::send(s, data + sent, static_cast<int>(chunk), 0);
+        if (n <= 0) {
+            return false;
+        }
+        sent += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool SendAll(SOCKET s, std::string_view sv) noexcept {
+    return SendAll(s, sv.data(), sv.size());
+}
+
+void ApplySocketTimeouts(SOCKET s, DWORD timeoutMs) noexcept {
+    ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+    ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+}
+
+// ============================================================================
+// HTTP Request / Response types
+// ============================================================================
+
+struct HttpRequest {
+    std::string method;
+    std::string rawTarget;
+    std::string path;
+    std::string query;
+    std::vector<std::pair<std::string, std::string>> headers; // lowercased header names
+    std::string body;
+
+    std::string_view GetHeader(std::string_view lowerName) const noexcept {
+        for (const auto& kv : headers) {
+            if (kv.first == lowerName) {
+                return kv.second;
+            }
+        }
+        return {};
+    }
+};
+
+std::string DetectDevice(const HttpRequest& req) {
+    const std::string mode = ToLowerAscii(GetQueryParam(req.query, "mode"));
+    if (mode == "mobile") {
+        return "mobile";
+    }
+    if (mode == "pc") {
+        return "pc";
+    }
+    const std::string_view chMobile = req.GetHeader("sec-ch-ua-mobile");
+    if (chMobile.find("?1") != std::string_view::npos) {
+        return "mobile";
+    }
+    const std::string ua = ToLowerAscii(req.GetHeader("user-agent"));
+    static constexpr const char* kMobileTokens[] = {
+        "android", "iphone", "ipad", "ipod", "mobile",
+        "harmonyos", "micromessenger", "windows phone"
+    };
+    for (const char* tok : kMobileTokens) {
+        if (ua.find(tok) != std::string::npos) {
+            return "mobile";
+        }
+    }
+    return "pc";
+}
+
+bool IsPublicRoute(std::string_view method, std::string_view path) noexcept {
+    if (method == "OPTIONS") {
+        return true;
+    }
+    if (path == "/" || path == "/pc" || path == "/pc/" ||
+        path == "/mobile" || path == "/mobile/" ||
+        path == "/manifest.json" || path == "/favicon.ico" ||
+        path == "/api/info") {
+        return true;
+    }
+    if (path.rfind("/pc/", 0) == 0 ||
+        path.rfind("/mobile/", 0) == 0 ||
+        path.rfind("/shared/", 0) == 0 ||
+        path.rfind("/icons/", 0) == 0 ||
+        path.rfind("/api/assets/", 0) == 0) {
+        return true;
+    }
+    return false;
+}
+
+bool IsApiRoute(std::string_view path) noexcept {
+    return path == "/api" || path.rfind("/api/", 0) == 0;
+}
+
+void AppendCorsHeaders(std::string& hdr) {
+    hdr += "Access-Control-Allow-Origin: *\r\n";
+    hdr += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
+    hdr += "Access-Control-Allow-Headers: Content-Type, X-NRFW-Pin, Authorization\r\n";
+    hdr += "Access-Control-Allow-Private-Network: true\r\n";
+}
+
+bool SendHttpResponse(SOCKET s, int statusCode, const char* reason,
+                      const char* contentType, const char* data, size_t len,
+                      bool addCors, const char* extraHeaders = nullptr) noexcept {
+    std::string hdr;
+    hdr.reserve(384);
+    char statusLine[96];
+    std::snprintf(statusLine, sizeof(statusLine), "HTTP/1.1 %d %s\r\n", statusCode, reason);
+    hdr += statusLine;
+    if (contentType && contentType[0] != '\0') {
+        hdr += "Content-Type: ";
+        hdr += contentType;
+        hdr += "\r\n";
+    }
+    char clLine[64];
+    std::snprintf(clLine, sizeof(clLine), "Content-Length: %zu\r\n", len);
+    hdr += clLine;
+    hdr += "Connection: close\r\n";
+    if (addCors) {
+        AppendCorsHeaders(hdr);
+    }
+    if (extraHeaders && extraHeaders[0] != '\0') {
+        hdr += extraHeaders;
+    }
+    hdr += "\r\n";
+    if (!SendAll(s, hdr)) {
+        return false;
+    }
+    if (len > 0 && data) {
+        return SendAll(s, data, len);
+    }
+    return true;
+}
+
+bool SendJson(SOCKET s, int statusCode, const char* reason, std::string_view json) noexcept {
+    return SendHttpResponse(s, statusCode, reason, "application/json; charset=utf-8",
+                            json.data(), json.size(), true, "Cache-Control: no-store\r\n");
+}
+
+bool SendJsonError(SOCKET s, int statusCode, const char* reason, std::string_view errCode) noexcept {
+    std::string body = "{\"ok\":false,\"error\":";
+    AppendJsonEscaped(body, errCode);
+    body.push_back('}');
+    return SendJson(s, statusCode, reason, body);
+}
+
+bool SendJsonOk(SOCKET s) noexcept {
+    return SendJson(s, 200, "OK", "{\"ok\":true}");
+}
+
+// ============================================================================
+// Snapshot & Catalog serializers
+// ============================================================================
+
+void AppendAffixJson(std::string& out, const ItemAffixEntry& a) {
+    out += "{\"guid\":";
+    AppendJsonI64Str(out, a.guid);
+    out += ",\"smallRefId\":";
+    AppendJsonI64(out, a.smallRefId);
+    out += ",\"exaltStacks\":";
+    AppendJsonI64(out, a.exaltStacks);
+    out += ",\"level\":";
+    AppendJsonI64(out, a.level);
+    out.push_back('}');
+}
+
+std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
+    std::string out;
+    out.reserve(includeLists ? 16384 : 2048);
+
+    const std::string versionUtf8 = WidePtrToUtf8(kTrainerVersion);
+    const std::string authorUtf8  = moonknight_venompool::provenance::kAuthorDisplayA;
+
+    out += "{\"connected\":";
+    AppendJsonBool(out, snap.connected);
+    out += ",\"inWorld\":";
+    AppendJsonBool(out, snap.inWorld);
+    out += ",\"hasVerifiedFrame\":";
+    AppendJsonBool(out, snap.hasVerifiedFrame);
+    out += ",\"hasPredictedFrame\":";
+    AppendJsonBool(out, snap.hasPredictedFrame);
+    out += ",\"pid\":";
+    AppendJsonU64(out, snap.pid);
+    out += ",\"statusMessage\":";
+    AppendJsonWide(out, snap.statusMessage);
+
+    out += ",\"hp\":";
+    AppendJsonFloatExact(out, snap.hp);
+    out += ",\"maxHp\":";
+    AppendJsonFloatExact(out, snap.maxHp);
+    out += ",\"stamina\":";
+    AppendJsonFloatExact(out, snap.stamina);
+    out += ",\"maxStamina\":";
+    AppendJsonFloatExact(out, snap.maxStamina);
+    out += ",\"focus\":";
+    AppendJsonFloatExact(out, snap.focus);
+    out += ",\"maxFocus\":";
+    AppendJsonFloatExact(out, snap.maxFocus);
+
+    out += ",\"level\":";
+    AppendJsonI64(out, snap.level);
+    out += ",\"experience\":";
+    AppendJsonI64Str(out, snap.experience);
+    out += ",\"activeClassId\":";
+    AppendJsonI64(out, snap.activeClassId);
+    out += ",\"hasCerimCore\":";
+    AppendJsonBool(out, snap.hasCerimCore);
+    out += ",\"cerimCoreCurrency\":";
+    AppendJsonI64(out, snap.cerimCoreCurrency);
+
+    out += ",\"classInsights\":[";
+    bool firstCls = true;
+    for (const auto& cls : trainer::kPlayableClasses) {
+        const ClassInsightEntry* e = snap.FindClassInsight(cls.classId);
+        if (!firstCls) out.push_back(',');
+        firstCls = false;
+        out += "{\"classId\":";
+        AppendJsonI64(out, cls.classId);
+        out += ",\"valid\":";
+        AppendJsonBool(out, e ? e->valid : false);
+        out += ",\"discovered\":";
+        AppendJsonBool(out, e ? e->discovered : false);
+        out += ",\"currentPoints\":";
+        AppendJsonI64(out, e ? e->currentPoints : 0);
+        out += ",\"totalPoints\":";
+        AppendJsonI64(out, e ? e->totalPoints : 0);
+        out.push_back('}');
+    }
+    out.push_back(']');
+
+    out += ",\"gold\":";
+    AppendJsonI64(out, snap.gold);
+    out += ",\"crucibleCurrency\":";
+    AppendJsonI64(out, snap.crucibleCurrency);
+    out += ",\"hasRecipeProgress\":";
+    AppendJsonBool(out, snap.hasRecipeProgress);
+    out += ",\"learnedRecipeCount\":";
+    AppendJsonI64(out, snap.learnedRecipeCount);
+    out += ",\"totalScribeRecipeCount\":";
+    AppendJsonI64(out, snap.totalScribeRecipeCount);
+    out += ",\"unlockRecipesInFlight\":";
+    AppendJsonBool(out, snap.unlockRecipesInFlight);
+    out += ",\"itemTablesReady\":";
+    AppendJsonBool(out, snap.itemTablesReady);
+    out += ",\"simBridgeReady\":";
+    AppendJsonBool(out, snap.simBridgeReady);
+    out += ",\"bagRevision\":";
+    AppendJsonU64(out, snap.bagRevision);
+
+    if (includeLists) {
+        out += ",\"bagItems\":[";
+        for (size_t i = 0; i < snap.bagItems.size(); ++i) {
+            const BagItemSnapshot& item = snap.bagItems[i];
+            if (i > 0) out.push_back(',');
+            out += "{\"slotIndex\":";
+            AppendJsonI64(out, item.slotIndex);
+            out += ",\"refIndex\":";
+            AppendJsonI64(out, item.itemRef.index);
+            out += ",\"refVersion\":";
+            AppendJsonI64(out, item.itemRef.version);
+            out += ",\"itemGuid\":";
+            AppendJsonI64Str(out, item.itemGuid);
+            out += ",\"creationLevel\":";
+            AppendJsonI64(out, item.creationLevel);
+            out += ",\"level\":";
+            AppendJsonI64(out, item.level);
+            out += ",\"rarity\":";
+            AppendJsonI64(out, item.rarity);
+            out += ",\"count\":";
+            AppendJsonI64(out, item.count);
+            out += ",\"equipped\":";
+            AppendJsonBool(out, item.equipped);
+            out += ",\"equipSlotIndex\":";
+            AppendJsonI64(out, item.equipSlotIndex);
+            out += ",\"hasStats\":";
+            AppendJsonBool(out, item.hasStats);
+            out += ",\"hasDurability\":";
+            AppendJsonBool(out, item.hasDurability);
+            out += ",\"durability\":";
+            AppendJsonI64(out, item.durability);
+            out += ",\"maxDurability\":";
+            AppendJsonI64(out, item.maxDurability);
+            out += ",\"hasEnchantment\":";
+            AppendJsonBool(out, item.hasEnchantment);
+            out += ",\"affixCount\":";
+            AppendJsonI64(out, item.affixCount);
+            out += ",\"affixes\":[";
+            const size_t nAff = std::min<size_t>(item.affixCount, kMaxItemAffixes);
+            for (size_t j = 0; j < nAff; ++j) {
+                if (j > 0) out.push_back(',');
+                AppendAffixJson(out, item.affixes[j]);
+            }
+            out += "],\"gemCount\":";
+            AppendJsonI64(out, item.gemCount);
+            out += ",\"extraGemSlots\":";
+            AppendJsonI64(out, item.extraGemSlots);
+            out += ",\"potentialGemSlots\":";
+            AppendJsonI64(out, item.potentialGemSlots);
+            out += ",\"fusionLinks\":";
+            AppendJsonI64(out, item.fusionLinks);
+            out += ",\"storedPotential\":";
+            AppendJsonI64(out, item.storedPotential);
+            out += ",\"gems\":[";
+            const size_t nGem = std::min<size_t>(item.gemCount, kMaxItemGems);
+            for (size_t j = 0; j < nGem; ++j) {
+                if (j > 0) out.push_back(',');
+                out += "{\"gemGuid\":";
+                AppendJsonI64Str(out, item.gems[j].gemGuid);
+                out += ",\"gemSmallRefId\":";
+                AppendJsonI64(out, item.gems[j].gemSmallRefId);
+                out += ",\"enchantment\":";
+                AppendAffixJson(out, item.gems[j].enchantment);
+                out.push_back('}');
+            }
+            out += "],\"facet\":";
+            AppendAffixJson(out, item.facet);
+            out += ",\"hasWeapon\":";
+            AppendJsonBool(out, item.hasWeapon);
+            out += ",\"armamentIdx\":";
+            AppendJsonI64(out, item.armamentIdx);
+            out.push_back('}');
+        }
+        out.push_back(']');
+    }
+
+    const ZoneBoxEntry* heroZone = snap.heroPosValid
+                                       ? FindZoneByPos(snap.heroPosX, snap.heroPosY, snap.heroPosZ)
+                                       : nullptr;
+    out += ",\"heroPosValid\":";
+    AppendJsonBool(out, snap.heroPosValid);
+    out += ",\"heroPos\":{\"x\":";
+    AppendJsonFloat(out, snap.heroPosX);
+    out += ",\"y\":";
+    AppendJsonFloat(out, snap.heroPosY);
+    out += ",\"z\":";
+    AppendJsonFloat(out, snap.heroPosZ);
+    out += "},\"heroZoneZh\":";
+    AppendJsonWidePtr(out, heroZone ? heroZone->zoneZh : L"");
+    out += ",\"heroZoneEn\":";
+    AppendJsonWidePtr(out, heroZone ? heroZone->zoneEn : L"");
+
+    out += ",\"shortcutBridgeReady\":";
+    AppendJsonBool(out, snap.shortcutBridgeReady);
+    out += ",\"shortcutsRevision\":";
+    AppendJsonU64(out, snap.shortcutsRevision);
+
+    if (includeLists) {
+        out += ",\"shortcuts\":[";
+        if (snap.shortcuts) {
+            for (size_t i = 0; i < snap.shortcuts->size(); ++i) {
+                const ShortcutSnapshot& sc = (*snap.shortcuts)[i];
+                if (i > 0) out.push_back(',');
+                out += "{\"entityIndex\":";
+                AppendJsonI64(out, sc.entityIndex);
+                out += ",\"entityVersion\":";
+                AppendJsonI64(out, sc.entityVersion);
+                out += ",\"instanceGuid\":";
+                AppendJsonI64(out, sc.instanceGuid);
+                out += ",\"kind\":";
+                AppendJsonI64(out, static_cast<uint8_t>(sc.kind));
+                out += ",\"isCore\":";
+                AppendJsonBool(out, sc.isCore);
+                out += ",\"isOpen\":";
+                AppendJsonBool(out, sc.isOpen);
+                out += ",\"isReusable\":";
+                AppendJsonBool(out, sc.isReusable);
+                out += ",\"isDisabled\":";
+                AppendJsonBool(out, sc.isDisabled);
+                out += ",\"isMatchedCatalog\":";
+                AppendJsonBool(out, sc.isMatchedCatalog);
+                out += ",\"requiresKey\":";
+                AppendJsonBool(out, sc.requiresKey);
+                out += ",\"isOneWay\":";
+                AppendJsonBool(out, sc.isOneWay);
+                out += ",\"x\":";
+                AppendJsonFloat(out, sc.x);
+                out += ",\"y\":";
+                AppendJsonFloat(out, sc.y);
+                out += ",\"z\":";
+                AppendJsonFloat(out, sc.z);
+                out += ",\"distance\":";
+                AppendJsonFloatExact(out, sc.distance);
+                out += ",\"dx\":";
+                AppendJsonFloat(out, sc.dx);
+                out += ",\"dy\":";
+                AppendJsonFloat(out, sc.dy);
+                out += ",\"dz\":";
+                AppendJsonFloat(out, sc.dz);
+                out += ",\"zoneZh\":";
+                AppendJsonWide(out, sc.zoneZh);
+                out += ",\"zoneEn\":";
+                AppendJsonWide(out, sc.zoneEn);
+                out += ",\"descZh\":";
+                AppendJsonWide(out, sc.descZh);
+                out += ",\"descEn\":";
+                AppendJsonWide(out, sc.descEn);
+                out.push_back('}');
+            }
+        }
+        out.push_back(']');
+    }
+
+    out += ",\"toggles\":{\"lockHp\":";
+    AppendJsonBool(out, snap.lockHp);
+    out += ",\"lockStamina\":";
+    AppendJsonBool(out, snap.lockStamina);
+    out += ",\"infiniteFocus\":";
+    AppendJsonBool(out, snap.infiniteFocus);
+    out += ",\"invincible\":";
+    AppendJsonBool(out, snap.invincible);
+    out += ",\"invisible\":";
+    AppendJsonBool(out, snap.invisible);
+    out += ",\"infiniteDurability\":";
+    AppendJsonBool(out, snap.infiniteDurability);
+    out += "}";
+
+    out += ",\"lastActionSeq\":";
+    AppendJsonU64(out, snap.lastActionSeq);
+    out += ",\"lastActionSuccess\":";
+    AppendJsonBool(out, snap.lastActionSuccess);
+    out += ",\"lastActionMessage\":";
+    AppendJsonWide(out, snap.lastActionMessage);
+    out += ",\"version\":";
+    AppendJsonEscaped(out, versionUtf8);
+    out += ",\"author\":";
+    AppendJsonEscaped(out, authorUtf8);
+    out.push_back('}');
+    return out;
+}
+
+void AppendChannelStatusJson(std::string& out, const ChannelUpdateStatus& c) {
+    out += "{\"channel\":";
+    AppendJsonI64(out, static_cast<uint8_t>(c.channel));
+    out += ",\"phase\":";
+    AppendJsonI64(out, static_cast<uint8_t>(c.phase));
+    out += ",\"localVersion\":";
+    AppendJsonWide(out, c.localVersion);
+    out += ",\"remoteVersion\":";
+    AppendJsonWide(out, c.remoteVersion);
+    out += ",\"publishedAt\":";
+    AppendJsonWide(out, c.publishedAt);
+    out += ",\"changelog\":";
+    AppendJsonWide(out, c.changelog);
+    out += ",\"externalUrl\":";
+    AppendJsonWide(out, c.externalUrl);
+    out += ",\"externalLabel\":";
+    AppendJsonWide(out, c.externalLabel);
+    out += ",\"githubUrl\":";
+    AppendJsonWide(out, c.githubUrl);
+    out += ",\"githubReachable\":";
+    AppendJsonBool(out, c.githubReachable);
+    out += ",\"updateAvailable\":";
+    AppendJsonBool(out, c.updateAvailable);
+    out += ",\"zhPatchDetected\":";
+    AppendJsonBool(out, c.zhPatchDetected);
+    out += ",\"statusSeq\":";
+    AppendJsonU64(out, c.statusSeq);
+    out += ",\"lastSuccess\":";
+    AppendJsonBool(out, c.lastSuccess);
+    out += ",\"statusMessage\":";
+    AppendJsonWide(out, c.statusMessage);
+    out.push_back('}');
+}
+
+std::string SerializeUpdaterStatus(const UpdaterSnapshot& us) {
+    std::string out;
+    out.reserve(1024);
+    out += "{\"ok\":true,\"detectedGameDir\":";
+    AppendJsonWide(out, us.detectedGameDir);
+    out += ",\"gameRunning\":";
+    AppendJsonBool(out, us.gameRunning);
+    out += ",\"config\":{\"gameDirOverride\":";
+    AppendJsonWide(out, us.config.gameDirOverride);
+    out += ",\"language\":";
+    AppendJsonWide(out, us.config.language);
+    out += "},\"trainer\":";
+    AppendChannelStatusJson(out, us.trainer);
+    out += ",\"zhPatch\":";
+    AppendChannelStatusJson(out, us.zhPatch);
+    out.push_back('}');
+    return out;
+}
+
+std::string BuildItemsCatalogJson() {
+    size_t count = 0;
+    const CatalogItem* items = GetCatalogItems(count);
+    std::string out;
+    out.reserve(count * 220u + 64u);
+    out += "{\"count\":";
+    AppendJsonU64(out, count);
+    out += ",\"items\":[";
+    for (size_t i = 0; i < count; ++i) {
+        const CatalogItem& it = items[i];
+        if (i > 0) out.push_back(',');
+        const ItemCapabilities cap = QueryItemCapabilities(it.guid, it.cat);
+        const int32_t icon = FindItemIconAssetIndex(it.guid);
+        out += "{\"guid\":";
+        AppendJsonI64Str(out, it.guid);
+        out += ",\"cat\":";
+        AppendJsonI64(out, static_cast<uint8_t>(it.cat));
+        out += ",\"dropLevel\":";
+        AppendJsonI64(out, it.dropLevel);
+        out += ",\"nameZh\":";
+        AppendJsonWidePtr(out, it.nameZh);
+        out += ",\"nameEn\":";
+        AppendJsonWidePtr(out, it.nameEn);
+        out += ",\"subTag\":";
+        AppendJsonWidePtr(out, it.subTag);
+        out += ",\"maxStack\":";
+        AppendJsonI64(out, it.maxStack);
+        out += ",\"isUnique\":";
+        AppendJsonBool(out, it.isUnique);
+        out += ",\"icon\":";
+        AppendJsonI64(out, icon);
+        out += ",\"cap\":{\"stackable\":";
+        AppendJsonBool(out, cap.isStackable);
+        out += ",\"enchantable\":";
+        AppendJsonBool(out, cap.isEnchantable);
+        out += ",\"stats\":";
+        AppendJsonBool(out, cap.hasStatsAndDurability);
+        out += ",\"potential\":";
+        AppendJsonBool(out, cap.usesPotential);
+        out += ",\"links\":";
+        AppendJsonBool(out, cap.canAddFusionLinks);
+        out += ",\"sockets\":";
+        AppendJsonBool(out, cap.canHaveSockets);
+        out += ",\"maxRarity\":";
+        AppendJsonI64(out, cap.maxSafeForcedRarity);
+        out += "}}";
+    }
+    out += "]}";
+    return out;
+}
+
+std::string BuildAffixesCatalogJson() {
+    size_t count = 0;
+    const CatalogAffix* affixes = GetCatalogAffixes(count);
+    std::string out;
+    out.reserve(count * 160u + 64u);
+    out += "{\"count\":";
+    AppendJsonU64(out, count);
+    out += ",\"affixes\":[";
+    for (size_t i = 0; i < count; ++i) {
+        const CatalogAffix& a = affixes[i];
+        if (i > 0) out.push_back(',');
+        out += "{\"guid\":";
+        AppendJsonI64Str(out, a.guid);
+        out += ",\"groupType\":";
+        AppendJsonI64(out, a.groupType);
+        out += ",\"enchType\":";
+        AppendJsonI64(out, a.enchType);
+        out += ",\"nameZh\":";
+        AppendJsonWidePtr(out, a.nameZh);
+        out += ",\"nameEn\":";
+        AppendJsonWidePtr(out, a.nameEn);
+        out += ",\"internalName\":";
+        AppendJsonWidePtr(out, a.internalName);
+        out.push_back('}');
+    }
+    out += "]}";
+    return out;
+}
+
+std::string BuildClassesCatalogJson() {
+    std::string out;
+    out.reserve(3072);
+    out += "{\"classes\":[";
+    for (size_t i = 0; i < trainer::kPlayableClasses.size(); ++i) {
+        const auto& c = trainer::kPlayableClasses[i];
+        if (i > 0) out.push_back(',');
+        out += "{\"classId\":";
+        AppendJsonI64(out, c.classId);
+        out += ",\"nameZh\":";
+        AppendJsonWidePtr(out, c.nameZh);
+        out += ",\"nameEn\":";
+        AppendJsonWidePtr(out, c.nameEn);
+        out += ",\"factionId\":";
+        AppendJsonI64(out, c.factionId);
+        out += ",\"factionZh\":";
+        AppendJsonWidePtr(out, c.factionZh);
+        out += ",\"factionEn\":";
+        AppendJsonWidePtr(out, c.factionEn);
+        out += ",\"icon\":";
+        AppendJsonI64(out, FindClassIconAssetIndex(c.classId));
+        out.push_back('}');
+    }
+    out += "]}";
+    return out;
+}
+
+std::string BuildSpritesManifestJson(uint32_t entryCount) {
+    std::string out;
+    out.reserve(2048);
+    out += "{\"sprites\":{";
+    for (size_t i = 0; i < std::size(kAllUiSprites); ++i) {
+        if (i > 0) out.push_back(',');
+        AppendJsonEscaped(out, kAllUiSprites[i].name);
+        out.push_back(':');
+        AppendJsonU64(out, GetUiSpriteAssetIndex(kAllUiSprites[i].sprite));
+    }
+    out += "},\"classIcons\":{";
+    bool first = true;
+    for (const auto& c : trainer::kPlayableClasses) {
+        const int32_t idx = FindClassIconAssetIndex(c.classId);
+        if (idx < 0) continue;
+        if (!first) out.push_back(',');
+        first = false;
+        char kbuf[16];
+        std::snprintf(kbuf, sizeof(kbuf), "\"%d\":", c.classId);
+        out += kbuf;
+        AppendJsonI64(out, idx);
+    }
+    const int32_t cerimIdx = FindClassIconAssetIndex(42);
+    if (cerimIdx >= 0) {
+        if (!first) out.push_back(',');
+        out += "\"42\":";
+        AppendJsonI64(out, cerimIdx);
+    }
+    out += "},\"entryCount\":";
+    AppendJsonU64(out, entryCount > 0 ? entryCount : GetTotalPackedAssetCount());
+    out.push_back('}');
+    return out;
+}
+
+// ============================================================================
+// LAN / VPN Endpoint Enumeration & mDNS Helpers
+// ============================================================================
+
+bool ContainsAnyTokenWide(const std::wstring& lower, const wchar_t* const* tokens, size_t count) noexcept {
+    for (size_t i = 0; i < count; ++i) {
+        if (lower.find(tokens[i]) != std::wstring::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::wstring ToLowerWideLocal(const wchar_t* s) {
+    if (!s) return {};
+    std::wstring out;
+    for (size_t i = 0; s[i] != L'\0'; ++i) {
+        out.push_back(static_cast<wchar_t>(std::towlower(static_cast<wint_t>(s[i]))));
+    }
+    return out;
+}
+
+std::string MakeSafeDnsHost(std::string_view raw) {
+    std::string out;
+    out.reserve(std::min<size_t>(raw.size(), 48));
+    bool prevDash = false;
+    for (unsigned char c : raw) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            out.push_back(static_cast<char>(c));
+            prevDash = false;
+        } else if (!out.empty() && !prevDash) {
+            out.push_back('-');
+            prevDash = true;
+        }
+        if (out.size() >= 48) {
+            break;
+        }
+    }
+    while (!out.empty() && out.back() == '-') {
+        out.pop_back();
+    }
+    return out.empty() ? std::string("NRFW-PC") : out;
+}
+
+std::vector<NetworkEndpoint> EnumerateNetworkEndpoints() {
+    std::vector<NetworkEndpoint> results;
+
+    ULONG bufLen = 16384;
+    std::vector<uint8_t> buf(bufLen);
+    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    DWORD ret = GetAdaptersAddresses(AF_INET, flags, nullptr,
+                                     reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()), &bufLen);
+    if (ret == ERROR_BUFFER_OVERFLOW) {
+        buf.resize(bufLen);
+        ret = GetAdaptersAddresses(AF_INET, flags, nullptr,
+                                   reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()), &bufLen);
+    }
+    if (ret != NO_ERROR) {
+        return results;
+    }
+
+    static constexpr const wchar_t* kVpnTokens[] = {
+        L"tailscale", L"zerotier", L"wireguard", L"wintun", L"tap",
+        L"openvpn", L"radmin", L"hamachi", L"clash", L"mihomo", L"vpn", L"utun"
+    };
+    static constexpr const wchar_t* kVirtualExcludeTokens[] = {
+        L"wsl", L"hyper-v", L"vethernet", L"docker", L"vmware", L"virtualbox",
+        L"vbox", L"loopback", L"teredo", L"isatap", L"npcap", L"bluetooth", L"pseudo"
+    };
+
+    for (auto* aa = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()); aa != nullptr; aa = aa->Next) {
+        if (aa->OperStatus != IfOperStatusUp) {
+            continue;
+        }
+        if (aa->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
+            continue;
+        }
+        const std::wstring friendlyLower = ToLowerWideLocal(aa->FriendlyName);
+        const std::wstring descLower = ToLowerWideLocal(aa->Description);
+        const std::string adapterName = aa->FriendlyName ? WidePtrToUtf8(aa->FriendlyName)
+                                                         : WidePtrToUtf8(aa->Description);
+
+        const bool nameIsVpn = ContainsAnyTokenWide(friendlyLower, kVpnTokens, std::size(kVpnTokens)) ||
+                               ContainsAnyTokenWide(descLower, kVpnTokens, std::size(kVpnTokens));
+        const bool typeIsVpn = (aa->IfType == IF_TYPE_TUNNEL ||
+                                aa->IfType == IF_TYPE_PROP_VIRTUAL ||
+                                aa->IfType == IF_TYPE_PPP);
+        const bool isVirtualExclude = ContainsAnyTokenWide(friendlyLower, kVirtualExcludeTokens, std::size(kVirtualExcludeTokens)) ||
+                                      ContainsAnyTokenWide(descLower, kVirtualExcludeTokens, std::size(kVirtualExcludeTokens));
+        const bool isPhysicalLanType = (aa->IfType == IF_TYPE_ETHERNET_CSMACD ||
+                                        aa->IfType == IF_TYPE_IEEE80211);
+
+        for (auto* ua = aa->FirstUnicastAddress; ua != nullptr; ua = ua->Next) {
+            if (!ua->Address.lpSockaddr || ua->Address.lpSockaddr->sa_family != AF_INET) {
+                continue;
+            }
+            const auto* sin = reinterpret_cast<const sockaddr_in*>(ua->Address.lpSockaddr);
+            const uint32_t ipNet = sin->sin_addr.S_un.S_addr;
+            const uint8_t b0 = static_cast<uint8_t>(ipNet & 0xFFu);
+            const uint8_t b1 = static_cast<uint8_t>((ipNet >> 8) & 0xFFu);
+            if (b0 == 127) {
+                continue; // loopback
+            }
+            if (b0 == 169 && b1 == 254) {
+                continue; // APIPA link-local
+            }
+            char ipBuf[INET_ADDRSTRLEN]{};
+            if (!inet_ntop(AF_INET, &sin->sin_addr, ipBuf, sizeof(ipBuf))) {
+                continue;
+            }
+
+            const bool isCgnat = (b0 == 100 && b1 >= 64 && b1 <= 127);
+            std::string kind = "other";
+            int priority = 20;
+
+            if (isCgnat || typeIsVpn || nameIsVpn) {
+                kind = "vpn";
+                priority = isCgnat ? 80 : 70;
+            } else if (isPhysicalLanType && !isVirtualExclude) {
+                kind = "lan";
+                if (b0 == 192 && b1 == 168) {
+                    priority = 150;
+                } else if (b0 == 10) {
+                    priority = 130;
+                } else if (b0 == 172 && b1 >= 16 && b1 <= 31) {
+                    priority = 110;
+                } else {
+                    priority = 90;
+                }
+            } else {
+                kind = "other";
+                priority = 20;
+            }
+
+            bool dup = false;
+            for (const auto& existing : results) {
+                if (existing.ip == ipBuf) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                results.push_back(NetworkEndpoint{ ipBuf, adapterName, std::move(kind), priority });
+            }
+        }
+    }
+
+    std::sort(results.begin(), results.end(), [](const NetworkEndpoint& a, const NetworkEndpoint& b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        return a.ip < b.ip;
+    });
+    return results;
+}
+
+std::vector<NetworkEndpoint> OrderEndpointsWithPreferred(std::vector<NetworkEndpoint> eps,
+                                                         std::string_view preferredIp) {
+    if (!preferredIp.empty()) {
+        for (size_t i = 0; i < eps.size(); ++i) {
+            if (eps[i].ip == preferredIp) {
+                if (i > 0) {
+                    NetworkEndpoint chosen = std::move(eps[i]);
+                    eps.erase(eps.begin() + static_cast<ptrdiff_t>(i));
+                    eps.insert(eps.begin(), std::move(chosen));
+                }
+                break;
+            }
+        }
+    }
+    return eps;
+}
+
+// ============================================================================
+// Minimal RFC 6762 / RFC 6763 DNS-SD / mDNS Wire Codec
+// ============================================================================
+
+inline constexpr const char* kMdnsMulticastIp = "224.0.0.251";
+inline constexpr const char* kMdnsServicesPtr = "_services._dns-sd._udp.local.";
+inline constexpr uint16_t kDnsTypeA   = 1;
+inline constexpr uint16_t kDnsTypePTR = 12;
+inline constexpr uint16_t kDnsTypeTXT = 16;
+inline constexpr uint16_t kDnsTypeSRV = 33;
+inline constexpr uint16_t kDnsTypeANY = 255;
+inline constexpr uint16_t kDnsClassIN = 0x0001;
+inline constexpr uint16_t kDnsClassINFlush = 0x8001;
+inline constexpr uint32_t kMdnsDefaultTtl = 120;
+
+void WriteU16BE(std::vector<uint8_t>& buf, uint16_t v) {
+    buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    buf.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+void WriteU32BE(std::vector<uint8_t>& buf, uint32_t v) {
+    buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+    buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    buf.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+uint16_t ReadU16BE(const uint8_t* p) noexcept {
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+}
+
+void WriteDnsName(std::vector<uint8_t>& buf, std::string_view name) {
+    while (!name.empty() && name.back() == '.') {
+        name.remove_suffix(1);
+    }
+    size_t pos = 0;
+    while (pos < name.size()) {
+        const size_t dot = name.find('.', pos);
+        const std::string_view label = (dot == std::string_view::npos)
+                                           ? name.substr(pos)
+                                           : name.substr(pos, dot - pos);
+        if (!label.empty()) {
+            const size_t len = std::min<size_t>(label.size(), 63u);
+            buf.push_back(static_cast<uint8_t>(len));
+            buf.insert(buf.end(), label.data(), label.data() + len);
+        }
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        pos = dot + 1;
+    }
+    buf.push_back(0u);
+}
+
+void AppendDnsRR(std::vector<uint8_t>& buf, std::string_view name,
+                 uint16_t type, uint16_t cls, uint32_t ttl,
+                 const std::vector<uint8_t>& rdata) {
+    WriteDnsName(buf, name);
+    WriteU16BE(buf, type);
+    WriteU16BE(buf, cls);
+    WriteU32BE(buf, ttl);
+    WriteU16BE(buf, static_cast<uint16_t>(rdata.size()));
+    buf.insert(buf.end(), rdata.begin(), rdata.end());
+}
+
+void AppendDnsPtrRR(std::vector<uint8_t>& buf, std::string_view owner,
+                    std::string_view target, uint32_t ttl) {
+    std::vector<uint8_t> rdata;
+    WriteDnsName(rdata, target);
+    // Shared PTR records MUST NOT set cache-flush bit.
+    AppendDnsRR(buf, owner, kDnsTypePTR, kDnsClassIN, ttl, rdata);
+}
+
+void AppendDnsSrvRR(std::vector<uint8_t>& buf, std::string_view owner,
+                    uint16_t port, std::string_view targetHost, uint32_t ttl) {
+    std::vector<uint8_t> rdata;
+    WriteU16BE(rdata, 0); // priority
+    WriteU16BE(rdata, 0); // weight
+    WriteU16BE(rdata, port);
+    WriteDnsName(rdata, targetHost);
+    AppendDnsRR(buf, owner, kDnsTypeSRV, kDnsClassINFlush, ttl, rdata);
+}
+
+void AppendTxtPair(std::vector<uint8_t>& rdata, std::string_view kv) {
+    if (kv.empty()) return;
+    const size_t len = std::min<size_t>(kv.size(), 255u);
+    rdata.push_back(static_cast<uint8_t>(len));
+    rdata.insert(rdata.end(), kv.data(), kv.data() + len);
+}
+
+void AppendDnsTxtRR(std::vector<uint8_t>& buf, std::string_view owner,
+                    const std::vector<std::string>& pairs, uint32_t ttl) {
+    std::vector<uint8_t> rdata;
+    for (const auto& kv : pairs) {
+        AppendTxtPair(rdata, kv);
+    }
+    if (rdata.empty()) {
+        rdata.push_back(0u);
+    }
+    AppendDnsRR(buf, owner, kDnsTypeTXT, kDnsClassINFlush, ttl, rdata);
+}
+
+void AppendDnsARRs(std::vector<uint8_t>& buf, std::string_view owner,
+                   const std::vector<NetworkEndpoint>& eps, uint32_t ttl) {
+    size_t added = 0;
+    for (const auto& ep : eps) {
+        if (added >= 6) break;
+        in_addr ina{};
+        if (inet_pton(AF_INET, ep.ip.c_str(), &ina) != 1) {
+            continue;
+        }
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&ina.S_un.S_addr);
+        std::vector<uint8_t> rdata(bytes, bytes + 4);
+        AppendDnsRR(buf, owner, kDnsTypeA, kDnsClassINFlush, ttl, rdata);
+        ++added;
+    }
+}
+
+bool ReadDnsName(const uint8_t* pkt, size_t pktLen, size_t offset,
+                 std::string& outName, size_t& outNextOffset) {
+    outName.clear();
+    outNextOffset = offset;
+    bool jumped = false;
+    size_t cur = offset;
+    int jumps = 0;
+
+    while (cur < pktLen) {
+        const uint8_t len = pkt[cur];
+        if (len == 0) {
+            if (!jumped) {
+                outNextOffset = cur + 1;
+            }
+            return true;
+        }
+        if ((len & 0xC0u) == 0xC0u) {
+            if (cur + 1 >= pktLen || ++jumps > 16) {
+                return false;
+            }
+            const size_t ptr = ((static_cast<size_t>(len) & 0x3Fu) << 8) | pkt[cur + 1];
+            if (ptr >= pktLen) {
+                return false;
+            }
+            if (!jumped) {
+                outNextOffset = cur + 2;
+                jumped = true;
+            }
+            cur = ptr;
+            continue;
+        }
+        if ((len & 0xC0u) != 0) {
+            return false; // reserved label type
+        }
+        if (cur + 1 + len > pktLen) {
+            return false;
+        }
+        if (!outName.empty()) {
+            outName.push_back('.');
+        }
+        outName.append(reinterpret_cast<const char*>(pkt + cur + 1), len);
+        cur += 1 + len;
+    }
+    return false;
+}
+
+std::string NormalizeDnsName(std::string_view n) {
+    while (!n.empty() && n.back() == '.') {
+        n.remove_suffix(1);
+    }
+    return ToLowerAscii(n);
+}
+
+} // namespace
+
+// ============================================================================
+// RemoteServer::Impl
+// ============================================================================
+
+struct RemoteServer::Impl {
+    TrainerEngine* engine = nullptr;
+    UpdateManager* updater = nullptr;
+
+    std::atomic<bool> running{false};
+    std::atomic<bool> mdnsRunning{false};
+    std::atomic<bool> stop{false};
+    std::atomic<uint16_t> port{kDefaultPort};
+    std::atomic<bool> englishUi{false};
+    std::atomic<uint64_t> shortcutsLeaseUntilMs{0};
+    std::atomic<int> activeClients{0};
+
+    mutable std::mutex stateMu;
+    std::string pin;
+    std::string preferredIp;
+    std::function<void(bool)> langCallback;
+
+    std::mutex mdnsMu;
+    std::vector<uint32_t> mdnsJoinedIfaces; // network byte order IPv4 addresses
+
+    bool wsaStarted = false;
+    SOCKET listenSock = INVALID_SOCKET;
+    SOCKET mdnsSock = INVALID_SOCKET;
+    std::thread acceptThread;
+    std::thread mdnsThread;
+
+    std::mutex clientsMu;
+    std::condition_variable clientsCv;
+    std::vector<SOCKET> activeSockets;
+
+    WebAssetsLoader webAssets;
+    RawNpakView npak;
+    std::string hostName;
+    std::string mdnsSafeHost;
+
+    std::once_flag itemsOnce;
+    std::string itemsJson;
+    std::once_flag affixesOnce;
+    std::string affixesJson;
+    std::once_flag classesOnce;
+    std::string classesJson;
+    std::once_flag spritesOnce;
+    std::string spritesJson;
+
+    Impl(TrainerEngine* e, UpdateManager* u) : engine(e), updater(u) {
+        hostName = GetComputerNameUtf8();
+        mdnsSafeHost = MakeSafeDnsHost(hostName);
+    }
+
+    std::string GetPreferredIpCopy() const {
+        std::lock_guard<std::mutex> lock(stateMu);
+        return preferredIp;
+    }
+
+    void SetPreferredIpValue(const std::string& ip) {
+        std::lock_guard<std::mutex> lock(stateMu);
+        preferredIp = ip;
+    }
+
+    std::vector<NetworkEndpoint> GetOrderedEndpoints() const {
+        return OrderEndpointsWithPreferred(EnumerateNetworkEndpoints(), GetPreferredIpCopy());
+    }
+
+    std::string GetPinCopy() const {
+        std::lock_guard<std::mutex> lock(stateMu);
+        return pin;
+    }
+
+    void SetPinValue(const std::string& p) {
+        std::lock_guard<std::mutex> lock(stateMu);
+        pin = p;
+    }
+
+    bool CheckRequestPin(const HttpRequest& req) const {
+        const std::string expected = GetPinCopy();
+        if (expected.empty()) {
+            return true;
+        }
+        const std::string_view hdrPin = req.GetHeader("x-nrfw-pin");
+        if (!hdrPin.empty() && ConstantTimeEquals(TrimAscii(hdrPin), expected)) {
+            return true;
+        }
+        const std::string_view auth = req.GetHeader("authorization");
+        if (auth.size() > 7 && IEqualsAscii(auth.substr(0, 7), "bearer ")) {
+            const std::string_view token = TrimAscii(auth.substr(7));
+            if (ConstantTimeEquals(token, expected)) {
+                return true;
+            }
+        }
+        const std::string qPin = GetQueryParam(req.query, "pin");
+        if (!qPin.empty() && ConstantTimeEquals(qPin, expected)) {
+            return true;
+        }
+        return false;
+    }
+
+    void RegisterClientSocket(SOCKET s) {
+        std::lock_guard<std::mutex> lock(clientsMu);
+        activeSockets.push_back(s);
+    }
+
+    void UnregisterClientSocket(SOCKET s) {
+        std::lock_guard<std::mutex> lock(clientsMu);
+        auto it = std::find(activeSockets.begin(), activeSockets.end(), s);
+        if (it != activeSockets.end()) {
+            activeSockets.erase(it);
+        }
+    }
+
+    void CloseAllClientSockets() {
+        std::lock_guard<std::mutex> lock(clientsMu);
+        for (SOCKET s : activeSockets) {
+            if (s != INVALID_SOCKET) {
+                ::shutdown(s, SD_BOTH);
+                ::closesocket(s);
+            }
+        }
+        activeSockets.clear();
+    }
+
+    bool ReadHttpRequest(SOCKET s, HttpRequest& req, int& outErrStatus, const char*& outErrReason) const {
+        outErrStatus = 400;
+        outErrReason = "Bad Request";
+
+        std::string buf;
+        buf.reserve(2048);
+        size_t headerEnd = std::string::npos;
+
+        while (headerEnd == std::string::npos) {
+            if (stop.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            char tmp[2048];
+            const int n = ::recv(s, tmp, sizeof(tmp), 0);
+            if (n <= 0) {
+                return false;
+            }
+            buf.append(tmp, static_cast<size_t>(n));
+            headerEnd = buf.find("\r\n\r\n");
+            if (headerEnd == std::string::npos && buf.size() > kMaxHeaderBytes) {
+                outErrStatus = 431;
+                outErrReason = "Request Header Fields Too Large";
+                return false;
+            }
+        }
+        if (headerEnd > kMaxHeaderBytes) {
+            outErrStatus = 431;
+            outErrReason = "Request Header Fields Too Large";
+            return false;
+        }
+
+        const std::string_view headerBlock(buf.data(), headerEnd);
+        const size_t firstLineEnd = headerBlock.find("\r\n");
+        const std::string_view requestLine = (firstLineEnd == std::string_view::npos)
+                                                 ? headerBlock
+                                                 : headerBlock.substr(0, firstLineEnd);
+
+        const size_t sp1 = requestLine.find(' ');
+        if (sp1 == std::string_view::npos) {
+            return false;
+        }
+        const size_t sp2 = requestLine.find(' ', sp1 + 1);
+        if (sp2 == std::string_view::npos) {
+            return false;
+        }
+        req.method.assign(requestLine.substr(0, sp1));
+        req.rawTarget.assign(requestLine.substr(sp1 + 1, sp2 - sp1 - 1));
+
+        // Parse headers
+        if (firstLineEnd != std::string_view::npos) {
+            size_t pos = firstLineEnd + 2;
+            while (pos < headerBlock.size()) {
+                const size_t eol = headerBlock.find("\r\n", pos);
+                const std::string_view line = (eol == std::string_view::npos)
+                                                  ? headerBlock.substr(pos)
+                                                  : headerBlock.substr(pos, eol - pos);
+                const size_t colon = line.find(':');
+                if (colon != std::string_view::npos) {
+                    std::string name = ToLowerAscii(TrimAscii(line.substr(0, colon)));
+                    std::string val(TrimAscii(line.substr(colon + 1)));
+                    req.headers.emplace_back(std::move(name), std::move(val));
+                }
+                if (eol == std::string_view::npos) {
+                    break;
+                }
+                pos = eol + 2;
+            }
+        }
+
+        // Split target into path + query and validate against traversal
+        if (req.rawTarget == "*" && req.method == "OPTIONS") {
+            req.path = "*";
+            req.query.clear();
+        } else {
+            const size_t qPos = req.rawTarget.find('?');
+            const std::string_view rawPath = (qPos == std::string_view::npos)
+                                                 ? std::string_view(req.rawTarget)
+                                                 : std::string_view(req.rawTarget).substr(0, qPos);
+            if (qPos != std::string_view::npos) {
+                req.query.assign(std::string_view(req.rawTarget).substr(qPos + 1));
+            }
+            if (rawPath.find("..") != std::string_view::npos ||
+                rawPath.find('\\') != std::string_view::npos) {
+                outErrStatus = 400;
+                outErrReason = "Bad Request";
+                return false;
+            }
+            std::string decodedPath;
+            if (!UrlDecode(rawPath, decodedPath) || !IsSafeUrlPath(decodedPath)) {
+                outErrStatus = 400;
+                outErrReason = "Bad Request";
+                return false;
+            }
+            req.path = std::move(decodedPath);
+        }
+
+        // Read optional body via Content-Length
+        size_t contentLength = 0;
+        const std::string_view clHdr = req.GetHeader("content-length");
+        if (!clHdr.empty()) {
+            const std::string_view trimmed = TrimAscii(clHdr);
+            int64_t parsed = -1;
+            if (!ParseInt64Token(trimmed, parsed) || parsed < 0) {
+                outErrStatus = 400;
+                outErrReason = "Bad Request";
+                return false;
+            }
+            if (static_cast<uint64_t>(parsed) > kMaxBodyBytes) {
+                outErrStatus = 413;
+                outErrReason = "Payload Too Large";
+                return false;
+            }
+            contentLength = static_cast<size_t>(parsed);
+        }
+
+        const size_t bodyStart = headerEnd + 4;
+        if (buf.size() > bodyStart) {
+            req.body.assign(buf.data() + bodyStart, buf.size() - bodyStart);
+        }
+        if (req.body.size() > contentLength) {
+            req.body.resize(contentLength);
+        }
+        while (req.body.size() < contentLength) {
+            if (stop.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            char tmp[4096];
+            const size_t remain = contentLength - req.body.size();
+            const int toRead = static_cast<int>(std::min<size_t>(remain, sizeof(tmp)));
+            const int n = ::recv(s, tmp, toRead, 0);
+            if (n <= 0) {
+                return false;
+            }
+            req.body.append(tmp, static_cast<size_t>(n));
+        }
+
+        return true;
+    }
+
+    void HandleSse(SOCKET s) {
+        std::string hdr;
+        hdr.reserve(384);
+        hdr += "HTTP/1.1 200 OK\r\n";
+        hdr += "Content-Type: text/event-stream; charset=utf-8\r\n";
+        hdr += "Cache-Control: no-cache\r\n";
+        hdr += "Connection: keep-alive\r\n";
+        hdr += "X-Accel-Buffering: no\r\n";
+        AppendCorsHeaders(hdr);
+        hdr += "\r\n";
+        if (!SendAll(s, hdr)) {
+            return;
+        }
+
+        auto sendEvent = [&](const char* eventName, const std::string& json) -> bool {
+            std::string frame;
+            frame.reserve(json.size() + 32);
+            frame += "event: ";
+            frame += eventName;
+            frame += "\ndata: ";
+            frame += json;
+            frame += "\n\n";
+            return SendAll(s, frame);
+        };
+
+        LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
+        uint64_t lastBagRev = snap.bagRevision;
+        uint64_t lastShortRev = snap.shortcutsRevision;
+
+        if (!sendEvent("snapshot", SerializeSnapshot(snap, true))) {
+            return;
+        }
+
+        auto lastPing = std::chrono::steady_clock::now();
+        while (!stop.load(std::memory_order_relaxed)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(kSseIntervalMs));
+            if (stop.load(std::memory_order_relaxed)) {
+                break;
+            }
+
+            snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
+            if (snap.bagRevision != lastBagRev || snap.shortcutsRevision != lastShortRev) {
+                lastBagRev = snap.bagRevision;
+                lastShortRev = snap.shortcutsRevision;
+                if (!sendEvent("snapshot", SerializeSnapshot(snap, true))) {
+                    break;
+                }
+            } else {
+                if (!sendEvent("vitals", SerializeSnapshot(snap, false))) {
+                    break;
+                }
+            }
+
+            const auto now = std::chrono::steady_clock::now();
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPing).count() >= kSsePingEveryMs) {
+                lastPing = now;
+                if (!SendAll(s, ": ping\n\n")) {
+                    break;
+                }
+            }
+        }
+    }
+
+    static void SendRedirect302(SOCKET s, const std::string& location) noexcept {
+        std::string hdr;
+        hdr.reserve(256);
+        hdr += "HTTP/1.1 302 Found\r\nLocation: ";
+        hdr += location;
+        hdr += "\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+        SendAll(s, hdr);
+    }
+
+    static std::string SanitizeQueryForRedirect(std::string_view q) {
+        std::string out;
+        out.reserve(q.size());
+        for (unsigned char c : q) {
+            if (c >= 0x21u && c <= 0x7Eu) {
+                out.push_back(static_cast<char>(c));
+            }
+        }
+        return out;
+    }
+
+    void HandleStatic(SOCKET s, const HttpRequest& req) {
+        if (req.path == "/pc" || req.path == "/mobile") {
+            std::string location = req.path;
+            location.push_back('/');
+            if (!req.query.empty()) {
+                const std::string safeQ = SanitizeQueryForRedirect(req.query);
+                if (!safeQ.empty()) {
+                    location.push_back('?');
+                    location += safeQ;
+                }
+            }
+            SendRedirect302(s, location);
+            return;
+        }
+
+        std::string lookup;
+        if (req.path == "/pc/") {
+            lookup = "pc/index.html";
+        } else if (req.path == "/mobile/") {
+            lookup = "mobile/index.html";
+        } else {
+            lookup = req.path.substr(1);
+        }
+
+        const WebAssetView view = webAssets.Find(lookup);
+        if (!view.valid()) {
+            if (req.path == "/favicon.ico") {
+                const WebAssetView fav = webAssets.Find("icons/icon-192.png");
+                if (fav.valid()) {
+                    SendHttpResponse(s, 200, "OK", fav.contentType,
+                                     reinterpret_cast<const char*>(fav.data), fav.size, false,
+                                     "Cache-Control: public, max-age=86400\r\n");
+                    return;
+                }
+                const uint8_t* pngData = nullptr;
+                uint32_t pngSize = 0;
+                if (npak.GetPng(GetUiSpriteAssetIndex(UiSprite::IconIchor), pngData, pngSize)) {
+                    SendHttpResponse(s, 200, "OK", "image/png",
+                                     reinterpret_cast<const char*>(pngData), pngSize, false,
+                                     "Cache-Control: public, max-age=86400\r\n");
+                } else {
+                    SendHttpResponse(s, 204, "No Content", nullptr, nullptr, 0, false,
+                                     "Cache-Control: public, max-age=86400\r\n");
+                }
+                return;
+            }
+            const char* msg = "Not Found";
+            SendHttpResponse(s, 404, "Not Found", "text/plain; charset=utf-8",
+                             msg, std::strlen(msg), false, "Cache-Control: no-store\r\n");
+            return;
+        }
+
+        const bool isHtml = (std::strstr(view.contentType, "text/html") != nullptr);
+        const char* cacheHdr = isHtml ? "Cache-Control: no-cache\r\n"
+                                      : "Cache-Control: public, max-age=300\r\n";
+        SendHttpResponse(s, 200, "OK", view.contentType,
+                         reinterpret_cast<const char*>(view.data), view.size, false, cacheHdr);
+    }
+
+    void HandleApiAssets(SOCKET s, const HttpRequest& req) {
+        if (req.path == "/api/assets/sprites.json") {
+            std::call_once(spritesOnce, [this]() {
+                spritesJson = BuildSpritesManifestJson(npak.entryCount);
+            });
+            SendHttpResponse(s, 200, "OK", "application/json; charset=utf-8",
+                             spritesJson.data(), spritesJson.size(), true,
+                             "Cache-Control: public, max-age=3600\r\n");
+            return;
+        }
+
+        const std::string_view prefix = "/api/assets/";
+        std::string_view rest = std::string_view(req.path).substr(prefix.size());
+        if (rest.size() <= 4 || rest.substr(rest.size() - 4) != ".png") {
+            SendJsonError(s, 404, "Not Found", "asset_not_found");
+            return;
+        }
+        rest.remove_suffix(4);
+        int64_t idx = -1;
+        if (!ParseInt64Token(rest, idx) || idx < 0 || idx > 0x7FFFFFFFLL) {
+            SendJsonError(s, 400, "Bad Request", "invalid_asset_index");
+            return;
+        }
+        const uint8_t* pngData = nullptr;
+        uint32_t pngSize = 0;
+        if (!npak.GetPng(static_cast<uint32_t>(idx), pngData, pngSize)) {
+            SendJsonError(s, 404, "Not Found", "asset_not_found");
+            return;
+        }
+        SendHttpResponse(s, 200, "OK", "image/png",
+                         reinterpret_cast<const char*>(pngData), pngSize, true,
+                         "Cache-Control: public, max-age=31536000, immutable\r\n");
+    }
+
+    void HandleApiInfo(SOCKET s, const HttpRequest& req) {
+        const auto endpoints = GetOrderedEndpoints();
+        const std::string expectedPin = GetPinCopy();
+        const bool pinRequired = !expectedPin.empty();
+        const bool pinValid = CheckRequestPin(req);
+        const std::string device = DetectDevice(req);
+
+        std::string out;
+        out.reserve(1536);
+        out += "{\"version\":";
+        AppendJsonWidePtr(out, kTrainerVersion);
+        out += ",\"author\":";
+        AppendJsonEscaped(out, moonknight_venompool::provenance::kAuthorDisplayA);
+        out += ",\"freewareNoticeZh\":";
+        AppendJsonWidePtr(out, moonknight_venompool::provenance::kFreewareBannerZh);
+        out += ",\"freewareNoticeEn\":";
+        AppendJsonWidePtr(out, moonknight_venompool::provenance::kFreewareBannerEn);
+        out += ",\"hostName\":";
+        AppendJsonEscaped(out, hostName);
+        out += ",\"port\":";
+        AppendJsonU64(out, port.load(std::memory_order_relaxed));
+        out += ",\"lanIps\":[";
+        for (size_t i = 0; i < endpoints.size(); ++i) {
+            if (i > 0) out.push_back(',');
+            AppendJsonEscaped(out, endpoints[i].ip);
+        }
+        out += "],\"endpoints\":[";
+        for (size_t i = 0; i < endpoints.size(); ++i) {
+            if (i > 0) out.push_back(',');
+            out += "{\"ip\":";
+            AppendJsonEscaped(out, endpoints[i].ip);
+            out += ",\"adapterName\":";
+            AppendJsonEscaped(out, endpoints[i].adapterName);
+            out += ",\"kind\":";
+            AppendJsonEscaped(out, endpoints[i].kind);
+            out.push_back('}');
+        }
+        out += "],\"mdnsService\":";
+        AppendJsonEscaped(out, kMdnsServiceType);
+        out += ",\"discoveryMode\":\"mdns\"";
+        out += ",\"pinRequired\":";
+        AppendJsonBool(out, pinRequired);
+        out += ",\"pinValid\":";
+        AppendJsonBool(out, pinValid);
+        out += ",\"defaultLang\":";
+        AppendJsonEscaped(out, englishUi.load(std::memory_order_relaxed) ? "en" : "zh");
+        out += ",\"detectedDevice\":";
+        AppendJsonEscaped(out, device);
+        out.push_back('}');
+        SendJson(s, 200, "OK", out);
+    }
+
+    void HandleApiPost(SOCKET s, const HttpRequest& req) {
+        if (!engine && req.path != "/api/updater/check" &&
+            req.path != "/api/zh-patch/hot-reload" && req.path != "/api/lang") {
+            SendJsonError(s, 503, "Service Unavailable", "engine_unavailable");
+            return;
+        }
+
+        JsonValue root;
+        if (req.body.empty()) {
+            root.type = JsonValue::Type::Object;
+        } else if (!ParseJson(req.body, root) || root.type != JsonValue::Type::Object) {
+            SendJsonError(s, 400, "Bad Request", "invalid_json");
+            return;
+        }
+
+        const std::string_view path = req.path;
+
+        if (path == "/api/toggles") {
+            bool b = false;
+            if (TryGetBool(root, "lockHp", b)) engine->SetLockHp(b);
+            if (TryGetBool(root, "lockStamina", b)) engine->SetLockStamina(b);
+            if (TryGetBool(root, "infiniteFocus", b)) engine->SetInfiniteFocus(b);
+            if (TryGetBool(root, "invincible", b)) engine->SetInvincible(b);
+            if (TryGetBool(root, "invisible", b)) engine->SetInvisible(b);
+            if (TryGetBool(root, "infiniteDurability", b)) engine->SetInfiniteDurability(b);
+            SendJsonOk(s);
+            return;
+        }
+
+        if (path == "/api/level") {
+            int32_t level = 0;
+            int32_t delta = 0;
+            bool ok = false;
+            if (TryGetInt32(root, "level", level)) {
+                level = std::clamp(level, kMinLevel, kMaxLevel);
+                ok = engine->RequestSetLevel(level);
+            } else if (TryGetInt32(root, "delta", delta)) {
+                const LiveSnapshot snap = engine->GetSnapshot();
+                const int64_t next = std::clamp<int64_t>(
+                    static_cast<int64_t>(snap.level) + delta, kMinLevel, kMaxLevel);
+                ok = engine->RequestSetLevel(static_cast<int32_t>(next));
+            } else {
+                SendJsonError(s, 400, "Bad Request", "missing_level_or_delta");
+                return;
+            }
+            if (ok) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/cerim-core") {
+            int32_t amount = 0;
+            int32_t delta = 0;
+            bool ok = false;
+            if (TryGetInt32(root, "amount", amount)) {
+                amount = std::clamp(amount, 0, kMaxCerimCoreCurrency);
+                ok = engine->RequestSetCerimCoreCurrency(amount);
+            } else if (TryGetInt32(root, "delta", delta)) {
+                delta = std::clamp(delta, -kMaxCerimCoreCurrency, kMaxCerimCoreCurrency);
+                ok = engine->RequestAddCerimCoreCurrency(delta);
+            } else {
+                SendJsonError(s, 400, "Bad Request", "missing_amount_or_delta");
+                return;
+            }
+            if (ok) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/classes/insight") {
+            std::string mode;
+            if (!TryGetString(root, "mode", mode)) {
+                SendJsonError(s, 400, "Bad Request", "missing_mode");
+                return;
+            }
+            bool ok = false;
+            if (mode == "set") {
+                int32_t classId = 0, points = 0;
+                bool discovered = true;
+                if (!TryGetInt32(root, "classId", classId) || !TryGetInt32(root, "points", points)) {
+                    SendJsonError(s, 400, "Bad Request", "missing_classId_or_points");
+                    return;
+                }
+                TryGetBool(root, "discovered", discovered);
+                classId = std::clamp(classId, 1, kMaxClassId);
+                points = std::clamp(points, 0, kMaxInsightPoints);
+                ok = engine->RequestSetClassInsight(classId, points, discovered);
+            } else if (mode == "add") {
+                int32_t classId = 0, delta = 0;
+                if (!TryGetInt32(root, "classId", classId) || !TryGetInt32(root, "delta", delta)) {
+                    SendJsonError(s, 400, "Bad Request", "missing_classId_or_delta");
+                    return;
+                }
+                classId = std::clamp(classId, 1, kMaxClassId);
+                delta = std::clamp(delta, -kMaxInsightPoints, kMaxInsightPoints);
+                ok = engine->RequestAddClassInsight(classId, delta);
+            } else if (mode == "addAll") {
+                int32_t delta = 0;
+                if (!TryGetInt32(root, "delta", delta)) {
+                    SendJsonError(s, 400, "Bad Request", "missing_delta");
+                    return;
+                }
+                delta = std::clamp(delta, -kMaxInsightPoints, kMaxInsightPoints);
+                ok = engine->RequestAddAllClassesInsight(delta);
+            } else if (mode == "unlockAll") {
+                ok = engine->RequestUnlockAllClasses();
+            } else {
+                SendJsonError(s, 400, "Bad Request", "invalid_mode");
+                return;
+            }
+            if (ok) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/currency/gold") {
+            int64_t val = 0;
+            bool ok = false;
+            if (TryGetInt64(root, "deltaCopper", val)) {
+                val = std::clamp<int64_t>(val, -kMaxCurrency, kMaxCurrency);
+                ok = engine->RequestAddGold(static_cast<int32_t>(val));
+            } else if (root.Find("gold") || root.Find("silver")) {
+                int64_t g = 0, sv = 0, c = 0;
+                TryGetInt64(root, "gold", g);
+                TryGetInt64(root, "silver", sv);
+                TryGetInt64(root, "copper", c);
+                g = std::max<int64_t>(0, g);
+                sv = std::clamp<int64_t>(sv, 0, 99999);
+                c = std::clamp<int64_t>(c, 0, 99999);
+                const int64_t total = std::clamp<int64_t>(
+                    g * 10000LL + sv * 100LL + c, 0, kMaxCurrency);
+                ok = engine->RequestSetGold(static_cast<int32_t>(total));
+            } else if (TryGetInt64(root, "copper", val)) {
+                val = std::clamp<int64_t>(val, 0, kMaxCurrency);
+                ok = engine->RequestSetGold(static_cast<int32_t>(val));
+            } else {
+                SendJsonError(s, 400, "Bad Request", "missing_gold_params");
+                return;
+            }
+            if (ok) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/currency/crucible") {
+            int32_t amount = 0;
+            if (!TryGetInt32(root, "amount", amount)) {
+                SendJsonError(s, 400, "Bad Request", "missing_amount");
+                return;
+            }
+            amount = std::clamp(amount, 0, kMaxCurrency);
+            if (engine->RequestSetCrucibleCurrency(amount)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/recipes/unlock-all") {
+            if (engine->RequestUnlockAllScribeRecipes()) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/inventory/refresh") {
+            engine->RequestRefreshBag();
+            SendJsonOk(s);
+            return;
+        }
+
+        if (path == "/api/inventory/give") {
+            GiveItemRequest reqBody{};
+            if (!TryGetInt64(root, "itemGuid", reqBody.itemGuid) || reqBody.itemGuid == 0) {
+                SendJsonError(s, 400, "Bad Request", "missing_itemGuid");
+                return;
+            }
+            int32_t cat = static_cast<int32_t>(ItemCat::Other);
+            TryGetInt32(root, "category", cat);
+            reqBody.category = static_cast<ItemCat>(std::clamp(cat, 0, 15));
+
+            int32_t count = 1;
+            TryGetInt32(root, "count", count);
+            const ItemCapabilities cap = QueryItemCapabilities(reqBody.itemGuid, reqBody.category);
+            reqBody.count = std::clamp(count, 1, cap.isStackable ? 9999 : 50);
+
+            TryGetBool(root, "overrideLevel", reqBody.overrideLevel);
+            int32_t lvl = 1;
+            if (TryGetInt32(root, "level", lvl)) {
+                reqBody.level = static_cast<uint8_t>(std::clamp(lvl, kMinItemLevel, kMaxItemLevel));
+            }
+            TryGetBool(root, "overrideRarity", reqBody.overrideRarity);
+            int32_t rar = 0;
+            if (TryGetInt32(root, "rarity", rar)) {
+                reqBody.rarity = static_cast<uint8_t>(std::clamp(rar, 0, 3));
+            }
+
+            if (engine->RequestGiveItem(reqBody)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/inventory/transform") {
+            TransformItemRequest tr{};
+            if (!TryGetInt32(root, "refIndex", tr.itemRef.index) ||
+                !TryGetInt32(root, "refVersion", tr.itemRef.version) ||
+                !TryGetInt64(root, "targetGuid", tr.targetGuid) ||
+                tr.targetGuid == 0) {
+                SendJsonError(s, 400, "Bad Request", "missing_transform_params");
+                return;
+            }
+            int32_t curCat = static_cast<int32_t>(ItemCat::Other);
+            int32_t tgtCat = static_cast<int32_t>(ItemCat::Other);
+            TryGetInt32(root, "currentCategory", curCat);
+            TryGetInt32(root, "targetCategory", tgtCat);
+            tr.currentCategory = static_cast<ItemCat>(std::clamp(curCat, 0, 15));
+            tr.targetCategory = static_cast<ItemCat>(std::clamp(tgtCat, 0, 15));
+
+            int32_t lvl = 0;
+            if (TryGetInt32(root, "level", lvl) && lvl > 0) {
+                tr.level = static_cast<uint8_t>(std::clamp(lvl, kMinItemLevel, kMaxItemLevel));
+            }
+            int32_t rar = 0xFF;
+            if (TryGetInt32(root, "rarity", rar) && rar >= 0 && rar <= 3) {
+                tr.rarity = static_cast<uint8_t>(rar);
+            } else {
+                tr.rarity = 0xFF;
+            }
+            int32_t cnt = 0;
+            if (TryGetInt32(root, "count", cnt) && cnt > 0) {
+                tr.count = static_cast<uint16_t>(std::clamp(cnt, 1, 9999));
+            }
+            TryGetBool(root, "resetAffixes", tr.resetAffixes);
+
+            if (engine->RequestTransformBagItem(tr)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/inventory/edit-stats") {
+            EditItemStatsRequest es{};
+            if (!TryGetInt32(root, "refIndex", es.itemRef.index) ||
+                !TryGetInt32(root, "refVersion", es.itemRef.version)) {
+                SendJsonError(s, 400, "Bad Request", "missing_item_ref");
+                return;
+            }
+
+            int32_t tmp = 0;
+            bool flag = false;
+
+            if (TryGetInt32(root, "level", tmp)) {
+                es.level = static_cast<uint8_t>(std::clamp(tmp, kMinItemLevel, kMaxItemLevel));
+                es.setLevel = TryGetBool(root, "setLevel", flag) ? flag : true;
+            } else if (TryGetBool(root, "setLevel", flag)) {
+                es.setLevel = flag;
+            }
+
+            if (TryGetInt32(root, "rarity", tmp)) {
+                es.rarity = static_cast<uint8_t>(std::clamp(tmp, 0, 3));
+                es.setRarity = TryGetBool(root, "setRarity", flag) ? flag : true;
+            }
+
+            if (TryGetInt32(root, "count", tmp)) {
+                es.count = static_cast<uint16_t>(std::clamp(tmp, 1, 9999));
+                es.setCount = TryGetBool(root, "setCount", flag) ? flag : true;
+            }
+
+            TryGetBool(root, "repairDurability", es.repairDurability);
+
+            if (TryGetInt32(root, "extraGemSlots", tmp)) {
+                es.extraGemSlots = static_cast<uint8_t>(std::clamp(tmp, 0, kMaxExtraGemSlots));
+                es.setExtraGemSlots = TryGetBool(root, "setExtraGemSlots", flag) ? flag : true;
+            }
+
+            if (TryGetInt32(root, "potentialGemSlots", tmp)) {
+                es.potentialGemSlots = static_cast<uint8_t>(std::clamp(tmp, 0, kMaxPotentialGemSlots));
+                es.setPotentialGemSlots = TryGetBool(root, "setPotentialGemSlots", flag) ? flag : true;
+            }
+
+            if (TryGetInt32(root, "fusionLinks", tmp)) {
+                es.fusionLinks = static_cast<uint8_t>(std::clamp(tmp, 0, kMaxFusionLinks));
+                es.setFusionLinks = TryGetBool(root, "setFusionLinks", flag) ? flag : true;
+            }
+
+            if (TryGetInt32(root, "storedPotential", tmp)) {
+                es.storedPotential = std::clamp(tmp, 0, kMaxStoredPotential);
+                es.setStoredPotential = TryGetBool(root, "setStoredPotential", flag) ? flag : true;
+            }
+
+            if (engine->RequestEditBagItemStats(es)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/inventory/edit-affixes") {
+            EditItemAffixesRequest ea{};
+            if (!TryGetInt32(root, "refIndex", ea.itemRef.index) ||
+                !TryGetInt32(root, "refVersion", ea.itemRef.version)) {
+                SendJsonError(s, 400, "Bad Request", "missing_item_ref");
+                return;
+            }
+            TryGetBool(root, "autoUpgradeRarity", ea.autoUpgradeRarity);
+
+            auto parseAffixSpec = [](const JsonValue& v, EditAffixSpec& out) {
+                TryGetInt64(v, "guid", out.guid);
+                int32_t ex = 0, lv = 10;
+                TryGetInt32(v, "exaltStacks", ex);
+                if (TryGetInt32(v, "level", lv)) {
+                    out.level = static_cast<int16_t>(std::clamp(lv, kMinAffixTier, kMaxAffixTier));
+                }
+                out.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
+            };
+
+            const JsonValue* facetVal = root.Find("facet");
+            bool setFacetFlag = false;
+            const bool hasSetFacet = TryGetBool(root, "setFacet", setFacetFlag);
+            if (hasSetFacet) {
+                ea.setFacet = setFacetFlag;
+            } else if (facetVal && facetVal->type == JsonValue::Type::Object) {
+                ea.setFacet = true;
+            }
+            if (ea.setFacet && facetVal && facetVal->type == JsonValue::Type::Object) {
+                parseAffixSpec(*facetVal, ea.facet);
+            }
+
+            const JsonValue* arr = root.Find("affixes");
+            if (arr && arr->type == JsonValue::Type::Array) {
+                for (const auto& elem : arr->arrVal) {
+                    if (ea.affixes.size() >= kMaxItemAffixes) break;
+                    if (elem.type != JsonValue::Type::Object) continue;
+                    EditAffixSpec spec{};
+                    parseAffixSpec(elem, spec);
+                    if (spec.guid != 0) {
+                        ea.affixes.push_back(spec);
+                    }
+                }
+            }
+
+            if (engine->RequestSetBagItemAffixes(ea)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/shortcuts/scan") {
+            bool enabled = true;
+            TryGetBool(root, "enabled", enabled);
+            if (enabled) {
+                shortcutsLeaseUntilMs.store(GetTickCount64() + kShortcutsLeaseMs, std::memory_order_release);
+            } else {
+                shortcutsLeaseUntilMs.store(0, std::memory_order_release);
+            }
+            engine->SetShortcutsScanEnabled(enabled);
+            SendJsonOk(s);
+            return;
+        }
+
+        if (path == "/api/shortcuts/refresh") {
+            engine->RequestRefreshShortcuts();
+            SendJsonOk(s);
+            return;
+        }
+
+        if (path == "/api/shortcuts/trigger") {
+            int32_t instanceGuid = 0, entityIndex = -1, entityVersion = 0, kindVal = 0;
+            bool isReusable = false;
+            if (!TryGetInt32(root, "instanceGuid", instanceGuid) &&
+                !TryGetInt32(root, "entityIndex", entityIndex)) {
+                SendJsonError(s, 400, "Bad Request", "missing_shortcut_id");
+                return;
+            }
+            TryGetInt32(root, "entityIndex", entityIndex);
+            TryGetInt32(root, "entityVersion", entityVersion);
+            TryGetInt32(root, "kind", kindVal);
+            TryGetBool(root, "isReusable", isReusable);
+            const auto kind = static_cast<ShortcutKind>(std::clamp(kindVal, 0, 12));
+            engine->RequestTriggerShortcut(instanceGuid, entityIndex, entityVersion, kind, isReusable);
+            SendJsonOk(s);
+            return;
+        }
+
+        if (path == "/api/updater/check") {
+            if (!updater) {
+                SendJsonError(s, 503, "Service Unavailable", "updater_unavailable");
+                return;
+            }
+            std::string channel = "all";
+            TryGetString(root, "channel", channel);
+            bool started = false;
+            if (channel == "trainer") {
+                started = updater->CheckForUpdateAsync(UpdateChannel::Trainer);
+            } else if (channel == "zh" || channel == "zhPatch") {
+                started = updater->CheckForUpdateAsync(UpdateChannel::ZhPatch);
+            } else {
+                started = updater->CheckAllAsync();
+            }
+            if (started) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "check_in_flight");
+            return;
+        }
+
+        if (path == "/api/zh-patch/hot-reload") {
+            if (!updater) {
+                SendJsonError(s, 503, "Service Unavailable", "updater_unavailable");
+                return;
+            }
+            if (updater->TriggerZhPatchHotReloadAsync()) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "hot_reload_failed");
+            return;
+        }
+
+        if (path == "/api/lang") {
+            std::string lang;
+            if (!TryGetString(root, "lang", lang) || (lang != "zh" && lang != "en")) {
+                SendJsonError(s, 400, "Bad Request", "invalid_lang");
+                return;
+            }
+            const bool en = (lang == "en");
+            englishUi.store(en, std::memory_order_release);
+            if (engine) {
+                engine->SetEnglishUi(en);
+            }
+            if (updater) {
+                updater->SetEnglishUi(en);
+            }
+            std::function<void(bool)> cb;
+            {
+                std::lock_guard<std::mutex> lock(stateMu);
+                cb = langCallback;
+            }
+            if (cb) {
+                cb(en);
+            }
+            SendJsonOk(s);
+            return;
+        }
+
+        SendJsonError(s, 404, "Not Found", "route_not_found");
+    }
+
+    void HandleClient(SOCKET s) {
+        ApplySocketTimeouts(s, kSocketTimeoutMs);
+        RegisterClientSocket(s);
+
+        HttpRequest req;
+        int errStatus = 400;
+        const char* errReason = "Bad Request";
+        if (!ReadHttpRequest(s, req, errStatus, errReason)) {
+            if (!stop.load(std::memory_order_relaxed)) {
+                SendJsonError(s, errStatus, errReason,
+                              errStatus == 413 ? "body_too_large" :
+                              errStatus == 431 ? "headers_too_large" : "bad_request");
+            }
+        } else if (req.method == "OPTIONS") {
+            std::string hdr = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n";
+            AppendCorsHeaders(hdr);
+            hdr += "\r\n";
+            SendAll(s, hdr);
+        } else if (!IsPublicRoute(req.method, req.path) && !CheckRequestPin(req)) {
+            SendJsonError(s, 401, "Unauthorized", "pin_required");
+        } else if (req.method == "GET" && req.path == "/") {
+            const std::string device = DetectDevice(req);
+            std::string location = (device == "mobile") ? "/mobile/" : "/pc/";
+            if (HasQueryParam(req.query, "pin")) {
+                const std::string pinVal = GetQueryParam(req.query, "pin");
+                location += "?pin=" + UrlEncodePin(pinVal);
+            }
+            SendRedirect302(s, location);
+        } else if (req.method == "GET" && req.path == "/api/info") {
+            HandleApiInfo(s, req);
+        } else if (req.method == "GET" && req.path.rfind("/api/assets/", 0) == 0) {
+            HandleApiAssets(s, req);
+        } else if (req.method == "GET" && req.path == "/api/catalog/items") {
+            std::call_once(itemsOnce, [this]() { itemsJson = BuildItemsCatalogJson(); });
+            SendHttpResponse(s, 200, "OK", "application/json; charset=utf-8",
+                             itemsJson.data(), itemsJson.size(), true,
+                             "Cache-Control: public, max-age=3600\r\n");
+        } else if (req.method == "GET" && req.path == "/api/catalog/affixes") {
+            std::call_once(affixesOnce, [this]() { affixesJson = BuildAffixesCatalogJson(); });
+            SendHttpResponse(s, 200, "OK", "application/json; charset=utf-8",
+                             affixesJson.data(), affixesJson.size(), true,
+                             "Cache-Control: public, max-age=3600\r\n");
+        } else if (req.method == "GET" && req.path == "/api/catalog/classes") {
+            std::call_once(classesOnce, [this]() { classesJson = BuildClassesCatalogJson(); });
+            SendHttpResponse(s, 200, "OK", "application/json; charset=utf-8",
+                             classesJson.data(), classesJson.size(), true,
+                             "Cache-Control: public, max-age=3600\r\n");
+        } else if (req.method == "GET" && req.path == "/api/snapshot") {
+            const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
+            const std::string json = SerializeSnapshot(snap, true);
+            SendJson(s, 200, "OK", json);
+        } else if (req.method == "GET" && req.path == "/api/events") {
+            HandleSse(s);
+        } else if (req.method == "GET" && req.path == "/api/updater/status") {
+            if (!updater) {
+                SendJsonError(s, 503, "Service Unavailable", "updater_unavailable");
+            } else {
+                SendJson(s, 200, "OK", SerializeUpdaterStatus(updater->GetSnapshot()));
+            }
+        } else if (req.method == "POST" && IsApiRoute(req.path)) {
+            HandleApiPost(s, req);
+        } else if (req.method == "GET" && !IsApiRoute(req.path)) {
+            HandleStatic(s, req);
+        } else if (IsApiRoute(req.path)) {
+            SendJsonError(s, 404, "Not Found", "route_not_found");
+        } else {
+            const char* msg = "Method Not Allowed";
+            SendHttpResponse(s, 405, "Method Not Allowed", "text/plain; charset=utf-8",
+                             msg, std::strlen(msg), false);
+        }
+
+        UnregisterClientSocket(s);
+        ::shutdown(s, SD_BOTH);
+        ::closesocket(s);
+
+        activeClients.fetch_sub(1, std::memory_order_acq_rel);
+        clientsCv.notify_all();
+    }
+
+    void AcceptLoop() {
+        while (!stop.load(std::memory_order_relaxed)) {
+            sockaddr_in clientAddr{};
+            int addrLen = sizeof(clientAddr);
+            SOCKET clientSock = ::accept(listenSock, reinterpret_cast<sockaddr*>(&clientAddr), &addrLen);
+            if (clientSock == INVALID_SOCKET) {
+                if (stop.load(std::memory_order_relaxed)) {
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+
+            const int prev = activeClients.fetch_add(1, std::memory_order_acq_rel);
+            if (prev >= kMaxClients) {
+                activeClients.fetch_sub(1, std::memory_order_acq_rel);
+                SendJsonError(clientSock, 503, "Service Unavailable", "too_many_clients");
+                ::shutdown(clientSock, SD_BOTH);
+                ::closesocket(clientSock);
+                continue;
+            }
+
+            // Disable Nagle for snappy API/SSE delivery.
+            int nodelay = 1;
+            ::setsockopt(clientSock, IPPROTO_TCP, TCP_NODELAY,
+                         reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+
+            try {
+                std::thread([this, clientSock]() {
+                    HandleClient(clientSock);
+                }).detach();
+            } catch (...) {
+                activeClients.fetch_sub(1, std::memory_order_acq_rel);
+                clientsCv.notify_all();
+                ::closesocket(clientSock);
+            }
+        }
+    }
+
+    std::string GetMdnsInstanceName() const {
+        return mdnsSafeHost + "." + kMdnsServiceType;
+    }
+
+    std::string GetMdnsHostFqdn() const {
+        return mdnsSafeHost + ".local.";
+    }
+
+    std::vector<std::string> BuildMdnsTxtPairs(const std::vector<NetworkEndpoint>& eps) const {
+        const bool pinReq = !GetPinCopy().empty();
+        const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
+        const char* gameState = snap.inWorld ? "online" : (snap.connected ? "waiting" : "offline");
+
+        std::string ipsCsv;
+        const size_t maxIps = std::min<size_t>(eps.size(), 4u);
+        for (size_t i = 0; i < maxIps; ++i) {
+            if (i > 0) ipsCsv.push_back(',');
+            ipsCsv += eps[i].ip;
+        }
+
+        std::vector<std::string> txt;
+        txt.push_back("v=1");
+        txt.push_back("ver=" + WidePtrToUtf8(kTrainerVersion));
+        txt.push_back(pinReq ? "pin=1" : "pin=0");
+        txt.push_back(std::string("game=") + gameState);
+        txt.push_back("host=" + hostName);
+        txt.push_back("author=MoonKnight");
+        if (!ipsCsv.empty()) {
+            txt.push_back("ips=" + ipsCsv);
+        }
+        return txt;
+    }
+
+    void SendMdnsMulticastPacket(const std::vector<uint8_t>& pkt) {
+        if (pkt.empty()) return;
+        std::lock_guard<std::mutex> lock(mdnsMu);
+        if (mdnsSock == INVALID_SOCKET) return;
+
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(kMdnsPort);
+        inet_pton(AF_INET, kMdnsMulticastIp, &dst.sin_addr);
+
+        if (mdnsJoinedIfaces.empty()) {
+            ::sendto(mdnsSock, reinterpret_cast<const char*>(pkt.data()),
+                     static_cast<int>(pkt.size()), 0,
+                     reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+            return;
+        }
+        for (uint32_t ifaceNet : mdnsJoinedIfaces) {
+            in_addr ifAddr{};
+            ifAddr.S_un.S_addr = ifaceNet;
+            ::setsockopt(mdnsSock, IPPROTO_IP, IP_MULTICAST_IF,
+                         reinterpret_cast<const char*>(&ifAddr), sizeof(ifAddr));
+            ::sendto(mdnsSock, reinterpret_cast<const char*>(pkt.data()),
+                     static_cast<int>(pkt.size()), 0,
+                     reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+        }
+    }
+
+    void SendMdnsUnicastPacket(const std::vector<uint8_t>& pkt, const sockaddr_in& dst) {
+        if (pkt.empty()) return;
+        std::lock_guard<std::mutex> lock(mdnsMu);
+        if (mdnsSock == INVALID_SOCKET) return;
+        ::sendto(mdnsSock, reinterpret_cast<const char*>(pkt.data()),
+                 static_cast<int>(pkt.size()), 0,
+                 reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+    }
+
+    void SendMdnsAnnouncement(uint32_t ttl) {
+        const uint16_t boundPort = port.load(std::memory_order_acquire);
+        if (boundPort == 0) return;
+
+        const auto eps = GetOrderedEndpoints();
+        const std::string instanceName = GetMdnsInstanceName();
+        const std::string hostFqdn = GetMdnsHostFqdn();
+        const auto txtPairs = BuildMdnsTxtPairs(eps);
+
+        std::vector<uint8_t> answers;
+        if (ttl > 0) {
+            AppendDnsPtrRR(answers, kMdnsServicesPtr, kMdnsServiceType, ttl);
+        }
+        AppendDnsPtrRR(answers, kMdnsServiceType, instanceName, ttl);
+        AppendDnsSrvRR(answers, instanceName, boundPort, hostFqdn, ttl);
+        AppendDnsTxtRR(answers, instanceName, txtPairs, ttl);
+        const size_t beforeA = answers.size();
+        AppendDnsARRs(answers, hostFqdn, eps, ttl);
+
+        uint16_t anCount = static_cast<uint16_t>((ttl > 0 ? 4 : 3));
+        // Count actual A records appended (6 bytes header overhead + 4 bytes data + encoded name)
+        if (answers.size() > beforeA) {
+            size_t aCount = 0;
+            size_t added = 0;
+            for (const auto& ep : eps) {
+                if (added >= 6) break;
+                in_addr ina{};
+                if (inet_pton(AF_INET, ep.ip.c_str(), &ina) == 1) {
+                    ++aCount;
+                    ++added;
+                }
+            }
+            anCount = static_cast<uint16_t>(anCount + aCount);
+        }
+
+        std::vector<uint8_t> pkt;
+        pkt.reserve(12 + answers.size());
+        WriteU16BE(pkt, 0x0000); // ID
+        WriteU16BE(pkt, 0x8400); // QR=1, AA=1
+        WriteU16BE(pkt, 0);      // QDCOUNT
+        WriteU16BE(pkt, anCount);// ANCOUNT
+        WriteU16BE(pkt, 0);      // NSCOUNT
+        WriteU16BE(pkt, 0);      // ARCOUNT
+        pkt.insert(pkt.end(), answers.begin(), answers.end());
+        SendMdnsMulticastPacket(pkt);
+    }
+
+    void HandleMdnsQuery(const uint8_t* data, size_t len, const sockaddr_in& sender) {
+        if (len < 12) return;
+        const uint16_t flags = ReadU16BE(data + 2);
+        if ((flags & 0x8000u) != 0) return; // Ignore responses (QR == 1)
+        const uint16_t qdCount = ReadU16BE(data + 4);
+        if (qdCount == 0 || qdCount > 32) return;
+
+        const std::string servicesNorm = NormalizeDnsName(kMdnsServicesPtr);
+        const std::string typeNorm = NormalizeDnsName(kMdnsServiceType);
+        const std::string instName = GetMdnsInstanceName();
+        const std::string instNorm = NormalizeDnsName(instName);
+        const std::string hostFqdn = GetMdnsHostFqdn();
+        const std::string hostNorm = NormalizeDnsName(hostFqdn);
+
+        bool wantServicesPtr = false;
+        bool wantServicePtr = false;
+        bool wantSrv = false;
+        bool wantTxt = false;
+        bool wantA = false;
+        bool unicastReply = false;
+
+        size_t off = 12;
+        for (uint16_t q = 0; q < qdCount; ++q) {
+            std::string qname;
+            size_t nextOff = off;
+            if (!ReadDnsName(data, len, off, qname, nextOff) || nextOff + 4 > len) {
+                return;
+            }
+            const uint16_t qtype = ReadU16BE(data + nextOff);
+            const uint16_t qclassRaw = ReadU16BE(data + nextOff + 2);
+            const bool qu = (qclassRaw & 0x8000u) != 0;
+            const uint16_t qclass = static_cast<uint16_t>(qclassRaw & 0x7FFFu);
+            off = nextOff + 4;
+
+            if (qclass != kDnsClassIN && qclass != kDnsTypeANY) {
+                continue;
+            }
+            const std::string qNorm = NormalizeDnsName(qname);
+            if (qNorm == servicesNorm && (qtype == kDnsTypePTR || qtype == kDnsTypeANY)) {
+                wantServicesPtr = true;
+                if (qu) unicastReply = true;
+            } else if (qNorm == typeNorm && (qtype == kDnsTypePTR || qtype == kDnsTypeANY)) {
+                wantServicePtr = true;
+                if (qu) unicastReply = true;
+            } else if (qNorm == instNorm) {
+                if (qtype == kDnsTypeSRV || qtype == kDnsTypeANY) wantSrv = true;
+                if (qtype == kDnsTypeTXT || qtype == kDnsTypeANY) wantTxt = true;
+                if (qu && (wantSrv || wantTxt)) unicastReply = true;
+            } else if (qNorm == hostNorm && (qtype == kDnsTypeA || qtype == kDnsTypeANY)) {
+                wantA = true;
+                if (qu) unicastReply = true;
+            }
+        }
+
+        if (!wantServicesPtr && !wantServicePtr && !wantSrv && !wantTxt && !wantA) {
+            return;
+        }
+
+        const uint16_t boundPort = port.load(std::memory_order_acquire);
+        if (boundPort == 0) return;
+
+        const auto eps = GetOrderedEndpoints();
+        const auto txtPairs = BuildMdnsTxtPairs(eps);
+
+        std::vector<uint8_t> answers;
+        std::vector<uint8_t> additionals;
+        uint16_t anCount = 0;
+        uint16_t arCount = 0;
+
+        auto countValidA = [&]() -> uint16_t {
+            uint16_t c = 0;
+            for (const auto& ep : eps) {
+                if (c >= 6) break;
+                in_addr ina{};
+                if (inet_pton(AF_INET, ep.ip.c_str(), &ina) == 1) ++c;
+            }
+            return c;
+        };
+        const uint16_t aCount = countValidA();
+
+        if (wantServicesPtr) {
+            AppendDnsPtrRR(answers, kMdnsServicesPtr, kMdnsServiceType, kMdnsDefaultTtl);
+            ++anCount;
+        }
+        if (wantServicePtr) {
+            AppendDnsPtrRR(answers, kMdnsServiceType, instName, kMdnsDefaultTtl);
+            ++anCount;
+        }
+        if (wantSrv) {
+            AppendDnsSrvRR(answers, instName, boundPort, hostFqdn, kMdnsDefaultTtl);
+            ++anCount;
+        }
+        if (wantTxt) {
+            AppendDnsTxtRR(answers, instName, txtPairs, kMdnsDefaultTtl);
+            ++anCount;
+        }
+        if (wantA && aCount > 0) {
+            AppendDnsARRs(answers, hostFqdn, eps, kMdnsDefaultTtl);
+            anCount = static_cast<uint16_t>(anCount + aCount);
+        }
+
+        // Attach companion SRV/TXT/A as additionals per RFC 6763 §12.
+        if (wantServicePtr) {
+            if (!wantSrv) {
+                AppendDnsSrvRR(additionals, instName, boundPort, hostFqdn, kMdnsDefaultTtl);
+                ++arCount;
+            }
+            if (!wantTxt) {
+                AppendDnsTxtRR(additionals, instName, txtPairs, kMdnsDefaultTtl);
+                ++arCount;
+            }
+            if (!wantA && aCount > 0) {
+                AppendDnsARRs(additionals, hostFqdn, eps, kMdnsDefaultTtl);
+                arCount = static_cast<uint16_t>(arCount + aCount);
+            }
+        } else if ((wantSrv || wantTxt) && !wantA && aCount > 0) {
+            AppendDnsARRs(additionals, hostFqdn, eps, kMdnsDefaultTtl);
+            arCount = static_cast<uint16_t>(arCount + aCount);
+        }
+
+        std::vector<uint8_t> pkt;
+        pkt.reserve(12 + answers.size() + additionals.size());
+        WriteU16BE(pkt, 0x0000);
+        WriteU16BE(pkt, 0x8400); // QR=1, AA=1
+        WriteU16BE(pkt, 0);
+        WriteU16BE(pkt, anCount);
+        WriteU16BE(pkt, 0);
+        WriteU16BE(pkt, arCount);
+        pkt.insert(pkt.end(), answers.begin(), answers.end());
+        pkt.insert(pkt.end(), additionals.begin(), additionals.end());
+
+        if (unicastReply) {
+            SendMdnsUnicastPacket(pkt, sender);
+        } else {
+            SendMdnsMulticastPacket(pkt);
+        }
+    }
+
+    void SleepInterruptibleMs(int totalMs) const {
+        int remaining = totalMs;
+        while (remaining > 0 && !stop.load(std::memory_order_relaxed)) {
+            const int slice = std::min(remaining, 50);
+            std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+            remaining -= slice;
+        }
+    }
+
+    void MdnsLoop() {
+        // Send 3 unsolicited announcements on start: 0ms, 400ms, 1200ms.
+        SendMdnsAnnouncement(kMdnsDefaultTtl);
+        SleepInterruptibleMs(400);
+        if (!stop.load(std::memory_order_relaxed)) {
+            SendMdnsAnnouncement(kMdnsDefaultTtl);
+        }
+        SleepInterruptibleMs(800);
+        if (!stop.load(std::memory_order_relaxed)) {
+            SendMdnsAnnouncement(kMdnsDefaultTtl);
+        }
+
+        uint8_t rxBuf[1500];
+        while (!stop.load(std::memory_order_relaxed)) {
+            sockaddr_in sender{};
+            int senderLen = sizeof(sender);
+            const SOCKET s = mdnsSock;
+            if (s == INVALID_SOCKET) {
+                break;
+            }
+            const int n = ::recvfrom(s, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf), 0,
+                                     reinterpret_cast<sockaddr*>(&sender), &senderLen);
+            if (n <= 0) {
+                if (stop.load(std::memory_order_relaxed)) {
+                    break;
+                }
+                continue;
+            }
+            HandleMdnsQuery(rxBuf, static_cast<size_t>(n), sender);
+        }
+    }
+};
+
+// ============================================================================
+// RemoteServer public API
+// ============================================================================
+
+RemoteServer::RemoteServer(TrainerEngine* engine, UpdateManager* updater)
+    : impl_(std::make_unique<Impl>(engine, updater)) {}
+
+RemoteServer::~RemoteServer() {
+    Stop();
+}
+
+bool RemoteServer::Start(uint16_t port, const std::string& pin) {
+    Stop();
+
+    if (!IsValidPort(static_cast<int>(port))) {
+        return false;
+    }
+
+    WSADATA wsa{};
+    if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        return false;
+    }
+    impl_->wsaStarted = true;
+
+    impl_->webAssets.Initialize(GetModuleHandleW(nullptr), kWebPakResourceId);
+    impl_->npak.LoadFromModule(GetModuleHandleW(nullptr));
+
+    SOCKET ls = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (ls == INVALID_SOCKET) {
+        Stop();
+        return false;
+    }
+    int reuse = 1;
+    ::setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.S_un.S_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(port);
+
+    if (::bind(ls, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR ||
+        ::listen(ls, 16) == SOCKET_ERROR) {
+        ::closesocket(ls);
+        Stop();
+        return false;
+    }
+
+    sockaddr_in boundAddr{};
+    int boundLen = sizeof(boundAddr);
+    if (::getsockname(ls, reinterpret_cast<sockaddr*>(&boundAddr), &boundLen) == SOCKET_ERROR) {
+        ::closesocket(ls);
+        Stop();
+        return false;
+    }
+    const uint16_t actualPort = ntohs(boundAddr.sin_port);
+
+    impl_->listenSock = ls;
+    impl_->port.store(actualPort, std::memory_order_release);
+    impl_->SetPinValue(pin);
+    impl_->stop.store(false, std::memory_order_release);
+    impl_->running.store(true, std::memory_order_release);
+
+    // Best-effort mDNS / DNS-SD responder on UDP 5353 (224.0.0.251).
+    impl_->mdnsJoinedIfaces.clear();
+    SOCKET ms = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (ms != INVALID_SOCKET) {
+        ::setsockopt(ms, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+        ApplySocketTimeouts(ms, kUdpRecvTimeoutMs);
+
+        sockaddr_in maddr{};
+        maddr.sin_family = AF_INET;
+        maddr.sin_addr.S_un.S_addr = htonl(INADDR_ANY);
+        maddr.sin_port = htons(kMdnsPort);
+
+        if (::bind(ms, reinterpret_cast<const sockaddr*>(&maddr), sizeof(maddr)) == SOCKET_ERROR) {
+            ::closesocket(ms);
+            impl_->mdnsRunning.store(false, std::memory_order_release);
+        } else {
+            DWORD ttl = 255;
+            DWORD loop = 1;
+            ::setsockopt(ms, IPPROTO_IP, IP_MULTICAST_TTL, reinterpret_cast<const char*>(&ttl), sizeof(ttl));
+            ::setsockopt(ms, IPPROTO_IP, IP_MULTICAST_LOOP, reinterpret_cast<const char*>(&loop), sizeof(loop));
+
+            const auto eps = impl_->GetOrderedEndpoints();
+            for (const auto& ep : eps) {
+                ip_mreq mreq{};
+                inet_pton(AF_INET, kMdnsMulticastIp, &mreq.imr_multiaddr);
+                if (inet_pton(AF_INET, ep.ip.c_str(), &mreq.imr_interface) != 1) {
+                    continue;
+                }
+                if (::setsockopt(ms, IPPROTO_IP, IP_ADD_MEMBERSHIP,
+                                 reinterpret_cast<const char*>(&mreq), sizeof(mreq)) == 0) {
+                    impl_->mdnsJoinedIfaces.push_back(mreq.imr_interface.S_un.S_addr);
+                }
+            }
+            if (impl_->mdnsJoinedIfaces.empty()) {
+                ip_mreq mreq{};
+                inet_pton(AF_INET, kMdnsMulticastIp, &mreq.imr_multiaddr);
+                mreq.imr_interface.S_un.S_addr = htonl(INADDR_ANY);
+                ::setsockopt(ms, IPPROTO_IP, IP_ADD_MEMBERSHIP,
+                             reinterpret_cast<const char*>(&mreq), sizeof(mreq));
+            }
+
+            std::lock_guard<std::mutex> lock(impl_->mdnsMu);
+            impl_->mdnsSock = ms;
+            impl_->mdnsRunning.store(true, std::memory_order_release);
+        }
+    }
+
+    impl_->acceptThread = std::thread([this]() { impl_->AcceptLoop(); });
+    if (impl_->mdnsRunning.load(std::memory_order_acquire)) {
+        impl_->mdnsThread = std::thread([this]() { impl_->MdnsLoop(); });
+    }
+    return true;
+}
+
+void RemoteServer::Stop() {
+    impl_->stop.store(true, std::memory_order_release);
+    impl_->running.store(false, std::memory_order_release);
+    impl_->shortcutsLeaseUntilMs.store(0, std::memory_order_release);
+
+    // Send mDNS Goodbye (TTL=0) before tearing down the socket.
+    if (impl_->mdnsRunning.load(std::memory_order_acquire)) {
+        impl_->SendMdnsAnnouncement(0);
+    }
+    impl_->mdnsRunning.store(false, std::memory_order_release);
+
+    if (impl_->listenSock != INVALID_SOCKET) {
+        ::shutdown(impl_->listenSock, SD_BOTH);
+        ::closesocket(impl_->listenSock);
+        impl_->listenSock = INVALID_SOCKET;
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mdnsMu);
+        if (impl_->mdnsSock != INVALID_SOCKET) {
+            ::closesocket(impl_->mdnsSock);
+            impl_->mdnsSock = INVALID_SOCKET;
+        }
+        impl_->mdnsJoinedIfaces.clear();
+    }
+
+    impl_->CloseAllClientSockets();
+
+    if (impl_->acceptThread.joinable()) {
+        impl_->acceptThread.join();
+    }
+    if (impl_->mdnsThread.joinable()) {
+        impl_->mdnsThread.join();
+    }
+
+    {
+        std::unique_lock<std::mutex> lock(impl_->clientsMu);
+        impl_->clientsCv.wait_for(lock, std::chrono::seconds(3), [this]() {
+            return impl_->activeClients.load(std::memory_order_acquire) == 0;
+        });
+    }
+
+    if (impl_->wsaStarted) {
+        ::WSACleanup();
+        impl_->wsaStarted = false;
+    }
+}
+
+bool RemoteServer::IsRunning() const noexcept {
+    return impl_->running.load(std::memory_order_acquire);
+}
+
+bool RemoteServer::IsMdnsRunning() const noexcept {
+    return impl_->mdnsRunning.load(std::memory_order_acquire);
+}
+
+uint16_t RemoteServer::GetPort() const noexcept {
+    return impl_->port.load(std::memory_order_acquire);
+}
+
+std::string RemoteServer::GetPin() const {
+    return impl_->GetPinCopy();
+}
+
+void RemoteServer::SetPin(const std::string& pin) {
+    impl_->SetPinValue(pin);
+}
+
+std::vector<NetworkEndpoint> RemoteServer::GetNetworkEndpoints() const {
+    return impl_->GetOrderedEndpoints();
+}
+
+std::vector<std::string> RemoteServer::GetLanIps() const {
+    const auto eps = impl_->GetOrderedEndpoints();
+    std::vector<std::string> ips;
+    ips.reserve(eps.size());
+    for (const auto& ep : eps) {
+        ips.push_back(ep.ip);
+    }
+    return ips;
+}
+
+std::string RemoteServer::GetBestLanIp() const {
+    const auto eps = impl_->GetOrderedEndpoints();
+    if (!eps.empty()) {
+        return eps.front().ip;
+    }
+    return "127.0.0.1";
+}
+
+void RemoteServer::SetPreferredIp(const std::string& ip) {
+    impl_->SetPreferredIpValue(ip);
+}
+
+std::string RemoteServer::GetPreferredIp() const {
+    return impl_->GetPreferredIpCopy();
+}
+
+std::string RemoteServer::GetConnectUrl() const {
+    const auto eps = impl_->GetOrderedEndpoints();
+    const std::string primary = eps.empty() ? std::string("127.0.0.1") : eps.front().ip;
+    const uint16_t p = impl_->port.load(std::memory_order_acquire);
+    const std::string curPin = impl_->GetPinCopy();
+
+    std::string url = "http://" + primary + ":" + std::to_string(p) + "/";
+    std::vector<std::string> params;
+    if (!curPin.empty()) {
+        params.push_back("pin=" + UrlEncodePin(curPin));
+    }
+
+    std::string altIps;
+    size_t altCount = 0;
+    for (const auto& ep : eps) {
+        if (ep.ip == primary) continue;
+        if (ep.kind != "lan" && ep.kind != "vpn") continue;
+        if (altCount >= 3) break;
+        if (!altIps.empty()) altIps.push_back(',');
+        altIps += ep.ip;
+        ++altCount;
+    }
+    if (!altIps.empty()) {
+        params.push_back("ips=" + altIps);
+    }
+
+    for (size_t i = 0; i < params.size(); ++i) {
+        url += (i == 0 ? "?" : "&");
+        url += params[i];
+    }
+    return url;
+}
+
+void RemoteServer::AnnounceMdnsNow() {
+    if (impl_->mdnsRunning.load(std::memory_order_acquire)) {
+        impl_->SendMdnsAnnouncement(kMdnsDefaultTtl);
+    }
+}
+
+bool RemoteServer::IsRemoteShortcutsActive() const noexcept {
+    const uint64_t until = impl_->shortcutsLeaseUntilMs.load(std::memory_order_acquire);
+    return until != 0 && GetTickCount64() < until;
+}
+
+int RemoteServer::GetActiveClientCount() const noexcept {
+    return impl_->activeClients.load(std::memory_order_acquire);
+}
+
+void RemoteServer::SetEnglishUi(bool english) {
+    impl_->englishUi.store(english, std::memory_order_release);
+}
+
+void RemoteServer::SetLangCallback(std::function<void(bool english)> cb) {
+    std::lock_guard<std::mutex> lock(impl_->stateMu);
+    impl_->langCallback = std::move(cb);
+}
+
+} // namespace nrfw

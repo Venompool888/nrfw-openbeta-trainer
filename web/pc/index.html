@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<!-- ============================================================================
+     Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+     NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+     Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+                        https://pan.quark.cn/s/1815c6081126
+     Free non-commercial sharing & derivative works are permitted ONLY if 100%
+     free with full MoonKnight / Venompool888 attribution preserved. Commercial
+     use, monetization, resale, paid bundling, or removing author attribution
+     (manually or via automated/AI tools) is strictly prohibited.
+     See LICENSE and NOTICE in the repository root.
+     ============================================================================ -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#12100e" />
+  <title>NRFW Open Beta Trainer — MoonKnight (Venompool888)</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../icons/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="../shared/tokens.css" />
+  <link rel="stylesheet" href="./pc.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-main">
+        <div class="brand-group">
+          <img id="logoImg" class="brand-logo" alt="No Rest for the Wicked" />
+          <div class="brand-titles">
+            <h1 id="appTitle" class="brand-title">恶意不息 Open Beta 修改器</h1>
+            <span id="appSubtitle" class="brand-subtitle">LAN Web 控制端 · v0.3.7</span>
+          </div>
+        </div>
+
+        <div class="header-right">
+          <div id="connPill" class="conn-pill conn-offline" aria-live="polite">
+            <span class="conn-dot"></span>
+            <span id="connLabel">连接中...</span>
+            <span id="connMeta" class="conn-meta"></span>
+          </div>
+          <div class="header-actions">
+            <button id="btnPinModal" type="button" class="btn btn-sm" title="PIN">
+              <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              <span data-i18n="pinBtn">PIN</span>
+            </button>
+            <button id="btnLang" type="button" class="btn btn-sm">EN</button>
+            <a id="linkMobile" class="btn btn-sm btn-link" href="/mobile">
+              <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/></svg>
+              <span data-i18n="mobileLink">手机版</span>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Prominent MoonKnight / Venompool888 Freeware & Anti-Resale Banner -->
+      <div id="freewareBanner" class="freeware-banner" role="note"></div>
+      <div class="ornament-divider-row" aria-hidden="true">
+        <div class="wicked-divider" id="headerDivider"></div>
+        <img class="header-ornament" data-sprite="OrnamentTopCentre" alt="" />
+      </div>
+    </header>
+
+    <!-- Main Tab Navigation -->
+    <nav class="tab-bar" role="tablist" aria-label="Trainer sections">
+      <button type="button" role="tab" id="tabBtnCore" class="tab-btn" data-tab="core" aria-selected="true">
+        <img class="tab-icon" data-sprite="NavTabStats" alt="" aria-hidden="true" />
+        <span data-i18n="tabCore">基础与职业</span>
+      </button>
+      <button type="button" role="tab" id="tabBtnItems" class="tab-btn" data-tab="items" aria-selected="false">
+        <img class="tab-icon" data-sprite="NavTabInventory" alt="" aria-hidden="true" />
+        <span data-i18n="tabItems">物品栏与词条</span>
+      </button>
+      <button type="button" role="tab" id="tabBtnShortcuts" class="tab-btn" data-tab="shortcuts" aria-selected="false">
+        <img class="tab-icon" data-sprite="IconIchor" alt="" aria-hidden="true" />
+        <span data-i18n="tabShortcuts">附近捷径</span>
+      </button>
+      <button type="button" role="tab" id="tabBtnUpdates" class="tab-btn" data-tab="updates" aria-selected="false">
+        <img class="tab-icon" data-sprite="NavTabSettings" alt="" aria-hidden="true" />
+        <span data-i18n="tabUpdates">检测升级与连接</span>
+      </button>
+    </nav>
+
+    <!-- Tab Panels -->
+    <main class="tab-panels">
+      <!-- ==================== TAB 0: CORE & CLASSES ==================== -->
+      <section id="panelCore" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnCore">
+        <div class="core-grid">
+          <!-- Left Column: Vitals, Toggles, Level, Cerim Core -->
+          <div class="col-stack">
+            <section class="card">
+              <div class="card-header">
+                <h2 class="card-title" data-i18n="secVitals">实时状态</h2>
+                <span id="frameBadge" class="badge badge-muted">—</span>
+              </div>
+              <div class="vitals-stack">
+                <div class="vital-row">
+                  <div class="vital-meta">
+                    <span class="vital-label vital-hp" data-i18n="hp">生命 HP</span>
+                    <span id="valHp" class="vital-num mono">0 / 0</span>
+                  </div>
+                  <div class="painterly-bar bar-hp" id="barHpWrap">
+                    <div class="bar-back"></div>
+                    <div class="bar-fill-clip" id="barHpClip">
+                      <div class="bar-fill"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="vital-row">
+                  <div class="vital-meta">
+                    <span class="vital-label vital-stamina" data-i18n="stamina">体力 Stamina</span>
+                    <span id="valStamina" class="vital-num mono">0 / 0</span>
+                  </div>
+                  <div class="painterly-bar bar-stamina" id="barStaminaWrap">
+                    <div class="bar-back"></div>
+                    <div class="bar-fill-clip" id="barStaminaClip">
+                      <div class="bar-fill"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="vital-row">
+                  <div class="vital-meta">
+                    <span class="vital-label vital-focus" data-i18n="focus">专注 Focus</span>
+                    <span id="valFocus" class="vital-num mono">0 / 0</span>
+                  </div>
+                  <div class="painterly-bar bar-focus" id="barFocusWrap">
+                    <div class="bar-back"></div>
+                    <div class="bar-fill-clip" id="barFocusClip">
+                      <div class="bar-fill"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-header">
+                <h2 class="card-title" data-i18n="secToggles">实时保护开关 (F1–F6)</h2>
+              </div>
+              <div class="toggles-grid" id="togglesGrid">
+                <button type="button" class="toggle-tile" data-toggle="lockHp" aria-pressed="false">
+                  <span class="toggle-hotkey">F1</span>
+                  <span class="toggle-text" data-i18n="tgHp">实时锁血</span>
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                </button>
+                <button type="button" class="toggle-tile" data-toggle="lockStamina" aria-pressed="false">
+                  <span class="toggle-hotkey">F2</span>
+                  <span class="toggle-text" data-i18n="tgStamina">实时锁体力</span>
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                </button>
+                <button type="button" class="toggle-tile" data-toggle="infiniteFocus" aria-pressed="false">
+                  <span class="toggle-hotkey">F3</span>
+                  <span class="toggle-text" data-i18n="tgFocus">无限专注</span>
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                </button>
+                <button type="button" class="toggle-tile" data-toggle="invincible" aria-pressed="false">
+                  <span class="toggle-hotkey">F4</span>
+                  <span class="toggle-text" data-i18n="tgInvincible">无敌防死</span>
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                </button>
+                <button type="button" class="toggle-tile" data-toggle="invisible" aria-pressed="false">
+                  <span class="toggle-hotkey">F5</span>
+                  <span class="toggle-text" data-i18n="tgInvisible">隐身模式</span>
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                </button>
+                <button type="button" class="toggle-tile" data-toggle="infiniteDurability" aria-pressed="false">
+                  <span class="toggle-hotkey">F6</span>
+                  <span class="toggle-text" data-i18n="tgDurability">无限耐久</span>
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                </button>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-header">
+                <h2 class="card-title" data-i18n="secProgression">角色等级与塞利姆核心</h2>
+                <span id="valExp" class="hint mono">EXP: 0</span>
+              </div>
+              <div class="prog-row">
+                <label class="field-label" for="inputLevel" data-i18n="lblLevel">等级 (1–60)</label>
+                <div class="inline-controls">
+                  <input id="inputLevel" type="number" min="1" max="60" value="1" class="input input-num mono" />
+                  <button id="btnLevelApply" type="button" class="btn btn-primary" data-i18n="apply">应用</button>
+                  <button type="button" class="btn" data-level-delta="-1">-1</button>
+                  <button type="button" class="btn" data-level-delta="1">+1</button>
+                  <button type="button" class="btn" data-level-delta="5">+5</button>
+                  <button id="btnLevelMax" type="button" class="btn btn-gold-outline" data-i18n="max60">满级 60</button>
+                </div>
+              </div>
+              <div class="prog-row">
+                <label class="field-label" for="inputCerim" data-i18n="lblCerim">塞利姆核心 (0–99,999)</label>
+                <div class="inline-controls">
+                  <input id="inputCerim" type="number" min="0" max="99999" value="0" class="input input-num mono" />
+                  <button id="btnCerimApply" type="button" class="btn btn-primary" data-i18n="apply">应用</button>
+                  <button type="button" class="btn" data-cerim-delta="-1">-1</button>
+                  <button type="button" class="btn" data-cerim-delta="1">+1</button>
+                  <button type="button" class="btn" data-cerim-delta="5">+5</button>
+                  <button type="button" class="btn" data-cerim-delta="10">+10</button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Right Column: Active Class & 24 Classes -->
+          <section class="card card-fill">
+            <div class="card-header">
+              <div class="card-title-with-icon">
+                <img class="sec-icon" data-sprite="NavTabClasses" alt="" aria-hidden="true" />
+                <h2 class="card-title" data-i18n="secClasses">职业领悟 (24 职业)</h2>
+              </div>
+              <div class="header-btn-group">
+                <button id="btnAllAdd10k" type="button" class="btn btn-sm" data-i18n="allAdd10k">全职业 +10k</button>
+                <button id="btnUnlockAllClasses" type="button" class="btn btn-sm btn-primary" data-i18n="unlockAllClasses">全部解锁</button>
+              </div>
+            </div>
+
+            <!-- Active Class Quick Bar -->
+            <div class="active-class-bar">
+              <img id="activeClassIcon" class="class-crest-lg" alt="" />
+              <div class="active-class-info">
+                <div class="active-class-name-row">
+                  <span class="badge badge-gold" data-i18n="activeClass">当前职业</span>
+                  <strong id="activeClassName">—</strong>
+                  <span id="activeClassPts" class="mono hint">0</span>
+                </div>
+                <div class="inline-controls">
+                  <input id="inputActiveInsight" type="number" min="0" max="60000" value="10000" class="input input-num mono" aria-label="Active class insight" />
+                  <button id="btnActiveSet" type="button" class="btn btn-sm btn-primary" data-i18n="set">设置</button>
+                  <button type="button" class="btn btn-sm" data-active-delta="1000">+1k</button>
+                  <button type="button" class="btn btn-sm" data-active-delta="10000">+10k</button>
+                  <button id="btnActiveMax" type="button" class="btn btn-sm btn-gold-outline" data-i18n="max">满值</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 24-Class List -->
+            <div id="classList" class="class-list" role="listbox" aria-label="Playable classes"></div>
+
+            <!-- Selected Class Controls -->
+            <div class="class-footer-bar">
+              <div class="class-selected-label">
+                <span data-i18n="selected">已选</span>: <strong id="selectedClassLabel">—</strong>
+              </div>
+              <div class="inline-controls">
+                <input id="inputClassInsight" type="number" min="0" max="60000" value="10000" class="input input-num mono" aria-label="Selected class insight" />
+                <button id="btnClassSet" type="button" class="btn btn-sm btn-primary" data-i18n="set">设置</button>
+                <button type="button" class="btn btn-sm" data-class-delta="1000">+1k</button>
+                <button type="button" class="btn btn-sm" data-class-delta="10000">+10k</button>
+                <button id="btnClassMax" type="button" class="btn btn-sm btn-gold-outline">60k</button>
+                <button id="btnSelectActiveClass" type="button" class="btn btn-sm" data-i18n="selectActive">选当前</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 1: VISUAL INVENTORY & AFFIXES ==================== -->
+      <section id="panelItems" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnItems" hidden="until-found">
+        <!-- Currency & Recipes Strip -->
+        <div class="card currency-strip">
+          <div class="currency-group">
+            <span class="curr-chip"><img data-sprite="CurrencyGold" alt="" /><input id="inputGold" type="number" min="0" max="99999" value="0" class="input input-curr mono" aria-label="Gold" /><span>G</span></span>
+            <span class="curr-chip"><img data-sprite="CurrencySilver" alt="" /><input id="inputSilver" type="number" min="0" max="99" value="0" class="input input-curr-sm mono" aria-label="Silver" /><span>S</span></span>
+            <span class="curr-chip"><img data-sprite="CurrencyBronze" alt="" /><input id="inputCopper" type="number" min="0" max="99" value="0" class="input input-curr-sm mono" aria-label="Copper" /><span>C</span></span>
+            <button id="btnGoldSet" type="button" class="btn btn-sm btn-primary" data-i18n="set">设置</button>
+            <button type="button" class="btn btn-sm" data-gold-delta="100000">+10G</button>
+            <button type="button" class="btn btn-sm" data-gold-delta="1000000">+100G</button>
+          </div>
+          <div class="currency-sep"></div>
+          <div class="currency-group">
+            <span class="curr-chip"><img data-sprite="CurrencyCrucible" alt="" /><span data-i18n="gloamseed">微光种子</span><input id="inputCrucible" type="number" min="0" max="999999" value="0" class="input input-curr mono" aria-label="Gloamseed" /></span>
+            <button id="btnCrucibleSet" type="button" class="btn btn-sm btn-primary" data-i18n="set">设置</button>
+          </div>
+          <div class="currency-sep"></div>
+          <button id="btnUnlockRecipes" type="button" class="btn btn-sm btn-gold-outline">
+            <span data-i18n="unlockRecipes">解锁全部配方</span>
+            <span id="recipeProgress" class="mono">0 / 943</span>
+          </button>
+        </div>
+
+        <div class="items-layout">
+          <!-- Left: Hand-painted Category Tabs + Search + 5-column Visual Grid -->
+          <section class="card items-left-pane">
+            <div class="bag-toolbar">
+              <div id="bagCategoryBar" class="bag-cat-bar" role="group" aria-label="Inventory categories"></div>
+              <div class="bag-search-row">
+                <div class="search-wrap">
+                  <img class="search-icon" data-sprite="IconSearch" alt="" aria-hidden="true" />
+                  <input id="inputBagSearch" type="search" class="input input-search" data-i18n-placeholder="searchBag" placeholder="搜索背包物品..." />
+                </div>
+                <button id="btnBagRefresh" type="button" class="btn btn-sm" data-i18n="refresh">刷新</button>
+                <span id="bagCountBadge" class="hint mono">0</span>
+              </div>
+            </div>
+
+            <div class="inv-grid-wrap">
+              <div id="invGrid" class="inv-grid" role="grid" aria-label="Inventory items"></div>
+              <!-- Floating inline click-to-edit quantity popover -->
+              <div id="qtyPopover" class="qty-popover" hidden>
+                <div class="qty-popover-title" id="qtyPopoverTitle">—</div>
+                <div class="qty-popover-row">
+                  <input id="qtyPopoverInput" type="number" min="1" max="9999" value="1" class="input input-num mono" aria-label="Quantity" />
+                  <button id="qtyPopoverX10" type="button" class="btn btn-sm">×10</button>
+                  <button id="qtyPopoverX99" type="button" class="btn btn-sm">×99</button>
+                </div>
+                <div class="qty-popover-actions">
+                  <button id="qtyPopoverApply" type="button" class="btn btn-sm btn-primary" data-i18n="apply">应用</button>
+                  <button id="qtyPopoverClose" type="button" class="btn btn-sm" data-i18n="close">关闭</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Right: Item Inspector + Potential Editor + Mode Switcher (Spawner / Affixes) -->
+          <div class="col-stack items-right-pane">
+            <section class="card">
+              <div class="card-header">
+                <h2 class="card-title" data-i18n="secInspector">物品检查器与潜能编辑</h2>
+                <span id="inspectorMeta" class="hint mono">—</span>
+              </div>
+
+              <div class="inspector-hero" id="inspectorHero">
+                <div class="inspector-slot" id="inspectorSlot">
+                  <img id="inspectorIcon" alt="" />
+                </div>
+                <div class="inspector-info">
+                  <div class="inspector-name-row">
+                    <strong id="inspectorName" data-i18n="selectItemHint">请从左侧背包选择物品</strong>
+                    <span id="inspectorRarityBadge" class="badge badge-muted">—</span>
+                  </div>
+                  <div id="inspectorSub" class="hint">—</div>
+                  <div id="inspectorCapNote" class="cap-note"></div>
+                </div>
+              </div>
+
+              <div class="inspector-fields">
+                <div class="field-cell">
+                  <label class="field-label-sm" for="inputItemLevel" data-i18n="itemLevel">等级 (1–40)</label>
+                  <input id="inputItemLevel" type="number" min="1" max="40" value="1" class="input input-sm mono" />
+                </div>
+                <div class="field-cell">
+                  <label class="field-label-sm" for="selectItemRarity" data-i18n="rarity">稀有度</label>
+                  <select id="selectItemRarity" class="input input-sm"></select>
+                </div>
+                <div class="field-cell">
+                  <label class="field-label-sm" for="inputItemCount" data-i18n="quantity">数量</label>
+                  <input id="inputItemCount" type="number" min="1" max="9999" value="1" class="input input-sm mono" />
+                </div>
+                <div class="field-cell field-actions">
+                  <button id="btnItemStatsApply" type="button" class="btn btn-sm btn-primary" data-i18n="applyStats">应用属性</button>
+                  <button id="btnItemRepair" type="button" class="btn btn-sm" data-i18n="repair">满耐久</button>
+                </div>
+              </div>
+
+              <div class="potential-grid" id="potentialGrid">
+                <div class="field-cell">
+                  <label class="field-label-sm" for="selectPotSockets" id="lblSockets" data-i18n="sockets">宝石槽位</label>
+                  <select id="selectPotSockets" class="input input-sm"></select>
+                </div>
+                <div class="field-cell">
+                  <label class="field-label-sm" for="selectFusionLinks" data-i18n="fusionLinks">融合连接</label>
+                  <select id="selectFusionLinks" class="input input-sm">
+                    <option value="0">0</option>
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                  </select>
+                </div>
+                <div class="field-cell">
+                  <label class="field-label-sm" for="inputStoredPot" data-i18n="storedPot">存储潜能 (0–999)</label>
+                  <input id="inputStoredPot" type="number" min="0" max="999" value="0" class="input input-sm mono" />
+                </div>
+                <div class="field-cell field-actions">
+                  <button id="btnPotentialApply" type="button" class="btn btn-sm btn-gold-outline" data-i18n="applyPotential">应用潜能</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- Mode Switcher Card: Spawner vs Affix Editor -->
+            <section class="card card-fill">
+              <div class="mode-switch-bar" role="tablist" aria-label="Editor mode">
+                <button id="btnModeSpawn" type="button" role="tab" class="mode-btn" aria-selected="true" data-i18n="modeSpawn">刷装备 / 替换物品 (2,246)</button>
+                <button id="btnModeAffix" type="button" role="tab" class="mode-btn" aria-selected="false" data-i18n="modeAffix">词条编辑与搜索 (1,010)</button>
+              </div>
+
+              <!-- Spawner Pane -->
+              <div id="paneSpawn" class="sub-pane">
+                <div class="filter-row">
+                  <div class="search-wrap flex-1">
+                    <img class="search-icon" data-sprite="IconSearch" alt="" aria-hidden="true" />
+                    <input id="inputSpawnSearch" type="search" class="input input-search" data-i18n-placeholder="searchCatalog" placeholder="搜索物品名 / 英文 / 子标签..." />
+                  </div>
+                  <select id="selectSpawnCat" class="input input-sm"></select>
+                </div>
+
+                <div id="spawnList" class="catalog-list" role="listbox" aria-label="Item catalog"></div>
+                <div class="catalog-more-row">
+                  <span id="spawnCountHint" class="hint mono">0</span>
+                  <button id="btnSpawnMore" type="button" class="btn btn-sm" hidden data-i18n="loadMore">加载更多</button>
+                </div>
+
+                <div class="spawn-options">
+                  <label class="inline-opt"><span data-i18n="qty">数量</span><input id="inputSpawnQty" type="number" min="1" max="9999" value="1" class="input input-xs mono" /></label>
+                  <label class="inline-opt"><input id="chkSpawnLvl" type="checkbox" /><span data-i18n="overrideLvl">指定等级</span><input id="inputSpawnLvl" type="number" min="1" max="40" value="40" class="input input-xs mono" /></label>
+                  <label class="inline-opt"><input id="chkSpawnRarity" type="checkbox" /><span data-i18n="overrideRarity">品质</span><select id="selectSpawnRarity" class="input input-xs"></select></label>
+                  <label class="inline-opt"><input id="chkTransformReset" type="checkbox" /><span data-i18n="resetAffixes">替换清空词条</span></label>
+                </div>
+                <div class="spawn-actions">
+                  <button id="btnGiveItem" type="button" class="btn btn-primary flex-1" data-i18n="giveItem">刷入背包 (Grant)</button>
+                  <button id="btnTransformItem" type="button" class="btn btn-gold-outline flex-1" data-i18n="transformItem">原地替换所选物品 (Transform)</button>
+                </div>
+              </div>
+
+              <!-- Affix Editor Pane -->
+              <div id="paneAffix" class="sub-pane" hidden>
+                <div class="affix-top-bar">
+                  <span id="affixSlotCount" class="hint mono">0 / 6</span>
+                  <label class="inline-opt"><input id="chkAutoUpgradeRarity" type="checkbox" checked /><span data-i18n="autoUpgrade">自动升蓝</span></label>
+                  <div class="header-btn-group">
+                    <button id="btnAffixMaxAll" type="button" class="btn btn-sm" data-i18n="maxAll">全满级</button>
+                    <button id="btnAffixClearAll" type="button" class="btn btn-sm" data-i18n="clearAll">清空</button>
+                    <button id="btnAffixApply" type="button" class="btn btn-sm btn-primary" data-i18n="applyAffixes">应用词条</button>
+                  </div>
+                </div>
+
+                <!-- Facet Row -->
+                <div class="facet-bar" id="facetBar">
+                  <span class="badge badge-gold" data-i18n="facet">刻面</span>
+                  <span id="facetName" class="flex-1 hint">—</span>
+                  <button id="btnFacetClear" type="button" class="btn btn-xs" data-i18n="clear">清除</button>
+                </div>
+
+                <!-- Active Affix Slots -->
+                <div id="activeAffixList" class="active-affix-list"></div>
+
+                <!-- 1,010 Affix Searchable Library -->
+                <div class="filter-row">
+                  <div class="search-wrap flex-1">
+                    <img class="search-icon" data-sprite="IconSearch" alt="" aria-hidden="true" />
+                    <input id="inputAffixSearch" type="search" class="input input-search" data-i18n-placeholder="searchAffix" placeholder="搜索词条名 / 内部名..." />
+                  </div>
+                  <select id="selectAffixType" class="input input-sm"></select>
+                </div>
+
+                <div id="affixCatalogList" class="catalog-list catalog-list-compact" role="listbox" aria-label="Affix catalog"></div>
+                <div class="catalog-more-row">
+                  <span id="affixCatalogCount" class="hint mono">0</span>
+                  <button id="btnAffixMore" type="button" class="btn btn-sm" hidden data-i18n="loadMore">加载更多</button>
+                </div>
+                <div class="spawn-actions">
+                  <button id="btnAffixAdd" type="button" class="btn btn-sm btn-primary flex-1" data-i18n="addAffix">添加到词条栏</button>
+                  <button id="btnAffixReplace" type="button" class="btn btn-sm flex-1" data-i18n="replaceAffix">替换选中槽位</button>
+                  <button id="btnAffixSetFacet" type="button" class="btn btn-sm btn-gold-outline" data-i18n="setFacet">设为刻面</button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: NEARBY SHORTCUTS RADAR ==================== -->
+      <section id="panelShortcuts" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnShortcuts" hidden="until-found">
+        <div class="card shortcuts-card">
+          <div class="card-header">
+            <div class="card-title-with-icon">
+              <img class="sec-icon" data-sprite="IconPlagueSkull" alt="" aria-hidden="true" />
+              <h2 class="card-title" data-i18n="secShortcuts">附近捷径雷达</h2>
+            </div>
+            <div class="hero-pos-pill mono" id="heroPosPill">
+              <span id="heroZoneText">—</span>
+              <span id="heroCoordsText">(0.0, 0.0, 0.0)</span>
+            </div>
+          </div>
+
+          <div class="shortcut-toolbar">
+            <button id="btnScCoreOnly" type="button" class="btn btn-sm filter-chip" aria-pressed="true" data-i18n="coreOnly">仅核心捷径</button>
+            <button id="btnScClosedOnly" type="button" class="btn btn-sm filter-chip" aria-pressed="false" data-i18n="closedOnly">仅未开启</button>
+            <select id="selectScType" class="input input-sm"></select>
+            <select id="selectScRadius" class="input input-sm"></select>
+            <div class="search-wrap flex-1">
+              <img class="search-icon" data-sprite="IconSearch" alt="" aria-hidden="true" />
+              <input id="inputScSearch" type="search" class="input input-search" data-i18n-placeholder="searchShortcuts" placeholder="搜索描述 / 区域 / GUID..." />
+            </div>
+            <button id="btnScRefresh" type="button" class="btn btn-sm" data-i18n="refresh">刷新</button>
+            <button id="btnScTriggerSel" type="button" class="btn btn-sm btn-primary" data-i18n="triggerSelected">触发选中</button>
+            <button id="btnScTriggerNearest" type="button" class="btn btn-sm btn-gold-outline" data-i18n="triggerNearest">触发最近未开</button>
+          </div>
+
+          <div class="sc-summary-row">
+            <span id="scSummaryText" class="hint">—</span>
+            <span id="scBridgeBadge" class="badge badge-muted">—</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="sc-table">
+              <thead>
+                <tr>
+                  <th data-i18n="colType">类型</th>
+                  <th data-i18n="colDesc">描述</th>
+                  <th data-i18n="colZone">区域</th>
+                  <th data-i18n="colDist">距离</th>
+                  <th data-i18n="colDir">方位</th>
+                  <th data-i18n="colDy">高度差</th>
+                  <th data-i18n="colStatus">状态</th>
+                  <th data-i18n="colAction">操作</th>
+                </tr>
+              </thead>
+              <tbody id="scTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: UPDATES & CONNECTION ==================== -->
+      <section id="panelUpdates" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnUpdates" hidden="until-found">
+        <div class="updates-grid">
+          <section class="card">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="secTrainerUpdate">修改器版本与更新</h2>
+              <span id="trainerVerBadge" class="badge badge-gold mono">v0.3.7</span>
+            </div>
+            <div class="kv-list">
+              <div class="kv-row"><span data-i18n="localVer">本地版本</span><strong id="updTrainerLocal" class="mono">—</strong></div>
+              <div class="kv-row"><span data-i18n="remoteVer">最新版本</span><strong id="updTrainerRemote" class="mono">—</strong></div>
+              <div class="kv-row"><span data-i18n="updateState">状态</span><span id="updTrainerStatus">—</span></div>
+            </div>
+            <div class="btn-row">
+              <button id="btnCheckUpdates" type="button" class="btn btn-primary" data-i18n="checkUpdates">立即检测更新</button>
+              <a id="linkGithub" class="btn btn-link" target="_blank" rel="noopener noreferrer">GitHub</a>
+              <a id="linkQuarkTrainer" class="btn btn-link" target="_blank" rel="noopener noreferrer" data-i18n="quarkTrainer">夸克网盘下载</a>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="secZhPatch">nrfw_zh 汉化包状态</h2>
+              <span id="zhPatchBadge" class="badge badge-muted">—</span>
+            </div>
+            <div class="kv-list">
+              <div class="kv-row"><span data-i18n="localVer">本地版本</span><strong id="updZhLocal" class="mono">—</strong></div>
+              <div class="kv-row"><span data-i18n="remoteVer">最新版本</span><strong id="updZhRemote" class="mono">—</strong></div>
+              <div class="kv-row"><span data-i18n="gameDir">游戏目录</span><span id="updGameDir" class="mono truncate">—</span></div>
+              <div class="kv-row"><span data-i18n="updateState">状态</span><span id="updZhStatus">—</span></div>
+            </div>
+            <div class="btn-row">
+              <button id="btnHotReload" type="button" class="btn btn-gold-outline" data-i18n="hotReload">F9 热重载汉化</button>
+              <a id="linkQuarkZh" class="btn btn-link" target="_blank" rel="noopener noreferrer" data-i18n="quarkZh">汉化夸克网盘</a>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="secLanInfo">LAN 连接与安全</h2>
+              <span id="lanTransportBadge" class="badge badge-muted">—</span>
+            </div>
+            <div class="kv-list">
+              <div class="kv-row"><span data-i18n="hostName">主机名</span><strong id="infoHost" class="mono">—</strong></div>
+              <div class="kv-row"><span data-i18n="port">动态端口</span><strong id="infoPort" class="mono">—</strong></div>
+              <div class="kv-row"><span data-i18n="mdnsService">mDNS 服务</span><span id="infoMdns" class="mono truncate">—</span></div>
+              <div class="kv-row"><span data-i18n="pinAuth">PIN 验证</span><span id="infoPinState">—</span></div>
+            </div>
+            <div class="endpoint-section">
+              <div class="field-label-sm" data-i18n="lanEndpoints">局域网 / VPN 地址</div>
+              <div id="infoEndpoints" class="endpoint-list"></div>
+            </div>
+            <div class="btn-row">
+              <button id="btnOpenPinFromUpdates" type="button" class="btn btn-sm" data-i18n="configPin">设置 / 清除 PIN</button>
+              <button id="btnReconnect" type="button" class="btn btn-sm" data-i18n="reconnect">重新连接</button>
+            </div>
+          </section>
+
+          <section class="card card-copyright">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="secCopyright">版权声明与原作者署名</h2>
+            </div>
+            <p id="copyrightText" class="copyright-body"></p>
+            <p id="freewareText2" class="copyright-highlight"></p>
+            <div class="btn-row">
+              <a id="linkGithub2" class="btn btn-sm btn-link" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+              <a id="linkQuark2" class="btn btn-sm btn-link" target="_blank" rel="noopener noreferrer" data-i18n="quarkTrainer">官方夸克网盘</a>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer Stamp -->
+    <footer class="app-footer">
+      <div class="wicked-divider subtle" id="footerDivider" aria-hidden="true"></div>
+      <div class="footer-content">
+        <span id="footerStamp" class="footer-stamp"></span>
+        <span id="lastActionStatus" class="footer-action-status" role="status" aria-live="polite"></span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- PIN Unlock Modal Dialog (Native <dialog> with closedby="any" + fallback) -->
+  <dialog id="pinDialog" class="modal-dialog" closedby="any" aria-labelledby="pinDialogTitle">
+    <form id="pinForm" method="dialog" class="modal-form">
+      <div class="modal-header">
+        <h1 id="pinDialogTitle" class="modal-title" data-i18n="pinDialogTitle">输入访问 PIN</h1>
+        <button type="button" id="btnPinCancelX" class="btn btn-xs" aria-label="Close">
+          <svg class="ui-svg ui-svg-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <p id="pinDialogDesc" class="hint" data-i18n="pinDialogDesc">请输入电脑端修改器显示的 4–8 位 LAN 访问 PIN（若电脑端未设置 PIN 可留空）。</p>
+      <input id="inputPin" type="password" inputmode="numeric" autocomplete="off" maxlength="16" class="input input-pin mono" placeholder="PIN" autofocus />
+      <p id="pinError" class="pin-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btnPinClear" class="btn btn-sm" data-i18n="clearPin">清除 PIN</button>
+        <div class="modal-actions-right">
+          <button type="button" id="btnPinCancel" class="btn btn-sm" data-i18n="cancel">取消</button>
+          <button type="submit" id="btnPinSubmit" class="btn btn-sm btn-primary" data-i18n="unlock">解锁连接</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="./pc.js"></script>
+</body>
+</html>

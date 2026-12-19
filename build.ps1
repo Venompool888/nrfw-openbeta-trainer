@@ -12,6 +12,7 @@
 param(
     [switch]$Debug,
     [switch]$RebuildAssets,
+    [switch]$RebuildWeb,
     [string]$OutputPath = ""
 )
 
@@ -23,7 +24,7 @@ $ScriptsDir = Join-Path $RootDir "scripts"
 $ObjDir     = Join-Path $RootDir "obj"
 $DistDir    = Join-Path $RootDir "dist"
 
-$TrainerVersion = "0.3.6"
+$TrainerVersion = "0.3.7"
 $UpdaterApiPath = Join-Path $SrcDir "updater_api.hpp"
 if (Test-Path $UpdaterApiPath) {
     $apiText = Get-Content -LiteralPath $UpdaterApiPath -Raw -Encoding UTF8
@@ -106,6 +107,21 @@ if ((Test-Path $PackScript) -and ($RebuildAssets -or -not (Test-Path $AssetPak) 
     }
 }
 
+# 0b. Ensure embedded LAN Web companion asset pack exists when pack_web.mjs is present
+$PackWebScript = Join-Path $ScriptsDir "pack_web.mjs"
+$WebAssetPak   = Join-Path $SrcDir "web_assets.pak"
+$AppIcoFile    = Join-Path $SrcDir "app.ico"
+if ((Test-Path $PackWebScript) -and ($RebuildWeb -or $RebuildAssets -or -not (Test-Path $WebAssetPak) -or -not (Test-Path $AppIcoFile))) {
+    if ($NodeExe -eq "") {
+        throw "Node.js not found to run $PackWebScript"
+    }
+    Write-Host "[0b/3] Packing LAN Web companion assets (web_assets.pak)..."
+    & $NodeExe $PackWebScript
+    if ($LASTEXITCODE -ne 0) {
+        throw "Web asset packing failed with exit code $LASTEXITCODE"
+    }
+}
+
 # 1. Compile Win32 resources (manifest + version info + embedded nrfw_assets.pak)
 $RcFile  = Join-Path $SrcDir "app.rc"
 $ResFile = Join-Path $ObjDir "app.res"
@@ -130,6 +146,7 @@ foreach ($optional in @(
     "shortcut_catalog.cpp",
     "asset_manifest.cpp",
     "asset_loader.cpp",
+    "remote_server.cpp",
     "ui_main.cpp"
 )) {
     $full = Join-Path $SrcDir $optional
@@ -166,7 +183,9 @@ $CompileArgs = @(
     "-ladvapi32",
     "-lwinhttp",
     "-lbcrypt",
-    "-lwindowscodecs"
+    "-lwindowscodecs",
+    "-lws2_32",
+    "-liphlpapi"
 )
 
 Write-Host "[2/3] Building $(Split-Path -Leaf $OutExe)..."

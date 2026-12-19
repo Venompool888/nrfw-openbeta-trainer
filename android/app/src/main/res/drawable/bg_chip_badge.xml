@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ============================================================================
+  Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+  NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+  See LICENSE and NOTICE in the repository root.
+  ============================================================================
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/nrfw_surface_highest" />
+    <stroke android:width="1dp" android:color="@color/nrfw_outline" />
+    <corners android:radius="999dp" />
+</shape>

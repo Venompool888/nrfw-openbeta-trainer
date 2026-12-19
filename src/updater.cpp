@@ -44,7 +44,7 @@ constexpr const wchar_t* kZhDllFileName        = L"version.dll";
 constexpr const wchar_t* kZhJsonFileName       = L"runtime_patch_delta.json";
 constexpr const wchar_t* kZhLogFileName        = L"nrfw_zh_patch.log";
 constexpr const wchar_t* kAppDataSubDir        = L"NRFWOpenBetaTrainer";
-constexpr const wchar_t* kMoonKnightVenompoolUserAgent = L"MoonKnight-Venompool888-NRFW-OpenBeta-Trainer/0.3.6";
+constexpr const wchar_t* kMoonKnightVenompoolUserAgent = L"MoonKnight-Venompool888-NRFW-OpenBeta-Trainer/0.3.7";
 constexpr const wchar_t* kDefaultTrainerQuarkUrl   = L"https://pan.quark.cn/s/1815c6081126";
 constexpr const wchar_t* kDefaultZhPatchQuarkUrl   = L"https://pan.quark.cn/s/41f4b68413eb";
 constexpr const wchar_t* kDefaultTrainerGitHubUrl  = L"https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest";
@@ -77,7 +77,10 @@ const wchar_t* GitHubApiUrlFor(UpdateChannel ch) noexcept {
 // Built-in default updater configuration embedded directly into the single-file .exe
 constexpr const char* kBuiltinDefaultConfigJson = R"json({
   "gameDirOverride": "",
-  "language": ""
+  "language": "",
+  "remoteEnabled": false,
+  "remotePort": 0,
+  "remotePin": ""
 })json";
 
 // Known v0.2.5 standalone patch hashes (auto-recognized when nrfw_zh_version.json is absent)
@@ -1695,6 +1698,22 @@ struct SharedState {
                 } else {
                     cfg.language.clear();
                 }
+                cfg.remoteEnabled = root.GetBool("remoteEnabled", false);
+                const uint64_t rawPort = root.GetUInt64("remotePort", 0);
+                if (rawPort == 0 || (rawPort >= 1024 && rawPort <= 65535)) {
+                    cfg.remotePort = static_cast<int>(rawPort);
+                } else {
+                    cfg.remotePort = 0;
+                }
+                if (const JsonValue* pv = root.Get("remotePin"); pv && pv->type == JsonValue::Type::String) {
+                    std::string pin = pv->strVal;
+                    while (!pin.empty() && std::isspace(static_cast<unsigned char>(pin.front()))) pin.erase(pin.begin());
+                    while (!pin.empty() && std::isspace(static_cast<unsigned char>(pin.back()))) pin.pop_back();
+                    if (pin.size() > 8) pin.resize(8);
+                    cfg.remotePin = std::move(pin);
+                } else {
+                    cfg.remotePin.clear();
+                }
             }
         }
         snapshot.config = std::move(cfg);
@@ -1703,7 +1722,10 @@ struct SharedState {
     bool SaveConfigLocked() {
         std::string json = "{\n";
         json += "  \"gameDirOverride\": " + JsonQuoteWide(snapshot.config.gameDirOverride) + ",\n";
-        json += "  \"language\": " + JsonQuoteWide(snapshot.config.language) + "\n";
+        json += "  \"language\": " + JsonQuoteWide(snapshot.config.language) + ",\n";
+        json += std::string("  \"remoteEnabled\": ") + (snapshot.config.remoteEnabled ? "true" : "false") + ",\n";
+        json += "  \"remotePort\": " + std::to_string(snapshot.config.remotePort) + ",\n";
+        json += "  \"remotePin\": \"" + JsonEscapeUtf8(snapshot.config.remotePin) + "\"\n";
         json += "}\n";
 
         const std::wstring exeDir = DirectoryOfPath(GetCurrentExePath());
@@ -2141,6 +2163,24 @@ bool UpdateManager::SetLanguagePreference(const std::wstring& lang) {
         SetEnglishUi(true);
     } else if (validLang == L"zh") {
         SetEnglishUi(false);
+    }
+    return saved;
+}
+
+bool UpdateManager::SetRemoteConfig(bool enabled, int port, const std::string& pin) {
+    auto st = impl_->state;
+    const int validPort = (port == 0 || (port >= 1024 && port <= 65535)) ? port : 0;
+    std::string cleanPin = pin;
+    while (!cleanPin.empty() && std::isspace(static_cast<unsigned char>(cleanPin.front()))) cleanPin.erase(cleanPin.begin());
+    while (!cleanPin.empty() && std::isspace(static_cast<unsigned char>(cleanPin.back()))) cleanPin.pop_back();
+    if (cleanPin.size() > 8) cleanPin.resize(8);
+    bool saved = false;
+    {
+        SrwExclusiveLock guard(st->lock);
+        st->snapshot.config.remoteEnabled = enabled;
+        st->snapshot.config.remotePort = validPort;
+        st->snapshot.config.remotePin = std::move(cleanPin);
+        saved = st->SaveConfigLocked();
     }
     return saved;
 }

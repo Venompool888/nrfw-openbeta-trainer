@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ============================================================================
+  Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+  NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+  See LICENSE and NOTICE in the repository root.
+  ============================================================================
+-->
+<resources>
+    <!-- Torchlit Dark Painterly × Material 3 Obsidian-Gold Palette -->
+    <color name="nrfw_bg">#12100E</color>
+    <color name="nrfw_surface_lowest">#0D0B09</color>
+    <color name="nrfw_surface">#1A1714</color>
+    <color name="nrfw_surface_container">#1E1A16</color>
+    <color name="nrfw_surface_high">#26211B</color>
+    <color name="nrfw_surface_highest">#302921</color>
+    <color name="nrfw_outline">#4A3F31</color>
+    <color name="nrfw_outline_gold">#6B5633</color>
+
+    <color name="nrfw_gold">#DEBE78</color>
+    <color name="nrfw_gold_dim">#967A48</color>
+    <color name="nrfw_gold_container">#3D311B</color>
+    <color name="nrfw_on_gold">#1A1308</color>
+
+    <color name="nrfw_text">#F0ECE2</color>
+    <color name="nrfw_text_muted">#A99F90</color>
+    <color name="nrfw_text_subtle">#7E7467</color>
+
+    <color name="nrfw_success">#539E5C</color>
+    <color name="nrfw_success_bg">#1C3120</color>
+    <color name="nrfw_warning">#D29A3F</color>
+    <color name="nrfw_warning_bg">#332613</color>
+    <color name="nrfw_danger">#BA3A3A</color>
+    <color name="nrfw_danger_bg">#361818</color>
+
+    <color name="nrfw_scrim">#CC0D0B09</color>
+    <color name="ic_launcher_bg">#12100E</color>
+</resources>
