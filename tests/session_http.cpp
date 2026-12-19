@@ -38,6 +38,8 @@ void CheckHttp(TrainerEngine& engine) {
         closesocket(peer);
         closesocket(client);
         assert(response.starts_with("HTTP/1.1 " + std::to_string(status) + " "));
+        if (std::string_view(path) == "/api/toggles" && status == 200)
+            assert(response.find("\"toggleRevision\":" + std::to_string(engine.GetSnapshot().toggleRevision) + "}") != std::string::npos);
         assert(response.find(status == 200 ? "\"ok\":true" : "\"ok\":false") != std::string::npos);
     };
     for (bool full : {false, true}) {
@@ -80,7 +82,19 @@ void CheckHttp(TrainerEngine& engine) {
         for (auto route : {"/api/shortcuts/trigger", "/api/shortcuts/close"})
             post(route, R"({"instanceGuid":3,"worldRevision":)" + rev + "}", 409);
         request(R"(,"lockHp":true,"lockStamina":true,"infiniteFocus":true,"invincible":true,"invisible":true,"infiniteDurability":true)", 200);
+        const auto waiting = engine.GetSnapshot();
+        assert(waiting.toggleRevision == snap.toggleRevision + 1 && waiting.pendingToggleMask == 63);
+        for (bool full : {false, true}) {
+            const auto value = SerializeSnapshot(waiting, full);
+            assert(value.find("\"pendingToggleMask\":63,") != std::string::npos);
+            assert(value.find("\"toggleRevision\":" + std::to_string(waiting.toggleRevision) + ",") != std::string::npos);
+        }
+        request(R"(,"lockHp":true)", 200);
+        assert(engine.GetSnapshot().toggleRevision == waiting.toggleRevision);
         request(R"(,"lockHp":false,"lockStamina":false,"infiniteFocus":false,"invincible":false,"invisible":false,"infiniteDurability":false)", 200);
+        const auto cancelled = engine.GetSnapshot();
+        assert(cancelled.toggleRevision == waiting.toggleRevision + 1 && !cancelled.pendingToggleMask);
+        assert(!cancelled.lockHp && !cancelled.invincible && !cancelled.infiniteDurability);
         post("/api/level", R"({"level":12,"worldRevision":0})", 409);
     } else {
         post("/api/level", R"({"level":42})", 409);

@@ -14,6 +14,10 @@ import { initSprites, setSpriteMap } from './sprites.js';
 import { t } from './i18n.js';
 
 const PIN_STORAGE_KEY = 'nrfw_pin';
+export const PERSONAL_TOGGLES = Object.freeze([
+  'lockHp', 'lockStamina', 'infiniteFocus', 'invincible', 'invisible', 'infiniteDurability',
+]);
+
 const NON_GAME_ACTIONS = new Set([
   '/api/inventory/refresh', '/api/shortcuts/scan', '/api/shortcuts/refresh',
   '/api/updater/check', '/api/zh-patch/hot-reload', '/api/lang',
@@ -97,6 +101,7 @@ export class TrainerApiClient {
     this.info = null;
     this.connectionState = 'connecting'; // 'connecting' | 'sse' | 'polling' | 'auth' | 'offline'
 
+    this._toggleInputs = new Map();
     this._listeners = new Map();
     this._eventSource = null;
     this._pollTimer = null;
@@ -279,7 +284,10 @@ export class TrainerApiClient {
 
   _setConnectionState(state) {
     if (this.connectionState === state) return;
-    if (state === 'auth' || state === 'offline') this.lastSnapshot = null;
+    if (state === 'auth' || state === 'offline') {
+      this.lastSnapshot = null;
+      this._toggleInputs.clear();
+    }
     this.connectionState = state;
     if (state === 'offline' || state === 'auth') {
       // Drop the old controls and modal targets even when SSE stops abruptly.
@@ -382,6 +390,7 @@ export class TrainerApiClient {
     if (Array.isArray(data.shortcuts)) {
       for (const sc of data.shortcuts) sc.worldRevision = data.worldRevision;
     }
+    if (!data.writeAllowed || data.worldRevision !== this.lastSnapshot?.worldRevision) this._toggleInputs.clear();
     this.lastSnapshot = data;
     this._lastBagRev = Number.isFinite(data.bagRevision) ? data.bagRevision : this._lastBagRev;
     this._lastShortcutsRev = Number.isFinite(data.shortcutsRevision)
@@ -411,6 +420,7 @@ export class TrainerApiClient {
     } else {
       this.lastSnapshot = data;
     }
+    if (!this.lastSnapshot.writeAllowed) this._toggleInputs.clear();
     this._emit('vitals', this.lastSnapshot);
   }
 
@@ -570,6 +580,38 @@ export class TrainerApiClient {
       : starting ? t('正在核验，再按一次取消', 'Checking realm. Press again to cancel.')
       : t('免材料和金钱 · 仅限离线单人', 'No materials or coins · Offline single-player only');
     return { on, available, next: !on && !starting, hint };
+  }
+
+  // One outstanding request per personal switch. F7 has separate start,
+  // cancellation and restore semantics. Display only server snapshots.
+  async togglePersonal(key, worldRevision) {
+    const snap = this.lastSnapshot;
+    if (!snap?.writeAllowed || worldRevision !== snap.worldRevision || !PERSONAL_TOGGLES.includes(key)) return;
+    let entry = this._toggleInputs.get(key);
+    if (entry?.sending) {
+      entry.desired = !entry.desired;
+      return;
+    }
+    // The reply may arrive before the corresponding SSE/poll update. Once
+    // that update arrives, respect changes from the desktop or another UI.
+    const base = entry && snap.toggleRevision < entry.accepted
+      ? entry.desired : !!snap.toggles?.[key];
+    entry = { desired: !base, sending: true };
+    this._toggleInputs.set(key, entry);
+    try {
+      while (this._toggleInputs.get(key) === entry) {
+        const value = entry.desired;
+        const result = await this.setToggles({ [key]: value, worldRevision });
+        if (!result?.ok) return;
+        if (entry.desired !== value) continue;
+        entry.accepted = result.toggleRevision;
+        entry.sending = false;
+        return;
+      }
+    } finally {
+      // No automatic resend after failures, disconnection or a hero change.
+      if (entry.sending && this._toggleInputs.get(key) === entry) this._toggleInputs.delete(key);
+    }
   }
 
   setToggles(patch) {

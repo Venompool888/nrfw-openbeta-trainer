@@ -56,6 +56,12 @@
 - `UpgradeItemPlayerCommand`、`EnchantItemPlayerCommand`、`ContributeBuilderResourcePlayerCommand` 的存在只说明有相应的游戏动作。它们无法证明有仅免除本人费用的选项。
 - `ServerSessionFactory`（12617）、`ServerSessionRunner`（12618）、`MoonSnapshotProvider`（7767）和 `ServerPluginSaveRequest`（28320）能区分模拟、快照及角色和王国保存数据。在本机构造出目标数值，与另一台客户端重算得到相同结果、服务器保存并重新载入是三项独立验收。没有改动网络协议或要求队友端执行相同代码。
 
+### 快速开关和延迟回复
+
+Windows 先显示本机已经收到的开关请求。比如 F1 打开后立即再按一次，在两次输入之间没有任何游戏更新时也能取消。F1 和 F4 同时打开，F4 尚未确认时，取消 F1 会保留 F4 的待确认状态。关闭后再打开时，上一轮的回读不能确认新请求。
+
+网页和安卓伴侣为 F1 到 F6 分别记录操作顺序。连续点击同一开关时，等上一条请求回复后再发送需要的最终状态。另一项开关无须等待。请求中的 `worldRevision` 绑定角色会话，回复和状态中的 `toggleRevision` 区分新旧开关操作。两者都属于修改器与伴侣之间的通信。游戏实际效果仍要看本机回读和双机验收。断开、切换角色或请求失败时，旧点击不会自动补发。
+
 ### 本机日志和模拟复现
 
 - 此前的私人王国只读探针连续 100 次识别为本地单人，并读到生命、非空背包、配方和位置扫描。启动在线标志为真、网络对象非空、`m_localPlayerState` 为空，本地玩家表和两个模拟帧仍都指向玩家 1。这批样本仅验证单人数据读取。
@@ -82,6 +88,7 @@ node tests/upgrade_web.mjs
 - [原生操作回报](../tests/session_commands.hpp)只在测试进程的普通数据缓冲区模拟响应。验证请求内容、取消、数量差和进度回读。没有执行真实的游戏原生函数。
 - [开关生命周期](../tests/toggle_lifetime.cpp)在自建进程内执行已有开关逻辑，检查两个本地帧和未安装修改器的独立副本。独立副本没有发生对应变化，说明本机改动本身无法证明跨端同步。
 - [HTTP 回环](../tests/session_http.cpp)、[配套资源](../tests/session_companion.mjs)、[PC 和移动端界面](../tests/session_views.mjs)检查旧会话号、旧物品 GUID、错误参数、开关语义、待确认提示、断开后清理及编辑器过期。
+- [Windows 热键和按钮](../tests/shortcut_ui.cpp)在隐藏的测试窗口中走实际消息处理函数，不注册系统热键。逐个检查 F1 到 F6，并遍历 64 种组合及部分确认、两次快速输入、迟到回读和会话变化。独立的网页和移动端用例模拟了响应延迟、重复输入、丢失回复及同一会话编号下的断开重连。
 - [捷径引擎](../tests/shortcuts.cpp)、[Windows 按钮](../tests/shortcut_ui.cpp)和[伴侣请求](../tests/shortcut_api.mjs)覆盖上游 #14 的 128 组状态和操作组合、12 种变体、机关开关方向及修复。切入联机后，旧的单人按钮无法再操作舵轮。v6 过渡到 v7 时保留未完成的保护标志清理。
 - [F7](../tests/upgrade_costs.cpp)检查版本、还原、角色切换和异常退出。[网页回归](../tests/upgrade_web.mjs)检查迟到消息、取消及恢复。
 

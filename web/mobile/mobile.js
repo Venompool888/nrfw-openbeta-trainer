@@ -46,14 +46,14 @@ import {
   soundToggleLabel,
   soundToggleToast,
 } from '../shared/i18n.js';
-import { TrainerApiClient, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
+import { TrainerApiClient, PERSONAL_TOGGLES, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 
 // ==================== CONSTANTS & HELPERS ====================
 const HOST_STORAGE_KEY = 'nrfw_host_override';
 const KEEP_SCREEN_KEY = 'nrfw_keep_screen_on';
 const PAGE_SIZE = 60;
 const MAX_AFFIXES = 6;
-const TOGGLE_KEYS = ['lockHp', 'lockStamina', 'infiniteFocus', 'invincible', 'invisible', 'infiniteDurability', 'freeUpgrades'];
+const TOGGLE_KEYS = [...PERSONAL_TOGGLES, 'freeUpgrades'];
 
 const RARITY_COLORS = ['#CBC3B6', '#74B2FA', '#C484F8', '#E6B458'];
 const RARITY_BG_SPRITES = ['SlotBgNormal', 'SlotBgMagical', 'SlotBgPlagued', 'SlotBgUnique'];
@@ -1839,7 +1839,6 @@ function bindEvents() {
     const input = $(`tgl-${k}`);
     if (!input) continue;
     input.addEventListener('change', () => {
-      const next = input.checked;
       if (k === 'freeUpgrades') {
         // Only a confirmed engine snapshot may change this switch.
         const control = api.freeUpgradesControl;
@@ -1851,7 +1850,7 @@ function bindEvents() {
       input.checked = !!snap?.toggles?.[k];
       if (!snap?.writeAllowed) return;
       haptic('toggle');
-      api.setToggles({ [k]: next, worldRevision: snap.worldRevision }).catch(() => {});
+      api.togglePersonal(k, snap.worldRevision).catch(() => {});
     });
   }
 

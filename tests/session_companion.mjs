@@ -48,6 +48,43 @@ await assert.rejects(api.setToggles({ lockHp: true }), { status: 409 });
 assert.equal(sent.length, afterEdits);
 await assert.rejects(api.editItemStats(selected), { status: 409 });
 
+// A cancellation must never cross a disconnect, even when a reconnection
+// happens to report the same world number. A failed post isn't auto-retried.
+const switches = new TrainerApiClient({ pin: '' });
+const controlled = [];
+switches._fetchJson = (path, { body }) => new Promise((resolve, reject) => {
+  controlled.push({ path, body, resolve, reject });
+});
+const live = { worldRevision: 17, writeAllowed: true, toggleRevision: 4, toggles: { lockHp: false } };
+switches.connectionState = 'sse';
+switches._stopped = false;
+switches._handleSnapshot(live);
+const first = switches.togglePersonal('lockHp', 17);
+await switches.togglePersonal('lockHp', 17);
+assert.equal(controlled.length, 1);
+switches.disconnect();
+switches._stopped = false;
+switches.connectionState = 'sse';
+switches._handleSnapshot(live);
+const second = switches.togglePersonal('lockHp', 17);
+controlled[0].resolve({ ok: true, toggleRevision: 5 });
+await first;
+assert.equal(controlled.length, 2);
+await switches.togglePersonal('lockHp', 17);
+controlled[1].reject(new Error('simulated lost reply'));
+await assert.rejects(second, /lost reply/);
+assert.equal(controlled.length, 2);
+await switches.togglePersonal('freeUpgrades', 17);
+await switches.togglePersonal('lockHp', 16);
+assert.equal(controlled.length, 2);
+const third = switches.togglePersonal('lockHp', 17);
+assert.deepEqual(controlled[2].body, { lockHp: true, worldRevision: 17 });
+await switches.togglePersonal('lockHp', 17);
+await switches.togglePersonal('lockHp', 17);
+controlled[2].resolve({ ok: true, toggleRevision: 6 });
+await third;
+assert.equal(controlled.length, 3);
+
 // Check the files actually shipped to desktop and Android.
 const read = (name) => fs.readFileSync(new URL('../' + name, import.meta.url));
 const pack = read('src/web_assets.pak');

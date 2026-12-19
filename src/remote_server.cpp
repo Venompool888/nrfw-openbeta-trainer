@@ -1034,6 +1034,8 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.writeAllowed);
     out += ",\"realmWriteAllowed\":";
     AppendJsonBool(out, snap.realmWriteAllowed);
+    out += ",\"toggleRevision\":";
+    AppendJsonU64(out, snap.toggleRevision);
     out += ",\"pendingToggleMask\":";
     AppendJsonU64(out, snap.pendingToggleMask);
     out += ",\"coopAvailable\":";
@@ -2448,7 +2450,10 @@ struct RemoteServer::Impl {
             } else if (!engine->SetToggles(revision, patch)) {
                 SendJsonError(s, 409, "Conflict", "request_rejected");
             } else {
-                SendJsonOk(s);
+                // Acknowledge the UI request, never the gameplay effect. The
+                // client can distinguish older queued vitals from this post.
+                SendJson(s, 200, "OK", "{\"ok\":true,\"toggleRevision\":" +
+                         std::to_string(engine->GetSnapshot().toggleRevision) + "}");
             }
             return;
         }

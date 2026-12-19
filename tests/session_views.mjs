@@ -86,6 +86,42 @@ api._handleVitals({ worldRevision: 241, pendingToggleMask: 8, toggles: { invinci
 assert.equal(button(tiles[3]).getAttribute('aria-busy'), 'true');
 api._handleVitals({ worldRevision: 241, pendingToggleMask: 0, toggles: { invincible: true } });
 assert.equal(button(tiles[3]).getAttribute('aria-busy'), 'false');
+// Hold the HTTP reply and send two clicks without a new SSE snapshot.
+// The pair must resolve in order, with no optimistic change to the other tiles.
+await new Promise(resolve => setImmediate(resolve));
+const send = api._fetchJson;
+const delayed = [];
+api._fetchJson = (path, { body }) => new Promise(resolve => delayed.push({ path, body, resolve }));
+const finish = async (i, toggleRevision) => {
+  delayed[i].resolve({ ok: true, toggleRevision });
+  await new Promise(resolve => setImmediate(resolve));
+};
+api._handleSnapshot({ ...coop, worldRevision: 301, toggleRevision: 40 });
+button(tiles[0]).click();
+button(tiles[0]).click();
+assert.equal(delayed.length, 1);
+assert.deepEqual(delayed[0].body, { lockHp: true, worldRevision: 301 });
+button(tiles[3]).click();
+assert.deepEqual(delayed[1].body, { invincible: true, worldRevision: 301 });
+await finish(0, 41);
+assert.deepEqual(delayed[2].body, { lockHp: false, worldRevision: 301 });
+await finish(1, 42);
+await finish(2, 43);
+// A delayed vitals event predating the cancellation cannot reverse the next click.
+api._handleVitals({ worldRevision: 301, toggleRevision: 42, toggles: { lockHp: true, invincible: true } });
+button(tiles[0]).click();
+assert.deepEqual(delayed[3].body, { lockHp: true, worldRevision: 301 });
+await finish(3, 44);
+// A current server snapshot supersedes any earlier local choice, even if a
+// different client made the most recent change.
+api._handleVitals({ worldRevision: 301, toggleRevision: 45, toggles: { lockHp: false, invincible: true } });
+button(tiles[0]).click();
+button(tiles[0]).click();
+assert.deepEqual(delayed[4].body, { lockHp: true, worldRevision: 301 });
+api._handleSnapshot(coop);
+await finish(4, 46);
+assert.equal(delayed.length, 5); // no queued second input in the next session
+api._fetchJson = send;
 // Use real click handlers with a GUID well above the safe JS integer limit.
 // Another item then reuses the same slot while a draft is open.
 const stack = { itemGuid: '4447920109930538643', refIndex: 5, refVersion: 1,

@@ -356,6 +356,7 @@ struct LiveSnapshot {
     uint64_t shortcutsRevision = 0;
 
     // Active toggle states
+    uint64_t toggleRevision = 0; // Monotonic F1-F6 intent, independent of local readback
     uint32_t pendingToggleMask = 0; // Bits 0..5, requested but not yet observed on both local frames
     bool lockHp = false;
     bool lockStamina = false;

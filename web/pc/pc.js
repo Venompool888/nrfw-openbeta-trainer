@@ -1722,7 +1722,7 @@ function bindEvents() {
         return;
       }
       const snap = state.snapshot;
-      if (snap?.writeAllowed) api.setToggles({ [key]: !snap.toggles?.[key], worldRevision: snap.worldRevision }).catch(() => {});
+      if (snap?.writeAllowed) api.togglePersonal(key, snap.worldRevision).catch(() => {});
     });
   }
 

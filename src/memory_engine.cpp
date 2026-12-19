@@ -3300,6 +3300,7 @@ struct TrainerEngine::Impl {
     uint32_t publishedToggles = 0;
     bool toggleWarningShown = false;
     uint32_t confirmedControls = 0; // worker only, last local readback
+    uint32_t unobservedControls = 0; // commandLock, re-enabled since worker sampled inputs
 
     HANDLE threadHandle = nullptr;
     HANDLE wakeEvent = nullptr;
@@ -3484,6 +3485,7 @@ struct TrainerEngine::Impl {
         if (!patch.lockHp && !patch.lockStamina && !patch.infiniteFocus && !patch.invincible &&
             !patch.invisible && !patch.infiniteDurability && !patch.freeUpgrades) return false;
 
+        const uint32_t before = RequestedControls();
         if (patch.lockHp) lockHp = *patch.lockHp;
         if (patch.lockStamina) lockStamina = *patch.lockStamina;
         if (patch.infiniteFocus) infiniteFocus = *patch.infiniteFocus;
@@ -3491,6 +3493,17 @@ struct TrainerEngine::Impl {
         if (patch.invisible) invisible = *patch.invisible;
         if (patch.infiniteDurability) infiniteDurability = *patch.infiniteDurability;
         if (patch.freeUpgrades) costRequest.store(*patch.freeUpgrades ? CostRequest::Enable : CostRequest::Disable);
+        const uint32_t requested = RequestedControls();
+        if (before != requested) {
+            // Publish intent before returning so a second input can cancel it
+            // even while the worker is waiting for a command result.
+            unobservedControls = (unobservedControls | ~before) & requested;
+            SrwExclusiveLock publish(snapshotLock);
+            if (snapshot.worldRevision == revision) {
+                ++snapshot.toggleRevision;
+                CopyControlState(snapshot, requested, before & ~snapshot.pendingToggleMask);
+            }
+        }
         WakeWorker();
         return true;
     }
@@ -3550,6 +3563,7 @@ struct TrainerEngine::Impl {
             commandQueue.clear();
             unlockRecipesInFlight = false;
             lockHp = lockStamina = infiniteFocus = invincible = invisible = infiniteDurability = false;
+            unobservedControls = 0;
         }
         if (simBridgeInstalled) {
             ReleaseToggleRequest();
@@ -4736,6 +4750,24 @@ struct TrainerEngine::Impl {
                (uint32_t(invisible.load()) << 4) | (uint32_t(infiniteDurability.load()) << 5);
     }
 
+    static void CopyControlState(LiveSnapshot& snap, uint32_t requested, uint32_t confirmed) {
+        snap.lockHp = (requested & 1u) != 0;
+        snap.lockStamina = (requested & 2u) != 0;
+        snap.infiniteFocus = (requested & 4u) != 0;
+        snap.invincible = (requested & 8u) != 0;
+        snap.invisible = (requested & 16u) != 0;
+        snap.infiniteDurability = (requested & 32u) != 0;
+        snap.pendingToggleMask = requested & ~confirmed;
+    }
+
+    uint32_t SampleControls(uint32_t mask) {
+        SrwExclusiveLock guard(commandLock);
+        // A second press between this sample and CommitSnapshot invalidates
+        // only that control's acknowledgement, including off -> on cycles.
+        unobservedControls &= ~mask;
+        return RequestedControls() & mask;
+    }
+
     ULONGLONG lastRefillMs = 0;
     uint32_t ApplyRefills(const ActiveWorldContext& world, uint32_t controls) {
         lastRefillMs = GetTickCount64();
@@ -4756,21 +4788,13 @@ struct TrainerEngine::Impl {
     bool RefreshCommandWorld(ActiveWorldContext& current) {
         if (!RefreshWritableWorld(current)) return false;
         if (GetTickCount64() - lastRefillMs < kActiveTickIntervalMs) return true;
-        uint32_t resources = 0;
-        {
-            SrwSharedLock guard(commandLock);
-            resources = RequestedControls() & 7u;
-        }
+        const uint32_t resources = SampleControls(7u);
         if (resources) confirmedControls = (confirmedControls & ~7u) | ApplyRefills(current, resources);
         return true;
     }
 
     void ApplyRealTimeToggles(const ActiveWorldContext& world) {
-        uint32_t controls = 0;
-        {
-            SrwSharedLock guard(commandLock);
-            controls = RequestedControls();
-        }
+        const uint32_t controls = SampleControls(0x3fu);
         const uint32_t wanted = (controls & 7) |
             (controls & 8 ? kTogglePreventDeath | kToggleInvincible : 0) |
             (controls & 16 ? kToggleInvisible : 0);
@@ -7959,15 +7983,10 @@ struct TrainerEngine::Impl {
         next.realmWriteAllowed = next.writeAllowed && activeAccess == WorldAccess::Local;
         writableRevision = next.writeAllowed ? worldRevision : 0;
         realmRevision = next.realmWriteAllowed ? worldRevision : 0;
-        next.lockHp = lockHp.load();
-        next.lockStamina = lockStamina.load();
-        next.infiniteFocus = infiniteFocus.load();
-        next.invincible = invincible.load();
-        next.invisible = invisible.load();
-        next.infiniteDurability = infiniteDurability.load();
-        next.pendingToggleMask = RequestedControls() & ~confirmedControls;
+        CopyControlState(next, RequestedControls(), confirmedControls & ~unobservedControls);
         next.unlockRecipesInFlight = unlockRecipesInFlight.load();
         SrwExclusiveLock guard(snapshotLock);
+        next.toggleRevision = snapshot.toggleRevision;
         next.lastActionSeq = snapshot.lastActionSeq;
         next.lastActionSuccess = snapshot.lastActionSuccess;
         next.lastActionMessage = snapshot.lastActionMessage;
