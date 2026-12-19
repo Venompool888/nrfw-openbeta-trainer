@@ -1,4 +1,4 @@
-# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.5`)
+# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.6`)
 
 A standalone, zero-dependency, pure-external Windows desktop trainer for **No Rest for the Wicked — Open Beta** (Unity 6 / IL2CPP / Photon Quantum), with automatic **Chinese / English** OS language detection and instant 1-click live UI switching.
 
@@ -8,7 +8,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ## Quick Overview (English)
 
-- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer_v0.3.5.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge cleanly restored on exit; zero DLL injection, zero remote threads, and zero game-folder modifications).
+- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, 235 shortcut `InstanceGuid` entries (182 fixed world shortcuts across 56 zone bounds), and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer_v0.3.6.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge cleanly restored on exit; zero DLL injection, zero remote threads, and zero game-folder modifications).
 - **Single-Instance Guard**: Prevents running two trainer processes simultaneously (cross-UAC aware via named kernel mutex + UIPI-safe window activation) to avoid memory bridge, flag-restore, and hotkey conflicts.
 - **Bilingual Auto-Detect & Live Switch (`中文 / EN`)**: Automatically opens in Chinese on Chinese Windows and **English** on non-Chinese Windows, with a 1-click **`EN` / `中文`** toggle button in the top bar (preference persisted to `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`).
 - **Tab 1 — Core & Classes**:
@@ -20,7 +20,11 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and **automatically drops overflow onto the ground at your feet** when the bag is full), or transform an existing slot in place + **1,010-Affix Search & Editor** (`834` Chinese-localized; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
   - **Open Beta Potential System Editor**: Dedicated controls for **Gem Sockets** (`1–4` White / `0–3` Enchanted / `+0–3` Unique Extra), **Fusion Links** (`0–2`, White non-offhand Potential gear requiring `sockets >= links * 2`), and **Stored Potential** (`0–999`), with capability-aware guardrails (Pipes forced White-only for Build `27503322` safety; Rings/Quivers capped at Magic).
   - **Keyboard Shortcuts**: `Ctrl+F` focuses the catalog/affix search box (`Shift+Ctrl+F` focuses bag search), `Esc` clears search text or closes the quantity popover, and `Up`/`Down` navigate search results directly from the search box.
-- **Tab 3 — Updates**:
+- **Tab 3 — Nearby Shortcuts Radar & Native Trigger**:
+  - Real-time proximity scanner (active only while viewing the Shortcuts tab; paused automatically when away or minimized) detecting nearby **kick-down ladders/ropes, drawbridges, one-way shortcut doors, gate/bridge/elevator levers, trapdoors, key doors, and turnable push-cog cranks** with live Hero `(X, Y, Z)` + zone name, exact distance, 8-way compass direction, height delta (`ΔY`), and live **Closed / Open / Reusable / Locked** state badges.
+  - Built-in bilingual catalog covering **182 physical Open Beta shortcuts** (`235` runtime `InstanceGuid`s across all zones & multi-state puzzle swaps) with Core-Only, Closed-Only, Type, Radius (`20m / 50m / 100m / All Loaded`), and `Ctrl+F` keyword filters.
+  - **Genuine Native Trigger**: Calls the game's own `Quantum.TriggerEntityApi.TriggerEntity` via the W^X simulation bridge (`SimBridge v4`) — or drives `PushCogData`'s native autopilot for cranks — playing full drop/open animations & Wwise SFX, updating physics/navmesh collision, and persisting to the realm save with zero Hero soft-lock (works from any distance or the blocked side; supports double-click / `Enter` or 1-click **Trigger Nearest Closed**).
+- **Tab 4 — Updates**:
   - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
   - Always displays & provides 1-click access to the permanent **Quark Drive** links (`https://pan.quark.cn/s/1815c6081126` & `https://pan.quark.cn/s/41f4b68413eb`) plus **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
 
@@ -28,7 +32,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 | Package | International (GitHub Releases) | China Mainland (Quark Drive · No Passcode) |
 | --- | --- | --- |
-| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.3.5.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) |
+| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.3.6.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) |
 | **Companion Chinese Patch (`nrfw_zh`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/41f4b68413eb) |
 
 ---
@@ -37,7 +41,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ### 核心特点
 
-- **真正单文件 `.exe` · 开箱即用**：所有图标资源与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.3.5.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
+- **真正单文件 `.exe` · 开箱即用**：所有图标资源、182 处全地图固定捷径双语索引（235 个运行时 `InstanceGuid`）与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.3.6.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
 - **防多开保护 / Single-Instance Guard**：内置跨 UAC 权限单实例互斥锁与跨 UIPI 窗口唤醒机制，自动禁止同时运行两个修改器进程（重复启动时自动唤起并切换到已有窗口），避免双份内存桥接与热键冲突。
 - **适配最新 Open Beta Build `27503322` (36823)**：兼容新版 `GameAssembly.dll` 的 `il2cpp_image_get_class` 指令序列并动态解析全部 Quantum 偏移。
 - **自动识别系统语言 + 一键切换中/英文 (`中文 / EN`)**：中文系统默认中文，非中文系统自动显示全英文界面；点击顶栏 `EN` / `中文` 按钮可零重启实时切换并自动记住偏好。
@@ -67,7 +71,14 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 | 刷装备 · 凭空添加 / 原地替换 | 内置 **2,246** 项 Open Beta 全量物品库（**2,234** 个内嵌图标） | 支持**直接凭空添加到背包**（调用游戏原生 `InventoryAPI::CreateInto` 逻辑，自动堆叠/开新格/触发拾取提示，**背包装不下超出部分自动掉落在脚下地面**；烟斗自动锁定普通白品质防止断言崩溃，戒指/箭袋最高魔法蓝品质）；亦支持原地安全替换选中槽位并触发即时属性重算 |
 | 装备词条搜索与编辑 | 内置 **1,010** 条词条库（**834** 条中文汉化）+ 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（支持 `Ctrl+F` 快捷搜索、`Esc` 清空、上下方向键选结果），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并遵循潜能孔数校验（非紫词条+孔位≤4，允许 4 常规+2 紫顶配）立即写入重算 |
 
-#### 3. 检测升级页签 (`Updates`)
+#### 3. 附近捷径页签 (`Shortcuts`)
+| 模块 | 功能 | 说明 |
+| --- | --- | --- |
+| 实时捷径雷达 | 距离 / 8 向方位 / 高度差 (`ΔY`) + 实时开关状态 | 仅在切入本页签且窗口未最小化时以 ~5Hz 扫描周围 **踢落梯子/绳索、吊桥、单向捷径门、闸门/桥梁/升降梯拉杆、活板门、钥匙门与转动舵轮**；内置 Open Beta 全图 **182 处物理捷径（235 个 `InstanceGuid`）** 中英文地标描述与 56 个区域坐标框 |
+| 多维筛选与搜索 | 核心捷径 / 未开启 / 类型 / 半径 (`20m–全图`) / `Ctrl+F` 搜索 | 默认开启「仅核心捷径」并保留「包含已开启」状态，便于实时观察捷径由「未开启」切换为「已开启」；支持 `↑/↓` 切换、`Enter`/双击直接触发 |
+| 游戏原生互动触发 | `TriggerEntity` 模拟桥 (`SimBridge v4`) + 舵轮原生平滑驱动 | 通过 W^X 模拟桥在 Verified 帧调用游戏自身 `Quantum.TriggerEntityApi.TriggerEntity`（舵轮则写入内置 `TargetAngle` 自动驾驶），完整触发放下/开启粒子动画、音效、物理/寻路碰撞更新与王国存档持久化，不卡角色动作，支持隔墙/反侧一键开启及 **开启最近未开捷径** |
+
+#### 4. 检测升级页签 (`Updates`)
 - **直连 GitHub Releases 检测 + 条件显示更新按钮**：启动时自动探测 GitHub Releases API，**仅当 GitHub 可连通时显示「更新 (GitHub)」按钮**，点击直接在浏览器打开最新 Release 页面；无多余中转服务器依赖。
 - **永久保留夸克网盘更新地址**：界面固定展示并可一键打开修改器（`https://pan.quark.cn/s/1815c6081126`）与汉化包（`https://pan.quark.cn/s/41f4b68413eb`）永久免提取码夸克网盘地址，任何网络环境均能获取最新版本。
 - **F9 零重启热重载汉化**：不抢占游戏焦点直接向运行中的游戏发送 `F9` 热重载指令并验证 `nrfw_zh_patch.log` 刷新结果；游戏目录与语言偏好保存在 `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`。
@@ -80,7 +91,7 @@ Requirements: Windows x64 + [Zig 0.17.1](https://ziglang.org/) (`zig` in `PATH` 
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Trainer_v0.3.5.exe`) and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
+Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Trainer_v0.3.6.exe`) and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
 
 ## Safety Notes / 免责与提示
 
