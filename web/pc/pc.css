@@ -718,7 +718,17 @@ select.input option {
               transform 140ms var(--ease-out);
 }
 
-.toggle-tile:hover {
+.toggle-tile[data-toggle="freeUpgrades"] {
+  grid-column: 1 / -1;
+}
+
+.toggle-text .hint {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
+}
+
+.toggle-tile:hover:not(:disabled) {
   background: var(--toggle-off-hover);
   transform: translateY(-1px);
 }

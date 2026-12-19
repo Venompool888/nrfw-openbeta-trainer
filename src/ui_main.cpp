@@ -52,6 +52,7 @@
 #include "shortcut_catalog.hpp"
 #include "theme.hpp"
 #include "trainer_api.hpp"
+#include "upgrade_guard.hpp"
 #include "updater_api.hpp"
 
 static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
@@ -268,7 +269,7 @@ UINT ClampEffectiveDpiForWorkArea(UINT rawDpi, const RECT& workArea, DWORD style
 constexpr UINT_PTR kRefreshTimerId = 1;
 constexpr UINT kRefreshIntervalMs  = 50; // ~20Hz UI sync
 
-// Global Hotkey IDs (F1-F6; avoids F8/F9 used by nrfw_zh)
+// Global Hotkey IDs (F1-F7; avoids F8/F9 used by nrfw_zh)
 enum HotkeyId : int {
     HK_LOCK_HP             = 101,
     HK_LOCK_STAMINA        = 102,
@@ -276,6 +277,7 @@ enum HotkeyId : int {
     HK_INVINCIBLE          = 104,
     HK_INVISIBLE           = 105,
     HK_INFINITE_DURABILITY = 106,
+    HK_FREE_UPGRADES       = 107,
 };
 
 enum class ActiveTab : int {
@@ -317,6 +319,7 @@ enum ControlId : int {
     ID_TOGGLE_INVINCIBLE,
     ID_TOGGLE_INVISIBLE,
     ID_TOGGLE_DURABILITY,
+    ID_TOGGLE_FREE_UPGRADES,
 
     ID_EDIT_LEVEL,
     ID_BTN_LEVEL_APPLY,
@@ -1698,6 +1701,7 @@ private:
         setBtn(ID_TOGGLE_INVINCIBLE, hToggleInvincible_, T(L"无敌防死",   L"Invincible / No Death"));
         setBtn(ID_TOGGLE_INVISIBLE,  hToggleInvisible_,  T(L"隐身模式",   L"Invisibility"));
         setBtn(ID_TOGGLE_DURABILITY, hToggleDurability_, T(L"无限耐久",   L"Infinite Durability"));
+        setBtn(ID_TOGGLE_FREE_UPGRADES, hToggleFreeUpgrades_, T(L"装备升级、附魔与达诺斯建造免费", L"Free upgrades, enchants & projects"));
 
         setBtn(ID_BTN_LEVEL_APPLY, hBtnLevelApply_, T(L"应用等级", L"Apply Level"));
         setBtn(ID_BTN_LEVEL_MAX,   hBtnLevelMax_,   T(L"设为 60",  L"Set 60"));
@@ -1847,6 +1851,7 @@ private:
         hToggleInvincible_ = CreateCustomButton(hwnd_, ID_TOGGLE_INVINCIBLE, L"无敌防死",   ButtonStyle::ToggleTile, L"F4");
         hToggleInvisible_  = CreateCustomButton(hwnd_, ID_TOGGLE_INVISIBLE,  L"隐身模式",   ButtonStyle::ToggleTile, L"F5");
         hToggleDurability_ = CreateCustomButton(hwnd_, ID_TOGGLE_DURABILITY, L"无限耐久",   ButtonStyle::ToggleTile, L"F6");
+        hToggleFreeUpgrades_ = CreateCustomButton(hwnd_, ID_TOGGLE_FREE_UPGRADES, L"装备升级、附魔与达诺斯建造免费", ButtonStyle::ToggleTile, L"F7");
 
         hEditLevel_     = CreateDarkEdit(hwnd_, ID_EDIT_LEVEL, L"1", ID_BTN_LEVEL_APPLY, true, 4);
         hBtnLevelApply_ = CreateCustomButton(hwnd_, ID_BTN_LEVEL_APPLY, L"应用等级", ButtonStyle::PrimaryGold);
@@ -1890,7 +1895,7 @@ private:
         hBtnUnlockAll_     = CreateCustomButton(hwnd_, ID_BTN_UNLOCK_ALL,    L"解锁全部职业发现",     ButtonStyle::Normal);
 
         coreControls_ = {
-            hToggleHp_, hToggleStamina_, hToggleFocus_, hToggleInvincible_, hToggleInvisible_, hToggleDurability_,
+            hToggleHp_, hToggleStamina_, hToggleFocus_, hToggleInvincible_, hToggleInvisible_, hToggleDurability_, hToggleFreeUpgrades_,
             hEditLevel_, hBtnLevelApply_, hBtnLevelDec1_, hBtnLevelInc1_, hBtnLevelInc5_, hBtnLevelMax_,
             hEditCerimCore_, hBtnCerimApply_, hBtnCerimDec1_, hBtnCerimInc1_, hBtnCerimInc5_, hBtnCerimInc10_,
             hEditActiveInsight_, hBtnActiveSet_, hBtnActiveAdd1k_, hBtnActiveAdd10k_, hBtnActiveMax_,
@@ -2154,8 +2159,8 @@ private:
                 SetToast(startupBase + extra, ownersOk);
             } else {
                 SetToast(startupBase + Tr(isEn_,
-                    L"（热键 F1–F6 · 堆叠物品点击格子改数量）",
-                    L" (Hotkeys F1–F6 · Click stackable tiles to edit qty)"), ownersOk);
+                    L"（热键 F1–F7 · 堆叠物品点击格子改数量）",
+                    L" (Hotkeys F1–F7 · Click stackable tiles to edit qty)"), ownersOk);
             }
         } else {
             SetToast(T(L"内存引擎启动失败，请尝试以与游戏相同的权限运行",
@@ -2294,8 +2299,8 @@ private:
 
     std::wstring RegisterGlobalHotkeys() {
         std::wstring failed;
-        auto tryReg = [&](int id, UINT vk, const wchar_t* name) {
-            if (!RegisterHotKey(hwnd_, id, 0, vk)) {
+        auto tryReg = [&](int id, UINT vk, const wchar_t* name, UINT modifiers = 0) {
+            if (!RegisterHotKey(hwnd_, id, modifiers, vk)) {
                 if (!failed.empty()) failed += L"/";
                 failed += name;
             }
@@ -2306,6 +2311,7 @@ private:
         tryReg(HK_INVINCIBLE,          VK_F4, L"F4");
         tryReg(HK_INVISIBLE,           VK_F5, L"F5");
         tryReg(HK_INFINITE_DURABILITY, VK_F6, L"F6");
+        tryReg(HK_FREE_UPGRADES,       VK_F7, L"F7", MOD_NOREPEAT);
         hotkeysRegistered_ = true;
         return failed;
     }
@@ -2318,6 +2324,7 @@ private:
         UnregisterHotKey(hwnd_, HK_INVINCIBLE);
         UnregisterHotKey(hwnd_, HK_INVISIBLE);
         UnregisterHotKey(hwnd_, HK_INFINITE_DURABILITY);
+        UnregisterHotKey(hwnd_, HK_FREE_UPGRADES);
         hotkeysRegistered_ = false;
     }
 
@@ -2891,20 +2898,22 @@ private:
             }
             ly += vitalsH + G;
 
-            const int togglesH = compactH ? S(214) : S(248);
+            const int togglesH = compactH ? S(218) : S(252);
             layout_.togglesCard = { lx, ly, lx + leftW, ly + togglesH };
             {
                 const int padX = S(14);
                 const int tileW = leftW - 2 * padX;
-                const int tileH = compactH ? S(23) : S(26);
-                const int rowGap = compactH ? S(3) : S(4);
-                int ty = ly + (compactH ? S(36) : S(39));
-                MoveWindow(hToggleHp_,         lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
-                MoveWindow(hToggleStamina_,    lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
-                MoveWindow(hToggleFocus_,      lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
-                MoveWindow(hToggleInvincible_, lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
-                MoveWindow(hToggleInvisible_,  lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
-                MoveWindow(hToggleDurability_, lx + padX, ty, tileW, tileH, TRUE);
+                const std::array tiles{hToggleHp_, hToggleStamina_, hToggleFocus_, hToggleInvincible_,
+                                       hToggleInvisible_, hToggleDurability_, hToggleFreeUpgrades_};
+                const int rows = static_cast<int>(tiles.size());
+                const int rowGap = compactH ? S(1) : S(2);
+                const int top = ly + S(38);
+                const int span = ly + togglesH - S(24) - top + rowGap;
+                for (int i = 0; i < rows; ++i) {
+                    const int y = top + span * i / rows;
+                    const int bottom = top + span * (i + 1) / rows - rowGap;
+                    MoveWindow(tiles[i], lx + padX, y, tileW, bottom - y, TRUE);
+                }
             }
             ly += togglesH + G;
 
@@ -4085,6 +4094,14 @@ private:
         updateToggle(ID_TOGGLE_INVINCIBLE, hToggleInvincible_, snap.invincible);
         updateToggle(ID_TOGGLE_INVISIBLE,  hToggleInvisible_,  snap.invisible);
         updateToggle(ID_TOGGLE_DURABILITY, hToggleDurability_, snap.infiniteDurability);
+        updateToggle(ID_TOGGLE_FREE_UPGRADES, hToggleFreeUpgrades_, snap.freeUpgrades);
+        const auto* costTitle = snap.freeUpgradesRestorePending
+            ? T(L"正在还原费用，请暂停交易", L"Restoring costs. Pause purchases.")
+            : snap.freeUpgradesStarting
+                ? T(L"正在核验，再按一次取消", L"Checking realm. Press to cancel.")
+                : T(L"装备升级、附魔与达诺斯建造免费", L"Free upgrades, enchants & projects");
+        SetButtonTitleAndEnabled(ID_TOGGLE_FREE_UPGRADES, hToggleFreeUpgrades_, costTitle,
+                                 snap.freeUpgradesAvailable || snap.freeUpgrades || snap.freeUpgradesStarting);
     }
 
     void SyncUpdaterButtons() {
@@ -4476,6 +4493,22 @@ private:
                                   L"Disabled [F6] Infinite Durability (normal durability behavior restored)"), true);
                 break;
             }
+            case ID_TOGGLE_FREE_UPGRADES: {
+                const auto latest = moonknightEngine_.GetSnapshot();
+                if (latest.freeUpgradesRestorePending) {
+                    SetToast(T(L"F7 还原未完成，请暂停交易。若持续失败，请重启游戏。",
+                               L"F7 restoration pending. Pause purchases and restart the game if this persists."), false);
+                    break;
+                }
+                if (!latest.freeUpgradesAvailable && !latest.freeUpgrades && !latest.freeUpgradesStarting) {
+                    SetToast(T(L"F7 暂不可用，请进入受支持的离线单人王国",
+                               L"F7 unavailable. Enter a supported offline realm."), false);
+                    break;
+                }
+                // The engine reports the result once the game state has been checked.
+                moonknightEngine_.SetFreeUpgrades(!latest.freeUpgrades && !latest.freeUpgradesStarting);
+                break;
+            }
             default:
                 break;
         }
@@ -4656,6 +4689,7 @@ private:
             case ID_TOGGLE_INVINCIBLE:
             case ID_TOGGLE_INVISIBLE:
             case ID_TOGGLE_DURABILITY:
+            case ID_TOGGLE_FREE_UPGRADES:
                 ToggleFeature(id);
                 break;
 
@@ -5391,6 +5425,7 @@ private:
             case HK_INVINCIBLE:          ToggleFeature(ID_TOGGLE_INVINCIBLE); break;
             case HK_INVISIBLE:           ToggleFeature(ID_TOGGLE_INVISIBLE); break;
             case HK_INFINITE_DURABILITY: ToggleFeature(ID_TOGGLE_DURABILITY); break;
+            case HK_FREE_UPGRADES:       ToggleFeature(ID_TOGGLE_FREE_UPGRADES); break;
             default: break;
         }
     }
@@ -5661,13 +5696,13 @@ private:
 
     void PaintTogglesCard(HDC hdc) {
         const RECT& rc = layout_.togglesCard;
-        DrawPainterlyCardHeader(hdc, rc, T(L"实时保护开关", L"Real-Time Toggles"),
-                                T(L"全局热键 F1–F6 · 避让 F8/F9", L"Global Hotkeys F1–F6 · Avoids F8/F9"),
+        DrawPainterlyCardHeader(hdc, rc, T(L"实时开关", L"Real-Time Toggles"),
+                                T(L"全局热键 F1–F7 · 避让 F8/F9", L"Global Hotkeys F1–F7 · Avoids F8/F9"),
                                 kTextMuted, venompoolFonts_.small);
 
         RECT footRc = { rc.left + S(14), rc.bottom - S(22), rc.right - S(14), rc.bottom - S(4) };
-        DrawTextStyled(hdc, T(L"关闭开关或退出时自动恢复默认状态与原始标记",
-                              L"Original flags & default behavior restored on toggle-off/exit"),
+        DrawTextStyled(hdc, T(L"F7 仅限离线单人，免材料和金钱，关闭或退出后恢复原价",
+                              L"F7 · No coins or materials in offline play · Includes Danos"),
                        footRc, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
@@ -6576,7 +6611,8 @@ private:
             // Sleek borderless toggle row with official Open Beta diamond emblem & capsule switch
             COLORREF fill = meta.active ? (meta.hovered ? kToggleOnHover : kToggleOnBg)
                                         : (meta.hovered ? kToggleOffHover : kToggleOffBg);
-            if (pressed) fill = kBtnPressed;
+            if (disabled) fill = kBgInput;
+            else if (pressed) fill = kBtnPressed;
             DrawRoundRect(hdc, local, S(7), fill, CLR_INVALID, 0);
             if (meta.active) {
                 if (moonknightAssets_.IsLoaded()) {
@@ -6608,12 +6644,13 @@ private:
             RECT swRc = { w - S(10) - swW, (h - swH) / 2, w - S(10), (h + swH) / 2 };
             RECT lblRc = { hkRc.right + S(8), 0, swRc.left - S(6), h };
             DrawTextStyled(hdc, meta.title.c_str(), lblRc, meta.active ? venompoolFonts_.bodyBold : venompoolFonts_.body,
-                           meta.active ? kTextPrimary : kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                           disabled ? kTextMuted : (meta.active ? kTextPrimary : kTextSecondary),
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             DrawRoundRect(hdc, swRc, swH / 2, meta.active ? kSwitchTrackOn : kSwitchTrackOff, CLR_INVALID, 0);
             const int knobR = (swH - S(5)) / 2;
             const int knobX = meta.active ? (swRc.right - knobR - S(3)) : (swRc.left + knobR + S(3));
-            DrawCircle(hdc, knobX, (swRc.top + swRc.bottom) / 2, knobR, kSwitchKnob);
+            DrawCircle(hdc, knobX, (swRc.top + swRc.bottom) / 2, knobR, disabled ? kTextMuted : kSwitchKnob);
         } else if (meta.style == ButtonStyle::TopmostPill) {
             COLORREF fill = meta.active ? (meta.hovered ? kToggleOnHover : kToggleOnBg)
                                         : (meta.hovered ? kBtnHover : RGB(0x1C, 0x1A, 0x17));
@@ -8136,6 +8173,7 @@ private:
     HWND hToggleInvincible_ = nullptr;
     HWND hToggleInvisible_  = nullptr;
     HWND hToggleDurability_ = nullptr;
+    HWND hToggleFreeUpgrades_ = nullptr;
 
     HWND hEditLevel_     = nullptr;
     HWND hBtnLevelApply_ = nullptr;
@@ -8397,7 +8435,9 @@ void ActivateExistingInstanceAndNotify(bool legacyOtherVersion) {
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*lpCmdLine*/, int nCmdShow) {
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR cmdLine, int nCmdShow) {
+    if (cmdLine && std::wstring_view(cmdLine).starts_with(nrfw::upgrade_costs::kGuardArg))
+        return nrfw::upgrade_costs::RunGuard(cmdLine);
     const bool newIsElevated = IsCurrentProcessElevated();
 
     SingleInstanceGuard singleInstance;

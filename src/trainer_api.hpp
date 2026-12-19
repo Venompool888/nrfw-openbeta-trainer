@@ -341,6 +341,10 @@ struct LiveSnapshot {
     bool invincible = false;
     bool invisible = false;
     bool infiniteDurability = false;
+    bool freeUpgradesAvailable = false;
+    bool freeUpgrades = false;
+    bool freeUpgradesStarting = false;
+    bool freeUpgradesRestorePending = false;
 
     // Monotonic action feedback for UI toast display
     uint64_t lastActionSeq = 0;
@@ -397,6 +401,9 @@ public:
     void SetInvincible(bool enabled);
     void SetInvisible(bool enabled);
     void SetInfiniteDurability(bool enabled);
+
+    // F7 is scoped to the current local realm. The snapshot reflects confirmed changes.
+    void SetFreeUpgrades(bool enabled);
 
     // Queued one-shot mutations (non-blocking; result reported via lastActionSeq / lastActionMessage)
     bool RequestSetLevel(int32_t level);
