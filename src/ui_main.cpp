@@ -32,6 +32,7 @@
 #include "class_catalog.hpp"
 #include "i18n.hpp"
 #include "item_catalog.hpp"
+#include "shortcut_catalog.hpp"
 #include "theme.hpp"
 #include "trainer_api.hpp"
 #include "updater_api.hpp"
@@ -119,9 +120,10 @@ enum HotkeyId : int {
 };
 
 enum class ActiveTab : int {
-    Core    = 0, // 基础与职业
-    Items   = 1, // 物品栏与词条
-    Updates = 2, // 检测升级
+    Core      = 0, // 基础与职业
+    Items     = 1, // 物品栏与词条
+    Shortcuts = 2, // 附近捷径
+    Updates   = 3, // 检测升级
 };
 
 enum class RightItemsMode : int {
@@ -145,6 +147,7 @@ enum ControlId : int {
     ID_BTN_LANG,
     ID_TAB_CORE,
     ID_TAB_ITEMS,
+    ID_TAB_SHORTCUTS,
     ID_TAB_UPDATES,
 
     // Tab 0: Core & Classes
@@ -246,7 +249,18 @@ enum ControlId : int {
     ID_BTN_AFFIX_ADD,
     ID_BTN_AFFIX_REPLACE,
 
-    // Tab 2: Auto-Updater
+    // Tab 2: Nearby Shortcuts Radar
+    ID_BTN_SC_CORE_ONLY,
+    ID_BTN_SC_CLOSED_ONLY,
+    ID_COMBO_SC_TYPE,
+    ID_COMBO_SC_RADIUS,
+    ID_EDIT_SC_SEARCH,
+    ID_BTN_SC_REFRESH,
+    ID_LIST_SHORTCUTS,
+    ID_BTN_SC_TRIGGER,
+    ID_BTN_SC_TRIGGER_NEAREST,
+
+    // Tab 3: Auto-Updater
     ID_BTN_CHECK_TRAINER,
     ID_BTN_APPLY_TRAINER,
     ID_BTN_LINK_TRAINER,
@@ -350,7 +364,17 @@ struct UiLayout {
     RECT affixSearchFrame{};
     RECT catAffixListFrame{};
 
-    // Tab 2 (Updates — 2 top cards + bottom config)
+    // Tab 2 (Nearby Shortcuts Radar)
+    RECT shortcutFilterCard{};
+    RECT scSearchIconRc{};
+    RECT scSearchFrame{};
+    RECT scCountRc{};
+    RECT shortcutListCard{};
+    RECT shortcutColHeader{};
+    RECT shortcutListFrame{};
+    RECT shortcutActionCard{};
+
+    // Tab 3 (Updates — 2 top cards + bottom config)
     RECT trainerUpdCard{};
     RECT trainerProgTrack{};
     RECT trainerChangelogBox{};
@@ -389,6 +413,64 @@ inline COLORREF AffixTypeColor(uint8_t enchType) noexcept {
         case 5:  return RGB(0x56, 0xB6, 0xC2);
         case 6:  return RGB(0x98, 0xC3, 0x79);
         default: return kTextSecondary;
+    }
+}
+
+inline COLORREF ShortcutKindColor(nrfw::ShortcutKind kind) noexcept {
+    switch (kind) {
+        case nrfw::ShortcutKind::KickdownLadder:
+        case nrfw::ShortcutKind::KickdownRope:
+            return RGB(0xE5, 0xC0, 0x7B);
+        case nrfw::ShortcutKind::Drawbridge:
+            return kAccentGold;
+        case nrfw::ShortcutKind::OneWayDoor:
+        case nrfw::ShortcutKind::SpecialDoor:
+            return RGB(0x6C, 0xB4, 0xFF);
+        case nrfw::ShortcutKind::KeyLockedDoor:
+            return RGB(0xC8, 0x8A, 0xFF);
+        case nrfw::ShortcutKind::GateLever:
+        case nrfw::ShortcutKind::BridgeLever:
+        case nrfw::ShortcutKind::Trapdoor:
+        case nrfw::ShortcutKind::ElevatorLever:
+        case nrfw::ShortcutKind::MechanismLever:
+            return RGB(0x56, 0xB6, 0xC2);
+        case nrfw::ShortcutKind::PushCog:
+            return RGB(0xE0, 0x90, 0x60);
+        default:
+            return kTextSecondary;
+    }
+}
+
+inline bool MatchesShortcutTypeFilter(int filterIdx, nrfw::ShortcutKind kind) noexcept {
+    switch (filterIdx) {
+        case 1: // Ladders & Ropes
+            return kind == nrfw::ShortcutKind::KickdownLadder ||
+                   kind == nrfw::ShortcutKind::KickdownRope;
+        case 2: // Drawbridges
+            return kind == nrfw::ShortcutKind::Drawbridge;
+        case 3: // Doors & Gates
+            return kind == nrfw::ShortcutKind::OneWayDoor ||
+                   kind == nrfw::ShortcutKind::KeyLockedDoor ||
+                   kind == nrfw::ShortcutKind::SpecialDoor;
+        case 4: // Levers & Trapdoors
+            return kind == nrfw::ShortcutKind::GateLever ||
+                   kind == nrfw::ShortcutKind::BridgeLever ||
+                   kind == nrfw::ShortcutKind::Trapdoor ||
+                   kind == nrfw::ShortcutKind::ElevatorLever ||
+                   kind == nrfw::ShortcutKind::MechanismLever;
+        case 5: // Push-Cogs
+            return kind == nrfw::ShortcutKind::PushCog;
+        default:
+            return true;
+    }
+}
+
+inline float ShortcutRadiusMetersFromIndex(int idx) noexcept {
+    switch (idx) {
+        case 0:  return 20.0f;
+        case 1:  return 50.0f;
+        case 2:  return 100.0f;
+        default: return 0.0f; // 0 = All Loaded
     }
 }
 
@@ -736,6 +818,11 @@ public:
                     continue;
                 }
             }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN &&
+                activeTab_ == ActiveTab::Shortcuts && GetFocus() == hListShortcuts_) {
+                SendMessageW(hwnd_, WM_COMMAND, MAKEWPARAM(ID_BTN_SC_TRIGGER, BN_CLICKED), 0);
+                continue;
+            }
             if (msg.message == WM_KEYDOWN && msg.wParam == VK_TAB) {
                 HWND focused = GetFocus();
                 HWND root = focused ? GetAncestor(focused, GA_ROOT) : nullptr;
@@ -803,6 +890,14 @@ private:
     }
 
     bool FocusActiveSearchBox() {
+        if (activeTab_ == ActiveTab::Shortcuts) {
+            if (hEditScSearch_ && IsWindowVisible(hEditScSearch_)) {
+                SetFocus(hEditScSearch_);
+                SendMessageW(hEditScSearch_, EM_SETSEL, 0, -1);
+                return true;
+            }
+            return false;
+        }
         if (activeTab_ != ActiveTab::Items) return false;
         HWND target = (rightMode_ == RightItemsMode::Spawn) ? hEditCatalogSearch_
                                                             : hEditAffixSearch_;
@@ -1042,6 +1137,24 @@ private:
         }
         refill(hComboAffixType_, afItems);
 
+        std::vector<std::wstring> scTypeItems = {
+            T(L"全部类型", L"All Types"),
+            T(L"梯子/绳索", L"Ladders/Ropes"),
+            T(L"吊桥", L"Drawbridges"),
+            T(L"捷径门/钥匙门", L"Doors/Gates"),
+            T(L"拉杆/活板门", L"Levers/Trapdoors"),
+            T(L"转动舵轮", L"Push-Cogs"),
+        };
+        refill(hComboScType_, scTypeItems);
+
+        std::vector<std::wstring> scRadItems = {
+            T(L"半径 20m", L"20m Radius"),
+            T(L"半径 50m", L"50m Radius"),
+            T(L"半径 100m", L"100m Radius"),
+            T(L"全图已加载", L"All Loaded"),
+        };
+        refill(hComboScRadius_, scRadItems);
+
         // Force capability-aware comboboxes to rebuild with updated language
         giveRarityComboCap_ = -99;
         potSocketsComboMode_ = -1;
@@ -1068,11 +1181,12 @@ private:
         };
 
         // Top bar & nav tabs
-        setBtn(ID_BTN_LANG,    hBtnLang_,    isEn_ ? L"中文" : L"EN");
+        setBtn(ID_BTN_LANG,      hBtnLang_,      isEn_ ? L"中文" : L"EN");
         if (hBtnTopmost_) InvalidateRect(hBtnTopmost_, nullptr, FALSE);
-        setBtn(ID_TAB_CORE,    hTabCore_,    T(L"基础与职业",   L"Core & Classes"));
-        setBtn(ID_TAB_ITEMS,   hTabItems_,   T(L"物品栏与词条", L"Items & Affixes"));
-        setBtn(ID_TAB_UPDATES, hTabUpdates_, T(L"检测升级",     L"Updates"));
+        setBtn(ID_TAB_CORE,      hTabCore_,      T(L"基础与职业", L"Core"));
+        setBtn(ID_TAB_ITEMS,     hTabItems_,     T(L"物品与词条", L"Items"));
+        setBtn(ID_TAB_SHORTCUTS, hTabShortcuts_, T(L"附近捷径",   L"Shortcuts"));
+        setBtn(ID_TAB_UPDATES,   hTabUpdates_,   T(L"检测升级",   L"Updates"));
 
         // Tab 0
         setBtn(ID_TOGGLE_HP,         hToggleHp_,         T(L"实时锁血",   L"Lock HP"));
@@ -1136,10 +1250,19 @@ private:
         setBtn(ID_BTN_AFFIX_ADD,      hBtnAffixAdd_,      T(L"添加选中词条",   L"Add Affix"));
         setBtn(ID_BTN_AFFIX_REPLACE,  hBtnAffixReplace_,  T(L"替换上方选中条", L"Replace Selected"));
 
-        // Tab 2
+        // Tab 2: Nearby Shortcuts
+        setBtn(ID_BTN_SC_REFRESH, hBtnScRefresh_, T(L"立即扫描", L"Scan Now"));
+
+        // Tab 3: Updates
         setBtn(ID_BTN_ZH_HOTRELOAD,    hBtnZhHotReload_,  T(L"F9 热重载汉化", L"F9 Reload ZH"));
         setBtn(ID_BTN_REFRESH_LOCAL,   hBtnRefreshLocal_, T(L"刷新本地检测",  L"Refresh"));
         setBtn(ID_BTN_SAVE_GAME_DIR,   hBtnSaveGameDir_,  T(L"保存路径",      L"Save"));
+
+        if (hEditScSearch_) {
+            SendMessageW(hEditScSearch_, EM_SETCUEBANNER, TRUE,
+                         reinterpret_cast<LPARAM>(T(L"搜地标 / 区域 / 类型 (Ctrl+F · Enter 触发选中)",
+                                                    L"Filter landmark / zone / kind (Ctrl+F · Enter to trigger)")));
+        }
 
         if (hEditGiveLevel_) {
             SendMessageW(hEditGiveLevel_, EM_SETCUEBANNER, TRUE,
@@ -1165,6 +1288,7 @@ private:
         RepopulateLocalizedCombos();
         LoadSelectedBagItemIntoEditors(true);
         UpdateSpawnerControlsForSelection();
+        SyncShortcutButtons();
         SyncUpdaterButtons();
 
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1173,6 +1297,7 @@ private:
         if (hListCatalogItems_)   InvalidateRect(hListCatalogItems_, nullptr, FALSE);
         if (hListCurAffixes_)     InvalidateRect(hListCurAffixes_, nullptr, FALSE);
         if (hListCatalogAffixes_) InvalidateRect(hListCatalogAffixes_, nullptr, FALSE);
+        if (hListShortcuts_)      InvalidateRect(hListShortcuts_, nullptr, FALSE);
     }
 
     void OnCreate() {
@@ -1191,11 +1316,12 @@ private:
         fonts_.CreateForDpi(dpi_);
 
         // Persistent header navigation + language toggle + topmost
-        hBtnTopmost_ = CreateCustomButton(hwnd_, ID_BTN_TOPMOST, L"窗口置顶", ButtonStyle::TopmostPill);
-        hBtnLang_    = CreateCustomButton(hwnd_, ID_BTN_LANG,    L"EN",       ButtonStyle::LangPill);
-        hTabCore_    = CreateCustomButton(hwnd_, ID_TAB_CORE,    L"基础与职业", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabStats);
-        hTabItems_   = CreateCustomButton(hwnd_, ID_TAB_ITEMS,   L"物品栏与词条", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabInventory);
-        hTabUpdates_ = CreateCustomButton(hwnd_, ID_TAB_UPDATES, L"检测升级", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabSettings);
+        hBtnTopmost_   = CreateCustomButton(hwnd_, ID_BTN_TOPMOST,   L"窗口置顶", ButtonStyle::TopmostPill);
+        hBtnLang_      = CreateCustomButton(hwnd_, ID_BTN_LANG,      L"EN",       ButtonStyle::LangPill);
+        hTabCore_      = CreateCustomButton(hwnd_, ID_TAB_CORE,      L"基础与职业", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabStats);
+        hTabItems_     = CreateCustomButton(hwnd_, ID_TAB_ITEMS,     L"物品与词条", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabInventory);
+        hTabShortcuts_ = CreateCustomButton(hwnd_, ID_TAB_SHORTCUTS, L"附近捷径",   ButtonStyle::NavTab, nullptr, nrfw::UiSprite::CatKeys);
+        hTabUpdates_   = CreateCustomButton(hwnd_, ID_TAB_UPDATES,   L"检测升级",   ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabSettings);
         buttonMeta_[ID_TAB_CORE].active = true;
 
         // ---------------- Tab 0: Core & Classes ----------------
@@ -1386,7 +1512,44 @@ private:
         RebuildCatalogItemFilter();
         RebuildCatalogAffixFilter();
 
-        // ---------------- Tab 2: Updates (GitHub Direct + Permanent Quark Links) ----------------
+        // ---------------- Tab 2: Nearby Shortcuts Radar ----------------
+        hBtnScCoreOnly_   = CreateCustomButton(hwnd_, ID_BTN_SC_CORE_ONLY,   L"✓ 仅核心捷径", ButtonStyle::SubTab);
+        hBtnScClosedOnly_ = CreateCustomButton(hwnd_, ID_BTN_SC_CLOSED_ONLY, L"仅未开启",     ButtonStyle::SubTab);
+        buttonMeta_[ID_BTN_SC_CORE_ONLY].active = shortcutCoreOnly_;
+        buttonMeta_[ID_BTN_SC_CLOSED_ONLY].active = shortcutClosedOnly_;
+
+        hComboScType_ = CreateDarkComboBox(ID_COMBO_SC_TYPE);
+        SendMessageW(hComboScType_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"全部类型"));
+        SendMessageW(hComboScType_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"梯子/绳索"));
+        SendMessageW(hComboScType_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"吊桥"));
+        SendMessageW(hComboScType_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"捷径门/钥匙门"));
+        SendMessageW(hComboScType_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"拉杆/活板门"));
+        SendMessageW(hComboScType_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"转动舵轮"));
+        SendMessageW(hComboScType_, CB_SETCURSEL, 0, 0);
+
+        hComboScRadius_ = CreateDarkComboBox(ID_COMBO_SC_RADIUS);
+        SendMessageW(hComboScRadius_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"半径 20m"));
+        SendMessageW(hComboScRadius_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"半径 50m"));
+        SendMessageW(hComboScRadius_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"半径 100m"));
+        SendMessageW(hComboScRadius_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"全图已加载"));
+        SendMessageW(hComboScRadius_, CB_SETCURSEL, 1, 0); // Default: 50m
+
+        hBtnScRefresh_   = CreateCustomButton(hwnd_, ID_BTN_SC_REFRESH, L"立即扫描", ButtonStyle::Normal);
+        hEditScSearch_   = CreateDarkEdit(hwnd_, ID_EDIT_SC_SEARCH, L"", ID_BTN_SC_TRIGGER, false, 64);
+        hListShortcuts_  = CreateVirtualListBox(ID_LIST_SHORTCUTS);
+        SetPropW(hEditScSearch_, kPropEscClear, reinterpret_cast<HANDLE>(static_cast<intptr_t>(1)));
+        SetPropW(hEditScSearch_, kPropNavList,  reinterpret_cast<HANDLE>(hListShortcuts_));
+
+        hBtnScTrigger_        = CreateCustomButton(hwnd_, ID_BTN_SC_TRIGGER,         L"触发互动（放下/开启）", ButtonStyle::PrimaryGold);
+        hBtnScTriggerNearest_ = CreateCustomButton(hwnd_, ID_BTN_SC_TRIGGER_NEAREST, L"开启最近未开捷径",       ButtonStyle::Normal);
+
+        shortcutControls_ = {
+            hBtnScCoreOnly_, hBtnScClosedOnly_, hComboScType_, hComboScRadius_,
+            hBtnScRefresh_, hEditScSearch_, hListShortcuts_,
+            hBtnScTrigger_, hBtnScTriggerNearest_
+        };
+
+        // ---------------- Tab 3: Updates (GitHub Direct + Permanent Quark Links) ----------------
         hBtnCheckTrainer_ = CreateCustomButton(hwnd_, ID_BTN_CHECK_TRAINER, L"检测更新",     ButtonStyle::Normal);
         hBtnApplyTrainer_ = CreateCustomButton(hwnd_, ID_BTN_APPLY_TRAINER, L"夸克网盘下载", ButtonStyle::Normal);
         hBtnLinkTrainer_  = CreateCustomButton(hwnd_, ID_BTN_LINK_TRAINER,  L"更新 (GitHub)", ButtonStyle::PrimaryGold);
@@ -1449,32 +1612,43 @@ private:
 
     void SwitchTab(ActiveTab tab) {
         activeTab_ = tab;
-        buttonMeta_[ID_TAB_CORE].active    = (tab == ActiveTab::Core);
-        buttonMeta_[ID_TAB_ITEMS].active   = (tab == ActiveTab::Items);
-        buttonMeta_[ID_TAB_UPDATES].active = (tab == ActiveTab::Updates);
+        buttonMeta_[ID_TAB_CORE].active      = (tab == ActiveTab::Core);
+        buttonMeta_[ID_TAB_ITEMS].active     = (tab == ActiveTab::Items);
+        buttonMeta_[ID_TAB_SHORTCUTS].active = (tab == ActiveTab::Shortcuts);
+        buttonMeta_[ID_TAB_UPDATES].active   = (tab == ActiveTab::Updates);
 
         if (tab != ActiveTab::Items) {
             HideQuantityPopover();
         }
 
-        const int showCore  = (tab == ActiveTab::Core)    ? SW_SHOW : SW_HIDE;
-        const int showItems = (tab == ActiveTab::Items)   ? SW_SHOW : SW_HIDE;
+        const int showCore  = (tab == ActiveTab::Core)      ? SW_SHOW : SW_HIDE;
+        const int showItems = (tab == ActiveTab::Items)     ? SW_SHOW : SW_HIDE;
         const int showSpawn = (tab == ActiveTab::Items && rightMode_ == RightItemsMode::Spawn) ? SW_SHOW : SW_HIDE;
         const int showAffix = (tab == ActiveTab::Items && rightMode_ == RightItemsMode::Affix) ? SW_SHOW : SW_HIDE;
-        const int showUpd   = (tab == ActiveTab::Updates) ? SW_SHOW : SW_HIDE;
+        const int showSc    = (tab == ActiveTab::Shortcuts) ? SW_SHOW : SW_HIDE;
+        const int showUpd   = (tab == ActiveTab::Updates)   ? SW_SHOW : SW_HIDE;
 
         for (HWND h : coreControls_)      if (h) ShowWindow(h, showCore);
         for (HWND h : itemBaseControls_)  if (h) ShowWindow(h, showItems);
         for (HWND h : itemSpawnControls_) if (h) ShowWindow(h, showSpawn);
         for (HWND h : itemAffixControls_) if (h) ShowWindow(h, showAffix);
+        for (HWND h : shortcutControls_)  if (h) ShowWindow(h, showSc);
+        if (tab == ActiveTab::Shortcuts && hListShortcuts_ && filteredShortcuts_.empty()) {
+            ShowWindow(hListShortcuts_, SW_HIDE);
+        }
         for (HWND h : updateControls_)    if (h) ShowWindow(h, showUpd);
         if (tab != ActiveTab::Updates) {
             if (hBtnLinkTrainer_) ShowWindow(hBtnLinkTrainer_, SW_HIDE);
             if (hBtnLinkZh_)      ShowWindow(hBtnLinkZh_, SW_HIDE);
         }
 
+        engine_.SetShortcutsScanEnabled(tab == ActiveTab::Shortcuts);
+
         if (tab == ActiveTab::Items) {
             engine_.RequestRefreshBag();
+        } else if (tab == ActiveTab::Shortcuts) {
+            engine_.RequestRefreshShortcuts();
+            RebuildShortcutFilter();
         } else if (tab == ActiveTab::Updates) {
             updater_.RefreshLocalState();
             updaterSnap_ = updater_.GetSnapshot();
@@ -1483,6 +1657,7 @@ private:
 
         InvalidateRect(hTabCore_, nullptr, FALSE);
         InvalidateRect(hTabItems_, nullptr, FALSE);
+        InvalidateRect(hTabShortcuts_, nullptr, FALSE);
         InvalidateRect(hTabUpdates_, nullptr, FALSE);
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
@@ -1540,6 +1715,8 @@ private:
         SendMessageW(hListCatalogItems_,   LB_SETITEMHEIGHT, 0, S(30));
         SendMessageW(hListCurAffixes_,     LB_SETITEMHEIGHT, 0, S(24));
         SendMessageW(hListCatalogAffixes_, LB_SETITEMHEIGHT, 0, S(24));
+        SendMessageW(hListShortcuts_,      LB_SETITEMHEIGHT, 0, S(42));
+        SendMessageW(hEditScSearch_,       WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.small), TRUE);
 
         auto setupCombo = [&](HWND cb) {
             SendMessageW(cb, WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.small), TRUE);
@@ -1552,6 +1729,8 @@ private:
         setupCombo(hComboGiveRarity_);
         setupCombo(hComboCatalogCat_);
         setupCombo(hComboAffixType_);
+        setupCombo(hComboScType_);
+        setupCombo(hComboScRadius_);
 
         SendMessageW(hEditGameDir_,   WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.body), TRUE);
     }
@@ -2059,13 +2238,13 @@ private:
         const int M = S(14);
         const int G = S(10);
 
-        // 1. Top Atmospheric Header (Logo | 3 Nav Tabs | Status Pill | Lang | Topmost)
+        // 1. Top Atmospheric Header (Logo | 4 Nav Tabs | Status Pill | Lang | Topmost)
         const int hdrH = S(48);
         layout_.headerRc = { M, S(8), cw - M, S(8) + hdrH };
-        layout_.logoRc   = { M, S(12), M + S(126), S(12) + S(40) };
+        layout_.logoRc   = { M, S(12), M + S(114), S(12) + S(40) };
 
-        const int topBtnW  = S(72);
-        const int langBtnW = S(44);
+        const int topBtnW  = S(68);
+        const int langBtnW = S(42);
         const int topBtnH  = S(30);
         const int hdrMidY  = layout_.headerRc.top + (hdrH - topBtnH) / 2;
         int rightX = cw - M;
@@ -2074,22 +2253,23 @@ private:
         MoveWindow(hBtnLang_, rightX - langBtnW, hdrMidY, langBtnW, topBtnH, TRUE);
         rightX -= langBtnW + S(6);
 
-        const int statusW = S(246);
+        const int statusW = S(222);
         layout_.statusPill = { rightX - statusW, hdrMidY, rightX, hdrMidY + topBtnH };
 
-        // 3 Navigation Tabs centered cleanly between Logo and Status Pill
-        const int navLeft = layout_.logoRc.right + S(10);
-        const int navRight = layout_.statusPill.left - S(10);
-        const int navAvail = std::max(S(240), navRight - navLeft);
-        const int navGap = S(6);
-        const int navW = std::min(S(142), (navAvail - 2 * navGap) / 3);
-        const int navTotalW = 3 * navW + 2 * navGap;
+        // 4 Navigation Tabs centered cleanly between Logo and Status Pill
+        const int navLeft = layout_.logoRc.right + S(8);
+        const int navRight = layout_.statusPill.left - S(8);
+        const int navAvail = std::max(S(320), navRight - navLeft);
+        const int navGap = S(5);
+        const int navW = std::min(S(122), (navAvail - 3 * navGap) / 4);
+        const int navTotalW = 4 * navW + 3 * navGap;
         const int navStartX = navLeft + (navAvail - navTotalW) / 2;
         const int navH = S(34);
         const int navY = layout_.headerRc.top + (hdrH - navH) / 2;
-        MoveWindow(hTabCore_,    navStartX,                  navY, navW, navH, TRUE);
-        MoveWindow(hTabItems_,   navStartX + navW + navGap,  navY, navW, navH, TRUE);
-        MoveWindow(hTabUpdates_, navStartX + 2*(navW+navGap),navY, navW, navH, TRUE);
+        MoveWindow(hTabCore_,      navStartX,                     navY, navW, navH, TRUE);
+        MoveWindow(hTabItems_,     navStartX + (navW + navGap),   navY, navW, navH, TRUE);
+        MoveWindow(hTabShortcuts_, navStartX + 2*(navW + navGap), navY, navW, navH, TRUE);
+        MoveWindow(hTabUpdates_,   navStartX + 3*(navW + navGap), navY, navW, navH, TRUE);
 
         // Official DividerWicked below header
         layout_.headerDivider = { M, layout_.headerRc.bottom + S(2), cw - M, layout_.headerRc.bottom + S(12) };
@@ -2481,7 +2661,65 @@ private:
             }
         }
 
-        // ==================== TAB 2: UPDATES (2 TOP CARDS + BOTTOM LINKS/CONFIG) ====================
+        // ==================== TAB 2: NEARBY SHORTCUTS RADAR ====================
+        {
+            const int padX = S(14);
+            const int inL = M + padX;
+            const int inR = cw - M - padX;
+            const int rowH = S(26);
+
+            const int filterH = S(106);
+            layout_.shortcutFilterCard = { M, contentTop, cw - M, contentTop + filterH };
+            {
+                const int r0 = contentTop + S(40);
+                int fx = inL;
+                const int wCore = S(114);
+                const int wClosed = S(104);
+                MoveWindow(hBtnScCoreOnly_,   fx, r0, wCore,   rowH, TRUE); fx += wCore + S(8);
+                MoveWindow(hBtnScClosedOnly_, fx, r0, wClosed, rowH, TRUE); fx += wClosed + S(12);
+
+                const int wType = S(132);
+                const int wRad  = S(112);
+                const int wRef  = S(86);
+                MoveWindow(hComboScType_,   fx, r0, wType, S(200), TRUE); fx += wType + S(8);
+                MoveWindow(hComboScRadius_, fx, r0, wRad,  S(160), TRUE);
+                MoveWindow(hBtnScRefresh_,  inR - wRef, r0, wRef, rowH, TRUE);
+
+                const int r1 = r0 + rowH + S(8);
+                layout_.scSearchIconRc = { inL, r1 + S(5), inL + S(16), r1 + S(21) };
+                const int cntW = S(220);
+                layout_.scCountRc = { inR - cntW, r1, inR, r1 + rowH };
+                layout_.scSearchFrame = { inL + S(20), r1, std::max<LONG>(inL + S(120), inR - cntW - S(10)), r1 + rowH };
+                MoveWindow(hEditScSearch_,
+                           layout_.scSearchFrame.left + S(4), r1 + S(5),
+                           (layout_.scSearchFrame.right - layout_.scSearchFrame.left) - S(8), rowH - S(8), TRUE);
+            }
+
+            const int actionH = S(92);
+            layout_.shortcutActionCard = { M, contentBottom - actionH, cw - M, contentBottom };
+            {
+                const int btnW = S(214);
+                const int btnX = inR - btnW;
+                const int topBtnY = layout_.shortcutActionCard.top + S(14);
+                const int botBtnY = topBtnY + S(32) + S(6);
+                MoveWindow(hBtnScTrigger_,        btnX, topBtnY, btnW, S(32), TRUE);
+                MoveWindow(hBtnScTriggerNearest_, btnX, botBtnY, btnW, S(26), TRUE);
+            }
+
+            const int listTop = layout_.shortcutFilterCard.bottom + G;
+            const int listBot = layout_.shortcutActionCard.top - G;
+            layout_.shortcutListCard = { M, listTop, cw - M, std::max<LONG>(listTop + S(120), listBot) };
+            {
+                layout_.shortcutColHeader = { inL, listTop + S(36), inR, listTop + S(54) };
+                layout_.shortcutListFrame = { inL, layout_.shortcutColHeader.bottom + S(2), inR, layout_.shortcutListCard.bottom - S(10) };
+                MoveWindow(hListShortcuts_,
+                           layout_.shortcutListFrame.left + 1, layout_.shortcutListFrame.top + 1,
+                           (layout_.shortcutListFrame.right - layout_.shortcutListFrame.left) - 2,
+                           (layout_.shortcutListFrame.bottom - layout_.shortcutListFrame.top) - 2, TRUE);
+            }
+        }
+
+        // ==================== TAB 3: UPDATES (2 TOP CARDS + BOTTOM LINKS/CONFIG) ====================
         {
             const int colGap = S(12);
             const int halfW = (totalW - colGap) / 2;
@@ -2997,6 +3235,183 @@ private:
         InvalidateRect(hListCatalogAffixes_, nullptr, FALSE);
     }
 
+    // ==================== TAB 2: NEARBY SHORTCUTS HELPERS ====================
+
+    const nrfw::ShortcutSnapshot* GetSelectedShortcut() const noexcept {
+        if (!snapshot_.shortcuts) return nullptr;
+        LRESULT sel = SendMessageW(hListShortcuts_, LB_GETCURSEL, 0, 0);
+        if (sel < 0 || static_cast<size_t>(sel) >= filteredShortcuts_.size()) return nullptr;
+        const size_t idx = filteredShortcuts_[static_cast<size_t>(sel)];
+        return (idx < snapshot_.shortcuts->size()) ? &(*snapshot_.shortcuts)[idx] : nullptr;
+    }
+
+    const nrfw::ShortcutSnapshot* FindNearestClosedShortcut() const noexcept {
+        if (!snapshot_.shortcuts) return nullptr;
+        for (size_t idx : filteredShortcuts_) {
+            if (idx >= snapshot_.shortcuts->size()) continue;
+            const auto& sc = (*snapshot_.shortcuts)[idx];
+            if (!sc.isOpen && !sc.isDisabled) {
+                return &sc;
+            }
+        }
+        return nullptr;
+    }
+
+    void SyncShortcutButtons() {
+        buttonMeta_[ID_BTN_SC_CORE_ONLY].active   = shortcutCoreOnly_;
+        buttonMeta_[ID_BTN_SC_CLOSED_ONLY].active = shortcutClosedOnly_;
+        SetButtonTitleAndEnabled(
+            ID_BTN_SC_CORE_ONLY, hBtnScCoreOnly_,
+            shortcutCoreOnly_ ? T(L"✓ 仅核心捷径", L"✓ Core Only") : T(L"全部机关", L"All Mechanisms"),
+            true);
+        SetButtonTitleAndEnabled(
+            ID_BTN_SC_CLOSED_ONLY, hBtnScClosedOnly_,
+            shortcutClosedOnly_ ? T(L"✓ 仅未开启", L"✓ Closed Only") : T(L"包含已开启", L"Show All States"),
+            true);
+
+        const auto* sel = GetSelectedShortcut();
+        const bool bridgeOk = snapshot_.inWorld && snapshot_.shortcutBridgeReady;
+        bool canTriggerSel = false;
+        std::wstring trigLabel = T(L"触发互动（放下/开启）", L"Trigger Interact");
+        if (sel) {
+            if (sel->isDisabled) {
+                trigLabel = T(L"已锁定（不可触发）", L"Locked / Disabled");
+            } else if (sel->isOpen && !sel->isReusable) {
+                trigLabel = T(L"已开启", L"Already Open");
+            } else if (sel->isReusable) {
+                trigLabel = (sel->kind == nrfw::ShortcutKind::PushCog)
+                    ? T(L"转动舵轮（原生动画）", L"Turn Crank (Native)")
+                    : T(L"切换机关（可重复）", L"Toggle Lever (Reusable)");
+                canTriggerSel = bridgeOk || (snapshot_.inWorld && sel->kind == nrfw::ShortcutKind::PushCog);
+            } else {
+                canTriggerSel = bridgeOk;
+            }
+        }
+        SetButtonTitleAndEnabled(ID_BTN_SC_TRIGGER, hBtnScTrigger_, trigLabel, canTriggerSel);
+
+        const auto* nearestClosed = FindNearestClosedShortcut();
+        const bool canNearest = nearestClosed != nullptr &&
+                                (bridgeOk || (snapshot_.inWorld && nearestClosed->kind == nrfw::ShortcutKind::PushCog));
+        std::wstring nearLabel = T(L"开启最近未开捷径", L"Trigger Nearest Closed");
+        if (nearestClosed) {
+            wchar_t distBuf[32]{};
+            std::swprintf(distBuf, 32, L" (%.1fm)", static_cast<double>(nearestClosed->distance));
+            nearLabel += distBuf;
+        }
+        SetButtonTitleAndEnabled(ID_BTN_SC_TRIGGER_NEAREST, hBtnScTriggerNearest_, nearLabel, canNearest);
+    }
+
+    void RebuildShortcutFilter() {
+        filteredShortcuts_.clear();
+        shortcutTotalInRadius_ = 0;
+        shortcutClosedInRadius_ = 0;
+
+        if (snapshot_.shortcuts && !snapshot_.shortcuts->empty()) {
+            const auto& list = *snapshot_.shortcuts;
+            const auto tokens = SplitSearchTokens(GetEditText(hEditScSearch_));
+            const int typeSel = static_cast<int>(SendMessageW(hComboScType_, CB_GETCURSEL, 0, 0));
+            const int radSel  = static_cast<int>(SendMessageW(hComboScRadius_, CB_GETCURSEL, 0, 0));
+            const float maxRad = ShortcutRadiusMetersFromIndex(radSel);
+
+            filteredShortcuts_.reserve(list.size());
+            for (size_t i = 0; i < list.size(); ++i) {
+                const auto& sc = list[i];
+                if (maxRad > 0.0f && sc.distance > maxRad) continue;
+                if (shortcutCoreOnly_ && !sc.isCore) continue;
+
+                ++shortcutTotalInRadius_;
+                if (!sc.isOpen && !sc.isDisabled) {
+                    ++shortcutClosedInRadius_;
+                }
+
+                if (shortcutClosedOnly_ && sc.isOpen) continue;
+                if (typeSel > 0 && !MatchesShortcutTypeFilter(typeSel, sc.kind)) continue;
+
+                if (!tokens.empty()) {
+                    const uint8_t kIdx = static_cast<uint8_t>(sc.kind);
+                    bool allMatch = true;
+                    for (const auto& tok : tokens) {
+                        const bool hit =
+                            ContainsAsciiICase(sc.descZh.c_str(), tok) ||
+                            ContainsAsciiICase(sc.descEn.c_str(), tok) ||
+                            ContainsAsciiICase(sc.zoneZh.c_str(), tok) ||
+                            ContainsAsciiICase(sc.zoneEn.c_str(), tok) ||
+                            ContainsAsciiICase(ShortcutKindShortName(kIdx, false), tok) ||
+                            ContainsAsciiICase(ShortcutKindShortName(kIdx, true), tok) ||
+                            ContainsAsciiICase(ShortcutKindLongName(kIdx, false), tok) ||
+                            ContainsAsciiICase(ShortcutKindLongName(kIdx, true), tok);
+                        if (!hit) { allMatch = false; break; }
+                    }
+                    if (!allMatch) continue;
+                }
+                filteredShortcuts_.push_back(i);
+            }
+        }
+
+        // Preserve stable selection by instanceGuid (fallback entityIndex) across 4Hz re-sorts
+        LRESULT keepSel = -1;
+        if (snapshot_.shortcuts && (selectedShortcutGuid_ != 0 || selectedShortcutEntIdx_ >= 0)) {
+            for (size_t row = 0; row < filteredShortcuts_.size(); ++row) {
+                const auto& sc = (*snapshot_.shortcuts)[filteredShortcuts_[row]];
+                if ((selectedShortcutGuid_ != 0 && sc.instanceGuid == selectedShortcutGuid_) ||
+                    (selectedShortcutGuid_ == 0 && sc.entityIndex == selectedShortcutEntIdx_)) {
+                    keepSel = static_cast<LRESULT>(row);
+                    break;
+                }
+            }
+        }
+        if (keepSel < 0 && !filteredShortcuts_.empty()) {
+            keepSel = 0;
+        }
+
+        SendMessageW(hListShortcuts_, LB_SETCOUNT, static_cast<WPARAM>(filteredShortcuts_.size()), 0);
+        if (keepSel >= 0) {
+            SendMessageW(hListShortcuts_, LB_SETCURSEL, static_cast<WPARAM>(keepSel), 0);
+            const auto& sc = (*snapshot_.shortcuts)[filteredShortcuts_[static_cast<size_t>(keepSel)]];
+            selectedShortcutGuid_   = sc.instanceGuid;
+            selectedShortcutEntIdx_ = sc.entityIndex;
+        } else {
+            selectedShortcutGuid_   = 0;
+            selectedShortcutEntIdx_ = -1;
+        }
+
+        if (activeTab_ == ActiveTab::Shortcuts && hListShortcuts_) {
+            ShowWindow(hListShortcuts_, filteredShortcuts_.empty() ? SW_HIDE : SW_SHOW);
+        }
+        SyncShortcutButtons();
+        if (activeTab_ == ActiveTab::Shortcuts) {
+            InvalidateRect(hListShortcuts_, nullptr, FALSE);
+            InvalidateRect(hwnd_, &layout_.shortcutFilterCard, FALSE);
+            InvalidateRect(hwnd_, &layout_.shortcutListCard, FALSE);
+            InvalidateRect(hwnd_, &layout_.shortcutActionCard, FALSE);
+        }
+    }
+
+    void TriggerShortcutEntry(const nrfw::ShortcutSnapshot& sc) {
+        if (!snapshot_.inWorld) {
+            SetToast(T(L"请先进入游戏世界后再触发捷径互动", L"Enter the game world before triggering shortcuts"), false);
+            return;
+        }
+        if (!snapshot_.shortcutBridgeReady && sc.kind != nrfw::ShortcutKind::PushCog) {
+            SetToast(T(L"原生模拟桥尚未就绪，暂无法触发捷径交互", L"Native simulation bridge not ready yet"), false);
+            return;
+        }
+        if (sc.isDisabled) {
+            SetToast(T(L"该机关当前处于游戏剧情/条件锁定状态，不可触发", L"This mechanism is currently locked/disabled by game state"), false);
+            return;
+        }
+        if (sc.isOpen && !sc.isReusable) {
+            SetToast(T(L"该捷径已处于开启状态，无需重复触发", L"This shortcut is already open"), true);
+            return;
+        }
+        engine_.RequestTriggerShortcut(sc.instanceGuid, sc.entityIndex, sc.entityVersion, sc.kind, sc.isReusable);
+        const std::wstring& label = isEn_ ? (sc.descEn.empty() ? sc.descZh : sc.descEn)
+                                          : (sc.descZh.empty() ? sc.descEn : sc.descZh);
+        SetToast(isEn_
+            ? (L"Triggering native interaction: [" + label + L"]...")
+            : (L"正在触发原生交互：[" + label + L"]..."), true);
+    }
+
     int32_t GetSelectedClassId() const {
         LRESULT sel = SendMessageW(hListClasses_, LB_GETCURSEL, 0, 0);
         if (sel < 0 || static_cast<size_t>(sel) >= kPlayableClassCount) return kPlayableClasses[0].classId;
@@ -3192,6 +3607,15 @@ private:
         const bool bagChanged  = (next.bagRevision != snapshot_.bagRevision) ||
                                  inWorldChanged ||
                                  (next.itemTablesReady != snapshot_.itemTablesReady);
+        const bool heroPosChanged =
+            (next.heroPosValid != snapshot_.heroPosValid) ||
+            (q10(next.heroPosX) != q10(snapshot_.heroPosX)) ||
+            (q10(next.heroPosY) != q10(snapshot_.heroPosY)) ||
+            (q10(next.heroPosZ) != q10(snapshot_.heroPosZ));
+        const bool shortcutsChanged =
+            (next.shortcutsRevision != snapshot_.shortcutsRevision) ||
+            (next.shortcutBridgeReady != snapshot_.shortcutBridgeReady) ||
+            inWorldChanged || heroPosChanged;
         snapshot_ = std::move(next);
 
         if (bagChanged) {
@@ -3200,6 +3624,9 @@ private:
             if (selectedBagRef_ == prevSelected) {
                 LoadSelectedBagItemIntoEditors(true);
             }
+        }
+        if (shortcutsChanged && activeTab_ == ActiveTab::Shortcuts) {
+            RebuildShortcutFilter();
         }
         if (simBridgeChanged || inWorldChanged) {
             UpdateSpawnerControlsForSelection();
@@ -3245,6 +3672,11 @@ private:
                 InvalidateRect(hwnd_, &layout_.heroCard, FALSE);
             }
             InvalidateRect(hwnd_, &layout_.rightDetailCard, FALSE);
+        } else if (activeTab_ == ActiveTab::Shortcuts && shortcutsChanged) {
+            InvalidateRect(hwnd_, &layout_.shortcutFilterCard, FALSE);
+            InvalidateRect(hwnd_, &layout_.shortcutListCard, FALSE);
+            InvalidateRect(hListShortcuts_, nullptr, FALSE);
+            InvalidateRect(hwnd_, &layout_.shortcutActionCard, FALSE);
         } else if (activeTab_ == ActiveTab::Updates && updChanged) {
             InvalidateRect(hwnd_, &layout_.trainerUpdCard, FALSE);
             InvalidateRect(hwnd_, &layout_.zhUpdCard, FALSE);
@@ -3326,10 +3758,18 @@ private:
             if (id == ID_EDIT_BAG_SEARCH)     { HideQuantityPopover(); RebuildBagFilter(); return; }
             if (id == ID_EDIT_CATALOG_SEARCH) { RebuildCatalogItemFilter(); return; }
             if (id == ID_EDIT_AFFIX_SEARCH)   { RebuildCatalogAffixFilter(); return; }
+            if (id == ID_EDIT_SC_SEARCH)      { RebuildShortcutFilter(); return; }
         }
         if (code == CBN_SELCHANGE) {
             if (id == ID_COMBO_CATALOG_CAT) { RebuildCatalogItemFilter(); return; }
             if (id == ID_COMBO_AFFIX_TYPE)  { RebuildCatalogAffixFilter(); return; }
+            if (id == ID_COMBO_SC_TYPE || id == ID_COMBO_SC_RADIUS) { RebuildShortcutFilter(); return; }
+        }
+        if (code == LBN_DBLCLK && id == ID_LIST_SHORTCUTS) {
+            if (const auto* sc = GetSelectedShortcut()) {
+                TriggerShortcutEntry(*sc);
+            }
+            return;
         }
         if (code == LBN_SELCHANGE) {
             if (id == ID_LIST_CLASSES) {
@@ -3356,6 +3796,16 @@ private:
                 InvalidateRect(hListCatalogAffixes_, nullptr, FALSE);
                 return;
             }
+            if (id == ID_LIST_SHORTCUTS) {
+                if (const auto* sc = GetSelectedShortcut()) {
+                    selectedShortcutGuid_   = sc->instanceGuid;
+                    selectedShortcutEntIdx_ = sc->entityIndex;
+                }
+                SyncShortcutButtons();
+                InvalidateRect(hListShortcuts_, nullptr, FALSE);
+                InvalidateRect(hwnd_, &layout_.shortcutActionCard, FALSE);
+                return;
+            }
         }
 
         if (code != BN_CLICKED) return;
@@ -3380,9 +3830,38 @@ private:
                                : L"已切换界面语言为简体中文（已保存偏好）", true);
                 break;
             }
-            case ID_TAB_CORE:    SwitchTab(ActiveTab::Core);    break;
-            case ID_TAB_ITEMS:   SwitchTab(ActiveTab::Items);   break;
-            case ID_TAB_UPDATES: SwitchTab(ActiveTab::Updates); break;
+            case ID_TAB_CORE:      SwitchTab(ActiveTab::Core);      break;
+            case ID_TAB_ITEMS:     SwitchTab(ActiveTab::Items);     break;
+            case ID_TAB_SHORTCUTS: SwitchTab(ActiveTab::Shortcuts); break;
+            case ID_TAB_UPDATES:   SwitchTab(ActiveTab::Updates);   break;
+
+            // ---------------- Tab 2: Nearby Shortcuts Commands ----------------
+            case ID_BTN_SC_CORE_ONLY:
+                shortcutCoreOnly_ = !shortcutCoreOnly_;
+                RebuildShortcutFilter();
+                break;
+            case ID_BTN_SC_CLOSED_ONLY:
+                shortcutClosedOnly_ = !shortcutClosedOnly_;
+                RebuildShortcutFilter();
+                break;
+            case ID_BTN_SC_REFRESH:
+                engine_.RequestRefreshShortcuts();
+                SetToast(T(L"已请求刷新附近捷径雷达", L"Requested nearby shortcuts scan"), true);
+                break;
+            case ID_BTN_SC_TRIGGER:
+                if (const auto* sc = GetSelectedShortcut()) {
+                    TriggerShortcutEntry(*sc);
+                } else {
+                    SetToast(T(L"请先在列表中选中一个捷径", L"Select a shortcut from the list first"), false);
+                }
+                break;
+            case ID_BTN_SC_TRIGGER_NEAREST:
+                if (const auto* sc = FindNearestClosedShortcut()) {
+                    TriggerShortcutEntry(*sc);
+                } else {
+                    SetToast(T(L"当前筛选范围内没有未开启的捷径", L"No closed shortcuts found in current filter"), false);
+                }
+                break;
 
             case ID_BAG_CAT_ALL:   SwitchBagCategory(BagFilterTab::All);         break;
             case ID_BAG_CAT_GEAR:  SwitchBagCategory(BagFilterTab::Gear);        break;
@@ -4135,6 +4614,8 @@ private:
             if (overlaps(layout_.insightsCard)) PaintInsightsCard(hdc);
         } else if (activeTab_ == ActiveTab::Items) {
             PaintItemsTab(hdc);
+        } else if (activeTab_ == ActiveTab::Shortcuts) {
+            PaintShortcutsTab(hdc);
         } else {
             PaintUpdatesTab(hdc);
         }
@@ -4619,6 +5100,155 @@ private:
         }
     }
 
+    void PaintShortcutsTab(HDC hdc) {
+        const int padX = S(14);
+
+        // 1. Top Filter & Hero Status Card
+        {
+            const RECT& rc = layout_.shortcutFilterCard;
+            RECT subRc = { rc.left + S(252), rc.top + S(9), rc.right - padX, rc.top + S(28) };
+            DrawCardPanel(hdc, rc, T(L"附近捷径雷达 · 原生互动", L"Nearby Shortcuts · Native Trigger"), fonts_, dpi_, subRc.left - S(8));
+
+            std::wstring subText;
+            COLORREF subCol = kTextSecondary;
+            if (!snapshot_.inWorld) {
+                subText = T(L"进入游戏世界后自动实时扫描周围捷径", L"Enter the game world to scan nearby shortcuts");
+            } else {
+                std::wstring zoneStr;
+                if (snapshot_.heroPosValid) {
+                    if (const auto* zb = nrfw::FindZoneByPos(snapshot_.heroPosX, snapshot_.heroPosY, snapshot_.heroPosZ)) {
+                        zoneStr = isEn_ ? (zb->zoneEn ? zb->zoneEn : L"") : (zb->zoneZh ? zb->zoneZh : L"");
+                    }
+                    wchar_t posBuf[80]{};
+                    std::swprintf(posBuf, 80, L"(%.1f, %.1f, %.1f)",
+                                  static_cast<double>(snapshot_.heroPosX),
+                                  static_cast<double>(snapshot_.heroPosY),
+                                  static_cast<double>(snapshot_.heroPosZ));
+                    if (!zoneStr.empty()) {
+                        subText = zoneStr + L"  " + posBuf;
+                    } else {
+                        subText = std::wstring(T(L"角色坐标 ", L"Hero ")) + posBuf;
+                    }
+                } else {
+                    subText = T(L"等待角色坐标同步...", L"Syncing hero coordinates...");
+                }
+                subText += snapshot_.shortcutBridgeReady
+                    ? T(L"  ·  原生桥就绪", L"  ·  Sim Bridge Ready")
+                    : T(L"  ·  原生桥未就绪", L"  ·  Sim Bridge N/A");
+                subCol = snapshot_.shortcutBridgeReady ? kStatusConnected : kStatusWaiting;
+            }
+            DrawTextStyled(hdc, subText.c_str(), subRc, fonts_.small, subCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            DrawUiSprite(hdc, nrfw::UiSprite::IconSearch, layout_.scSearchIconRc, 220, true);
+            DrawRoundRect(hdc, layout_.scSearchFrame, S(4), kBgInput, (GetFocus() == hEditScSearch_) ? kAccentGold : kBorderSubtle, 1);
+
+            std::wstring cntStr;
+            if (!snapshot_.inWorld) {
+                cntStr = T(L"未进入游戏世界", L"Not in World");
+            } else if (isEn_) {
+                cntStr = L"Showing " + std::to_wstring(filteredShortcuts_.size()) +
+                         L" / " + std::to_wstring(shortcutTotalInRadius_) +
+                         L" (" + std::to_wstring(shortcutClosedInRadius_) + L" closed)";
+            } else {
+                cntStr = L"显示 " + std::to_wstring(filteredShortcuts_.size()) +
+                         L" / 共 " + std::to_wstring(shortcutTotalInRadius_) +
+                         L"（未开 " + std::to_wstring(shortcutClosedInRadius_) + L"）";
+            }
+            DrawTextStyled(hdc, cntStr.c_str(), layout_.scCountRc, fonts_.mono,
+                           shortcutClosedInRadius_ > 0 ? kAccentGold : kTextSecondary,
+                           DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+
+        // 2. Middle Proximity List Card
+        {
+            const RECT& rc = layout_.shortcutListCard;
+            RECT subRc = { rc.left + S(236), rc.top + S(9), rc.right - padX, rc.top + S(28) };
+            DrawCardPanel(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Interactable Shortcuts"), fonts_, dpi_, subRc.left - S(8));
+            DrawTextStyled(hdc, T(L"按距离升序 · 双击条目直接触发游戏原生交互", L"Sorted by distance · Double-click any row to trigger"),
+                           subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            const RECT& ch = layout_.shortcutColHeader;
+            const int baseX = layout_.shortcutListFrame.left + 1;
+            const int listW = std::max(S(300), static_cast<int>(layout_.shortcutListFrame.right - layout_.shortcutListFrame.left) - S(18));
+            const int colKind = baseX + S(10);
+            const int colDesc = baseX + S(84);
+            const int colDist = baseX + listW - S(230);
+            const int colStat = baseX + listW - S(86);
+
+            DrawTextStyled(hdc, T(L"类型", L"Kind"),               { colKind, ch.top, colDesc - S(4), ch.bottom }, fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"捷径与地标描述 / 区域", L"Shortcut & Landmark / Zone"), { colDesc, ch.top, colDist - S(6), ch.bottom }, fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"距离 · 方位 · 高度", L"Dist · Dir · Height"), { colDist, ch.top, colStat - S(6), ch.bottom }, fonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"状态", L"State"),              { colStat, ch.top, baseX + listW - S(6), ch.bottom }, fonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            DrawRoundRect(hdc, layout_.shortcutListFrame, S(4), kBgInput, kBorderSubtle, 1);
+
+            if (filteredShortcuts_.empty()) {
+                const wchar_t* emptyMsg = !snapshot_.inWorld
+                    ? T(L"尚未进入游戏世界 · 请先在游戏内加载存档", L"Not in game world yet — load a realm first")
+                    : T(L"当前半径与筛选条件下未发现捷径（可调大扫描半径或取消「仅核心捷径/仅未开启」）",
+                        L"No shortcuts in current radius/filter (try widening radius or toggling filters)");
+                DrawTextStyled(hdc, emptyMsg, layout_.shortcutListFrame, fonts_.body, kTextMuted,
+                               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+        }
+
+        // 3. Bottom Selected Shortcut Detail & Trigger Bar
+        {
+            const RECT& rc = layout_.shortcutActionCard;
+            DrawRoundRect(hdc, rc, S(8), kBgCard, kBorderGold, 1);
+
+            const int inL = rc.left + padX;
+            const int textR = rc.right - padX - S(226);
+            const auto* sel = GetSelectedShortcut();
+
+            if (sel) {
+                const uint8_t kIdx = static_cast<uint8_t>(sel->kind);
+                const std::wstring& desc = isEn_ ? (sel->descEn.empty() ? sel->descZh : sel->descEn)
+                                                 : (sel->descZh.empty() ? sel->descEn : sel->descZh);
+                const std::wstring& zone = isEn_ ? (sel->zoneEn.empty() ? sel->zoneZh : sel->zoneEn)
+                                                 : (sel->zoneZh.empty() ? sel->zoneEn : sel->zoneZh);
+
+                std::wstring titleLine = std::wstring(L"[") + ShortcutKindShortName(kIdx, isEn_) + L"] " + desc;
+                COLORREF titleCol = sel->isDisabled ? kTextMuted : (sel->isOpen ? kStatusConnected : kAccentGold);
+                DrawTextStyled(hdc, titleLine.c_str(), { inL, rc.top + S(10), textR, rc.top + S(32) },
+                               fonts_.title, titleCol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+                wchar_t metaBuf[256]{};
+                const wchar_t* dirStr = CompassDirection(sel->dx, sel->dz, isEn_);
+                const std::wstring dyStr = FormatHeightDelta(sel->dy, isEn_);
+                std::swprintf(metaBuf, 256, L"%ls · %.1fm %ls (%ls) · (%.1f, %.1f, %.1f) · ID %d",
+                              zone.empty() ? T(L"未知区域", L"Unknown Zone") : zone.c_str(),
+                              static_cast<double>(sel->distance), dirStr, dyStr.c_str(),
+                              static_cast<double>(sel->x), static_cast<double>(sel->y), static_cast<double>(sel->z),
+                              sel->instanceGuid);
+                DrawTextStyled(hdc, metaBuf, { inL, rc.top + S(35), textR, rc.top + S(55) },
+                               fonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+                std::wstring hintLine;
+                if (sel->isDisabled) {
+                    hintLine = T(L"⚠ 该机关受剧情或前置条件锁定，游戏当前禁止互动。",
+                                 L"⚠ This mechanism is currently disabled by quest/prerequisite state.");
+                } else if (sel->kind == nrfw::ShortcutKind::PushCog) {
+                    hintLine = T(L"原生平滑驱动：转动舵轮播放完整动画与音效，联动开启对应铁门/升降机关并自动存档。",
+                                 L"Native autopilot: smoothly turns crank with SFX, drives linked gates/lifts, and saves.");
+                } else if (sel->isOpen && !sel->isReusable) {
+                    hintLine = T(L"✓ 该捷径已处于开启状态，已同步到实时物理碰撞与王国存档。",
+                                 L"✓ Shortcut is already open with live physics collision and realm save synced.");
+                } else {
+                    hintLine = T(L"调用游戏原生 TriggerEntity：完整播放放下/开启粒子动画与音效、更新碰撞并持久化存档（不卡角色动作）。",
+                                 L"Invokes native TriggerEntity: full animation, SFX, collision update & realm save (zero hero soft-lock).");
+                }
+                DrawTextStyled(hdc, hintLine.c_str(), { inL, rc.top + S(58), textR, rc.bottom - S(8) },
+                               fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            } else {
+                DrawTextStyled(hdc, T(L"未选中捷径 · 在上方列表选择或直接点击右侧「开启最近未开捷径」",
+                                      L"No shortcut selected — pick one above or click Trigger Nearest Closed"),
+                               { inL, rc.top + S(14), textR, rc.bottom - S(14) },
+                               fonts_.body, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+        }
+    }
+
     void PaintUpdateChannelCard(HDC hdc, const RECT& cardRc, const RECT& progRc, const RECT& logRc,
                                 const wchar_t* title, const nrfw::ChannelUpdateStatus& st,
                                 const std::wstring& extraInfoLine) {
@@ -4780,12 +5410,15 @@ private:
             case ID_LIST_CATALOG_ITEMS:   DrawCatalogItemListItem(dis);  return;
             case ID_LIST_CUR_AFFIXES:     DrawCurAffixListItem(dis);     return;
             case ID_LIST_CATALOG_AFFIXES: DrawCatalogAffixListItem(dis); return;
+            case ID_LIST_SHORTCUTS:       DrawShortcutListItem(dis);     return;
             case ID_COMBO_ITEM_RARITY:
             case ID_COMBO_POT_SOCKETS:
             case ID_COMBO_FUSION_LINKS:
             case ID_COMBO_GIVE_RARITY:
             case ID_COMBO_CATALOG_CAT:
-            case ID_COMBO_AFFIX_TYPE:     DrawDarkComboItem(dis);        return;
+            case ID_COMBO_AFFIX_TYPE:
+            case ID_COMBO_SC_TYPE:
+            case ID_COMBO_SC_RADIUS:      DrawDarkComboItem(dis);        return;
             default:                      DrawCustomButton(dis);         return;
         }
     }
@@ -4849,7 +5482,8 @@ private:
 
         COLORREF parentBg = kBgCard;
         if (meta.style == ButtonStyle::NavTab || meta.style == ButtonStyle::TopmostPill ||
-            meta.style == ButtonStyle::LangPill || meta.style == ButtonStyle::SubTab) {
+            meta.style == ButtonStyle::LangPill ||
+            (meta.style == ButtonStyle::SubTab && (id == ID_RMODE_SPAWN || id == ID_RMODE_AFFIX))) {
             parentBg = kBgWindow;
         } else if (id == ID_BTN_ACTIVE_SET || id == ID_BTN_ACTIVE_ADD1K || id == ID_BTN_ACTIVE_ADD10K || id == ID_BTN_ACTIVE_MAX) {
             parentBg = kBgCardElevated;
@@ -4887,15 +5521,16 @@ private:
                 FillSolidRect(hdc, underline, kAccentGold);
             }
 
-            int textX = S(6);
+            int textX = S(5);
             if (meta.iconNormal != nrfw::UiSprite::Count && assets_.IsLoaded()) {
-                const int icSz = S(17);
-                RECT icRc = { S(9), (h - icSz) / 2, S(9) + icSz, (h + icSz) / 2 };
+                const int icSz = S(16);
+                RECT icRc = { S(7), (h - icSz) / 2, S(7) + icSz, (h + icSz) / 2 };
                 DrawUiSprite(hdc, meta.iconNormal, icRc, meta.active ? 255 : 175, true);
-                textX = icRc.right + S(3);
+                textX = icRc.right + S(2);
             }
-            RECT txtRc = { textX, 0, w - S(8), h };
-            HFONT tabFont = isEn_
+            RECT txtRc = { textX, 0, w - S(5), h };
+            const bool compactTab = isEn_ || (w < S(104));
+            HFONT tabFont = compactTab
                 ? (meta.active ? fonts_.smallBold : fonts_.small)
                 : (meta.active ? fonts_.bodyBold  : fonts_.body);
             DrawTextStyled(hdc, meta.title.c_str(), txtRc, tabFont,
@@ -5208,6 +5843,126 @@ private:
         DeleteDC(hdc);
     }
 
+    void DrawShortcutListItem(const DRAWITEMSTRUCT* dis) {
+        if (!snapshot_.shortcuts || dis->itemID == static_cast<UINT>(-1) ||
+            dis->itemID >= filteredShortcuts_.size()) return;
+        const size_t idx = filteredShortcuts_[dis->itemID];
+        if (idx >= snapshot_.shortcuts->size()) return;
+        const auto& sc = (*snapshot_.shortcuts)[idx];
+        const bool selected = (dis->itemState & ODS_SELECTED) != 0;
+
+        const RECT& rc = dis->rcItem;
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        if (w <= 0 || h <= 0) return;
+
+        HDC hdc = CreateCompatibleDC(dis->hDC);
+        HBITMAP hBmp = hdc ? CreateCompatibleBitmap(dis->hDC, w, h) : nullptr;
+        if (!hdc || !hBmp) {
+            if (hBmp) DeleteObject(hBmp);
+            if (hdc) DeleteDC(hdc);
+            return;
+        }
+        HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
+
+        FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
+
+        COLORREF stripeCol = kStatusConnected;
+        if (selected) stripeCol = kAccentGold;
+        else if (sc.isDisabled) stripeCol = kTextMuted;
+        else if (!sc.isOpen) stripeCol = kStatusWaiting;
+        else if (sc.isReusable) stripeCol = RGB(0x56, 0xB6, 0xC2);
+        FillSolidRect(hdc, { 0, 1, S(3), h - 1 }, stripeCol);
+
+        if ((dis->itemState & ODS_FOCUS) != 0) {
+            DrawRoundRect(hdc, { 0, 0, w, h }, 0, CLR_INVALID, kBorderGold, 1);
+        }
+
+        const uint8_t kIdx = static_cast<uint8_t>(sc.kind);
+        const int colKind = S(10);
+        const int colDesc = S(84);
+        const int colStat = w - S(86);
+        const int colDist = colStat - S(144);
+
+        // Kind badge pill
+        RECT kindRc = { colKind, (h - S(22)) / 2, colDesc - S(6), (h + S(22)) / 2 };
+        const COLORREF kCol = ShortcutKindColor(sc.kind);
+        DrawRoundRect(hdc, kindRc, S(4), kBgCard, kCol, 1);
+        DrawTextStyled(hdc, ShortcutKindShortName(kIdx, isEn_), kindRc, fonts_.smallBold, kCol,
+                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        // Description (line 1) + Zone & Tags (line 2)
+        const std::wstring& desc = isEn_ ? (sc.descEn.empty() ? sc.descZh : sc.descEn)
+                                         : (sc.descZh.empty() ? sc.descEn : sc.descZh);
+        const std::wstring& zone = isEn_ ? (sc.zoneEn.empty() ? sc.zoneZh : sc.zoneEn)
+                                         : (sc.zoneZh.empty() ? sc.zoneEn : sc.zoneZh);
+
+        std::wstring line1 = desc;
+        if (sc.isOneWay)    line1 += T(L" [单向]", L" [1-Way]");
+        if (sc.requiresKey) line1 += T(L" [钥匙]", L" [Key]");
+
+        std::wstring line2 = zone.empty() ? std::wstring(T(L"未知区域", L"Unknown Zone")) : zone;
+        line2 += L" · ";
+        line2 += ShortcutKindLongName(kIdx, isEn_);
+        if (sc.isReusable) line2 += T(L" · 可重复", L" · Reusable");
+
+        const COLORREF descCol = sc.isDisabled ? kTextMuted
+                                               : (sc.isOpen && !sc.isReusable ? kTextSecondary : kTextPrimary);
+        DrawTextStyled(hdc, line1.c_str(), { colDesc, S(3), colDist - S(6), h / 2 + S(1) },
+                       (!sc.isOpen || selected) ? fonts_.bodyBold : fonts_.body,
+                       descCol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextStyled(hdc, line2.c_str(), { colDesc, h / 2, colDist - S(6), h - S(3) },
+                       fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        // Distance + Compass (line 1) & Height Delta (line 2)
+        wchar_t distLine[64]{};
+        std::swprintf(distLine, 64, L"%.1fm  %ls",
+                      static_cast<double>(sc.distance),
+                      CompassDirection(sc.dx, sc.dz, isEn_));
+        const std::wstring dyStr = FormatHeightDelta(sc.dy, isEn_);
+        COLORREF dyCol = kTextMuted;
+        if (sc.dy >= 1.2f)       dyCol = RGB(0x6C, 0xB4, 0xFF);
+        else if (sc.dy <= -1.2f) dyCol = RGB(0xE0, 0x90, 0x60);
+
+        DrawTextStyled(hdc, distLine, { colDist, S(3), colStat - S(8), h / 2 + S(1) },
+                       fonts_.monoBold, sc.distance <= 20.0f ? kAccentGold : kTextPrimary,
+                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextStyled(hdc, dyStr.c_str(), { colDist, h / 2, colStat - S(8), h - S(3) },
+                       fonts_.mono, dyCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+        // State Pill
+        RECT pillRc = { colStat, (h - S(22)) / 2, w - S(8), (h + S(22)) / 2 };
+        const wchar_t* stText = T(L"未开启", L"Closed");
+        COLORREF stBg = RGB(0x2F, 0x24, 0x13);
+        COLORREF stBd = kStatusWaiting;
+        COLORREF stTx = kAccentGold;
+        if (sc.isDisabled) {
+            stText = T(L"已锁定", L"Locked");
+            stBg = kBgCard;
+            stBd = kBorderSubtle;
+            stTx = kTextMuted;
+        } else if (sc.isOpen && sc.isReusable) {
+            stText = T(L"可切换", L"Toggle");
+            stBg = RGB(0x14, 0x2A, 0x2E);
+            stBd = RGB(0x56, 0xB6, 0xC2);
+            stTx = RGB(0x78, 0xD2, 0xDE);
+        } else if (sc.isOpen) {
+            stText = T(L"已开启", L"Open");
+            stBg = RGB(0x17, 0x2A, 0x1C);
+            stBd = kStatusConnected;
+            stTx = RGB(0x78, 0xCF, 0x8E);
+        }
+        DrawRoundRect(hdc, pillRc, S(4), stBg, stBd, 1);
+        DrawTextStyled(hdc, stText, pillRc, fonts_.smallBold, stTx, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
+
+        BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
+        SelectObject(hdc, oldBmp);
+        DeleteObject(hBmp);
+        DeleteDC(hdc);
+    }
+
     LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         const UINT actMsg = GetActivateExistingMsg();
         if (actMsg != 0 && msg == actMsg) {
@@ -5234,10 +5989,20 @@ private:
                 OnCreate();
                 return 0;
 
-            case WM_SIZE:
+            case WM_SIZE: {
                 HideQuantityPopover();
+                const bool isMinimized = (wParam == SIZE_MINIMIZED);
+                const bool wantScan = !isMinimized && (activeTab_ == ActiveTab::Shortcuts);
+                engine_.SetShortcutsScanEnabled(wantScan);
+                if (isMinimized) {
+                    return 0;
+                }
+                if (wantScan) {
+                    engine_.RequestRefreshShortcuts();
+                }
                 LayoutControls();
                 return 0;
+            }
 
             case WM_GETMINMAXINFO: {
                 auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
@@ -5334,12 +6099,15 @@ private:
                         case ID_LIST_CATALOG_ITEMS:   mis->itemHeight = static_cast<UINT>(S(30)); return TRUE;
                         case ID_LIST_CUR_AFFIXES:
                         case ID_LIST_CATALOG_AFFIXES: mis->itemHeight = static_cast<UINT>(S(24)); return TRUE;
+                        case ID_LIST_SHORTCUTS:       mis->itemHeight = static_cast<UINT>(S(42)); return TRUE;
                         case ID_COMBO_ITEM_RARITY:
                         case ID_COMBO_POT_SOCKETS:
                         case ID_COMBO_FUSION_LINKS:
                         case ID_COMBO_GIVE_RARITY:
                         case ID_COMBO_CATALOG_CAT:
-                        case ID_COMBO_AFFIX_TYPE:     mis->itemHeight = static_cast<UINT>(S(22)); return TRUE;
+                        case ID_COMBO_AFFIX_TYPE:
+                        case ID_COMBO_SC_TYPE:
+                        case ID_COMBO_SC_RADIUS:      mis->itemHeight = static_cast<UINT>(S(22)); return TRUE;
                         default: break;
                     }
                 }
@@ -5430,6 +6198,15 @@ private:
     int giveRarityComboCap_ = -99;
     bool giveRarityComboEn_ = false;
 
+    // Tab 2 (Shortcuts) state
+    std::vector<size_t> filteredShortcuts_;
+    bool shortcutCoreOnly_ = true;
+    bool shortcutClosedOnly_ = false;
+    size_t shortcutTotalInRadius_ = 0;
+    size_t shortcutClosedInRadius_ = 0;
+    int32_t selectedShortcutGuid_ = 0;
+    int32_t selectedShortcutEntIdx_ = -1;
+
     // Grid & floating quantity popover state
     int gridScrollY_ = 0;
     int hoveredGridIdx_ = -1;
@@ -5468,14 +6245,16 @@ private:
     std::vector<HWND> itemBaseControls_;
     std::vector<HWND> itemSpawnControls_;
     std::vector<HWND> itemAffixControls_;
+    std::vector<HWND> shortcutControls_;
     std::vector<HWND> updateControls_;
 
     // Persistent header controls
-    HWND hBtnTopmost_ = nullptr;
-    HWND hBtnLang_    = nullptr;
-    HWND hTabCore_    = nullptr;
-    HWND hTabItems_   = nullptr;
-    HWND hTabUpdates_ = nullptr;
+    HWND hBtnTopmost_   = nullptr;
+    HWND hBtnLang_      = nullptr;
+    HWND hTabCore_      = nullptr;
+    HWND hTabItems_     = nullptr;
+    HWND hTabShortcuts_ = nullptr;
+    HWND hTabUpdates_   = nullptr;
 
     // Tab 0 controls
     HWND hToggleHp_         = nullptr;
@@ -5566,7 +6345,18 @@ private:
     HWND hBtnAffixAdd_        = nullptr;
     HWND hBtnAffixReplace_    = nullptr;
 
-    // Tab 2 controls
+    // Tab 2 (Shortcuts) controls
+    HWND hBtnScCoreOnly_       = nullptr;
+    HWND hBtnScClosedOnly_     = nullptr;
+    HWND hComboScType_         = nullptr;
+    HWND hComboScRadius_       = nullptr;
+    HWND hBtnScRefresh_        = nullptr;
+    HWND hEditScSearch_        = nullptr;
+    HWND hListShortcuts_       = nullptr;
+    HWND hBtnScTrigger_        = nullptr;
+    HWND hBtnScTriggerNearest_ = nullptr;
+
+    // Tab 3 (Updates) controls
     HWND hBtnCheckTrainer_ = nullptr;
     HWND hBtnApplyTrainer_ = nullptr;
     HWND hBtnLinkTrainer_  = nullptr;

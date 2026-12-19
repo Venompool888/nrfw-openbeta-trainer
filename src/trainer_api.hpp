@@ -1,5 +1,7 @@
 #pragma once
 
+#include "shortcut_catalog.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -175,6 +177,26 @@ private:
     std::shared_ptr<const std::vector<BagItemSnapshot>> data_;
 };
 
+struct ShortcutSnapshot {
+    int32_t entityIndex = -1;
+    int32_t entityVersion = 0;
+    int32_t instanceGuid = 0;
+    ShortcutKind kind = ShortcutKind::Unknown;
+    bool isCore = true;
+    bool isOpen = false;         // false=未开启/Closed, true=已开启/Open
+    bool isReusable = false;     // true for SingleUse==0 levers & PushCogs
+    bool isDisabled = false;     // true if Lever.IsDisabled or PushCog.Locked
+    bool isMatchedCatalog = false;
+    bool requiresKey = false;
+    bool isOneWay = false;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float distance = 0.0f;
+    float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+    std::wstring zoneZh, zoneEn;
+    std::wstring descZh, descEn;
+};
+using SharedShortcutList = std::shared_ptr<const std::vector<ShortcutSnapshot>>;
+
 struct TransformItemRequest {
     ItemRefHandle itemRef{};
     int64_t targetGuid = 0;
@@ -263,6 +285,13 @@ struct LiveSnapshot {
     uint64_t bagRevision = 0;
     SharedBagList bagItems;
 
+    // Live Hero Position & Nearby Shortcuts Radar (Phase 3)
+    bool heroPosValid = false;
+    float heroPosX = 0.0f, heroPosY = 0.0f, heroPosZ = 0.0f;
+    bool shortcutBridgeReady = false;
+    SharedShortcutList shortcuts;
+    uint64_t shortcutsRevision = 0;
+
     // Active toggle states
     bool lockHp = false;
     bool lockStamina = false;
@@ -341,6 +370,16 @@ public:
     bool RequestAddGold(int32_t deltaCopper);
     bool RequestSetCrucibleCurrency(int32_t amount);
     void RequestRefreshBag();
+
+    // Phase 3: Nearby Shortcuts Radar & Native Interaction Trigger
+    void SetShortcutsScanEnabled(bool enabled);
+    void RequestRefreshShortcuts();
+    void RequestTriggerShortcut(
+        int32_t instanceGuid,
+        int32_t entityIndex,
+        int32_t entityVersion,
+        ShortcutKind kind,
+        bool isReusable);
 
 private:
     struct Impl;

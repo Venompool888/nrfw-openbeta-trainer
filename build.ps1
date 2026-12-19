@@ -12,7 +12,7 @@ $ScriptsDir = Join-Path $RootDir "scripts"
 $ObjDir     = Join-Path $RootDir "obj"
 $DistDir    = Join-Path $RootDir "dist"
 
-$TrainerVersion = "0.3.4"
+$TrainerVersion = "0.3.6"
 $UpdaterApiPath = Join-Path $SrcDir "updater_api.hpp"
 if (Test-Path $UpdaterApiPath) {
     $apiText = Get-Content -LiteralPath $UpdaterApiPath -Raw -Encoding UTF8
@@ -116,6 +116,7 @@ foreach ($optional in @(
     "memory_engine.cpp",
     "updater.cpp",
     "item_catalog.cpp",
+    "shortcut_catalog.cpp",
     "asset_manifest.cpp",
     "asset_loader.cpp",
     "ui_main.cpp"

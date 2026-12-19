@@ -7,7 +7,7 @@
 
 namespace nrfw {
 
-inline constexpr const wchar_t* kTrainerVersion = L"0.3.5";
+inline constexpr const wchar_t* kTrainerVersion = L"0.3.6";
 inline constexpr const wchar_t* kDefaultConfigFileName = L"updater_config.json";
 inline constexpr const wchar_t* kZhVersionMetaFileName = L"nrfw_zh_version.json";
 
