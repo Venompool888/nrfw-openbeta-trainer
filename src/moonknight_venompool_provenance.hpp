@@ -1,10 +1,12 @@
 // ============================================================================
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
-// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
 //                    https://pan.quark.cn/s/1815c6081126
-// Unauthorized resale, paid bundling, rebranding, or removal of author
-// attribution (manually or via automated/AI tools) is strictly prohibited.
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
 // See LICENSE and NOTICE in the repository root.
 // ============================================================================
 #pragma once
@@ -45,9 +47,9 @@ inline constexpr const wchar_t* kFooterStampEn =
     L"by MoonKnight · Venompool888 | 100% Freeware";
 
 inline constexpr const wchar_t* kUpdatesCopyrightZh =
-    L"© 2026 MoonKnight (Venompool888) 保留所有权利 · 永久免费无偿分享，严禁倒卖或去除作者署名";
+    L"© 2026 MoonKnight (Venompool888) · 允许免费传播与非商用二开（须保留署名），严禁盈利倒卖";
 inline constexpr const wchar_t* kUpdatesCopyrightEn =
-    L"© 2026 MoonKnight (Venompool888) All Rights Reserved · 100% Freeware, Resale & Attribution Removal Prohibited";
+    L"© 2026 MoonKnight (Venompool888) · Free NC sharing/forks allowed w/ attribution; No monetization or resale";
 
 inline constexpr const wchar_t* kStartupToastZh =
     L"作者 MoonKnight (Venompool888) 免费无偿制作，严禁倒卖 — 正在等待游戏 NoRestForTheWicked.exe...";

@@ -1,10 +1,12 @@
 // ============================================================================
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
-// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
 //                    https://pan.quark.cn/s/1815c6081126
-// Unauthorized resale, paid bundling, rebranding, or removal of author
-// attribution (manually or via automated/AI tools) is strictly prohibited.
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
 // See LICENSE and NOTICE in the repository root.
 // ============================================================================
 #include "memory_engine.hpp"
@@ -100,7 +102,7 @@ uint64_t Fnv1a64(const void* data, size_t len, uint64_t seed = 14695981039346656
 
 constexpr const wchar_t* kTargetProcessName = L"NoRestForTheWicked.exe";
 constexpr const wchar_t* kGameAssemblyName  = L"GameAssembly.dll";
-constexpr DWORD kActiveTickIntervalMs       = 16; // ~60 Hz while any toggle F1-F5 is ON
+constexpr DWORD kActiveTickIntervalMs       = 16; // ~60 Hz while any toggle F1-F6 is ON
 constexpr DWORD kIdleTickIntervalMs         = 80; // ~12.5 Hz when all toggles are OFF (wakes instantly on command/toggle)
 
 // ============================================================================
@@ -1881,6 +1883,7 @@ struct TrainerEngine::Impl {
     std::atomic<bool> infiniteFocus{false};
     std::atomic<bool> invincible{false};
     std::atomic<bool> invisible{false};
+    std::atomic<bool> infiniteDurability{false}; // F6: pure dual-frame refill (no native Hero debug flag)
 
     // Tracks which debug/infinite flags were actively written by this trainer
     bool appliedLockHp = false;
@@ -1923,6 +1926,9 @@ struct TrainerEngine::Impl {
     uintptr_t simRemoteBase = 0;
     bool simBridgeInstalled = false;
     ULONGLONG lastSimBridgeAttemptMs = 0;
+
+    // Reusable worker-thread scratch buffer for F6 60Hz inventory durability scans
+    std::vector<uint8_t> durabilityScanBuf;
 
     // Cached per-game runtime item tables & O(1) refcounted bag snapshot
     RuntimeItemTables itemTables{};
@@ -2019,7 +2025,7 @@ struct TrainerEngine::Impl {
 
     bool HasAnyActiveOrPendingToggle() const noexcept {
         return lockHp.load() || lockStamina.load() || infiniteFocus.load() ||
-               invincible.load() || invisible.load() ||
+               invincible.load() || invisible.load() || infiniteDurability.load() ||
                appliedLockHp || appliedLockStamina || appliedInfiniteFocus ||
                appliedInvincible || appliedInvisible;
     }
@@ -2045,6 +2051,7 @@ struct TrainerEngine::Impl {
         cachedGold = 0;
         cachedCrucible = 0;
         lastBagHash = 0;
+        durabilityScanBuf.clear();
         forceBagRefresh.store(true);
         appliedLockHp = false;
         appliedLockStamina = false;
@@ -2888,9 +2895,105 @@ struct TrainerEngine::Impl {
             }
             appliedInvisible = false;
         }
+        // F6: Infinite Durability (pure dual-frame 60Hz refill; no native Hero debug flag)
+        if (infiniteDurability.load()) {
+            ApplyInfiniteDurabilityToggle(world);
+        }
+    }
+
+    void ApplyInfiniteDurabilityToggle(const ActiveWorldContext& world) {
+        if (!compIds.InventoryValid()) {
+            return;
+        }
+
+        bool anyChanged = false;
+        std::vector<ItemRefHandle> changedRefs;
+
+        for (size_t i = 0; i < 2; ++i) {
+            const bool isVerified = (i == 0);
+            const FrameEcsCache& ecs = isVerified ? world.verEcs : world.predEcs;
+            const uintptr_t frame = isVerified ? world.verifiedFrame : world.predictedFrame;
+
+            ResolvedInventory inv{};
+            if (!ResolveHeroInventory(proc, ecs, compIds.inventory, inv) || inv.count <= 0) {
+                continue;
+            }
+
+            const size_t totalBytes = static_cast<size_t>(inv.count) * kInventoryItemStride;
+            durabilityScanBuf.resize(totalBytes);
+            if (!proc.ReadBytes(inv.itemsPtr, durabilityScanBuf.data(), totalBytes)) {
+                continue;
+            }
+
+            changedRefs.clear();
+            for (int32_t s = 0; s < inv.count; ++s) {
+                const uint8_t* slot = durabilityScanBuf.data() + static_cast<size_t>(s) * kInventoryItemStride;
+                if (slot[kOffItemPendingDestroy] != 0 || slot[kOffItemHasDurability] == 0) {
+                    continue;
+                }
+
+                int32_t curDur = 0;
+                int32_t maxDur = 0;
+                std::memcpy(&curDur, slot + kOffItemDurability, sizeof(curDur));
+                std::memcpy(&maxDur, slot + kOffItemMaxDurability, sizeof(maxDur));
+                if (maxDur <= 0 || curDur >= maxDur) {
+                    continue; // Never clamp down items with curDur > maxDur
+                }
+
+                ItemRefHandle ref{};
+                std::memcpy(&ref, slot + kOffItemRef, sizeof(ref));
+                if (!ref.Valid()) {
+                    continue;
+                }
+
+                const uintptr_t itemAddr = inv.itemsPtr + static_cast<size_t>(s) * kInventoryItemStride;
+                if (!VerifyItemSlotUnchanged(proc, itemAddr, ref)) {
+                    continue;
+                }
+                if (!proc.Write<int32_t>(itemAddr + kOffItemDurability, maxDur)) {
+                    continue;
+                }
+                changedRefs.push_back(ref);
+            }
+
+            // Zero-write fast path: skip all pending-stats, dirty-version, and StatsComponent writes.
+            if (changedRefs.empty()) {
+                continue;
+            }
+            anyChanged = true;
+
+            for (const ItemRefHandle& ref : changedRefs) {
+                PushItemPendingStatsUpdate(proc, frame, ref);
+            }
+            BumpInventoryDirtyVersion(proc, inv, isVerified);
+
+            std::array<ItemRefHandle, kEquipSlotCount> eqSlots{};
+            if (ReadEquipmentSlots(proc, ecs, compIds.equipment, eqSlots)) {
+                bool equippedChanged = false;
+                for (const ItemRefHandle& ref : changedRefs) {
+                    if (FindEquipSlotIndex(eqSlots, ref) >= 0) {
+                        equippedChanged = true;
+                        break;
+                    }
+                }
+                if (equippedChanged) {
+                    const ComponentLoc stats = GetHeroComponentLoc(proc, ecs, compIds.stats, 0x4DD);
+                    if (stats.Valid()) {
+                        const uint8_t req = 1;
+                        WriteComponentField<uint8_t>(proc, stats, kOffStatsUpdateRequested, req);
+                    }
+                }
+            }
+        }
+
+        if (anyChanged) {
+            forceBagRefresh.store(true);
+        }
     }
 
     void RestoreAllToggledFlags() {
+        // F6 (infiniteDurability) writes no native Hero debug flag; still clear it on exit.
+        infiniteDurability.store(false);
         if (!appliedLockHp && !appliedLockStamina && !appliedInfiniteFocus &&
             !appliedInvincible && !appliedInvisible) {
             return;
@@ -4689,6 +4792,7 @@ struct TrainerEngine::Impl {
         next.infiniteFocus = infiniteFocus.load();
         next.invincible = invincible.load();
         next.invisible = invisible.load();
+        next.infiniteDurability = infiniteDurability.load();
 
         if (proc.IsAttached() && !proc.IsProcessAlive()) {
             proc.Detach();
@@ -4894,6 +4998,15 @@ void TrainerEngine::SetInvisible(bool enabled) {
         true,
         enabled ? impl_->Tr(L"已开启：隐身模式 (F5)", L"Enabled: Invisibility (F5)")
                 : impl_->Tr(L"已关闭：隐身模式 (F5)", L"Disabled: Invisibility (F5)"));
+    impl_->WakeWorker();
+}
+
+void TrainerEngine::SetInfiniteDurability(bool enabled) {
+    impl_->infiniteDurability.store(enabled);
+    impl_->PublishActionFeedback(
+        true,
+        enabled ? impl_->Tr(L"已开启：无限耐久 (F6)", L"Enabled: Infinite Durability (F6)")
+                : impl_->Tr(L"已关闭：无限耐久 (F6)", L"Disabled: Infinite Durability (F6)"));
     impl_->WakeWorker();
 }
 

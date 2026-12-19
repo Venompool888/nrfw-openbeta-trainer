@@ -1,10 +1,12 @@
 // ============================================================================
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
-// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
 //                    https://pan.quark.cn/s/1815c6081126
-// Unauthorized resale, paid bundling, rebranding, or removal of author
-// attribution (manually or via automated/AI tools) is strictly prohibited.
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
 // See LICENSE and NOTICE in the repository root.
 // ============================================================================
 #ifndef UNICODE
@@ -130,13 +132,14 @@ UINT ClampEffectiveDpiForWorkArea(UINT rawDpi, const RECT& workArea, DWORD style
 constexpr UINT_PTR kRefreshTimerId = 1;
 constexpr UINT kRefreshIntervalMs  = 50; // ~20Hz UI sync
 
-// Global Hotkey IDs (F1-F5; avoids F8/F9 used by nrfw_zh)
+// Global Hotkey IDs (F1-F6; avoids F8/F9 used by nrfw_zh)
 enum HotkeyId : int {
-    HK_LOCK_HP        = 101,
-    HK_LOCK_STAMINA   = 102,
-    HK_INFINITE_FOCUS = 103,
-    HK_INVINCIBLE     = 104,
-    HK_INVISIBLE      = 105,
+    HK_LOCK_HP             = 101,
+    HK_LOCK_STAMINA        = 102,
+    HK_INFINITE_FOCUS      = 103,
+    HK_INVINCIBLE          = 104,
+    HK_INVISIBLE           = 105,
+    HK_INFINITE_DURABILITY = 106,
 };
 
 enum class ActiveTab : int {
@@ -174,6 +177,7 @@ enum ControlId : int {
     ID_TOGGLE_FOCUS,
     ID_TOGGLE_INVINCIBLE,
     ID_TOGGLE_INVISIBLE,
+    ID_TOGGLE_DURABILITY,
 
     ID_EDIT_LEVEL,
     ID_BTN_LEVEL_APPLY,
@@ -1104,6 +1108,7 @@ private:
         setBtn(ID_TOGGLE_FOCUS,      hToggleFocus_,      T(L"无限专注",   L"Infinite Focus"));
         setBtn(ID_TOGGLE_INVINCIBLE, hToggleInvincible_, T(L"无敌防死",   L"Invincible / No Death"));
         setBtn(ID_TOGGLE_INVISIBLE,  hToggleInvisible_,  T(L"隐身模式",   L"Invisibility"));
+        setBtn(ID_TOGGLE_DURABILITY, hToggleDurability_, T(L"无限耐久",   L"Infinite Durability"));
 
         setBtn(ID_BTN_LEVEL_APPLY, hBtnLevelApply_, T(L"应用等级", L"Apply Level"));
         setBtn(ID_BTN_LEVEL_MAX,   hBtnLevelMax_,   T(L"设为 60",  L"Set 60"));
@@ -1227,6 +1232,7 @@ private:
         hToggleFocus_      = CreateCustomButton(hwnd_, ID_TOGGLE_FOCUS,      L"无限专注",   ButtonStyle::ToggleTile, L"F3");
         hToggleInvincible_ = CreateCustomButton(hwnd_, ID_TOGGLE_INVINCIBLE, L"无敌防死",   ButtonStyle::ToggleTile, L"F4");
         hToggleInvisible_  = CreateCustomButton(hwnd_, ID_TOGGLE_INVISIBLE,  L"隐身模式",   ButtonStyle::ToggleTile, L"F5");
+        hToggleDurability_ = CreateCustomButton(hwnd_, ID_TOGGLE_DURABILITY, L"无限耐久",   ButtonStyle::ToggleTile, L"F6");
 
         hEditLevel_     = CreateDarkEdit(hwnd_, ID_EDIT_LEVEL, L"1", ID_BTN_LEVEL_APPLY, true, 4);
         hBtnLevelApply_ = CreateCustomButton(hwnd_, ID_BTN_LEVEL_APPLY, L"应用等级", ButtonStyle::PrimaryGold);
@@ -1263,7 +1269,7 @@ private:
         hBtnUnlockAll_     = CreateCustomButton(hwnd_, ID_BTN_UNLOCK_ALL,    L"解锁全部职业发现",     ButtonStyle::Normal);
 
         coreControls_ = {
-            hToggleHp_, hToggleStamina_, hToggleFocus_, hToggleInvincible_, hToggleInvisible_,
+            hToggleHp_, hToggleStamina_, hToggleFocus_, hToggleInvincible_, hToggleInvisible_, hToggleDurability_,
             hEditLevel_, hBtnLevelApply_, hBtnLevelDec1_, hBtnLevelInc1_, hBtnLevelInc5_, hBtnLevelMax_,
             hEditActiveInsight_, hBtnActiveSet_, hBtnActiveAdd1k_, hBtnActiveAdd10k_, hBtnActiveMax_,
             hListClasses_, hEditClassInsight_, hBtnClassSet_, hBtnClassAdd1k_, hBtnClassAdd10k_,
@@ -1461,8 +1467,8 @@ private:
                     : (startupBase + L" | 热键被占用: " + failedKeys), ownersOk);
             } else {
                 SetToast(startupBase + Tr(isEn_,
-                    L"（热键 F1–F5 · 堆叠物品点击格子改数量）",
-                    L" (Hotkeys F1–F5 · Click stackable tiles to edit qty)"), ownersOk);
+                    L"（热键 F1–F6 · 堆叠物品点击格子改数量）",
+                    L" (Hotkeys F1–F6 · Click stackable tiles to edit qty)"), ownersOk);
             }
         } else {
             SetToast(T(L"内存引擎启动失败，请尝试以与游戏相同的权限运行",
@@ -1593,8 +1599,9 @@ private:
         tryReg(HK_LOCK_HP,        VK_F1, L"F1");
         tryReg(HK_LOCK_STAMINA,   VK_F2, L"F2");
         tryReg(HK_INFINITE_FOCUS, VK_F3, L"F3");
-        tryReg(HK_INVINCIBLE,     VK_F4, L"F4");
-        tryReg(HK_INVISIBLE,      VK_F5, L"F5");
+        tryReg(HK_INVINCIBLE,          VK_F4, L"F4");
+        tryReg(HK_INVISIBLE,           VK_F5, L"F5");
+        tryReg(HK_INFINITE_DURABILITY, VK_F6, L"F6");
         hotkeysRegistered_ = true;
         return failed;
     }
@@ -1606,6 +1613,7 @@ private:
         UnregisterHotKey(hwnd_, HK_INFINITE_FOCUS);
         UnregisterHotKey(hwnd_, HK_INVINCIBLE);
         UnregisterHotKey(hwnd_, HK_INVISIBLE);
+        UnregisterHotKey(hwnd_, HK_INFINITE_DURABILITY);
         hotkeysRegistered_ = false;
     }
 
@@ -2142,8 +2150,8 @@ private:
             const int rx = M + leftW + colGap;
 
             int ly = contentTop;
-            const bool compactH = (contentH < S(580));
-            const int vitalsH = compactH ? S(132) : S(150);
+            const bool compactH = (contentH < S(600));
+            const int vitalsH = compactH ? S(124) : S(142);
             layout_.vitalsCard = { lx, ly, lx + leftW, ly + vitalsH };
             {
                 const int padX = S(14);
@@ -2151,42 +2159,43 @@ private:
                 const int valW = S(108);
                 const int barX = lx + padX + lblW;
                 const int barR = lx + leftW - padX - valW - S(6);
-                const int r0 = ly + (compactH ? S(42) : S(46));
-                const int step = compactH ? S(28) : S(33);
+                const int r0 = ly + (compactH ? S(41) : S(44));
+                const int step = compactH ? S(26) : S(31);
                 layout_.hpBarTrack      = { barX, r0,          barR, r0 + S(18) };
                 layout_.staminaBarTrack = { barX, r0 + step,   barR, r0 + step + S(13) };
                 layout_.focusBarTrack   = { barX, r0 + 2*step, barR, r0 + 2*step + S(13) };
             }
             ly += vitalsH + G;
 
-            const int togglesH = compactH ? S(226) : S(254);
+            const int togglesH = compactH ? S(244) : S(276);
             layout_.togglesCard = { lx, ly, lx + leftW, ly + togglesH };
             {
                 const int padX = S(14);
                 const int tileW = leftW - 2 * padX;
-                const int tileH = compactH ? S(28) : S(32);
-                const int rowGap = compactH ? S(5) : S(6);
-                int ty = ly + (compactH ? S(39) : S(42));
+                const int tileH = compactH ? S(26) : S(30);
+                const int rowGap = compactH ? S(4) : S(5);
+                int ty = ly + (compactH ? S(38) : S(40));
                 MoveWindow(hToggleHp_,         lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
                 MoveWindow(hToggleStamina_,    lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
                 MoveWindow(hToggleFocus_,      lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
                 MoveWindow(hToggleInvincible_, lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
-                MoveWindow(hToggleInvisible_,  lx + padX, ty, tileW, tileH, TRUE);
+                MoveWindow(hToggleInvisible_,  lx + padX, ty, tileW, tileH, TRUE); ty += tileH + rowGap;
+                MoveWindow(hToggleDurability_, lx + padX, ty, tileW, tileH, TRUE);
             }
             ly += togglesH + G;
 
-            layout_.levelCard = { lx, ly, lx + leftW, std::max<LONG>(ly + S(140), contentBottom) };
+            layout_.levelCard = { lx, ly, lx + leftW, std::max<LONG>(ly + S(130), contentBottom) };
             {
                 const int padX = S(14);
                 const int ctrlH = S(26);
-                const int r0 = ly + S(62);
+                const int r0 = ly + (compactH ? S(44) : S(54));
                 int x = lx + padX + S(112);
                 const int editW = S(58);
                 layout_.levelEditFrame = { x, r0, x + editW, r0 + ctrlH };
                 MoveWindow(hEditLevel_, x + S(3), r0 + S(5), editW - S(6), ctrlH - S(8), TRUE);
                 MoveWindow(hBtnLevelApply_, x + editW + S(8), r0, (lx + leftW - padX) - (x + editW + S(8)), ctrlH, TRUE);
 
-                const int r1 = r0 + ctrlH + S(10);
+                const int r1 = r0 + ctrlH + (compactH ? S(7) : S(9));
                 const int qGap = S(8);
                 const int qW = (leftW - 2 * padX - 3 * qGap) / 4;
                 int qx = lx + padX;
@@ -3055,6 +3064,7 @@ private:
         updateToggle(ID_TOGGLE_FOCUS,      hToggleFocus_,      snap.infiniteFocus);
         updateToggle(ID_TOGGLE_INVINCIBLE, hToggleInvincible_, snap.invincible);
         updateToggle(ID_TOGGLE_INVISIBLE,  hToggleInvisible_,  snap.invisible);
+        updateToggle(ID_TOGGLE_DURABILITY, hToggleDurability_, snap.infiniteDurability);
     }
 
     void SyncUpdaterButtons() {
@@ -3317,6 +3327,15 @@ private:
                               : T(L"已关闭 [F5] 隐身模式（已恢复游戏原始标记）", L"Disabled [F5] Invisibility (original flags restored)"), true);
                 break;
             }
+            case ID_TOGGLE_DURABILITY: {
+                bool next = !snapshot_.infiniteDurability;
+                moonknightEngine_.SetInfiniteDurability(next);
+                SetToast(next ? T(L"已开启 [F6] 无限耐久（装备与工具瞬间回满且不掉耐久）",
+                                  L"Enabled [F6] Infinite Durability (all gear & tools stay at full durability)")
+                              : T(L"已关闭 [F6] 无限耐久（已恢复默认耐久机制）",
+                                  L"Disabled [F6] Infinite Durability (normal durability behavior restored)"), true);
+                break;
+            }
             default:
                 break;
         }
@@ -3418,6 +3437,7 @@ private:
             case ID_TOGGLE_FOCUS:
             case ID_TOGGLE_INVINCIBLE:
             case ID_TOGGLE_INVISIBLE:
+            case ID_TOGGLE_DURABILITY:
                 ToggleFeature(id);
                 break;
 
@@ -4106,8 +4126,9 @@ private:
             case HK_LOCK_HP:        ToggleFeature(ID_TOGGLE_HP); break;
             case HK_LOCK_STAMINA:   ToggleFeature(ID_TOGGLE_STAMINA); break;
             case HK_INFINITE_FOCUS: ToggleFeature(ID_TOGGLE_FOCUS); break;
-            case HK_INVINCIBLE:     ToggleFeature(ID_TOGGLE_INVINCIBLE); break;
-            case HK_INVISIBLE:      ToggleFeature(ID_TOGGLE_INVISIBLE); break;
+            case HK_INVINCIBLE:          ToggleFeature(ID_TOGGLE_INVINCIBLE); break;
+            case HK_INVISIBLE:           ToggleFeature(ID_TOGGLE_INVISIBLE); break;
+            case HK_INFINITE_DURABILITY: ToggleFeature(ID_TOGGLE_DURABILITY); break;
             default: break;
         }
     }
@@ -4274,12 +4295,12 @@ private:
         const RECT& rc = layout_.togglesCard;
         RECT subRc = { rc.left + S(120), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
         DrawCardPanel(hdc, rc, T(L"实时保护开关", L"Real-Time Toggles"), venompoolFonts_, dpi_, subRc.left - S(8));
-        DrawTextStyled(hdc, T(L"全局热键 F1–F5 · 避让 F8/F9", L"Hotkeys F1–F5 (No F8/F9 conflict)"),
+        DrawTextStyled(hdc, T(L"全局热键 F1–F6 · 避让 F8/F9", L"Global Hotkeys F1–F6 · Avoids F8/F9"),
                        subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-        RECT footRc = { rc.left + S(14), rc.bottom - S(24), rc.right - S(14), rc.bottom - S(6) };
-        DrawTextStyled(hdc, T(L"关闭开关或退出修改器时自动恢复游戏原始标记",
-                              L"Original game flags are cleanly restored on toggle-off or exit"),
+        RECT footRc = { rc.left + S(14), rc.bottom - S(23), rc.right - S(14), rc.bottom - S(5) };
+        DrawTextStyled(hdc, T(L"关闭开关或退出时自动恢复默认状态与原始标记",
+                              L"Original flags & default behavior restored on toggle-off/exit"),
                        footRc, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
@@ -4300,7 +4321,7 @@ private:
         DrawRoundRect(hdc, layout_.levelEditFrame, S(5), kBgInput,
                       (GetFocus() == hEditLevel_) ? kAccentGold : kBorderSubtle, 1);
 
-        RECT noteRc = { rc.left + S(14), rc.bottom - S(28), rc.right - S(14), rc.bottom - S(8) };
+        RECT noteRc = { rc.left + S(14), rc.bottom - S(26), rc.right - S(14), rc.bottom - S(7) };
         DrawTextStyled(hdc, T(L"改级后自动重算属性；HUD 经验条在下次获取经验或切菜单后刷新",
                               L"Stats recalculate next tick; HUD XP bar refreshes on XP gain or menu"),
                        noteRc, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -5534,6 +5555,7 @@ private:
     HWND hToggleFocus_      = nullptr;
     HWND hToggleInvincible_ = nullptr;
     HWND hToggleInvisible_  = nullptr;
+    HWND hToggleDurability_ = nullptr;
 
     HWND hEditLevel_     = nullptr;
     HWND hBtnLevelApply_ = nullptr;

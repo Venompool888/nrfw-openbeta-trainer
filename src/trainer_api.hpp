@@ -1,10 +1,12 @@
 // ============================================================================
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
-// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
 //                    https://pan.quark.cn/s/1815c6081126
-// Unauthorized resale, paid bundling, rebranding, or removal of author
-// attribution (manually or via automated/AI tools) is strictly prohibited.
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
 // See LICENSE and NOTICE in the repository root.
 // ============================================================================
 #pragma once
@@ -280,6 +282,7 @@ struct LiveSnapshot {
     bool infiniteFocus = false;
     bool invincible = false;
     bool invisible = false;
+    bool infiniteDurability = false;
 
     // Monotonic action feedback for UI toast display
     uint64_t lastActionSeq = 0;
@@ -335,6 +338,7 @@ public:
     void SetInfiniteFocus(bool enabled);
     void SetInvincible(bool enabled);
     void SetInvisible(bool enabled);
+    void SetInfiniteDurability(bool enabled);
 
     // Queued one-shot mutations (non-blocking; result reported via lastActionSeq / lastActionMessage)
     bool RequestSetLevel(int32_t level);

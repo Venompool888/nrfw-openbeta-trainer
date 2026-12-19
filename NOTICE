@@ -1,5 +1,5 @@
-NOTICE — AUTHORSHIP, COPYRIGHT & ANTI-RESALE STATEMENT
-作者署名、著作权与防倒卖声明
+NOTICE — AUTHORSHIP, NON-COMMERCIAL SHARING & ANTI-RESALE STATEMENT
+作者署名、非商用共享与防倒卖声明
 
 Product / 软件名称:
   NRFW Open Beta External Trainer / 《恶意不息》Open Beta 外部修改器
@@ -9,25 +9,30 @@ Original Author / 原创作者:
 
 Copyright / 版权声明:
   Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
-  This software is proprietary freeware and is NOT open-source.
-  See LICENSE for full terms.
+  Licensed under the Non-Commercial Attribution License (see LICENSE).
 
 Official Free Download Channels / 官方唯一免费下载渠道:
   - GitHub Releases : https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest
   - Quark Drive (CN): https://pan.quark.cn/s/1815c6081126
 
-Freeware & Anti-Resale Warning / 免费无偿与严禁倒卖警示:
-  - This trainer is released 100% FREE OF CHARGE by MoonKnight (Venompool888).
-  - Commercial resale, paywalling, paid bundling, redistribution of modified
-    or rebranded builds, and removal/alteration of author attribution are all
-    STRICTLY PROHIBITED.
-  - 本修改器由原作者 MoonKnight (Venompool888) 永久免费无偿发布，严禁任何形式
-    的倒卖、收费整合打包、二次换皮分发以及去除作者署名。
-  - 若您在任何平台花钱购买了本工具，请立刻申请退款并举报倒卖者！
+Permitted & Prohibited Uses / 允许与严禁说明:
+  - ALLOWED: Free non-commercial sharing, redistribution, and secondary
+    development / forks, PROVIDED all MoonKnight (Venompool888) attribution,
+    LICENSE, NOTICE, freeware notices, and provenance checks remain intact,
+    and the derivative stays 100% free and non-commercial.
+  - STRICTLY PROHIBITED: Any monetization, commercial use, selling, reselling,
+    paid bundling, paywalling/VIP gating, or removing/altering author
+    attribution (manually or via automated/AI tools).
+
+  - 允许：免费传播与非商业二次开发/二创，但必须完整保留原作者 MoonKnight
+    (Venompool888) 署名、LICENSE/NOTICE、免费防倒卖提示与完整性校验，并保持
+    衍生版同样 100% 免费无偿。
+  - 严禁：任何形式的盈利、倒卖、收费整合包、付费门槛/VIP 群以及人工或 AI 工具
+    去除作者署名。若您在任何平台花钱购买了本工具，请立刻申请退款并举报倒卖者！
 
 Integrity & Provenance Notice / 完整性与溯源说明:
   The source code integrates MoonKnight / Venompool888 provenance checks
   (src/moonknight_venompool_provenance.hpp), cross-translation-unit static
   assertions, runtime self-verification, PE VERSIONINFO metadata, and a
-  mandatory post-build audit in build.ps1. Do not remove or falsify these
-  copyright identifiers.
+  mandatory post-build audit in build.ps1. Keep these attribution identifiers
+  intact in all redistributed copies and derivative works.
