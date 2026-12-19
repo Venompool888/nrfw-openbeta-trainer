@@ -268,6 +268,8 @@ struct LiveSnapshot {
     // Connection & frame state
     bool connected = false;
     bool inWorld = false;
+    bool writeAllowed = false; // Only a positively identified local solo session
+    uint64_t worldRevision = 0; // Bind edits to the snapshot that populated the controls
     bool hasVerifiedFrame = false;
     bool hasPredictedFrame = false;
     uint32_t pid = 0;
@@ -366,41 +368,44 @@ public:
     // Thread-safe snapshot copy for UI rendering (~20Hz)
     LiveSnapshot GetSnapshot() const;
 
+    // Pass the originating snapshot's worldRevision to all mutations. False
+    // rejects stale or read-only submissions before queueing anything.
     // Real-time toggles (applied continuously on Verified + Predicted frames;
     // original flags are cleanly restored on toggle-off and Stop())
-    void SetLockHp(bool enabled);
-    void SetLockStamina(bool enabled);
-    void SetInfiniteFocus(bool enabled);
-    void SetInvincible(bool enabled);
-    void SetInvisible(bool enabled);
-    void SetInfiniteDurability(bool enabled);
+    bool SetLockHp(uint64_t revision, bool enabled);
+    bool SetLockStamina(uint64_t revision, bool enabled);
+    bool SetInfiniteFocus(uint64_t revision, bool enabled);
+    bool SetInvincible(uint64_t revision, bool enabled);
+    bool SetInvisible(uint64_t revision, bool enabled);
+    bool SetInfiniteDurability(uint64_t revision, bool enabled);
 
     // Queued one-shot mutations (non-blocking; result reported via lastActionSeq / lastActionMessage)
-    bool RequestSetLevel(int32_t level);
-    bool RequestSetCerimCoreCurrency(int32_t amount);
-    bool RequestAddCerimCoreCurrency(int32_t delta);
-    bool RequestSetClassInsight(int32_t classId, int32_t currentPoints, bool setDiscovered = true);
-    bool RequestAddClassInsight(int32_t classId, int32_t delta);
-    bool RequestAddAllClassesInsight(int32_t delta);
-    bool RequestAddClassesInsight(const int32_t* classIds, size_t count, int32_t delta);
-    bool RequestUnlockAllClasses();
-    bool RequestUnlockClasses(const int32_t* classIds, size_t count);
+    bool RequestSetLevel(uint64_t revision, int32_t level);
+    bool RequestSetCerimCoreCurrency(uint64_t revision, int32_t amount);
+    bool RequestAddCerimCoreCurrency(uint64_t revision, int32_t delta);
+    bool RequestSetClassInsight(uint64_t revision, int32_t classId, int32_t currentPoints, bool setDiscovered = true);
+    bool RequestAddClassInsight(uint64_t revision, int32_t classId, int32_t delta);
+    bool RequestAddAllClassesInsight(uint64_t revision, int32_t delta);
+    bool RequestAddClassesInsight(uint64_t revision, const int32_t* classIds, size_t count, int32_t delta);
+    bool RequestUnlockAllClasses(uint64_t revision);
+    bool RequestUnlockClasses(uint64_t revision, const int32_t* classIds, size_t count);
 
     // Phase 2: Item/Equipment Spawner (native give + in-place transform), Affix/Stats Editor, & Currency
-    bool RequestGiveItem(const GiveItemRequest& req);
-    bool RequestTransformBagItem(const TransformItemRequest& req);
-    bool RequestEditBagItemStats(const EditItemStatsRequest& req);
-    bool RequestSetBagItemAffixes(const EditItemAffixesRequest& req);
-    bool RequestSetGold(int32_t gold);
-    bool RequestAddGold(int32_t deltaCopper);
-    bool RequestSetCrucibleCurrency(int32_t amount);
-    bool RequestUnlockAllScribeRecipes();
+    bool RequestGiveItem(uint64_t revision, const GiveItemRequest& req);
+    bool RequestTransformBagItem(uint64_t revision, const TransformItemRequest& req);
+    bool RequestEditBagItemStats(uint64_t revision, const EditItemStatsRequest& req);
+    bool RequestSetBagItemAffixes(uint64_t revision, const EditItemAffixesRequest& req);
+    bool RequestSetGold(uint64_t revision, int32_t gold);
+    bool RequestAddGold(uint64_t revision, int32_t deltaCopper);
+    bool RequestSetCrucibleCurrency(uint64_t revision, int32_t amount);
+    bool RequestUnlockAllScribeRecipes(uint64_t revision);
     void RequestRefreshBag();
 
     // Phase 3: Nearby Shortcuts Radar & Native Interaction Trigger
     void SetShortcutsScanEnabled(bool enabled);
     void RequestRefreshShortcuts();
-    void RequestTriggerShortcut(
+    bool RequestTriggerShortcut(
+        uint64_t revision,
         int32_t instanceGuid,
         int32_t entityIndex,
         int32_t entityVersion,

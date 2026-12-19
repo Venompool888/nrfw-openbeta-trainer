@@ -207,6 +207,7 @@ const state = {
   android: isAndroidApp(),
   keepScreenOn: false,
   lastActionSeqSeen: -1,
+  worldRevision: null,
   lastBagRevRendered: -1,
   lastShortcutsRevRendered: -1,
   lastLangRendered: getLang(),
@@ -522,8 +523,8 @@ function updateStatusPill() {
   } else if (api.connectionState === 'offline') {
     txt.textContent = t('离线', 'Offline');
   } else if (snap && snap.connected && snap.inWorld) {
-    txt.textContent = t('在线', 'Online');
-    pill.classList.add('is-online');
+    txt.textContent = snap.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
+    pill.classList.add(snap.writeAllowed ? 'is-online' : 'is-waiting');
   } else if (snap && snap.connected) {
     txt.textContent = t('加载中', 'Loading');
     pill.classList.add('is-waiting');
@@ -695,6 +696,7 @@ function renderVitals(snap) {
   for (const k of keys) {
     const input = $(`tgl-${k}`);
     if (!input) continue;
+    input.disabled = !snap.writeAllowed;
     const on = Boolean(tgl[k]);
     if (input.checked !== on) input.checked = on;
     const tile = input.closest('.m3-toggle-tile');
@@ -730,7 +732,7 @@ function renderVitals(snap) {
 
   // Action feedback toast
   const seq = Number(snap.lastActionSeq);
-  if (Number.isFinite(seq) && seq > 0) {
+  if (Number.isFinite(seq) && seq >= 0) {
     if (state.lastActionSeqSeen === -1) {
       state.lastActionSeqSeen = seq;
     } else if (seq !== state.lastActionSeqSeen) {
@@ -819,6 +821,7 @@ function renderClasses(snap) {
         api.setClassInsight(cid, Math.max(ins?.currentPoints || 0, 1000), true).catch(() => {});
       }
     });
+    btnAdd.disabled = btnUnlock.disabled = !snap?.writeAllowed;
     btns.appendChild(btnAdd);
     btns.appendChild(btnUnlock);
 
@@ -1290,8 +1293,8 @@ function renderSpawnerResults() {
         node.classList.remove('is-selected');
       }
       btn.classList.add('is-selected');
-      $('btn-spawn-give').disabled = false;
-      $('btn-spawn-transform').disabled = false;
+      $('btn-spawn-give').disabled = !api.lastSnapshot?.writeAllowed;
+      $('btn-spawn-transform').disabled = !api.lastSnapshot?.writeAllowed;
       const cap = readCap(it);
       populateRaritySelect($('select-spawn-rar'), true, cap.maxRarity);
     });
@@ -1478,7 +1481,10 @@ function getFilteredShortcuts(snap) {
 
 function renderShortcuts(snap, force = false) {
   const bridge = $('badge-shortcut-bridge');
-  if (snap && snap.shortcutBridgeReady) {
+  if (snap?.inWorld && !snap.writeAllowed) {
+    bridge.textContent = t('只读', 'Read only');
+    bridge.style.color = '';
+  } else if (snap && snap.shortcutBridgeReady) {
     bridge.textContent = t('雷达就绪', 'Ready');
     bridge.style.color = '#B4E5BF';
   } else {
@@ -1559,7 +1565,7 @@ function renderShortcuts(snap, force = false) {
 
     const trig = el('button', 'sc-trigger-btn', sc.isOpen && sc.isReusable ? t('再次', 'Again') : t('触发', 'Open'));
     trig.type = 'button';
-    trig.disabled = Boolean(sc.isDisabled || (sc.isOpen && !sc.isReusable));
+    trig.disabled = !snap?.writeAllowed || Boolean(sc.isDisabled || (sc.isOpen && !sc.isReusable));
     trig.addEventListener('click', () => {
       haptic('success');
       api.triggerShortcut(sc).catch(() => {});
@@ -2064,6 +2070,27 @@ function bindEvents() {
     renderVitals(snap);
   });
   api.on('snapshot', (snap) => {
+    if (snap.worldRevision !== state.worldRevision) {
+      state.worldRevision = snap.worldRevision;
+      state.lastBagRevRendered = state.lastShortcutsRevRendered = -1;
+      for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item']) closeSheet(id);
+      state.selectedBagRef = state.inspItem = state.affixTarget = null;
+      state.inspAffixesDraft = [];
+      state.inspFacetDraft = { guid: '0', level: 1, exaltStacks: 0 };
+      state.spawnerSelectedGuid = '';
+      $('currency-editor').hidden = true;
+      $('input-level').blur();
+      $('input-cerim').blur();
+      if (snap.inWorld && !snap.writeAllowed && snap.statusMessage) showToast(snap.statusMessage);
+      for (const control of document.querySelectorAll([
+        '[id^="btn-lvl-"]', '[data-lvl-add]', '[data-lvl-set]', '[id^="btn-cerim-"]',
+        '[data-cerim-add]', '[data-cerim-set]', '#btn-classes-add-all', '#btn-classes-unlock-all',
+        '#btn-gold-10g', '#btn-gold-100g', '#btn-crucible-1k', '#btn-toggle-currency-edit',
+        '#btn-cur-gold-set', '#btn-cur-crucible-set', '#btn-unlock-recipes', '#btn-fab-spawn',
+        '#btn-trigger-nearest', '#btn-insp-save-stats', '#btn-insp-repair', '#btn-insp-transform',
+        '#btn-insp-save-pot', '#btn-insp-save-affixes',
+      ].join(','))) control.disabled = !snap.writeAllowed;
+    }
     renderVitals(snap);
     renderClasses(snap);
     renderBag(snap, false);
@@ -2074,6 +2101,10 @@ function bindEvents() {
         (b) => b.refIndex === state.inspItem.refIndex && b.refVersion === state.inspItem.refVersion
       );
       if (updated) state.inspItem = updated;
+      else {
+        state.inspItem = null;
+        for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item']) closeSheet(id);
+      }
     }
   });
   api.on('auth-required', () => {

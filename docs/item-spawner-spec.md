@@ -24,7 +24,7 @@
 1. **Empty-slot item spawning uses the W^X `SimBridge v3` vtable bridge (`InventoryAPI::CreateInto`)**:
    - Direct external `WriteProcessMemory` cannot invoke Quantum's internal `InventoryStorage::AddItem` allocator (`0x00ABEEE0`). Instead, `TrainerEngine` installs a 4 KB `PAGE_EXECUTE_READ` stub + 4 KB `PAGE_READWRITE` mailbox (`kSimBridgeVersion = 3`) on `CommandProcessingSystem.Update`'s vtable slot (restored cleanly on exit).
    - Inside the game's verified tick, the stub acquires an atomic `lock cmpxchg` claim on `inHookCount`, validates `cancelled`, `Frame::Exists(heroEntity)`, `HeroItemData` type hierarchy, `AssetObject.Guid`, and clamps `count` + `CreateItemParameters.Rarity` before calling `InventoryAPI::CreateInto` (`0x180DCB2F4`), `AddGold` (`0x1839DF4D0`), or `RemoveGold` (`0x1839E2714`).
-   - Overflow items fall back to `TransferFallback::DropBag` (`1`); `TransferFlags::SkipDistributedLoot` (`0x02`) prevents co-op duplication.
+   - Overflow items fall back to `TransferFallback::DropBag` (`1`); `TransferFlags::SkipDistributedLoot` (`0x02`) does not guarantee consistency between clients. Creation and overflow drops are restricted to [verified local solo play](multiplayer.md).
    - **In-Place Slot Transformation** remains available as an instant editing path alongside native spawning.
 2. **Build `27503322` (`36823`) Rarity / Potential Pool Safety Caps**:
    - **Unique items (`IsUnique == true`)**: Never override rarity (`maxSafeForcedRarity = -1`); keep `Rarity == 3`.

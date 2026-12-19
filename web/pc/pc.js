@@ -498,8 +498,9 @@ function renderConnectionPill() {
   }
 
   if (s.connected && s.inWorld) {
-    pill.classList.add('conn-online');
-    label.textContent = t('已进入世界', 'Online');
+    pill.classList.add(s.writeAllowed ? 'conn-online' : 'conn-waiting');
+    label.textContent = s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
+    if (!s.writeAllowed && s.statusMessage) tags.unshift(s.statusMessage);
     if (s.pid) tags.unshift(`PID ${s.pid}`);
     if (s.hasVerifiedFrame && s.hasPredictedFrame) tags.push('V+P');
     else if (s.hasVerifiedFrame) tags.push('V');
@@ -591,6 +592,7 @@ function renderVitalsAndToggles() {
 
   const toggles = s.toggles || {};
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
+    btn.disabled = !s.writeAllowed;
     const key = btn.dataset.toggle;
     btn.setAttribute('aria-pressed', toggles[key] ? 'true' : 'false');
   }
@@ -709,7 +711,7 @@ function renderCurrencyAndRecipes() {
   const learned = Number(s.learnedRecipeCount) || 0;
   const total = Number(s.totalScribeRecipeCount) || 943;
   $('recipeProgress').textContent = `${learned} / ${total}`;
-  $('btnUnlockRecipes').disabled = Boolean(s.unlockRecipesInFlight);
+  $('btnUnlockRecipes').disabled = !s.writeAllowed || Boolean(s.unlockRecipesInFlight);
 }
 
 function renderBagCategoryBar() {
@@ -841,6 +843,7 @@ function renderBagGrid() {
 }
 
 function openQtyPopover(bi, meta) {
+  if (!state.snapshot?.writeAllowed) return;
   state.popoverRef = { refIndex: bi.refIndex, refVersion: bi.refVersion };
   $('qtyPopoverTitle').textContent = meta ? itemDisplayName(meta) : t('修改数量', 'Edit Quantity');
   $('qtyPopoverInput').value = String(bi.count || 1);
@@ -962,8 +965,8 @@ function renderInspector() {
   lvlIn.disabled = stackable;
   rarSel.disabled = stackable || maxRar <= 0;
   cntIn.disabled = !stackable;
-  btnStats.disabled = false;
-  btnRepair.disabled = !bi.hasDurability;
+  btnStats.disabled = !state.snapshot?.writeAllowed;
+  btnRepair.disabled = !state.snapshot?.writeAllowed || !bi.hasDurability;
 
   // Potential & Socket capability guardrails
   const notes = [];
@@ -996,7 +999,7 @@ function renderInspector() {
   const canLinks = Boolean(cap.potential && cap.links && Number(bi.rarity) === 0);
   linkSel.disabled = !canLinks;
   potIn.disabled = !cap.potential;
-  btnPot.disabled = !cap.sockets && !cap.potential;
+  btnPot.disabled = !state.snapshot?.writeAllowed || (!cap.sockets && !cap.potential);
 
   if (cap.potential && !cap.links) {
     notes.push(t('副手/特殊部位不支持融合连接', 'Fusion links unavailable for offhand'));
@@ -1255,7 +1258,8 @@ function renderShortcuts() {
     : '(—, —, —)';
 
   const bridgeBadge = $('scBridgeBadge');
-  bridgeBadge.textContent = s?.shortcutBridgeReady ? t('桥接就绪', 'Bridge Ready') : t('等待扫描...', 'Scanning...');
+  bridgeBadge.textContent = s?.inWorld && !s.writeAllowed ? t('只读', 'Read only')
+    : s?.shortcutBridgeReady ? t('桥接就绪', 'Bridge Ready') : t('等待扫描...', 'Scanning...');
   bridgeBadge.className = `badge ${s?.shortcutBridgeReady ? 'badge-green' : 'badge-amber'}`;
 
   const allList = Array.isArray(s?.shortcuts) ? s.shortcuts : [];
@@ -1319,6 +1323,7 @@ function renderShortcuts() {
       el('td', {}, el('button', {
         type: 'button',
         className: 'btn btn-xs btn-primary',
+        disabled: !s?.writeAllowed,
         textContent: t('触发', 'Trigger'),
         onclick: (e) => {
           e.stopPropagation();
@@ -1919,6 +1924,24 @@ function wireApiEvents() {
   });
 
   api.on('snapshot', (snap) => {
+    if (!state.snapshot || snap.worldRevision !== state.snapshot.worldRevision) {
+      closeQtyPopover();
+      state.selectedBagRef = state.selectedShortcutKey = state.draftForBagRef = null;
+      state.draftAffixes = [];
+      state.draftFacet = null;
+      state.selectedDraftAffixIdx = -1;
+      state.lastBagRev = state.lastShortcutsRev = -1;
+      state.dirtyInputs.clear();
+      state.selectedClassId = snap.activeClassId || 1;
+      $('inputActiveInsight').value = $('inputClassInsight').value = '10000';
+      for (const control of document.querySelectorAll([
+        '#btnLevelApply', '#btnLevelMax', '[data-level-delta]', '#btnCerimApply', '[data-cerim-delta]',
+        '#btnActiveSet', '#btnActiveMax', '[data-active-delta]', '#btnClassSet', '#btnClassMax',
+        '[data-class-delta]', '#btnAllAdd10k', '#btnUnlockAllClasses', '#btnGoldSet', '[data-gold-delta]',
+        '#btnCrucibleSet', '#btnGiveItem', '#btnTransformItem', '#btnAffixApply',
+        '#btnScTriggerSel', '#btnScTriggerNearest',
+      ].join(','))) control.disabled = !snap.writeAllowed;
+    }
     state.snapshot = snap;
     if (snap.lastActionSeq && snap.lastActionSeq !== state.lastActionSeq) {
       state.lastActionSeq = snap.lastActionSeq;

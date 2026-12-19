@@ -130,6 +130,12 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 - **永久保留夸克网盘更新地址**：界面固定展示并可一键打开修改器（`https://pan.quark.cn/s/1815c6081126`）与汉化包（`https://pan.quark.cn/s/41f4b68413eb`）永久免提取码夸克网盘地址，任何网络环境均能获取最新版本。
 - **F9 零重启热重载汉化**：不抢占游戏焦点直接向运行中的游戏发送 `F9` 热重载指令并验证 `nrfw_zh_patch.log` 刷新结果；游戏目录与语言偏好保存在 `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`。
 
+## 联机与只读模式 / Multiplayer and read-only mode
+
+仅确认本地单人和角色归属后才可修改。共享王国即使只剩一人也只读。切换王国、换角或断线后，旧请求和开关不会自动恢复。网页请刷新，安卓伴侣请与桌面端配套更新。详见[联机逐项核查与复测](docs/multiplayer.md)。
+
+Edits require a verified local solo session and character. Shared realms stay read-only even with one player. Changing sessions clears pending edits and switches off protection. Refresh the web page or update the Android companion with the desktop app.
+
 ## Build From Source / 从源码构建
 
 Requirements: Windows x64 + [Zig 0.17.1](https://ziglang.org/) (`zig` in `PATH` or `%LOCALAPPDATA%\Programs\zig\`) + Node.js (only when regenerating the item catalog or repacking icons).

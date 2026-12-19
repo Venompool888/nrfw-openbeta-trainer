@@ -13,6 +13,10 @@
 import { initSprites, setSpriteMap } from './sprites.js';
 
 const PIN_STORAGE_KEY = 'nrfw_pin';
+const NON_GAME_ACTIONS = new Set([
+  '/api/inventory/refresh', '/api/shortcuts/scan', '/api/shortcuts/refresh',
+  '/api/updater/check', '/api/zh-patch/hot-reload', '/api/lang',
+]);
 
 function stripTrailingSlash(url) {
   return String(url || '').replace(/\/+$/, '');
@@ -208,6 +212,21 @@ export class TrainerApiClient {
 
   async _postAction(path, body = {}) {
     try {
+      if (!NON_GAME_ACTIONS.has(path)) {
+        const snap = this.lastSnapshot;
+        if (!snap?.writeAllowed || !Number.isSafeInteger(snap.worldRevision)) {
+          const err = new Error(snap?.writeAllowed === false
+            ? snap.statusMessage : 'Read only · 请连接新版修改器 / Connect to an updated trainer');
+          err.status = 409;
+          throw err;
+        }
+        if (body.worldRevision !== undefined && body.worldRevision !== snap.worldRevision) {
+          const err = new Error('会话已变化，请刷新后重试 / Session changed. Refresh and retry.');
+          err.status = 409;
+          throw err;
+        }
+        body = { ...body, worldRevision: snap.worldRevision };
+      }
       const data = await this._fetchJson(path, { method: 'POST', body });
       if (data && data.ok === false) {
         this._emit('toast', { ok: false, message: data.error || data.message || 'Action failed', path });
@@ -327,6 +346,11 @@ export class TrainerApiClient {
 
   _handleVitals(data) {
     if (!data || typeof data !== 'object') return;
+    if (this.lastSnapshot && data.worldRevision !== this.lastSnapshot.worldRevision) {
+      // Never splice an old bag or shortcut list into another world.
+      this._handleSnapshot({ bagItems: [], shortcuts: [], ...data });
+      return;
+    }
     if (this.lastSnapshot) {
       const merged = { ...this.lastSnapshot, ...data };
       if (!Array.isArray(data.bagItems) && Array.isArray(this.lastSnapshot.bagItems)) {

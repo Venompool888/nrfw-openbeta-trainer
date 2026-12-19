@@ -123,18 +123,16 @@ Il2CppClass("__forsaken.dll", "Moon.TheLoop", "ViewFrame")
 | `+0x354` | `uint32_t` | `ActivePlayers` | Bitmask of active players (`!= 0` in-world; live test: `0x1`) |
 | `+0x368` | `uintptr_t` | `_globals` | `Quantum._globals_*` |
 
-**Mandatory In-World Gate (MUST pass before ANY read/write of player state)**:
+**In-world checks for reading the current character**
 1. `ViewFrame != 0` and `SessionHandler != 0`.
 2. `Session = *(uintptr_t*)(SessionHandler + 0x28)` is non-null.
 3. `SessionState = *(int32_t*)(Session + 0x14) == 4` (`Running`: `0=Starting, 1=OnlineSetup, 2=CreateSession, 3=WaitingForGameStart, 4=Running, 5=PendingDestruction, 6=Destructed`).
 4. `InsertedPlayer = *(uint8_t*)(Session + 0x400) == 1`.
 5. `Game != 0`, `m_currentFrames != 0`, `Verified != 0`, `Predicted != 0`, `Verified != Predicted`.
 6. `*(uint8_t*)(Verified + 0x18) == 1`, `*(uint8_t*)(Predicted + 0x18) == 0`, `*(int32_t*)(Verified + 0x28) > 0`, `*(uint32_t*)(Verified + 0x354) != 0`.
-7. Resolved `HeroEntity` is valid & active on **both** `Verified` and `Predicted` frames AND `HealthComponent.m_maxAmount > 0x10000` (`> 1.0` HP).
+7. Resolve the local player as described in section 3. Both frames must have an active matching Hero, CharacterRef and HealthComponent. Verified maximum HP must exceed 1.0 and pass the sanity check.
 
-If any check fails (main menu, character select, realm loading, disconnect), report `inWorld = false` and perform **zero writes**.
-
-> **Critical**: Always write gameplay mutations to **BOTH `Verified` and `Predicted` frames** (and re-read frame pointers every tick, as frames can be reallocated on realm reload / fast travel). Because `Verified` is the authoritative state copied into `Predicted` on rollback/resync, writing only `Predicted` gets overwritten within 1 tick, while writing only `Verified` lags by the prediction window.
+On failure, report `inWorld = false` and discard pending edits. The [multiplayer checks](multiplayer.md) are a separate requirement for all gameplay writes, including simulation bridge registration. In verified solo play, direct changes generally need both frame copies. Writing both local frames cannot synchronize other clients. Re-read frame pointers because travel and reload can replace them.
 
 ---
 
@@ -147,28 +145,12 @@ struct EntityRef {
 };
 ```
 
-### Primary Path (Fast & Multiplayer-Safe)
-Read `ViewFrame -> Players (+0x70) -> m_localPlayerState (+0x48)` (`PlayerViewState*`):
-- `ControllerEntity` at `+0x10` (`EntityRef`)
-- `HeroEntity` at `+0x18` (`EntityRef`)
-- `Player` at `+0x20` (`int32_t`, 1-based `PlayerRef`)
+### Ownership and access for build 36823
 
-Validate `HeroEntity` against `Frame`:
-- `HeroEntity.Index >= 0 && HeroEntity.Index < Frame._capacity`
-- `(HeroEntity.Version & 0x80000000) != 0`
-- `Frame._info[HeroEntity.Index].Ref.Version == HeroEntity.Version`
-
-### Pure-Frame Fallback (Zero Dependency on View Layer)
-If `m_localPlayerState == nullptr` or fails validation, scan the `PlayerControllerComponent` SparseSet (`ComponentTypeId = 155`, stride `0x258`) directly on `Verified` frame:
-1. Read `ss = Frame._componentSparseSets + compId_PlayerController * 0x60`.
-2. Iterate `b = 0 .. ss.denseBlockArrayCount - 1`, `s = 0 .. min(ss.denseBlockCapacity, remaining) - 1`:
-   - `blockPtr = *(uintptr_t*)(ss.denseBlockArray + b * 8)`
-   - `compPtr = blockPtr + ss.denseBlockOffset + s * ss.componentStride`
-   - Read `playerRef = *(int32_t*)(compPtr + 0x248)` and `heroRef = *(EntityRef*)(compPtr + 0x1E8)`.
-   - Match `playerRef == localPlayerRef` (or if `ss.count == 1`, take slot 0 directly).
-3. Validate `heroRef` is active and has `HeroComponent` & `HealthComponent`.
-
-*(Live verification confirmed both paths return the exact same entity: `Controller=(925, 0x80000003)`, `Hero=(926, 0x80000003)`, `PlayerRef=1`.)*
+1. Follow `Session + 0x450` to DeterministicSession. Its `_game` at `+0x108` and PlayerViewsAPI.Game must equal Session.Game. Read the local player map at `+0x10`, then its Players list at `+0x10`. Require exactly one 1-based PlayerRef in 1..32.
+2. On **each** frame require the corresponding ActivePlayers bit. Scan the PlayerControllerComponent sparse set for exactly one match at `+0x248`. Its Hero at `+0x1E8` must be active in that frame, with an in-bounds index and matching entity version. Both frames must agree on Hero and the positive HeroComponent.CharacterRef at `+0xCAC`. A single controller may still belong to someone else.
+3. PlayerViewsAPI.m_localPlayerState may be null in solo play. When present, require its Player at `+0x20` and Hero at `+0x18` to agree with the map and frames. A mismatch invalidates the snapshot.
+4. Grant writes only for a sole active player and sole controller in both frames, Local mode (`+0x90 == 1`), a DeterministicNetworkLocal instance (`+0x48`, owner at `+0x18`), no Session.OnlineHandler (`+0x3D0`) and an allowed realm type (`Session + 0x2B4` in 1, 3, 5, 6). Bind requests to the current session, handle, game and character revision. The startup connectivity flag is insufficient.
 
 ---
 
