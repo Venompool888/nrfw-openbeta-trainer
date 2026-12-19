@@ -136,13 +136,11 @@ The filenames below match this source revision. Check the download page for the 
 - **永久保留夸克网盘更新地址**：界面固定展示并可一键打开修改器（`https://pan.quark.cn/s/1815c6081126`）与汉化包（`https://pan.quark.cn/s/41f4b68413eb`）永久免提取码夸克网盘地址，任何网络环境均能获取最新版本。
 - **F9 零重启热重载汉化**：不抢占游戏焦点直接向运行中的游戏发送 `F9` 热重载指令并验证 `nrfw_zh_patch.log` 刷新结果；游戏目录与语言偏好保存在 `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`。
 
-## 联机辅助 / Co-op assists
+## 联机会话 / Multiplayer sessions
 
-游戏识别为正在联机后，桌面、网页和安卓自动显示联机功能。F1 在生命降至 40% 时使用已装备食物，F2、F3、F6 分别对应体力药、专注药、修复粉。F4 为低血量警报，F5 发送一次潜行按键。标有“缺”的项目需要先装备对应物品。所有辅助默认关闭，切换会话后重置。角色和王国的直接数值编辑保留在单人模式。
+桌面、网页和安卓端保留原热键含义。使用配套版本并刷新网页。各项联机效果及验证范围见[联机核查](docs/multiplayer.md)。
 
-补给会实际消耗道具。请先确认食物、快捷道具、潜行、互动的游戏键位与默认 F、Q、C、E 一致。改键方式、触发条件、实测范围见[逐项核查与复测](docs/multiplayer.md)。网页请刷新，安卓伴侣请配套更新。
-
-In a live co-op session, F1 uses equipped food, F2/F3 use the matching stamina/focus vial, F4 warns at low health, F5 taps sneak and F6 uses repair powder. Supplies are consumed through normal game controls. Check the F/Q/C/E bindings before enabling assists. Direct character and realm edits require verified solo play. Co-op behavior has been tested with simulated sessions only.
+Hotkeys retain their original functions on desktop, web and Android. Update both applications and refresh the web client. See [multiplayer verification](docs/multiplayer.md) for coverage.
 
 ## Build From Source / 从源码构建
 

@@ -48,20 +48,17 @@ assert.equal(tiles.length, 6);
 const button = el => mobile ? el.querySelector('input') : el;
 const labels = () => tiles.map(el => el.querySelector(mobile ? '.toggle-label' : '.toggle-text').textContent);
 const input = {
-  connected: true, inWorld: true, writeAllowed: false, coopAvailable: true, coopMask: 0, coopKeys: 'FQCE',
-  supplyMask: 1, playerCount: 2, localPlayer: 2, worldRevision: 23, bagRevision: 4, shortcutsRevision: 4,
+  connected: true, inWorld: true, writeAllowed: false, coopAvailable: true,
+  playerCount: 2, localPlayer: 2, worldRevision: 23, bagRevision: 4, shortcutsRevision: 4,
   bagItems: [], shortcuts: [], classInsights: [], hasRecipeProgress: false, toggles: {},
   heroPos: { x: 0, y: 1, z: 2 }, hp: 80, maxHp: 100, maxFocus: 100, maxStamina: 100, level: 21,
 };
 api._handleSnapshot({ ...input });
-assert.match(labels()[0], /40%/);
-assert.match(labels()[1], /缺|N\/A/);
-for (const el of tiles) {
-  assert.equal(button(el).disabled, false);
-  button(el).click();
-}
-assert.deepEqual(sent.filter(([p]) => p === '/api/coop/assist').map(([,b]) => b.action), [0,1,2,3,4,5]);
-assert.equal(sent.filter(([p]) => p === '/api/toggles').length, 0);
+const originals = labels();
+assert.match(originals[0], /锁血|Lock HP/i);
+assert.match(originals[3], /无敌|Invinc/i);
+assert.ok(tiles.every(el => button(el).disabled));
+assert.equal(sent.length, 0);
 if (mobile) {
   const btn = document.getElementById('btn-fab-spawn');
   assert.equal(btn.disabled, false);
@@ -69,25 +66,11 @@ if (mobile) {
   assert.ok(document.getElementById('sheet-spawner').querySelector('footer').hidden);
   document.getElementById('sheet-spawner').close();
 }
-document.querySelector('[data-tab="shortcuts"]').click();
-const sc = { instanceGuid: 181, entityIndex: 4, entityVersion: -5, distance: 1.6, isCore: true,
-  isOpen: false, isDisabled: false, kind: 1, canInteract: true };
-api._handleSnapshot({ ...input, heroPosValid: true, shortcutsRevision: 5, shortcuts: [sc] });
-const nearest = document.getElementById(mobile ? 'btn-trigger-nearest' : 'btnScTriggerNearest');
-assert.equal(nearest.disabled, false);
-nearest.click();
-assert.equal(sent.at(-1)[0], '/api/coop/interact');
-assert.equal(sent.at(-1)[1].entityVersion, -5);
-api._handleSnapshot({ ...input, heroPosValid: true, shortcutsRevision: 6,
-  shortcuts: [{ ...sc, canInteract: false, distance: 2.1 }] });
-assert.equal(nearest.disabled, true);
-document.querySelector('[data-tab="core"]').click();
-
 api._handleSnapshot({ ...input, worldRevision: 24, coopAvailable: false });
 assert.ok(tiles.every(el => button(el).disabled));
 api._handleSnapshot({ ...input, worldRevision: 25, coopAvailable: false, writeAllowed: true });
 assert.ok(tiles.every(el => !button(el).disabled));
-assert.doesNotMatch(labels()[0], /40%/);
+assert.deepEqual(labels(), originals);
 button(tiles[0]).click();
 assert.equal(sent.at(-1)[0], '/api/toggles');
 assert.equal(sent.at(-1)[1].worldRevision, 25);

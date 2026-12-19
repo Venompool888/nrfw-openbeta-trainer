@@ -46,7 +46,7 @@ import {
   soundToggleLabel,
   soundToggleToast,
 } from '../shared/i18n.js';
-import { TrainerApiClient, coopTile } from '../shared/api.js';
+import { TrainerApiClient } from '../shared/api.js';
 
 // ==================== CONSTANTS & HELPERS ====================
 const HOST_STORAGE_KEY = 'nrfw_host_override';
@@ -394,7 +394,13 @@ function applyTranslations() {
   $('lbl-hp').textContent = t('生命 HP', 'HP');
   $('lbl-stamina').textContent = t('耐力 STAM', 'Stamina');
   $('lbl-focus').textContent = t('专注 FOCUS', 'Focus');
-  setSoloLabels();
+  $('title-toggles').textContent = t('实时保护', 'Protections');
+  $('lbl-tgl-hp').textContent = t('锁血', 'Lock HP');
+  $('lbl-tgl-stam').textContent = t('无限耐力', 'Inf Stamina');
+  $('lbl-tgl-focus').textContent = t('无限专注', 'Inf Focus');
+  $('lbl-tgl-invinc').textContent = t('无敌', 'Invincible');
+  $('lbl-tgl-invis').textContent = t('隐身', 'Invisible');
+  $('lbl-tgl-dura').textContent = t('无限耐久', 'Inf Durability');
   $('title-level').textContent = t('角色等级', 'Character Level');
   $('btn-lvl-apply').textContent = t('应用', 'Set');
   $('title-cerim').textContent = t('圣灵核心', 'Cerim Core');
@@ -753,16 +759,6 @@ function updateBarFill(clipId, fallbackId, val, max) {
   if (fb) fb.style.width = `${pct}%`;
 }
 
-function setSoloLabels() {
-  $('title-toggles').textContent = t('实时保护', 'Protections');
-  $('lbl-tgl-hp').textContent = t('锁血', 'Lock HP');
-  $('lbl-tgl-stam').textContent = t('无限耐力', 'Inf Stamina');
-  $('lbl-tgl-focus').textContent = t('无限专注', 'Inf Focus');
-  $('lbl-tgl-invinc').textContent = t('无敌', 'Invincible');
-  $('lbl-tgl-invis').textContent = t('隐身', 'Invisible');
-  $('lbl-tgl-dura').textContent = t('无限耐久', 'Inf Durability');
-}
-
 function renderVitals(snap) {
   if (!snap) return;
   updateStatusPill();
@@ -805,21 +801,11 @@ function renderVitals(snap) {
   for (const k of keys) {
     const input = $(`tgl-${k}`);
     if (!input) continue;
-    const assist = coopTile(snap, k, t);
-    input.disabled = !snap.writeAllowed && !assist;
-    const on = assist ? assist.active : Boolean(tgl[k]);
+    input.disabled = !snap.writeAllowed;
+    const on = Boolean(tgl[k]);
     if (input.checked !== on) input.checked = on;
     const tile = input.closest('.m3-toggle-tile');
-    if (tile) {
-      tile.classList.toggle('is-on', on);
-      const label = tile.querySelector('.toggle-label');
-      if (label && assist) label.textContent = assist.label;
-    }
-  }
-  $('hint-toggles').textContent = snap.coopAvailable ? t('缺 = 未装备', 'N/A = unequipped') : 'F1–F6';
-  if (snap.coopAvailable) {
-    const bindings = snap.coopKeys || 'FQC';
-    $('title-toggles').textContent = t('联机辅助 · 消耗补给 ', 'Co-op · Uses items ') + bindings[0] + '/' + bindings[1];
+    if (tile) tile.classList.toggle('is-on', on);
   }
 
   // Level & Cerim badges (don't overwrite focused inputs)
@@ -1603,10 +1589,7 @@ function getFilteredShortcuts(snap) {
 
 function renderShortcuts(snap, force = false) {
   const bridge = $('badge-shortcut-bridge');
-  if (snap?.coopAvailable) {
-    bridge.textContent = t('互动 · 2 米内', 'Interact · 2 m');
-    bridge.style.color = '';
-  } else if (snap?.inWorld && !snap.writeAllowed) {
+  if (snap?.inWorld && !snap.writeAllowed) {
     bridge.textContent = t('只读', 'Read only');
     bridge.style.color = '';
   } else if (snap && snap.shortcutBridgeReady) {
@@ -1639,10 +1622,6 @@ function renderShortcuts(snap, force = false) {
   clearNode(list);
 
   const filtered = getFilteredShortcuts(snap);
-  const nearest = filtered.find(sc => !sc.isOpen && !sc.isDisabled);
-  $('btn-trigger-nearest').textContent = snap?.coopAvailable ? t('附近互动 ', 'Interact ') + (snap.coopKeys?.[3] || 'E')
-    : t('触发最近未开', 'Trigger Nearest');
-  $('btn-trigger-nearest').disabled = !snap?.writeAllowed && !nearest?.canInteract;
   if (!filtered.length) {
     empty.hidden = false;
     return;
@@ -1694,13 +1673,11 @@ function renderShortcuts(snap, force = false) {
 
     const trig = el('button', 'sc-trigger-btn', sc.isOpen && sc.isReusable ? t('再次', 'Again') : t('触发', 'Open'));
     trig.type = 'button';
-    if (snap?.coopAvailable) trig.textContent = t('互动 ', 'Use ') + (snap.coopKeys?.[3] || 'E');
-    trig.disabled = (!snap?.writeAllowed && !sc.canInteract) || Boolean(sc.isDisabled || (sc.isOpen && !sc.isReusable));
+    trig.disabled = !snap?.writeAllowed || Boolean(sc.isDisabled || (sc.isOpen && !sc.isReusable));
     trig.addEventListener('click', () => {
       playSfx('primary');
       haptic('success');
-      const req = snap?.coopAvailable ? api.interactInCoop(sc, snap.worldRevision) : api.triggerShortcut(sc);
-      req.catch(() => {});
+      api.triggerShortcut(sc).catch(() => {});
     });
 
     card.appendChild(main);
@@ -1834,12 +1811,7 @@ function bindEvents() {
       if (tile) tile.classList.toggle('is-on', next);
       playSfx(next ? 'toggleOn' : 'toggleOff');
       haptic('toggle');
-      const snap = api.lastSnapshot;
-      const assist = coopTile(snap, k, t);
-      if (assist?.action === 4) input.checked = false;
-      const request = assist ? api.setCoopAssist(assist.action, next, snap.worldRevision)
-        : api.setToggles({ [k]: next });
-      request.catch(() => {
+      api.setToggles({ [k]: next }).catch(() => {
         input.checked = !next;
         if (tile) tile.classList.toggle('is-on', !next);
       });
@@ -2030,9 +2002,7 @@ function bindEvents() {
     candidates.sort((a, b) => (Number(a.distance) || 0) - (Number(b.distance) || 0));
     playSfx('primary');
     haptic('success');
-    const snap = api.lastSnapshot;
-    const req = snap.coopAvailable ? api.interactInCoop(candidates[0], snap.worldRevision) : api.triggerShortcut(candidates[0]);
-    req.catch(() => {});
+    api.triggerShortcut(candidates[0]).catch(() => {});
   });
 
   // Updates tab
@@ -2262,7 +2232,6 @@ function bindEvents() {
   api.on('snapshot', (snap) => {
     if (snap.worldRevision !== state.worldRevision) {
       state.worldRevision = snap.worldRevision;
-      if (!snap.coopAvailable) setSoloLabels();
       $('lbl-fab-spawn').textContent = snap.writeAllowed ? t('刷装备', 'Spawn') : t('物品图鉴', 'Item catalog');
       $('btn-fab-spawn').setAttribute('aria-label', $('lbl-fab-spawn').textContent);
       state.lastBagRevRendered = state.lastShortcutsRevRendered = -1;

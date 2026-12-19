@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-import { TrainerApiClient, coopTile } from '../shared/api.js';
+import { TrainerApiClient } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
   affixTypeName,
@@ -670,18 +670,10 @@ function renderVitalsAndToggles() {
   }
 
   const toggles = s.toggles || {};
-  const heading = document.querySelector('[data-i18n="secToggles"]');
-  const keys = s.coopKeys || 'FQC';
-  if (heading) heading.textContent = s.coopAvailable
-    ? t('联机辅助 · 消耗已装备补给 ', 'Co-op · Uses equipped supplies ') + keys[0] + '/' + keys[1]
-    : t(...I18N_DICT.secToggles);
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
+    btn.disabled = !s.writeAllowed;
     const key = btn.dataset.toggle;
-    const assist = coopTile(s, key, t);
-    btn.disabled = !s.writeAllowed && !assist;
-    const label = btn.querySelector('.toggle-text');
-    if (label) label.textContent = assist ? assist.label : t(...I18N_DICT[label.dataset.i18n]);
-    btn.setAttribute('aria-pressed', (assist ? assist.active : toggles[key]) ? 'true' : 'false');
+    btn.setAttribute('aria-pressed', toggles[key] ? 'true' : 'false');
   }
 
   if (!state.dirtyInputs.has('inputLevel') && Number.isFinite(s.level) && s.level > 0) {
@@ -1349,20 +1341,12 @@ function renderShortcuts() {
     : '(—, —, —)';
 
   const bridgeBadge = $('scBridgeBadge');
-  const interactKey = s?.coopKeys?.[3] || 'E';
-  bridgeBadge.textContent = s?.coopAvailable ? t('游戏互动键 · 2 米内', 'Interact · 2 m')
-    : s?.inWorld && !s.writeAllowed ? t('只读', 'Read only')
+  bridgeBadge.textContent = s?.inWorld && !s.writeAllowed ? t('只读', 'Read only')
     : s?.shortcutBridgeReady ? t('桥接就绪', 'Bridge Ready') : t('等待扫描...', 'Scanning...');
   bridgeBadge.className = `badge ${s?.shortcutBridgeReady ? 'badge-green' : 'badge-amber'}`;
 
   const allList = Array.isArray(s?.shortcuts) ? s.shortcuts : [];
   const filtered = getFilteredShortcuts();
-  const selected = filtered.find(sc => [sc.instanceGuid, sc.entityIndex, sc.entityVersion].join(':') === state.selectedShortcutKey);
-  const nearest = filtered.find(sc => !sc.isOpen && !sc.isDisabled);
-  $('btnScTriggerSel').disabled = !s?.writeAllowed && !selected?.canInteract;
-  $('btnScTriggerNearest').disabled = !s?.writeAllowed && !nearest?.canInteract;
-  $('btnScTriggerSel').textContent = s?.coopAvailable ? t('游戏互动键 ', 'Interact ') + interactKey : t(...I18N_DICT.triggerSelected);
-  $('btnScTriggerNearest').textContent = s?.coopAvailable ? t('附近互动 · 2 米内', 'Nearby · 2 m') : t(...I18N_DICT.triggerNearest);
   const closedCount = filtered.filter((x) => !x.isOpen && !x.isDisabled).length;
   $('scSummaryText').textContent = t(
     `匹配 ${filtered.length} / 总计 ${allList.length} 个捷径（未开启 ${closedCount}）`,
@@ -1422,8 +1406,8 @@ function renderShortcuts() {
       el('td', {}, el('button', {
         type: 'button',
         className: 'btn btn-xs btn-primary',
-        disabled: !s?.writeAllowed && !sc.canInteract,
-        textContent: s?.coopAvailable ? t('互动 ', 'Use ') + interactKey : t('触发', 'Trigger'),
+        disabled: !s?.writeAllowed,
+        textContent: t('触发', 'Trigger'),
         onclick: (e) => {
           e.stopPropagation();
           triggerShortcutItem(sc);
@@ -1438,11 +1422,6 @@ function renderShortcuts() {
 async function triggerShortcutItem(sc) {
   if (!sc) return;
   try {
-    if (state.snapshot?.coopAvailable) {
-      if (sc.canInteract) await api.interactInCoop(sc, state.snapshot.worldRevision);
-      else showToast(t('请靠近单个可互动机关', 'Move closer to one interactable shortcut'), false);
-      return;
-    }
     await api.triggerShortcut(sc);
     showToast(t('已发送捷径触发请求', 'Shortcut trigger sent'), true);
   } catch {
@@ -1674,12 +1653,6 @@ function bindEvents() {
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
     btn.addEventListener('click', () => {
       const key = btn.dataset.toggle;
-      const assist = coopTile(state.snapshot, key, t);
-      if (assist) {
-        playSfx(assist.active ? 'toggleOff' : 'toggleOn');
-        api.setCoopAssist(assist.action, !assist.active, state.snapshot.worldRevision).catch(() => {});
-        return;
-      }
       const cur = btn.getAttribute('aria-pressed') === 'true';
       const next = !cur;
       btn.setAttribute('aria-pressed', next ? 'true' : 'false');

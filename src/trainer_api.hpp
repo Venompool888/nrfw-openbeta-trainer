@@ -277,11 +277,6 @@ enum class AttachError : uint8_t {
     WaitingForWorld = 8,
 };
 
-// These are ordinary in-game controls. They are deliberately independent
-// of the single-player flags and cannot request a memory edit.
-enum class CoopAssist : uint8_t { Food, Stamina, Focus, Warning, Sneak, Repair, Count };
-constexpr uint32_t CoopBit(CoopAssist action) { return 1u << static_cast<unsigned>(action); }
-
 struct LiveSnapshot {
     // Connection & frame state
     bool connected = false;
@@ -289,9 +284,6 @@ struct LiveSnapshot {
     bool coopAvailable = false;
     int32_t localPlayer = 0;
     int32_t playerCount = 0;
-    uint32_t coopMask = 0;
-    std::wstring coopKeys = L"FQCE"; // Food, quick item, sneak, interact
-    uint32_t supplyMask = 0; // Equipped and available for the corresponding assist
     bool writeAllowed = false; // Only a positively identified local solo session
     uint64_t worldRevision = 0; // Bind edits to the snapshot that populated the controls
     bool hasVerifiedFrame = false;
@@ -372,19 +364,6 @@ struct LiveSnapshot {
         return &classInsights[static_cast<size_t>(classId)];
     }
 
-    // Game input cannot select a specific scene entity. Only offer the
-    // interaction key for a unique nearby candidate, and let the game decide.
-    const ShortcutSnapshot* NearbyInteraction() const noexcept {
-        if (!coopAvailable || !heroPosValid || !shortcuts) return nullptr;
-        const ShortcutSnapshot* target = nullptr;
-        for (const auto& s : *shortcuts) {
-            if (s.isDisabled || (s.isOpen && !s.isReusable) || !(s.distance >= 0 && s.distance <= 2.0f)) continue;
-            if (target) return nullptr;
-            target = &s;
-        }
-        return target;
-    }
-
     const BagItemSnapshot* FindBagItem(const ItemRefHandle& ref) const noexcept {
         for (const auto& item : bagItems) {
             if (item.itemRef == ref) {
@@ -420,8 +399,6 @@ public:
     // rejects stale or read-only submissions before queueing anything.
     // Real-time toggles (applied continuously on Verified + Predicted frames;
     // original flags are cleanly restored on toggle-off and Stop())
-    bool SetCoopAssist(uint64_t revision, CoopAssist action, bool enabled);
-    bool RequestCoopInteract(uint64_t revision, int32_t guid, int32_t index, int32_t version);
     bool SetLockHp(uint64_t revision, bool enabled);
     bool SetLockStamina(uint64_t revision, bool enabled);
     bool SetInfiniteFocus(uint64_t revision, bool enabled);

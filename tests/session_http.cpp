@@ -46,15 +46,6 @@ void CheckHttp(TrainerEngine& engine) {
         assert(json.find(snap.coopAvailable ? "\"coopAvailable\":true" : "\"coopAvailable\":false") != std::string::npos);
         assert(json.find(snap.writeAllowed ? "\"writeAllowed\":true" : "\"writeAllowed\":false") != std::string::npos);
     }
-    const auto rev = std::to_string(snap.worldRevision);
-    post("/api/coop/assist", R"({"action":0,"enabled":true,"worldRevision":)" + rev + "}",
-         snap.coopAvailable ? 200 : 409);
-    post("/api/coop/interact", R"({"instanceGuid":12,"entityIndex":23,"entityVersion":-42,"worldRevision":)" + rev + "}", 409);
-    if (snap.coopAvailable) {
-        post("/api/coop/assist", R"({"action":2,"enabled":true,"worldRevision":0})", 409);
-        post("/api/coop/assist", R"({"action":6,"enabled":true,"worldRevision":)" + rev + "}", 400);
-        post("/api/coop/assist", R"({"action":0,"enabled":false,"worldRevision":)" + rev + "}", 200);
-    }
     if (!snap.writeAllowed) {
         for (auto path : {"/api/toggles", "/api/level", "/api/cerim-core", "/api/classes/insight",
                           "/api/currency/gold", "/api/currency/crucible", "/api/recipes/unlock-all",

@@ -16,9 +16,7 @@
 #include "scribe_recipe_catalog.hpp"
 #include "shortcut_catalog.hpp"
 #include "trainer_api.hpp"
-#include "coop_assist.hpp"
 #include <bit>
-#include <cwctype>
 
 static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
               "MoonKnight / Venompool888 copyright provenance integrity check failed");
@@ -3119,60 +3117,6 @@ struct TrainerEngine::Impl {
 
     SRWLOCK commandLock = SRWLOCK_INIT;
     std::deque<TrainerCommand> commandQueue;
-    uint64_t coopRevision = 0; // protected by commandLock
-    std::atomic<uint32_t> coopMask{0};
-    struct ManualControl {
-        uint64_t expires = 0;
-        int32_t guid = 0, index = -1, version = 0;
-    };
-    ManualControl manualControl{}; // protected by commandLock
-    uint64_t nextManualMs = 0;
-    CoopMonitor coopMonitor{};
-    std::wstring coopKeys = LoadCoopKeys();
-    static std::wstring LoadCoopKeys() {
-        std::wstring keys = L"FQCE";
-        wchar_t exe[MAX_PATH]{};
-        const auto n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        if (!n || n >= MAX_PATH) return keys;
-        std::wstring path(exe, n);
-        path.resize(path.find_last_of(L"\\/") + 1);
-        path += L"nrfw_coop.ini";
-        int i = 0;
-        for (const auto* name : {L"Food", L"QuickItem", L"Sneak", L"Interact"}) {
-            wchar_t value[8]{};
-            const auto length = GetPrivateProfileStringW(L"Controls", name, L"", value, 8, path.c_str());
-            if (length) {
-                const auto c = static_cast<wchar_t>(towupper(value[0]));
-                keys[i] = length == 1 && c >= L'A' && c <= L'Z' ? c : L'-';
-            }
-            ++i;
-        }
-        return keys;
-    }
-
-    static bool ForegroundGameKey(uint32_t pid, wchar_t key) {
-        // Never activate or target another window, and never hold a key
-        // across ticks. Only the locally configured game bindings are used.
-        if (!pid || key < L'A' || key > L'Z') return false;
-        const HWND window = GetForegroundWindow();
-        DWORD owner = 0;
-        if (!window || IsIconic(window) || !GetWindowThreadProcessId(window, &owner) || owner != pid) return false;
-        for (int vk : {VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, int(key)}) {
-            if (GetAsyncKeyState(vk) & 0x8000) return false;
-        }
-        INPUT events[2]{};
-        events[0].type = INPUT_KEYBOARD;
-        events[0].ki.wVk = WORD(key);
-        events[0].ki.wScan = WORD(MapVirtualKeyW(key, MAPVK_VK_TO_VSC));
-        events[1] = events[0];
-        events[1].ki.dwFlags = KEYEVENTF_KEYUP;
-        if (GetForegroundWindow() != window) return false;
-        const auto n = SendInput(2, events, sizeof(INPUT));
-        if (n == 1) SendInput(1, &events[1], sizeof(INPUT));
-        return n == 2;
-    }
-    bool (*sendCoopKey)(uint32_t, wchar_t) = ForegroundGameKey;
-
     uint64_t writableRevision = 0; // protected by commandLock; zero closes admission
     uint64_t worldRevision = GetTickCount64(); // worker only
     WorldIdentity activeWorld{};
@@ -3376,96 +3320,6 @@ struct TrainerEngine::Impl {
         return true;
     }
 
-    bool SetCoopAssist(uint64_t revision, CoopAssist action, bool enabled) {
-        SrwExclusiveLock guard(commandLock);
-        if (!running || stopRequested || !revision || revision != coopRevision || action >= CoopAssist::Count) return false;
-        const auto bit = CoopBit(action);
-        if (action == CoopAssist::Sneak) {
-            const auto now = GetTickCount64();
-            if (!enabled || now < nextManualMs || manualControl.expires) return false;
-            manualControl = {now + 250};
-            nextManualMs = now + 400;
-        } else {
-            if (enabled) coopMask.fetch_or(bit);
-            else coopMask.fetch_and(~bit);
-            PublishActionFeedback(true, !enabled ? Tr(L"联机辅助已关闭", L"Co-op assist off")
-                : action == CoopAssist::Warning ? Tr(L"生命降至 20% 时提醒", L"Low HP alert at 20%")
-                : Tr(L"已开启，需装备对应补给并保持游戏在前台", L"Enabled. Equip the matching supply and keep the game in front."));
-        }
-        WakeWorker();
-        return true;
-    }
-
-    bool RequestCoopInteract(uint64_t revision, int32_t guid, int32_t index, int32_t version) {
-        SrwExclusiveLock guard(commandLock);
-        const auto now = GetTickCount64();
-        if (!running || stopRequested || !revision || revision != coopRevision ||
-            index < 0 || now < nextManualMs || manualControl.expires) return false;
-        SrwSharedLock read(snapshotLock);
-        const auto* target = snapshot.NearbyInteraction();
-        if (!target || target->instanceGuid != guid || target->entityIndex != index ||
-            target->entityVersion != version) return false;
-        manualControl = {now + 300, guid, index, version};
-        nextManualMs = now + 500;
-        WakeWorker();
-        return true;
-    }
-
-    bool SupplyStillEquipped(const ActiveWorldContext& world, const BagItemSnapshot& supply) const {
-        for (const auto* ecs : {&world.verEcs, &world.predEcs}) {
-            std::array<ItemRefHandle, kEquipSlotCount> slots{};
-            if (!ReadEquipmentSlots(proc, *ecs, compIds.equipment, slots) ||
-                slots[supply.equipSlotIndex] != supply.itemRef) return false;
-        }
-        ResolvedInventory inv{};
-        if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, inv)) return false;
-        const auto addr = FindInventoryItemAddrByRef(proc, inv, supply.itemRef);
-        int64_t guid = 0;
-        uint16_t count = 0;
-        return addr && proc.Read(addr + kOffItemDataGuid, guid) && guid == supply.itemGuid &&
-               proc.Read(addr + kOffItemCount, count) && count && VerifyItemSlotUnchanged(proc, addr, supply.itemRef);
-    }
-
-    void UpdateCoopAssists(LiveSnapshot& snap, ManualControl request) {
-        const auto now = GetTickCount64();
-        for (auto a : {CoopAssist::Food, CoopAssist::Stamina, CoopAssist::Focus, CoopAssist::Repair}) {
-            if (EquippedSupply(snap, a)) snap.supplyMask |= CoopBit(a);
-        }
-        const auto decision = coopMonitor.Update(snap, coopMask.load(), now);
-        const bool interact = request.index >= 0;
-        const auto* target = interact ? snap.NearbyInteraction() : nullptr;
-        const bool manual = request.expires > 0;
-        const bool validManual = request.expires >= now && snap.hp > 0 && (!interact ||
-            (target && target->instanceGuid == request.guid && target->entityIndex == request.index &&
-             target->entityVersion == request.version));
-        const auto action = decision.action;
-        if (manual && !validManual) {
-            PublishActionFeedback(false, Tr(L"目标或会话已变化，已取消按键", L"Input cancelled. Target changed or expired."));
-        } else if (manual || action != CoopAssist::Count) {
-            const auto* supply = manual ? nullptr : EquippedSupply(snap, action);
-            ActiveWorldContext fresh{};
-            bool ver = false, pred = false;
-            const auto key = coopKeys[manual ? (interact ? 3 : 2) : (action == CoopAssist::Food ? 0 : 1)];
-            const bool current = !stopRequested && ResolveActiveWorld(fresh, ver, pred) &&
-                fresh.access == WorldAccess::Coop && fresh == activeWorld;
-            const bool valid = current && (manual ? GetTickCount64() <= request.expires
-                : supply && SupplyStillEquipped(fresh, *supply) && (coopMask & CoopBit(action)));
-            if (valid && !stopRequested) {
-                const bool sent = sendCoopKey(proc.Pid(), key);
-                PublishActionFeedback(sent, sent
-                    ? Tr(L"已发送游戏按键，实际效果以游戏为准", L"Key sent. Check the effect in game.")
-                    : Tr(L"未发送按键，请检查游戏焦点和键位", L"Input skipped. Check focus and controls."));
-                if (sent) forceBagRefresh = true;
-            } else {
-                PublishActionFeedback(false, Tr(L"会话或装备已变化，已取消按键", L"Input cancelled. Session or supply changed."));
-            }
-        }
-        if (decision.warn && (coopMask & CoopBit(CoopAssist::Warning))) {
-            MessageBeep(MB_ICONEXCLAMATION);
-            PublishActionFeedback(false, Tr(L"生命值已降至 20% 或以下", L"HP at or below 20%"));
-        }
-    }
-
     bool EnqueueCommand(uint64_t revision, TrainerCommand cmd) {
         SrwExclusiveLock guard(commandLock);
         if (!AcceptsEdits(revision)) {
@@ -3505,11 +3359,7 @@ struct TrainerEngine::Impl {
         // races this block either gets drained or fails the revision check.
         {
             SrwExclusiveLock guard(commandLock);
-            writableRevision = coopRevision = 0;
-            coopMask = 0;
-            coopMonitor = {};
-            manualControl = {};
-            nextManualMs = 0;
+            writableRevision = 0;
             if (!commandQueue.empty() || lockHp || lockStamina || infiniteFocus ||
                 invincible || invisible || infiniteDurability) {
                 PublishActionFeedback(false, Tr(L"会话已变化，已取消排队操作并关闭保护",
@@ -6934,8 +6784,6 @@ struct TrainerEngine::Impl {
             h = Fnv1a64(&s.instanceGuid, sizeof(s.instanceGuid), h);
             h = Fnv1a64(&s.entityIndex, sizeof(s.entityIndex), h);
             h = Fnv1a64(&s.entityVersion, sizeof(s.entityVersion), h);
-            const bool inReach = s.distance <= 2.0f;
-            h = Fnv1a64(&inReach, sizeof(inReach), h);
             const uint8_t bits = static_cast<uint8_t>(
                 (s.isOpen ? 1u : 0u) |
                 (s.isDisabled ? 2u : 0u) |
@@ -7444,7 +7292,7 @@ struct TrainerEngine::Impl {
         if (forceBagRefresh.exchange(false) || (tickCounter % bagPeriod == 0)) {
             if (!RefreshBagAndCurrency(world) && world.access == WorldAccess::Coop && !cachedBagItems.empty()) {
                 // A transfer can temporarily invalidate the inventory without
-                // changing session identity. Do not keep armed supply slots.
+                // changing session identity. Discard stale handles immediately.
                 cachedBagItems = {};
                 lastBagHash = 0;
                 ++bagRevision;
@@ -7765,19 +7613,10 @@ struct TrainerEngine::Impl {
         next.playerCount = world.playerCount;
         if (world.access == WorldAccess::Coop) {
             next.coopAvailable = true;
-            next.coopKeys = coopKeys;
-            next.statusMessage = Tr(L"联机辅助", L"Co-op") + std::wstring(L" · P") +
+            next.statusMessage = Tr(L"联机", L"Co-op") + std::wstring(L" · P") +
                 std::to_wstring(world.playerRef) + L" · " + std::to_wstring(world.playerCount) + Tr(L" 人", L" active");
             next.attachDiagnosticDetail = next.statusMessage;
-            ManualControl request{};
-            {
-                SrwExclusiveLock lock(commandLock);
-                request = manualControl;
-                manualControl = {};
-            }
-            if (request.index >= 0) forceShortcutRefresh = true;
             ReadHeroSnapshot(world, next);
-            UpdateCoopAssists(next, request);
             CommitSnapshot(next);
             return;
         }
@@ -7836,8 +7675,6 @@ struct TrainerEngine::Impl {
         next.shortcutsRevision = shortcutsRevision;
         next.writeAllowed = next.inWorld && activeAccess == WorldAccess::Local && !stopRequested;
         writableRevision = next.writeAllowed ? worldRevision : 0;
-        coopRevision = next.coopAvailable && !stopRequested ? worldRevision : 0;
-        next.coopMask = coopRevision ? coopMask.load() : 0;
         next.lockHp = lockHp.load();
         next.lockStamina = lockStamina.load();
         next.infiniteFocus = infiniteFocus.load();
@@ -7896,14 +7733,6 @@ void TrainerEngine::SetEnglishUi(bool english) {
 LiveSnapshot TrainerEngine::GetSnapshot() const {
     SrwSharedLock guard(impl_->snapshotLock);
     return impl_->snapshot;
-}
-
-bool TrainerEngine::SetCoopAssist(uint64_t revision, CoopAssist action, bool enabled) {
-    return impl_->SetCoopAssist(revision, action, enabled);
-}
-
-bool TrainerEngine::RequestCoopInteract(uint64_t revision, int32_t guid, int32_t index, int32_t version) {
-    return impl_->RequestCoopInteract(revision, guid, index, version);
 }
 
 bool TrainerEngine::SetLockHp(uint64_t revision, bool enabled) {
