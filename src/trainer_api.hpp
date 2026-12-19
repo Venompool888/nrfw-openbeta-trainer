@@ -385,6 +385,7 @@ public:
 
     // Lifecycle
     bool Start(uintptr_t ownerWindow);
+    void RequestStop(); // signal before waiting for other window-owned services
     void Stop();
 
     // Language switch for live statusMessage & action toast messages (thread-safe)

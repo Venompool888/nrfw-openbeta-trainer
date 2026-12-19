@@ -69,6 +69,7 @@ struct Frame {
             ss.componentStride = sizeof(block.bytes);
             ss.denseBlockCapacity = 1;
             ss.denseBlockOffset = 8;
+            ss.denseBlockSize = ss.denseBlockOffset + ss.componentStride;
             ss.lookupPtr = uintptr_t(block.lookup);
             ss.denseBlockArray = uintptr_t(&block.ptr);
             ss.denseBlockArrayCount = 1;
@@ -112,6 +113,19 @@ struct Fixture {
     }
 };
 
+void RefreshFrames(TrainerEngine::Impl& engine, ActiveWorldContext& world, Fixture& game) {
+    world.game = uintptr_t(&game);
+    world.verifiedFrame = uintptr_t(&game.verified);
+    world.predictedFrame = uintptr_t(&game.predicted);
+    CHECK(InitFrameEcsHeader(engine.proc, world.verifiedFrame, world.verEcs));
+    CHECK(InitFrameEcsHeader(engine.proc, world.predictedFrame, world.predEcs));
+    CHECK(BindHeroToFrameCache(engine.proc, world.verEcs, world.hero));
+    CHECK(BindHeroToFrameCache(engine.proc, world.predEcs, world.hero));
+    world.verHealthLoc = GetHeroComponentLoc(engine.proc, world.verEcs, ids[1]);
+    world.predHealthLoc = GetHeroComponentLoc(engine.proc, world.predEcs, ids[1]);
+    CHECK(world.verHealthLoc.Valid() && world.predHealthLoc.Valid());
+}
+
 ActiveWorldContext Setup(TrainerEngine::Impl& engine, HANDLE parent, Fixture* game) {
     engine.ownerWindow = uintptr_t(CreateWindowW(L"STATIC", L"Lifetime test", WS_POPUP,
         0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
@@ -131,16 +145,8 @@ ActiveWorldContext Setup(TrainerEngine::Impl& engine, HANDLE parent, Fixture* ga
     engine.compIds.heroInventory = 7;
     engine.compIds.equipment = 8;
     ActiveWorldContext world{};
-    world.game = uintptr_t(game);
     world.hero = {1, INT32_MIN + 3};
-    world.verifiedFrame = uintptr_t(&game->verified);
-    world.predictedFrame = uintptr_t(&game->predicted);
-    CHECK(InitFrameEcsHeader(engine.proc, world.verifiedFrame, world.verEcs));
-    CHECK(InitFrameEcsHeader(engine.proc, world.predictedFrame, world.predEcs));
-    CHECK(BindHeroToFrameCache(engine.proc, world.verEcs, world.hero));
-    CHECK(BindHeroToFrameCache(engine.proc, world.predEcs, world.hero));
-    world.verHealthLoc = GetHeroComponentLoc(engine.proc, world.verEcs, ids[1]);
-    world.predHealthLoc = GetHeroComponentLoc(engine.proc, world.predEcs, ids[1]);
+    RefreshFrames(engine, world, *game);
     CHECK(engine.EnsureSimBridgeInstalled());
 
     engine.lockHp = engine.lockStamina = engine.infiniteFocus = true;
@@ -215,10 +221,104 @@ struct LocalTest {
     ActiveWorldContext world = Setup(engine, OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
         PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId()), &game);
 
+    SimBridgeMailbox& mailbox() {
+        return *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(game.slot) + kSimBridgePageSz);
+    }
+
+    void loseWindow() {
+        CHECK(DestroyWindow(HWND(engine.ownerWindow)));
+        engine.ownerWindow = 0;
+    }
+
+    void prepareReplacement(TrainerEngine::Impl& next) {
+        next.proc.moonknightVenompoolProcessHandle_ = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+            PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId());
+        next.proc.pid_ = GetCurrentProcessId();
+        next.simTargets = engine.simTargets;
+    }
+
     ~LocalTest() {
         DestroyWindow(HWND(engine.ownerWindow));
     }
 };
+
+// A complete, self-contained path from the runtime's static view to the
+// current session. It drives the real worker and public thread lifecycle.
+struct WorldView {
+    uintptr_t klass[24]{}, statics[5]{}, view[55]{}, handler[6]{};
+    uintptr_t session[138]{}, game[84]{}, frames[4]{}, players[10]{}, player[5]{};
+
+    void bind(TrainerEngine::Impl& engine, Fixture& f) {
+        klass[0xB8/8] = uintptr_t(statics);
+        statics[0x20/8] = uintptr_t(view);
+        view[0x1B0/8] = uintptr_t(handler);
+        handler[0x28/8] = uintptr_t(session);
+        session[0x10/8] = 4ull << 32; // state at +0x14 = Running
+        session[0x400/8] = 1;
+        session[0x448/8] = uintptr_t(game);
+        game[0x10/8] = uintptr_t(frames);
+        frames[0x10/8] = uintptr_t(&f.verified);
+        frames[0x18/8] = uintptr_t(&f.predicted);
+        view[0x70/8] = uintptr_t(players);
+        players[0x48/8] = uintptr_t(player);
+        std::memcpy(&player[0x18/8], &f.verified.info[2], sizeof(EntityRef));
+        player[0x20/8] = 1;
+
+        engine.gameAssembly.base = uintptr_t(klass);
+        engine.viewFrameClass = uintptr_t(klass);
+        engine.runtimeResolved = true;
+        engine.simTargets.shortcutReady = true;
+        ActiveWorldContext world{};
+        bool v = false, p = false;
+        CHECK(engine.proc.IsProcessAlive() && engine.proc.Pid() == GetCurrentProcessId());
+        CHECK(engine.ResolveActiveWorld(world, v, p) && v && p);
+    }
+};
+
+void WorkerExit() {
+    TrainerEngine trainer;
+    auto& engine = *trainer.impl_;
+    Fixture f;
+    WorldView view;
+    Setup(engine, OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
+        PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId()), &f);
+    const auto window = HWND(engine.ownerWindow);
+    engine.RestoreAllToggledFlags();
+    view.bind(engine, f);
+    CHECK(trainer.Start(uintptr_t(window)));
+    trainer.SetLockHp(true);
+    trainer.SetLockStamina(true);
+    trainer.SetInfiniteFocus(true);
+    trainer.SetInvincible(true);
+    trainer.SetInvisible(true);
+    trainer.SetInfiniteDurability(true);
+    const auto start = GetTickCount64();
+    while (true) {
+        const auto s = trainer.GetSnapshot();
+        if (s.inWorld && s.lockHp && s.lockStamina && s.infiniteFocus &&
+            s.invincible && s.invisible && s.infiniteDurability) break;
+        CHECK(GetTickCount64() - start < 3000);
+        Sleep(1);
+    }
+    f.tick();
+    f.verified.expect(true);
+    f.predicted.expect(true);
+    trainer.RequestStop();
+    CHECK(WaitForSingleObject(engine.threadHandle, 2500) == WAIT_OBJECT_0);
+    // A queued UI/network event can arrive before the service joins.
+    trainer.SetLockHp(true);
+    engine.EnqueueCommand(TrainerCommand{});
+    trainer.Stop();
+    trainer.Stop();
+    f.tick();
+    f.verified.expect(false);
+    f.predicted.expect(false);
+    const auto stopped = trainer.GetSnapshot();
+    CHECK(!stopped.connected && !stopped.inWorld && !stopped.lockHp && !stopped.infiniteDurability);
+    CHECK(!engine.HasAnyActiveOrPendingToggle() && engine.commandQueue.empty());
+    CHECK(DestroyWindow(window));
+    std::puts("PASS: public Start, stop signal and idempotent join drain the real worker");
+}
 
 void ManualRelease() {
     LocalTest t;
@@ -278,6 +378,70 @@ void MissingComponent() {
     std::puts("PASS: delayed restore retries after a transient component mismatch");
 }
 
+void InvalidStorage() {
+    LocalTest t;
+    auto& f = t.game.verified;
+    auto& ss = f.sets[ids[4]];
+    const auto original = ss;
+    const auto hero = f.blocks[4].entity;
+    for (int i = 0; i < 7; ++i) {
+        ss = original;
+        switch (i) {
+        case 0: ss.denseBlockOffset = 0; break;          // overlaps the entity header
+        case 1: ss.denseBlockSize = 8; break;
+        case 2: ss.count = 0; break;
+        case 3: ss.count = -1; break;
+        case 4: ss.componentStride = INT32_MAX; break;  // integer overflow
+        case 5: ss.denseBlockCapacity = INT32_MAX; break;
+        case 6: ss.componentFlags = 1; break;           // never a singleton
+        }
+        t.game.tick();
+        CHECK(f.blocks[4].entity == hero);
+        CHECK(f.blocks[4].bytes[0] == 1 && !f.blocks[4].dirty);
+        CHECK(!(t.mailbox().toggles.owned[0] & kToggleInvincible));
+        CHECK(!GetHeroComponentLoc(t.engine.proc, t.world.verEcs, ids[4]).Valid());
+    }
+    ss = original;
+    t.game.tick();
+    f.expect(true);
+    ss.count = 0;
+    t.loseWindow();
+    t.game.tick();
+    CHECK(f.blocks[4].bytes[0] == 0x11);
+    ss = original;
+    t.game.tick();
+    f.expect(false);
+    std::puts("PASS: malformed or empty storage is skipped on apply and retried on release");
+}
+
+void InvalidMask() {
+    LocalTest t;
+    auto& f = t.game.verified;
+    // One word per entity cannot hold component 94. An unrelated bit in
+    // the following mask word must not authorize a write.
+    f.field(0xBC, 0);
+    f.masks[2] = 1ull << (ids[1] % 64);
+    t.game.tick();
+    CHECK(f.blocks[1].bytes[0x48] == 0);
+    FrameEcsCache bad{};
+    CHECK(InitFrameEcsHeader(t.engine.proc, uintptr_t(&f), bad));
+    CHECK(BindHeroToFrameCache(t.engine.proc, bad, t.world.hero));
+    CHECK(!GetHeroComponentLoc(t.engine.proc, bad, ids[1]).Valid());
+    f.field(0xBC, 2);
+    for (int count : {-1, 4097}) {
+        f.field(0xD0, count);
+        t.game.tick();
+        CHECK(f.blocks[1].bytes[0x48] == 0);
+    }
+    f.field(0xD0, 176);
+    t.game.tick();
+    f.expect(true);
+    t.loseWindow();
+    t.game.tick();
+    f.expect(false);
+    std::puts("PASS: a short mask or invalid component table cannot authorize a toggle");
+}
+
 void NewHero() {
     LocalTest t;
     t.game.tick();
@@ -287,6 +451,7 @@ void NewHero() {
         frame->info[2] = t.world.hero;
         for (auto& block : frame->blocks) block.entity = t.world.hero;
     }
+    RefreshFrames(t.engine, t.world, t.game);
     t.game.tick();
     t.game.predicted.expect(true);         // replacement hero owns these bits
     t.game.verified.blocks[1].bytes[0x48] = 0;
@@ -329,9 +494,7 @@ void ReplacedWorld() {
     t.game.tick();
     t.engine.ReleaseToggleRequest();
     Fixture replacement;
-    t.world.game = uintptr_t(&replacement);
-    t.world.verifiedFrame = uintptr_t(&replacement.verified);
-    t.world.predictedFrame = uintptr_t(&replacement.predicted);
+    RefreshFrames(t.engine, t.world, replacement);
     replacement.slot = t.game.slot;
     t.engine.lockHp = t.engine.lockStamina = t.engine.infiniteFocus = false;
     t.engine.infiniteDurability = false;
@@ -400,6 +563,7 @@ void RemovedHero() {
         }
         f->blocks[1].bytes[0x48] = 0;
     }
+    RefreshFrames(t.engine, t.world, t.game);
     for (int i = 0; i < 3; ++i) {
         t.engine.ApplyRealTimeToggles(t.world);
         t.game.tick();
@@ -425,6 +589,299 @@ void NoBridge() {
     CHECK(t.game.verified.blocks[1].bytes[2] == 100);
     std::puts("PASS: unavailable bridge allows only non-persistent refills");
 }
+
+void CopyBeforePredictedUpdate() {
+    LocalTest t;
+    auto& v = t.game.verified;
+    auto& p = t.game.predicted;
+    t.game.slot(&t.game, v.data, nullptr);
+    v.expect(true);
+    p.expect(false);
+    // Quantum rollback copies the authoritative component data, but not the
+    // trainer's separate ownership record, before Predicted runs.
+    for (int i = 1; i <= 5; ++i) {
+        std::memcpy(p.blocks[i].bytes, v.blocks[i].bytes, sizeof(p.blocks[i].bytes));
+    }
+    t.game.slot(&t.game, p.data, nullptr);
+    p.expect(true);
+    CHECK(DestroyWindow(HWND(t.engine.ownerWindow)));
+    t.engine.ownerWindow = 0;
+    t.game.tick();
+    v.expect(false);
+    p.expect(false);
+    std::puts("PASS: resync between the two updates does not orphan copied bits");
+}
+
+void RollbackDuringRelease() {
+    LocalTest t;
+    t.game.tick();
+    t.loseWindow();
+    auto& v = t.game.verified;
+    auto& p = t.game.predicted;
+    t.game.slot(&t.game, p.data, nullptr); // Predicted resumed before Verified
+    p.expect(false);
+    v.expect(true);
+    for (int i = 1; i <= 5; ++i) {
+        std::memcpy(p.blocks[i].bytes, v.blocks[i].bytes, sizeof(p.blocks[i].bytes));
+    }
+    t.game.tick();
+    v.expect(false);
+    p.expect(false);
+    CHECK(!t.mailbox().toggles.NeedsRelease());
+    std::puts("PASS: rollback during reverse-order release cannot resurrect a lock");
+}
+
+void PartialCopy() {
+    LocalTest t;
+    auto& v = t.game.verified;
+    auto& p = t.game.predicted;
+    t.game.slot(&t.game, v.data, nullptr);
+    // Only the dirty Health block arrives before the owner disappears.
+    std::memcpy(p.blocks[1].bytes, v.blocks[1].bytes, sizeof(p.blocks[1].bytes));
+    t.loseWindow();
+    t.game.tick();
+    v.expect(false);
+    p.expect(false);
+    std::puts("PASS: a copied Health block alone cannot strand HP or prevent-death");
+}
+
+void SustainedUpdates() {
+    LocalTest t;
+    for (int i = 0; i < 4096; ++i) {
+        if (!(i % 32)) t.engine.ApplyRealTimeToggles(t.world);
+        t.game.tick();
+        t.game.verified.expect(true);
+        t.game.predicted.expect(true);
+    }
+    t.loseWindow();
+    t.game.tick();
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    std::puts("PASS: a live worker keeps its options across 8192 simulation callbacks");
+}
+
+void UpgradeAfterCrash() {
+    for (uint32_t previous : {6u, 7u}) {
+        LocalTest t;
+        t.game.tick();
+        t.loseWindow();
+        auto& mb = t.mailbox();
+        mb.stubVersion = previous;
+        mb.toggles.requested = 63;            // old layout, six toggle bits
+        *reinterpret_cast<uint32_t*>(uintptr_t(&mb) + 0xE4) = 0;
+        TrainerEngine::Impl next;
+        t.prepareReplacement(next);
+        const auto before = t.game.slot;
+        CHECK(!next.EnsureSimBridgeInstalled());
+        CHECK(t.game.slot == before);        // the old owner still needs a callback
+        t.game.tick();
+        t.game.verified.expect(false);
+        t.game.predicted.expect(false);
+        CHECK(next.EnsureSimBridgeInstalled());
+        CHECK(t.game.slot != before);
+        next.UninstallSimBridge();
+        CHECK(t.game.slot == &OriginalUpdate);
+    }
+    std::puts("PASS: upgrade drains a paused v6/v7 owner before replacing it");
+}
+
+void DifferentV6Layout() {
+    LocalTest t;
+    auto& mb = t.mailbox();
+    mb.stubVersion = 6;
+    mb.toggles = {};
+    *reinterpret_cast<uint32_t*>(uintptr_t(&mb) + 0xE4) = 0;
+    const uint64_t otherFields[] = {0x00007ff744532900ULL, 0x000001bd00001238ULL};
+    std::memcpy(&mb.toggles, otherFields, sizeof(otherFields));
+    const auto before = t.game.slot;
+    TrainerEngine::Impl next;
+    t.prepareReplacement(next);
+    CHECK(next.EnsureSimBridgeInstalled());
+    CHECK(t.game.slot != before);
+    CHECK(std::memcmp(&mb.toggles, otherFields, sizeof(otherFields)) == 0);
+    next.UninstallSimBridge();
+    std::puts("PASS: the alternate v6 command layout is never mistaken for live toggles");
+}
+
+void UpgradeRetiredHero() {
+    LocalTest t;
+    t.game.tick();
+    auto& mb = t.mailbox();
+    mb.stubVersion = 6;
+    mb.layoutTag = 0;
+    t.loseWindow();
+    // The previous owner will never see the removed hero again. The new
+    // world reuses the same EntityRef but both frame objects have changed.
+    Fixture replacement;
+    t.world.verifiedFrame = uintptr_t(&replacement.verified);
+    t.world.predictedFrame = uintptr_t(&replacement.predicted);
+    replacement.slot = t.game.slot;
+    replacement.tick();
+    CHECK(!mb.toggles.requested && mb.toggles.NeedsRelease());
+    TrainerEngine::Impl next;
+    t.prepareReplacement(next);
+    CHECK(!next.EnsureSimBridgeInstalled());  // no live world evidence yet
+    CHECK(!next.EnsureSimBridgeInstalled(&t.world)); // stale ECS cache
+    RefreshFrames(next, t.world, replacement);
+    CHECK(next.EnsureSimBridgeInstalled(&t.world));
+    CHECK(t.game.slot != replacement.slot);
+    t.game.verified.expect(true);
+    t.game.predicted.expect(true);
+    replacement.verified.expect(false);
+    replacement.predicted.expect(false);
+    next.UninstallSimBridge();
+    std::puts("PASS: retired legacy frames cannot block a new world indefinitely");
+}
+
+void LateForeignOwner() {
+    LocalTest t;
+    t.game.tick();
+    t.loseWindow();
+    t.game.tick();
+    TrainerEngine::Impl waiting;
+    t.prepareReplacement(waiting);
+    CHECK(waiting.EnsureSimBridgeInstalled());
+    TrainerEngine::Impl active;
+    Setup(active, OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
+        PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId()), &t.game);
+    t.game.tick();
+    auto& mb = t.mailbox();
+    const auto snapshot = mb;
+    waiting.UninstallSimBridge();
+    CHECK(std::memcmp(&mb, &snapshot, sizeof(mb)) == 0);
+    CHECK(DestroyWindow(HWND(active.ownerWindow)));
+    t.game.tick();
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    std::puts("PASS: an idle adopter cannot cancel the next live owner");
+}
+
+void UnknownBridge() {
+    LocalTest t;
+    auto& mb = t.mailbox();
+    mb.stubVersion = 123;
+    const auto before = t.game.slot;
+    const auto snapshot = mb;
+    TrainerEngine::Impl next;
+    t.prepareReplacement(next);
+    CHECK(!next.EnsureSimBridgeInstalled());
+    CHECK(t.game.slot == before && std::memcmp(&snapshot, &mb, sizeof(mb)) == 0);
+    t.engine.RestoreAllToggledFlags();
+    t.engine.UninstallSimBridge();
+    CHECK(t.game.slot == before && std::memcmp(&snapshot, &mb, sizeof(mb)) == 0);
+    std::puts("PASS: unknown layouts are untouched by both recovery and stop");
+}
+
+void StaleWriter() {
+    LocalTest t;
+    t.game.tick();
+    auto& mb = t.mailbox();
+    auto before = mb;
+    t.game.slot = &OriginalUpdate;
+    t.engine.lockHp = false;
+    t.engine.ApplyRealTimeToggles(t.world);
+    t.engine.RestoreAllToggledFlags();
+    t.engine.UninstallSimBridge();
+    CHECK(std::memcmp(&before, &mb, sizeof(mb)) == 0);
+    CHECK(t.game.slot == &OriginalUpdate);
+    std::puts("PASS: cached addresses cannot cancel or publish into a detached mailbox");
+}
+
+void PendingAfterCrash() {
+    LocalTest t;
+    t.game.tick();
+    auto& mb = t.mailbox();
+    mb.pendingSeq = 12;
+    mb.op = 0xFFFF;                          // never dispatch a real game command
+    t.loseWindow();
+    TrainerEngine::Impl next;
+    t.prepareReplacement(next);
+    CHECK(!next.EnsureSimBridgeInstalled());
+    CHECK(mb.cancelled != 0);
+    t.game.tick();
+    CHECK(mb.handledSeq == 12 && mb.resultCode == -4);
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    CHECK(next.EnsureSimBridgeInstalled());
+    next.UninstallSimBridge();
+    std::puts("PASS: reconnect cancels an unpublished result from a dead owner");
+}
+
+void StoppedWriter() {
+    LocalTest t;
+    t.game.tick();
+    t.game.verified.expect(true);
+    // No more successful publications, but the GUI has not been destroyed.
+    for (int i = 0; i < 1024; ++i) t.game.tick();
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    CHECK(!t.mailbox().toggles.requested && !t.mailbox().toggles.NeedsRelease());
+    // A valid writer should be able to rearm the same options.
+    t.engine.ApplyRealTimeToggles(t.world);
+    t.game.tick();
+    t.game.verified.expect(true);
+    t.game.predicted.expect(true);
+    t.loseWindow();
+    t.game.tick();
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    std::puts("PASS: a lost writer with a live window still releases both frames");
+}
+
+void StopDuringWork() {
+    LocalTest t;
+    t.game.tick();
+    t.engine.stopRequested = true;
+    auto& f = t.game.verified;
+    f.blocks[1].bytes[2] = 65;
+    f.item[0x10C] = 50;
+    t.engine.ApplyRealTimeToggles(t.world);
+    t.game.tick();
+    CHECK(f.blocks[1].bytes[2] == 65 && f.item[0x10C] == 50);
+    f.expect(false);
+    t.game.predicted.expect(false);
+    SimBridgeMailbox req{}, response{};
+    req.op = 0xFFFF;
+    const auto seq = t.mailbox().pendingSeq;
+    t.engine.InvokeSimBridge(req, response, 1);
+    CHECK(t.mailbox().pendingSeq == seq);
+    std::puts("PASS: shutdown blocks further refills and command publication");
+}
+
+void NoRestartAfterCrash() {
+    for (bool predictedFirst : {false, true}) {
+        LocalTest t;
+        t.game.tick();
+        auto& mb = t.mailbox();
+        mb.pendingSeq = 27;
+        mb.op = 0xFFFF;                   // a harmless, unknown command
+        t.loseWindow();
+        if (predictedFirst) {
+            t.game.slot(&t.game, t.game.predicted.data, nullptr);
+            CHECK(mb.handledSeq == 0);
+        }
+        t.game.tick();
+        CHECK(mb.handledSeq == 27 && mb.resultCode == kSimResCancelled);
+        t.game.verified.expect(false);
+        t.game.predicted.expect(false);
+    }
+    std::puts("PASS: owner loss cancels a pending command even without a restart");
+}
+
+void VanishedWindow() {
+    LocalTest t;
+    t.game.tick();
+    t.loseWindow();
+    auto& f = t.game.predicted;
+    f.blocks[1].bytes[2] = 70;
+    f.item[0x10C] = 55;
+    t.engine.ApplyRealTimeToggles(t.world);
+    t.game.tick();
+    CHECK(f.blocks[1].bytes[2] == 70 && f.item[0x10C] == 55);
+    f.expect(false);
+    t.game.verified.expect(false);
+    std::puts("PASS: the worker cannot refill once its owner window disappears");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -432,16 +889,28 @@ int main(int argc, char** argv) {
     if (argc == 4) return Writer(HANDLE(std::strtoull(argv[1], nullptr, 10)),
         reinterpret_cast<Fixture*>(std::strtoull(argv[2], nullptr, 10)),
         HANDLE(std::strtoull(argv[3], nullptr, 10)));
-    ForcedExit(false);
-    ForcedExit(true);
-    ManualRelease();
-    MissingComponent();
-    NewHero();
-    PausedExit();
-    RestartWhilePaused();
-    ReplacedWorld();
-    CommandIsolation();
-    LostBeforeFirstUpdate();
-    NoBridge();
-    RemovedHero();
+    struct Case { const char* name; void (*run)(); };
+#define CASE(name) Case{#name, &name}
+    const Case cases[] = {
+        {"ForcedExit", [] { ForcedExit(false); }},
+        {"JobExit", [] { ForcedExit(true); }},
+        CASE(ManualRelease), CASE(MissingComponent), CASE(NewHero), CASE(PausedExit),
+        CASE(RestartWhilePaused), CASE(ReplacedWorld), CASE(CommandIsolation),
+        CASE(LostBeforeFirstUpdate), CASE(NoBridge), CASE(RemovedHero),
+        CASE(CopyBeforePredictedUpdate), CASE(UpgradeAfterCrash), CASE(DifferentV6Layout),
+        CASE(UnknownBridge), CASE(StaleWriter), CASE(PendingAfterCrash),
+        CASE(UpgradeRetiredHero), CASE(LateForeignOwner), CASE(InvalidStorage), CASE(InvalidMask),
+        CASE(StoppedWriter), CASE(StopDuringWork), CASE(NoRestartAfterCrash), CASE(VanishedWindow),
+        CASE(RollbackDuringRelease), CASE(PartialCopy), CASE(SustainedUpdates), CASE(WorkerExit)
+    };
+#undef CASE
+    int ran = 0;
+    for (const auto& c : cases) {
+        if (argc == 1 || (argc == 2 && std::strcmp(argv[1], c.name) == 0)) {
+            c.run();
+            ++ran;
+        }
+    }
+    CHECK(ran != 0);
+    return 0;
 }

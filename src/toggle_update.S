@@ -1,9 +1,10 @@
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
 // Non-commercial attribution license. 100% FREE / NOT FOR SALE. See LICENSE and NOTICE.
 //
-// Part of CommandProcessingSystem.Update (SimBridge v6). This range is appended
+// Part of CommandProcessingSystem.Update (SimBridge v8). This range is appended
 // to the existing bridge, so it must be self-contained, with no relocations.
 // Win64: rcx = BridgeToggles*, rdx = the live Frame*. Called under inHookCount.
+// Returns nonzero if the owner disappeared or the worker stopped renewing.
 // Only follow the simulation's current ECS. The saved frame identities are
 // comparison keys, never pointers to dereference after a scene change.
 .intel_syntax noprefix
@@ -14,9 +15,10 @@ NrfwToggleUpdate:
     push rbx
     push rsi
     push rdi
-    sub rsp, 48                         // shadow space + PID / block index
+    sub rsp, 64                         // shadow space + temporary lookup state
     mov rbx, rcx
     mov rsi, rdx
+    mov dword ptr [rsp + 52], 0
     mov r11d, [rbx]                     // requested
     test r11d, r11d
     jz .Lframe
@@ -31,11 +33,29 @@ NrfwToggleUpdate:
     mov eax, [rsp + 32]
     cmp eax, [rbx + 24]
     jne .Lexpired
-    mov r11d, [rbx]
+    // The owner can still have a window after its worker has stopped.
+    // Spend one callback from the high word. Never overwrite a concurrent
+    // renewal or an explicit release from the worker.
+    mov eax, [rbx]
+.Lbudget:
+    mov r11d, eax
+    test eax, eax
+    jz .Lframe
+    sub r11d, 0x10000
+    jb .LbudgetExpired
+    lock cmpxchg [rbx], r11d
+    jne .Lbudget
     jmp .Lframe
+.LbudgetExpired:
+    xor r11d, r11d
+    lock cmpxchg [rbx], r11d
+    jne .Lbudget
+    jmp .Llost
 .Lexpired:
     xor r11d, r11d
     mov [rbx], r11d                     // latch off for BOTH frames
+.Llost:
+    mov dword ptr [rsp + 52], 1
 .Lframe:
     xor eax, eax
     cmp byte ptr [rsi + 0x18], 0
@@ -58,8 +78,13 @@ NrfwToggleUpdate:
     test ecx, ecx                       // only retire on a different LIVE entity
     jns .Lreturn
     mov byte ptr [rdi], 0
+    cmp byte ptr [rsi + 0x18], 0
+    jne .Lreturn
+    mov byte ptr [rbx + 6], 0
     jmp .Lreturn
 .Lentity:
+    cmp dword ptr [rsi + 0xD0], 4096    // includes negative table lengths
+    ja .Lreturn
     mov ecx, [rsi + 0xBC]               // component mask shift
     cmp ecx, 16
     ja .Lreturn
@@ -70,11 +95,28 @@ NrfwToggleUpdate:
     shl rax, cl
     lea rdx, [rdx + rax*8]
     mov [rsp + 40], rdx                 // start of this hero's mask words
+    mov eax, 64
+    shl eax, cl
+    mov [rsp + 36], eax                 // bits in this hero's mask
+    // When Verified won the race to apply an effect, the engine can copy
+    // those bits to Predicted before this callback. Check the snapshot BEFORE
+    // touching any field, even if the owner has already exited. Resolve a
+    // full snapshot or an individual resource block at the end of this pass.
+    mov dword ptr [rsp + 32], 0         // candidates, observed, set
+    cmp byte ptr [rsi + 0x18], 0
+    jne .Lfields
+    mov al, [rbx + 6]
+    mov [rsp + 32], al
+.Lfields:
     lea r8, [rbx + 56]                  // ToggleField[6]
 .Lfield:
     movzx r10d, byte ptr [r8 + 6]       // one ownership bit per field
+    mov al, [rsp + 32]
+    test al, al
+    jnz .Lselect
     mov al, [rdi]
     or al, r11b
+.Lselect:
     test al, r10b
     jz .Lnext
 
@@ -84,6 +126,8 @@ NrfwToggleUpdate:
     test eax, eax
     jle .Lnext
     cmp eax, [rsi + 0xD0]
+    jae .Lnext
+    cmp eax, [rsp + 36]
     jae .Lnext
     mov rdx, [rsp + 40]
     bt qword ptr [rdx], rax
@@ -100,7 +144,18 @@ NrfwToggleUpdate:
     movzx ecx, byte ptr [r8 + 4]
     cmp [r9 + 4], ecx                   // stride must include the entire flag byte
     jle .Lnext
-    cmp dword ptr [r9 + 0x14], 0
+    movsxd rcx, dword ptr [r9 + 0x0C]   // block capacity
+    test ecx, ecx
+    jle .Lnext
+    lea rdx, [rcx*8]                    // EntityRef[] must precede payload
+    movsxd rax, dword ptr [r9 + 0x14]
+    cmp rax, rdx
+    jl .Lnext
+    movsxd rdx, dword ptr [r9 + 4]
+    imul rdx, rcx                       // 64-bit bounds, including last slot
+    add rdx, rax
+    movsxd rax, dword ptr [r9 + 0x10]
+    cmp rax, rdx
     jl .Lnext
     mov rdx, [r9 + 0x18]
     test rdx, rdx
@@ -109,14 +164,13 @@ NrfwToggleUpdate:
     movzx eax, word ptr [rdx + rax*2]
     cmp eax, 0xFFFF
     je .Lnext
-    mov ecx, [r9 + 0x0C]
-    test ecx, ecx
-    jle .Lnext
+    cmp eax, [r9 + 0x50]                // dense index < current component count
+    jge .Lnext
     xor edx, edx
     div ecx                             // eax = block, edx = slot
     cmp eax, [r9 + 0x40]
     jge .Lnext
-    mov [rsp + 36], eax
+    mov [rsp + 48], eax
     mov rcx, [r9 + 0x38]
     test rcx, rcx
     jz .Lnext
@@ -133,16 +187,47 @@ NrfwToggleUpdate:
     add rcx, rax
     mov al, [r8 + 5]                    // mask in the low byte of this field
 
+    cmp byte ptr [rsp + 32], 0
+    je .Lapply
+    or [rsp + 33], r10b
+    test [rcx], al
+    jz .Lnext
+    or [rsp + 34], r10b
+    jmp .Lnext
+.Lapply:
     test r11b, r10b
     jz .Lrelease
-    test [rcx], al
+    mov dl, al
+    mov al, [rcx]
+    test al, dl
     jnz .Lnext                          // already present: don't claim game-owned bits
+    or dl, al
+    lock cmpxchg [rcx], dl              // record ownership only after a real 0 -> 1
+    jne .Lnext                          // another writer won, retry on next update
+    cmp byte ptr [rsi + 0x18], 0
+    je .Lclaim
+    test [rbx + 4], r10b
+    jnz .Lclaim
+    test [rbx + 5], r10b
+    jnz .Lclaim
+    mov edx, r11d
+    shr edx, 8
+    and dl, r10b
+    or [rbx + 6], dl                    // only if Predicted was clear on enable
+.Lclaim:
     or [rdi], r10b
-    lock or [rcx], al
     jmp .Ldirty
 .Lrelease:
+    cmp byte ptr [rsi + 0x18], 0
+    jne .Lretire
+    test [rbx + 4], r10b
+    jnz .Lclear                         // Verified could still copy it back
+.Lretire:
     not r10b
     and [rdi], r10b
+.Lclear:
+    test [rcx], al
+    jz .Lnext
     not al
     lock and [rcx], al                  // preserve concurrent unrelated reasons
 .Ldirty:
@@ -151,15 +236,36 @@ NrfwToggleUpdate:
     mov rcx, [r9 + 0x48]
     test rcx, rcx
     jz .Lnext
-    mov eax, [rsp + 36]
+    mov eax, [rsp + 48]
     lock bts qword ptr [rcx], rax
 .Lnext:
     add r8, 8
     lea rax, [rbx + 104]
     cmp r8, rax
     jb .Lfield
+    cmp byte ptr [rsp + 32], 0
+    je .Lreturn
+    mov al, [rsp + 33]
+    mov dl, [rsp + 34]
+    cmp al, dl
+    je .Lcopy                           // all observable candidates were copied
+    // Resource-only dirty blocks can arrive separately. HP and prevent-death
+    // share Health. Preserve ambiguous action/AI reasons in mixed snapshots.
+    test dl, 1
+    jz .Lresources
+    and dl, 0x0F                        // HP, stamina, focus and prevent-death
+    jmp .Lcopy
+.Lresources:
+    and dl, 0x07                        // HP, stamina, focus
+.Lcopy:
+    or [rdi], dl
+    not al
+    and [rbx + 6], al                   // retry any unavailable components
+    mov byte ptr [rsp + 32], 0
+    jmp .Lfields
 .Lreturn:
-    add rsp, 48
+    mov eax, [rsp + 52]
+    add rsp, 64
     pop rdi
     pop rsi
     pop rbx

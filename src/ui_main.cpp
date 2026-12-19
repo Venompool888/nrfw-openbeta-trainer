@@ -2331,6 +2331,7 @@ private:
     void Shutdown() {
         if (shutdownDone_) return;
         shutdownDone_ = true;
+        moonknightEngine_.RequestStop();
         if (hLanDlg_) {
             DestroyWindow(hLanDlg_);
             hLanDlg_ = nullptr;
