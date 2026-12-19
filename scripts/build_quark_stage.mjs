@@ -50,6 +50,7 @@ function parseArgs(argv) {
   const opts = {
     version: '0.3.7',
     exe: null,
+    apk: null,
     out: null,
     tab0: null,
     tab1: null,
@@ -61,6 +62,7 @@ function parseArgs(argv) {
     const v = argv[i + 1];
     if (k === '--version' && v) { opts.version = v; i++; }
     else if (k === '--exe' && v) { opts.exe = path.resolve(v); i++; }
+    else if (k === '--apk' && v) { opts.apk = path.resolve(v); i++; }
     else if (k === '--out' && v) { opts.out = path.resolve(v); i++; }
     else if (k === '--tab0' && v) { opts.tab0 = path.resolve(v); i++; }
     else if (k === '--tab1' && v) { opts.tab1 = path.resolve(v); i++; }
@@ -69,6 +71,12 @@ function parseArgs(argv) {
   }
   if (!opts.exe) {
     opts.exe = path.join(trainerRoot, 'dist', `NRFW_OpenBeta_Trainer_v${opts.version}.exe`);
+  }
+  if (!opts.apk) {
+    const candidateApk = path.join(trainerRoot, 'dist', `NRFW_OpenBeta_Companion_v${opts.version}.apk`);
+    if (fs.existsSync(candidateApk)) {
+      opts.apk = candidateApk;
+    }
   }
   if (!opts.out) {
     opts.out = path.join(trainerRoot, 'dist', `quark_stage_v${opts.version}`);
@@ -826,8 +834,11 @@ async function buildVisualGuidePng(opts, outPngPath) {
   }
 }
 
-function buildPinnedMustReadTxt(version, exeSize, exeSha256) {
+function buildPinnedMustReadTxt(version, exeSize, exeSha256, apkInfo) {
   const exeName = `NRFW_OpenBeta_Trainer_v${version}.exe`;
+  const apkBlock = apkInfo
+    ? `\r\n  * ${apkInfo.name} (${apkInfo.size.toLocaleString('en-US')} 字节)\r\n    SHA-256: ${apkInfo.sha256}`
+    : '';
   return `====================================================================
 《恶意不息 (No Rest for the Wicked)》职业公测（Open Beta）外部修改器
 ====================================================================
@@ -839,15 +850,16 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256) {
 ■ 工具特点：真正单文件 .exe · 免放游戏目录 · 零外部运行库 · 纯外部不注入 · 退出自动还原
 ■ 永久链接说明：本夸克分享链接【永久有效、免提取码】！
   每次更新都会自动清理旧版、只保留最新版本，收藏这一个链接即可，永远不用再找新链接：
-  -> 修改器永久夸克链接：${LINKS.trainerQuark}
-  -> 海外 GitHub 下载：  ${LINKS.trainerGithub}
+  -> 修改器与安卓伴侣永久夸克链接：${LINKS.trainerQuark}
+  -> 海外 GitHub 下载：            ${LINKS.trainerGithub}
 
 ====================================================================
 【10 秒上手：3 步直接使用（绝对不会装错）】
 ====================================================================
-1. 直接下载本目录下的唯一程序：【${exeName}】
+1. 直接下载本目录下的程序：【${exeName}】（电脑端修改器）
    * 放在桌面或电脑任意文件夹即可——【不需要】放到游戏安装目录！
    * 不需要解压、不需要安装任何运行库或额外配置文件。
+   * 如需手机实时遥控，可同时下载安卓伴侣：【NRFW_OpenBeta_Companion_v${version}.apk】
 
 2. 启动 Steam《恶意不息》Open Beta 并进入游戏世界，然后双击运行【${exeName}】。
    * 顶部状态栏亮绿显示「已连接 · PID · V+P」并跳出实时血量/体力/专注数值，即表示连接成功！
@@ -865,11 +877,23 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256) {
    * 【检测升级】：直连 GitHub 检测新版（可连通时显示更新按钮并打开最新 Release），永久保留夸克更新地址，并支持一键「F9 热重载汉化」。
 
 ====================================================================
+【手机 App 与网页版实时遥控连接教程（推荐同一 Wi-Fi / 同一局域网）】
+====================================================================
+* 请将电脑与手机连接到【同一个 Wi-Fi 或同一局域网】（电脑插网线 + 手机连同路由器 Wi-Fi 同属一个局域网）。
+1. 电脑端点击顶栏「网页」按钮（远程服务默认严格关闭，每次启动需手动开启）。
+2. 首次使用点击「申请放行防火墙 (UAC)」，为当前程序放行 TCP 入站与 mDNS (UDP 5353) 入站规则（覆盖 Private/Domain/Public，动态端口与 VPN 网卡均有效；随时可点「移除放行规则」撤销）。
+3. 点击「启动服务」（端口留 0 由系统分配随机空闲端口，可选 4 位配对 PIN 码）。
+4. 手机端任选一种方式连接：
+   - 安卓 App 自动发现（推荐）：安装 NRFW_OpenBeta_Companion_v${version}.apk，同 Wi-Fi 打开即通过 mDNS 自动发现电脑，点击「连接」。
+   - 扫码免安装网页版：用 App「扫码配对」或手机相机/浏览器扫码，自动跳转 Material 3 手机网页版 (/mobile/) 或桌面版 (/pc/)。
+   - VPN 组网（Tailscale/ZeroTier/WireGuard）：电脑端下拉框切换到 [VPN] 网卡后扫码（内含主备多 IP 自动探测），或手动填 VPN IP + 动态端口 + PIN。
+
+====================================================================
 【想看图解教程 / 杀软放行 / 常见问题？】
 ====================================================================
 点进本目录的文件夹：【01_使用图文指南与说明书】（网盘内无需下载，直接点开就能看）：
   - 01_一图看懂使用_高清功能图解.png   （2.5K 高清一图看懂全部功能与操作步骤）
-  - 02_详细使用说明与常见问题FAQ.txt    （热键、Defender 误报放行、安全保护与排查指南）
+  - 02_详细使用说明与常见问题FAQ.txt    （热键、手机连接教程、Defender 误报放行与排查指南）
   - 03_更新日志_v${version}.txt               （v${version} 完整更新日志与 SHA-256 校验）
 
 ====================================================================
@@ -884,7 +908,7 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256) {
 【v${version} 文件完整性校验 (SHA-256)】
 ====================================================================
   * ${exeName} (${exeSize.toLocaleString('en-US')} 字节)
-    SHA-256: ${exeSha256}
+    SHA-256: ${exeSha256}${apkBlock}
 `;
 }
 
@@ -988,8 +1012,11 @@ A：1) 电脑与手机连接到【同一个 Wi-Fi / 同一局域网】（电脑�
 `;
 }
 
-function buildChangelogTxt(version, exeSize, exeSha256) {
+function buildChangelogTxt(version, exeSize, exeSha256, apkInfo) {
   const exeName = `NRFW_OpenBeta_Trainer_v${version}.exe`;
+  const apkChecksumBlock = apkInfo
+    ? `\r\n  文件名：${apkInfo.name}\r\n  大小：  ${apkInfo.size.toLocaleString('en-US')} 字节 (${(apkInfo.size / 1024 / 1024).toFixed(2)} MB)\r\n  SHA-256: ${apkInfo.sha256}`
+    : '';
   return `====================================================================
 《恶意不息》Open Beta 外部修改器 - 更新日志 (v${version})
 ====================================================================
@@ -1111,7 +1138,7 @@ function buildChangelogTxt(version, exeSize, exeSha256) {
 --------------------------------------------------------------------
   文件名：${exeName}
   大小：  ${exeSize.toLocaleString('en-US')} 字节 (${(exeSize / 1024 / 1024).toFixed(2)} MB)
-  SHA-256: ${exeSha256}
+  SHA-256: ${exeSha256}${apkChecksumBlock}
 `;
 }
 
@@ -1131,10 +1158,22 @@ async function main() {
   const guideDir = path.join(opts.out, '01_使用图文指南与说明书');
   fs.mkdirSync(guideDir, { recursive: true });
 
-  // 1. Copy single-file executable
+  // 1. Copy single-file executable (and optional Android Companion APK)
   const exeName = `NRFW_OpenBeta_Trainer_v${opts.version}.exe`;
   const stagedExePath = path.join(opts.out, exeName);
   fs.copyFileSync(opts.exe, stagedExePath);
+
+  let apkInfo = null;
+  if (opts.apk && fs.existsSync(opts.apk)) {
+    const apkName = `NRFW_OpenBeta_Companion_v${opts.version}.apk`;
+    const stagedApkPath = path.join(opts.out, apkName);
+    fs.copyFileSync(opts.apk, stagedApkPath);
+    apkInfo = {
+      name: apkName,
+      size: fs.statSync(stagedApkPath).size,
+      sha256: sha256HexUpper(stagedApkPath),
+    };
+  }
 
   // 2. Render 2560x1440 dark-gold visual guide PNG (optional --skip-guide when UI is unchanged)
   const guidePngPath = path.join(guideDir, '01_一图看懂使用_高清功能图解.png');
@@ -1149,14 +1188,17 @@ async function main() {
   const faqTxtPath = path.join(guideDir, '02_详细使用说明与常见问题FAQ.txt');
   const changelogTxtPath = path.join(guideDir, `03_更新日志_v${opts.version}.txt`);
 
-  writeTextCrlf(pinnedTxtPath, buildPinnedMustReadTxt(opts.version, exeSize, exeSha256));
+  writeTextCrlf(pinnedTxtPath, buildPinnedMustReadTxt(opts.version, exeSize, exeSha256, apkInfo));
   writeTextCrlf(faqTxtPath, buildFaqTxt(opts.version));
-  writeTextCrlf(changelogTxtPath, buildChangelogTxt(opts.version, exeSize, exeSha256));
+  writeTextCrlf(changelogTxtPath, buildChangelogTxt(opts.version, exeSize, exeSha256, apkInfo));
 
   console.log('\n=== Quark Stage Package Ready ===');
   console.log(`Output folder : ${opts.out}`);
   console.log(`  - ${path.basename(pinnedTxtPath)} (${fs.statSync(pinnedTxtPath).size} B)`);
   console.log(`  - ${exeName} (${exeSize.toLocaleString('en-US')} B, SHA-256: ${exeSha256})`);
+  if (apkInfo) {
+    console.log(`  - ${apkInfo.name} (${apkInfo.size.toLocaleString('en-US')} B, SHA-256: ${apkInfo.sha256})`);
+  }
   console.log(`  - 01_使用图文指南与说明书/`);
   if (!opts.skipGuide && fs.existsSync(guidePngPath)) {
     console.log(`      - 01_一图看懂使用_高清功能图解.png (${fs.statSync(guidePngPath).size.toLocaleString('en-US')} B)`);

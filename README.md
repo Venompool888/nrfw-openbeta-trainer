@@ -43,7 +43,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 | Package | International (GitHub Releases) | China Mainland (Quark Drive · No Passcode) |
 | --- | --- | --- |
 | **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.3.7.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) |
-| **Android Companion App (`NRFW_OpenBeta_Companion_v0.3.7.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | — |
+| **Android Companion App (`NRFW_OpenBeta_Companion_v0.3.7.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) |
 | **Companion Chinese Patch (`nrfw_zh`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/41f4b68413eb) |
 
 ---
