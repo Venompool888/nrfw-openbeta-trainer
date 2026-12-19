@@ -1223,7 +1223,9 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
             for (size_t i = 0; i < snap.shortcuts->size(); ++i) {
                 const ShortcutSnapshot& sc = (*snap.shortcuts)[i];
                 if (i > 0) out.push_back(',');
-                out += "{\"entityIndex\":";
+                out += "{\"worldId\":";
+                AppendJsonU64(out, sc.worldId);
+                out += ",\"entityIndex\":";
                 AppendJsonI64(out, sc.entityIndex);
                 out += ",\"entityVersion\":";
                 AppendJsonI64(out, sc.entityVersion);
@@ -1239,6 +1241,10 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
                 AppendJsonBool(out, sc.isReusable);
                 out += ",\"isDisabled\":";
                 AppendJsonBool(out, sc.isDisabled);
+                out += ",\"canOpen\":";
+                AppendJsonBool(out, sc.canOpen);
+                out += ",\"canClose\":";
+                AppendJsonBool(out, sc.canClose);
                 out += ",\"isMatchedCatalog\":";
                 AppendJsonBool(out, sc.isMatchedCatalog);
                 out += ",\"requiresKey\":";
@@ -2716,21 +2722,45 @@ struct RemoteServer::Impl {
             return;
         }
 
-        if (path == "/api/shortcuts/trigger") {
-            int32_t instanceGuid = 0, entityIndex = -1, entityVersion = 0, kindVal = 0;
-            bool isReusable = false;
-            if (!TryGetInt32(root, "instanceGuid", instanceGuid) &&
-                !TryGetInt32(root, "entityIndex", entityIndex)) {
-                SendJsonError(s, 400, "Bad Request", "missing_shortcut_id");
+        if (path == "/api/shortcuts/trigger" || path == "/api/shortcuts/close") {
+            // Legacy /trigger with no action always means Open. A misspelled or
+            // contradictory action must never silently invoke the opposite method.
+            for (const auto key : {"action", "instanceGuid", "entityIndex", "entityVersion", "worldId"}) {
+                if (std::count_if(root.objVal.begin(), root.objVal.end(),
+                        [key](const auto& entry) { return entry.first == key; }) > 1) {
+                    SendJsonError(s, 400, "Bad Request", "ambiguous_shortcut_request");
+                    return;
+                }
+            }
+            const bool closeRoute = path == "/api/shortcuts/close";
+            std::string action = closeRoute ? "close" : "open";
+            if (root.Find("action") &&
+                (!TryGetString(root, "action", action) ||
+                 (action != "open" && action != "close") || (closeRoute && action != "close"))) {
+                SendJsonError(s, 400, "Bad Request", "invalid_shortcut_action");
                 return;
             }
-            TryGetInt32(root, "entityIndex", entityIndex);
-            TryGetInt32(root, "entityVersion", entityVersion);
-            TryGetInt32(root, "kind", kindVal);
-            TryGetBool(root, "isReusable", isReusable);
-            const auto kind = static_cast<ShortcutKind>(std::clamp(kindVal, 0, 12));
-            engine->RequestTriggerShortcut(instanceGuid, entityIndex, entityVersion, kind, isReusable);
-            SendJsonOk(s);
+            int64_t guid = 0, index = -1, version = 0, worldId = 0;
+            if (root.Find("worldId") && (!TryGetInt64(root, "worldId", worldId) || worldId <= 0)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_shortcut_world");
+                return;
+            }
+            if (!TryGetInt64(root, "instanceGuid", guid) || !guid || guid < INT32_MIN || guid > INT32_MAX) {
+                SendJsonError(s, 400, "Bad Request", "invalid_shortcut_id");
+                return;
+            }
+            if ((root.Find("entityIndex") || root.Find("entityVersion")) &&
+                (!TryGetInt64(root, "entityIndex", index) || !TryGetInt64(root, "entityVersion", version) ||
+                 !((index == -1 && version == 0) ||
+                   (index >= 0 && index <= INT32_MAX && version >= INT32_MIN && version < 0)))) {
+                SendJsonError(s, 400, "Bad Request", "invalid_shortcut_entity");
+                return;
+            }
+            const bool ok = engine->RequestTriggerShortcut(
+                static_cast<int32_t>(guid), static_cast<int32_t>(index), static_cast<int32_t>(version),
+                action == "close" ? ShortcutAction::Close : ShortcutAction::Open, static_cast<uint64_t>(worldId));
+            if (ok) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
 

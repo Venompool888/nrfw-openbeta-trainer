@@ -46,6 +46,20 @@ function readInitialPin() {
   }
 }
 
+// Bridge availability and world changes can arrive between full radar snapshots.
+export function shortcutViewKey(snapshot) {
+  if (!snapshot?.inWorld) return '';
+  return [snapshot.shortcutsRevision, snapshot.shortcutBridgeReady,
+          snapshot.shortcuts?.length, snapshot.shortcuts?.[0]?.worldId].join(':');
+}
+
+// Only a host that reports explicit capabilities understands directional actions.
+export function canUseShortcut(snapshot, shortcut, action) {
+  if (!snapshot?.inWorld || !shortcut || shortcut.isDisabled ||
+      (!snapshot.shortcutBridgeReady && shortcut.kind !== 10)) return false;
+  return action === 'open' ? shortcut.canOpen === true : action === 'close' && shortcut.canClose === true;
+}
+
 export class TrainerApiClient {
   constructor(options = {}) {
     const win = typeof window !== 'undefined' ? window : {};
@@ -306,6 +320,7 @@ export class TrainerApiClient {
 
   _handleSnapshot(data) {
     if (!data || typeof data !== 'object') return;
+    if (data.inWorld === false) data.shortcuts = [];
     if (Array.isArray(data.bagItems)) {
       for (const bi of data.bagItems) {
         if (bi.itemGuid !== undefined) bi.itemGuid = String(bi.itemGuid);
@@ -343,8 +358,9 @@ export class TrainerApiClient {
       if (!Array.isArray(data.bagItems) && Array.isArray(this.lastSnapshot.bagItems)) {
         merged.bagItems = this.lastSnapshot.bagItems;
       }
-      if (!Array.isArray(data.shortcuts) && Array.isArray(this.lastSnapshot.shortcuts)) {
-        merged.shortcuts = this.lastSnapshot.shortcuts;
+      if (merged.inWorld === false || (!Array.isArray(data.shortcuts) &&
+          merged.shortcutsRevision !== this.lastSnapshot.shortcutsRevision)) {
+        merged.shortcuts = [];
       }
       this.lastSnapshot = merged;
     } else {
@@ -491,6 +507,7 @@ export class TrainerApiClient {
     this._stopPolling();
     this._clearSseRetry();
     this._stopShortcutsHeartbeat();
+    this._shortcutsActive = false;
   }
 
   // ---- Core & Progression ----
@@ -661,8 +678,13 @@ export class TrainerApiClient {
     return this._postAction('/api/shortcuts/refresh', {});
   }
 
-  triggerShortcut(req) {
-    return this._postAction('/api/shortcuts/trigger', {
+  async triggerShortcut(req, action = 'open') {
+    if (action !== 'open' && action !== 'close') throw new TypeError('Invalid shortcut action');
+    // Older hosts ignore the action field on /trigger. Use a distinct route for Close.
+    const path = action === 'close' ? '/api/shortcuts/close' : '/api/shortcuts/trigger';
+    return this._postAction(path, {
+      action,
+      worldId: req.worldId,
       instanceGuid: Number(req.instanceGuid) || 0,
       entityIndex: Number(req.entityIndex ?? -1),
       entityVersion: Number(req.entityVersion) || 0,
