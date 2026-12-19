@@ -1,5 +1,5 @@
 // ============================================================================
-// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// Copyright (c) 2026 MoonKnight (Venompool888). All Rights Reserved.
 // NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
 //                    https://pan.quark.cn/s/1815c6081126
@@ -103,7 +103,29 @@ enum class UiSprite : uint16_t {
     IconSearch                   = 58u, // 32x32 - Distressed painterly search magnifying glass
     IconIchor                    = 59u, // 40x48 - Plague Ichor crest emblem
     IconPlagueSkull              = 60u, // 48x48 - Plague skull emblem
-    Count                        = 61u
+    CanvasWashUmber              = 61u, // 639x332 - Full-bleed warm dark umber-parchment painterly canvas wash (edge-cropped seamless)
+    CanvasWashMist               = 62u, // 640x360 - Full-bleed calm dark obsidian-charcoal atmospheric mist backdrop
+    NavTabShortcuts              = 63u, // 40x40 - Navigation icon: Nearby Shortcuts / Map scroll (matches uiMenuHub style)
+    IconShortcutDoor             = 64u, // 40x40 - Hand-painted arched stone shortcut doorway icon
+    IconWhisperSwirl             = 65u, // 40x40 - Official Cerim Whisper circular swirl emblem
+    IconLanOnline                = 66u, // 40x40 - Hand-painted golden globe with Cerim compass filigree (LAN active)
+    IconLanOffline               = 67u, // 40x40 - Muted silver-ash slashed globe with filigree (LAN stopped)
+    IconRealmGlobe               = 68u, // 40x40 - Distressed cream-silver globe icon for quiet top-bar LAN control
+    TabActiveWash                = 69u, // 150x52 - Borderless soft warm champagne-gold painterly highlight wash (faded edges)
+    RowSelectedLines             = 70u, // 359x66 - Border-light fading top & bottom antique-cream whisper lines (no vertical walls)
+    HeaderBannerEmber            = 71u, // 512x54 - Warm translucent ember-gold painterly banner with glowing chevron tip
+    DividerFiligreeGold          = 72u, // 480x17 - Warm antique-gold distressed hairline with intertwined Cerim knot flourish
+    DividerTitleDiamond          = 73u, // 401x48 - Left-anchored delicate Cerim diamond crest extending into a fading hairline
+    OrnamentTabFleur             = 74u, // 56x25 - Minimalist champagne-gold Cerim chevron-fleur accent
+    ToggleDiamondOff             = 75u, // 36x36 - Dark recessed obsidian diamond with delicate filigree (toggle OFF)
+    ToggleDiamondOn              = 76u, // 36x36 - Burnished antique-gold painterly filled diamond (toggle ON)
+    PipDiamondOff                = 77u, // 24x24 - Hollow distressed antique-cream diamond pip (inactive indicator)
+    PipDiamondOn                 = 78u, // 24x24 - Luminous softly glowing warm-cream/gold diamond pip (active tab/status)
+    IconArrowChevron             = 79u, // 32x32 - Warm-parchment Cerim right-pointing double-chevron indicator
+    IconVitalHealth              = 80u, // 32x32 - Painterly dusty-rose diamond heart icon for HP bar
+    IconVitalStamina             = 81u, // 32x32 - Painterly moss-green stamina boot icon for Stamina bar
+    IconVitalFocus               = 82u, // 32x32 - Painterly burnished-amber focus diamond icon for Focus bar
+    Count                        = 83u
 };
 
 // Returns the NPAK directory entry index for a UI kit sprite.

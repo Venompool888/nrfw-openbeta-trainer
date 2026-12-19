@@ -40,14 +40,24 @@ namespace {
 
 struct ScopedHandle {
     HANDLE h = nullptr;
+    ScopedHandle() noexcept = default;
     explicit ScopedHandle(HANDLE handle) noexcept : h(handle) {}
     ~ScopedHandle() {
-        if (h != nullptr && h != INVALID_HANDLE_VALUE) {
-            CloseHandle(h);
-        }
+        Reset();
     }
     ScopedHandle(const ScopedHandle&) = delete;
     ScopedHandle& operator=(const ScopedHandle&) = delete;
+    void Reset(HANDLE newHandle = nullptr) noexcept {
+        if (h != nullptr && h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+        h = newHandle;
+    }
+    HANDLE Release() noexcept {
+        HANDLE tmp = h;
+        h = nullptr;
+        return tmp;
+    }
     bool Valid() const noexcept { return h != nullptr && h != INVALID_HANDLE_VALUE; }
 };
 
@@ -1225,7 +1235,7 @@ bool LoadRuntimeItemTables(
 // ============================================================================
 
 constexpr uint64_t kSimBridgeMagic   = 0x314E52545746524EULL; // "NRFWTRN1"
-constexpr uint32_t kSimBridgeVersion = 5u;
+constexpr uint32_t kSimBridgeVersion = 6u;
 constexpr size_t   kSimBridgePageSz  = 0x1000;
 constexpr size_t   kSimBridgeAllocSz = 0x2000;
 constexpr size_t   kSimBridgeMaxRecipeBatch = 64u;
@@ -1390,6 +1400,48 @@ int32_t MaxSafeForcedRarity(const CatalogItem* item, ItemCat fallbackCat) noexce
     return 2;
 }
 
+// The worker publishes requested LAST, after binding an idle bridge. Only the
+// simulation may set persistent bits, and it tracks ownership per live frame.
+// Keep these offsets in sync with toggle_update.S.
+enum ToggleBit : uint8_t {
+    kToggleHp = 1 << 0,
+    kToggleStamina = 1 << 1,
+    kToggleFocus = 1 << 2,
+    kTogglePreventDeath = 1 << 3,
+    kToggleInvincible = 1 << 4,
+    kToggleInvisible = 1 << 5,
+};
+
+struct ToggleField {
+    int32_t component;
+    uint8_t offset;
+    uint8_t mask;
+    uint8_t request;
+    uint8_t reserved = 0;
+};
+
+struct ToggleBinding {
+    uintptr_t getWindowThreadProcessId;
+    uintptr_t window;
+    DWORD pid;
+    DWORD tid;
+    EntityRef hero;
+    uintptr_t frames[2];
+    ToggleField fields[6];
+};
+
+struct alignas(8) BridgeToggles {
+    uint32_t requested;
+    uint8_t owned[2];
+    uint16_t reserved;
+    ToggleBinding binding;
+};
+static_assert(sizeof(ToggleField) == 8 && offsetof(ToggleField, request) == 6);
+static_assert(offsetof(BridgeToggles, owned) == 4 && offsetof(BridgeToggles, binding) == 8);
+static_assert(offsetof(ToggleBinding, window) == 8 && offsetof(ToggleBinding, pid) == 16);
+static_assert(offsetof(ToggleBinding, hero) == 24 && offsetof(ToggleBinding, frames) == 32);
+static_assert(offsetof(ToggleBinding, fields) == 48 && sizeof(ToggleBinding) == 96);
+
 struct alignas(8) SimBridgeMailbox {
     uint64_t magic;                  // +0x00
     uint32_t stubVersion;            // +0x08
@@ -1450,6 +1502,7 @@ struct alignas(8) SimBridgeMailbox {
     uint32_t recipeProcessedCount;   // +0x120: output count of non-zero GUIDs passed to MarkItemKnown
     uint32_t pad124;                 // +0x124
     int64_t  recipeGuids[kSimBridgeMaxRecipeBatch]; // +0x128: batch of craftable HeroItemData AssetGuids
+    BridgeToggles toggles;           // v6, independent of all one-shot command payloads
 };
 
 static_assert(sizeof(SimBridgeMailbox) <= kSimBridgePageSz, "SimBridgeMailbox must fit in RW page");
@@ -1551,8 +1604,12 @@ struct X64Emit {
     void Jg(Label& lbl)   { EmitBytes({0x0F, 0x8F}); EmitRel32Ref(lbl); }
 };
 
+extern "C" const uint8_t NrfwToggleUpdate[], NrfwToggleUpdateEnd[];
+
 std::vector<uint8_t> BuildSimBridgeStub() {
     X64Emit e;
+    X64Emit::Label lToggleUpdate, lCheckCommand;
+    constexpr auto toggleOff = static_cast<uint32_t>(offsetof(SimBridgeMailbox, toggles));
     X64Emit::Label lTail, lSlow, lBail, lReleaseAndBail, lCheckGold, lCheckShortcut, lDoTrigger, lCheckRecipe, lUnknownOp;
     X64Emit::Label lErrCancelled, lErrInvalidEnt, lErrNotFound, lErrNotHeroItem, lErrGuid;
     X64Emit::Label lCountPos, lCountReady, lClampRarityMagic, lClampRarityWhite, lRarityOk;
@@ -1567,12 +1624,13 @@ std::vector<uint8_t> BuildSimBridgeStub() {
     e.EmitBytes({0x48, 0x85, 0xD2});
     e.Jz(lTail);
 
-    // cmp byte ptr [rdx + 0x18], 0 ; jz lTail  (Verified frame only!)
+    // Both live frames service the toggles. Only Verified can consume commands.
+    e.EmitBytes({0x44, 0x8B, 0x48, 0x40}); // mov r9d, [rax + pendingSeq]
+    e.EmitBytes({0x48, 0x83, 0xB8}); e.Emit32(toggleOff); e.Emit8(0); // requested | owned
+    e.Jne(lSlow);
     e.EmitBytes({0x80, 0x7A, static_cast<uint8_t>(kOffFrameVerified), 0x00});
     e.Jz(lTail);
 
-    // mov r9d, dword ptr [rax + 0x40] (pendingSeq)
-    e.EmitBytes({0x44, 0x8B, 0x48, 0x40});
     // cmp r9d, dword ptr [rax + 0x44] (handledSeq) ; jne lSlow
     e.EmitBytes({0x44, 0x3B, 0x48, 0x44});
     e.Jne(lSlow);
@@ -1601,6 +1659,14 @@ std::vector<uint8_t> BuildSimBridgeStub() {
     e.EmitBytes({0xB9, 0x01, 0x00, 0x00, 0x00}); // mov ecx, 1
     e.EmitBytes({0xF0, 0x0F, 0xB1, 0x4B, 0x0C}); // lock cmpxchg dword ptr [rbx + 0x0C], ecx
     e.Jne(lBail);
+    e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(toggleOff); // rcx = &mailbox.toggles
+    e.EmitBytes({0x48, 0x83, 0x39, 0x00});                // recheck under claim
+    e.Jz(lCheckCommand);
+    e.EmitBytes({0x48, 0x89, 0xFA});                      // rdx = live frame
+    e.Emit8(0xE8); e.EmitRel32Ref(lToggleUpdate);
+    e.Bind(lCheckCommand);
+    e.EmitBytes({0x80, 0x7F, static_cast<uint8_t>(kOffFrameVerified), 0x00});
+    e.Jz(lReleaseAndBail);
     // Re-check pendingSeq/handledSeq under exclusive claim.
     e.EmitBytes({0x44, 0x3B, 0x6B, 0x44});       // cmp r13d, dword ptr [rbx + 0x44] (handledSeq)
     e.Jz(lReleaseAndBail);
@@ -1960,6 +2026,8 @@ std::vector<uint8_t> BuildSimBridgeStub() {
     e.EmitBytes({0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5B}); // pop r15..r12, rdi, rsi, rbx
     e.EmitBytes({0xFF, 0x60, 0x10});       // jmp qword ptr [rax + 0x10]
 
+    e.Bind(lToggleUpdate);
+    e.code.insert(e.code.end(), NrfwToggleUpdate, NrfwToggleUpdateEnd);
     return e.code;
 }
 
@@ -2060,54 +2128,743 @@ bool ReadManagedPointerList(
     return true;
 }
 
+std::wstring BaseNameOfPath(const std::wstring& fullPath) {
+    const size_t pos = fullPath.find_last_of(L"\\/");
+    if (pos == std::wstring::npos) {
+        return fullPath;
+    }
+    return fullPath.substr(pos + 1);
+}
+
+bool ContainsAsciiIgnoreCase(const wchar_t* haystack, const wchar_t* asciiNeedle) noexcept {
+    if (!haystack || !asciiNeedle || *asciiNeedle == L'\0') {
+        return false;
+    }
+    const size_t needleLen = std::wcslen(asciiNeedle);
+    for (const wchar_t* p = haystack; *p != L'\0'; ++p) {
+        size_t i = 0;
+        for (; i < needleLen; ++i) {
+            wchar_t hc = p[i];
+            if (hc == L'\0') {
+                return false;
+            }
+            wchar_t nc = asciiNeedle[i];
+            if (hc >= L'A' && hc <= L'Z') {
+                hc = static_cast<wchar_t>(hc - L'A' + L'a');
+            }
+            if (nc >= L'A' && nc <= L'Z') {
+                nc = static_cast<wchar_t>(nc - L'A' + L'a');
+            }
+            if (hc != nc) {
+                break;
+            }
+        }
+        if (i == needleLen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::wstring QueryProcessImagePath(HANDLE h) {
+    if (h == nullptr || h == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+    wchar_t pathBuf[1024]{};
+    DWORD pathLen = static_cast<DWORD>(std::size(pathBuf));
+    if (QueryFullProcessImageNameW(h, 0, pathBuf, &pathLen) && pathLen > 0) {
+        const size_t safeLen = std::min<size_t>(static_cast<size_t>(pathLen), std::size(pathBuf) - 1);
+        return std::wstring(pathBuf, safeLen);
+    }
+    return {};
+}
+
+bool QueryCurrentProcessElevated() noexcept {
+    HANDLE rawToken = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &rawToken)) {
+        return false;
+    }
+    ScopedHandle token(rawToken);
+    TOKEN_ELEVATION elev{};
+    DWORD cb = 0;
+    if (!GetTokenInformation(token.h, TokenElevation, &elev, sizeof(elev), &cb)) {
+        return false;
+    }
+    return elev.TokenIsElevated != 0;
+}
+
+bool EnableSeDebugPrivilege() noexcept {
+    HANDLE rawToken = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &rawToken)) {
+        return false;
+    }
+    ScopedHandle token(rawToken);
+    LUID luid{};
+    if (!LookupPrivilegeValueW(nullptr, SE_DEBUG_NAME, &luid)) {
+        return false;
+    }
+    TOKEN_PRIVILEGES tp{};
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Luid = luid;
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    SetLastError(ERROR_SUCCESS);
+    if (!AdjustTokenPrivileges(token.h, FALSE, &tp, sizeof(tp), nullptr, nullptr)) {
+        return false;
+    }
+    return GetLastError() == ERROR_SUCCESS;
+}
+
+int AttachErrorPriority(AttachError err) noexcept {
+    switch (err) {
+    case AttachError::HandleStripped:          return 4;
+    case AttachError::OpenProcessAccessDenied: return 3;
+    case AttachError::OpenProcessFailed:       return 2;
+    case AttachError::SnapshotFailed:          return 1;
+    default:                                   return 0;
+    }
+}
+
+struct K32ModuleInfo {
+    LPVOID lpBaseOfDll;
+    DWORD SizeOfImage;
+    LPVOID EntryPoint;
+};
+static_assert(sizeof(K32ModuleInfo) == 24, "K32ModuleInfo must match Win64 MODULEINFO");
+
+using FnK32EnumProcessModulesEx = BOOL(WINAPI*)(HANDLE, HMODULE*, DWORD, LPDWORD, DWORD);
+using FnK32GetModuleBaseNameW   = DWORD(WINAPI*)(HANDLE, HMODULE, LPWSTR, DWORD);
+using FnK32GetModuleFileNameExW = DWORD(WINAPI*)(HANDLE, HMODULE, LPWSTR, DWORD);
+using FnK32GetModuleInformation = BOOL(WINAPI*)(HANDLE, HMODULE, K32ModuleInfo*, DWORD);
+
+struct K32PsapiFns {
+    FnK32EnumProcessModulesEx enumModulesEx = nullptr;
+    FnK32GetModuleBaseNameW getBaseNameW = nullptr;
+    FnK32GetModuleFileNameExW getFileNameExW = nullptr;
+    FnK32GetModuleInformation getModuleInfo = nullptr;
+    bool ready = false;
+
+    K32PsapiFns() noexcept {
+        HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+        if (k32 == nullptr) {
+            return;
+        }
+        enumModulesEx  = reinterpret_cast<FnK32EnumProcessModulesEx>(GetProcAddress(k32, "K32EnumProcessModulesEx"));
+        getBaseNameW   = reinterpret_cast<FnK32GetModuleBaseNameW>(GetProcAddress(k32, "K32GetModuleBaseNameW"));
+        getFileNameExW = reinterpret_cast<FnK32GetModuleFileNameExW>(GetProcAddress(k32, "K32GetModuleFileNameExW"));
+        getModuleInfo  = reinterpret_cast<FnK32GetModuleInformation>(GetProcAddress(k32, "K32GetModuleInformation"));
+        ready = (enumModulesEx != nullptr && getBaseNameW != nullptr && getModuleInfo != nullptr);
+    }
+};
+
+bool EnumModulesViaK32(
+    HANDLE queryHandle,
+    const wchar_t* moduleName,
+    ModuleInfo& out,
+    DWORD& outErr) {
+    outErr = ERROR_SUCCESS;
+    if (queryHandle == nullptr || queryHandle == INVALID_HANDLE_VALUE || moduleName == nullptr) {
+        outErr = ERROR_INVALID_HANDLE;
+        return false;
+    }
+    static const K32PsapiFns kFns;
+    if (!kFns.ready) {
+        outErr = ERROR_PROC_NOT_FOUND;
+        return false;
+    }
+
+    constexpr DWORD kListModulesAll = 0x03;
+    std::vector<HMODULE> mods(512);
+    DWORD cbNeeded = 0;
+    bool enumerated = false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const DWORD cb = static_cast<DWORD>(mods.size() * sizeof(HMODULE));
+        cbNeeded = 0;
+        SetLastError(ERROR_SUCCESS);
+        if (!kFns.enumModulesEx(queryHandle, mods.data(), cb, &cbNeeded, kListModulesAll)) {
+            outErr = GetLastError();
+            return false;
+        }
+        enumerated = true;
+        if (cbNeeded <= cb) {
+            break;
+        }
+        const size_t neededCount = std::min<size_t>(
+            (static_cast<size_t>(cbNeeded) + sizeof(HMODULE) - 1) / sizeof(HMODULE),
+            16384u);
+        if (neededCount <= mods.size()) {
+            break;
+        }
+        mods.resize(neededCount);
+    }
+    if (!enumerated) {
+        outErr = ERROR_GEN_FAILURE;
+        return false;
+    }
+
+    const size_t validBytes = std::min<size_t>(
+        static_cast<size_t>(cbNeeded),
+        mods.size() * sizeof(HMODULE));
+    const size_t count = validBytes / sizeof(HMODULE);
+
+    for (size_t i = 0; i < count; ++i) {
+        wchar_t baseName[MAX_PATH]{};
+        const DWORD nameLen = kFns.getBaseNameW(
+            queryHandle,
+            mods[i],
+            baseName,
+            static_cast<DWORD>(std::size(baseName)));
+        if (nameLen == 0) {
+            continue;
+        }
+        baseName[std::size(baseName) - 1] = L'\0';
+        if (!EqualsIgnoreCase(baseName, moduleName)) {
+            continue;
+        }
+        K32ModuleInfo mi{};
+        if (!kFns.getModuleInfo(queryHandle, mods[i], &mi, sizeof(mi)) || mi.lpBaseOfDll == nullptr) {
+            continue;
+        }
+        out.base = reinterpret_cast<uintptr_t>(mi.lpBaseOfDll);
+        out.size = static_cast<uint32_t>(mi.SizeOfImage);
+        if (kFns.getFileNameExW != nullptr) {
+            wchar_t fullPath[MAX_PATH * 2]{};
+            const DWORD pathLen = kFns.getFileNameExW(
+                queryHandle,
+                mods[i],
+                fullPath,
+                static_cast<DWORD>(std::size(fullPath)));
+            if (pathLen > 0) {
+                fullPath[std::size(fullPath) - 1] = L'\0';
+                const size_t safeLen = std::min<size_t>(
+                    static_cast<size_t>(pathLen),
+                    std::size(fullPath) - 1);
+                out.path.assign(fullPath, safeLen);
+            }
+        }
+        outErr = ERROR_SUCCESS;
+        return true;
+    }
+
+    outErr = ERROR_MOD_NOT_FOUND;
+    return false;
+}
+
+bool GetModuleInfoForProcess(
+    HANDLE hProc,
+    uint32_t pid,
+    const wchar_t* moduleName,
+    ModuleInfo& out,
+    uint32_t* outWin32Error = nullptr) {
+    out = {};
+    if (outWin32Error != nullptr) {
+        *outWin32Error = ERROR_SUCCESS;
+    }
+    if (pid == 0 || moduleName == nullptr) {
+        if (outWin32Error != nullptr) {
+            *outWin32Error = ERROR_INVALID_PARAMETER;
+        }
+        return false;
+    }
+
+    // 1. Primary path: Toolhelp32 module snapshot with up to 4 retries on ERROR_BAD_LENGTH
+    bool toolhelpEnumeratedOk = false;
+    DWORD toolhelpErr = ERROR_SUCCESS;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        SetLastError(ERROR_SUCCESS);
+        ScopedHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid));
+        if (!snap.Valid()) {
+            toolhelpErr = GetLastError();
+            if (toolhelpErr == ERROR_BAD_LENGTH && attempt + 1 < 4) {
+                Sleep(15);
+                continue;
+            }
+            break;
+        }
+
+        MODULEENTRY32W me{};
+        me.dwSize = sizeof(me);
+        SetLastError(ERROR_SUCCESS);
+        if (!Module32FirstW(snap.h, &me)) {
+            toolhelpErr = GetLastError();
+            if (toolhelpErr == ERROR_BAD_LENGTH && attempt + 1 < 4) {
+                Sleep(15);
+                continue;
+            }
+            break;
+        }
+
+        toolhelpEnumeratedOk = true;
+        do {
+            if (EqualsIgnoreCase(me.szModule, moduleName)) {
+                out.base = reinterpret_cast<uintptr_t>(me.modBaseAddr);
+                out.size = static_cast<uint32_t>(me.modBaseSize);
+                out.path = me.szExePath;
+                return true;
+            }
+        } while (Module32NextW(snap.h, &me));
+        toolhelpErr = ERROR_MOD_NOT_FOUND;
+        break;
+    }
+
+    if (toolhelpEnumeratedOk) {
+        if (outWin32Error != nullptr) {
+            *outWin32Error = ERROR_MOD_NOT_FOUND;
+        }
+        return false;
+    }
+
+    // 2. Fallback path: dynamically resolved K32EnumProcessModulesEx from kernel32.dll
+    DWORD k32Err = ERROR_SUCCESS;
+    if (hProc != nullptr && hProc != INVALID_HANDLE_VALUE) {
+        if (EnumModulesViaK32(hProc, moduleName, out, k32Err)) {
+            return true;
+        }
+        if (k32Err == ERROR_MOD_NOT_FOUND) {
+            if (outWin32Error != nullptr) {
+                *outWin32Error = ERROR_MOD_NOT_FOUND;
+            }
+            return false;
+        }
+    }
+
+    if (hProc == nullptr || hProc == INVALID_HANDLE_VALUE || k32Err == ERROR_ACCESS_DENIED) {
+        SetLastError(ERROR_SUCCESS);
+        ScopedHandle tempQuery(OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid));
+        if (tempQuery.Valid()) {
+            if (EnumModulesViaK32(tempQuery.h, moduleName, out, k32Err)) {
+                return true;
+            }
+            if (k32Err == ERROR_MOD_NOT_FOUND) {
+                if (outWin32Error != nullptr) {
+                    *outWin32Error = ERROR_MOD_NOT_FOUND;
+                }
+                return false;
+            }
+        } else {
+            k32Err = GetLastError();
+        }
+    }
+
+    if (outWin32Error != nullptr) {
+        if (toolhelpErr == ERROR_ACCESS_DENIED && k32Err == ERROR_ACCESS_DENIED) {
+            *outWin32Error = ERROR_ACCESS_DENIED;
+        } else {
+            *outWin32Error = (toolhelpErr != ERROR_SUCCESS) ? toolhelpErr : k32Err;
+        }
+    }
+    return false;
+}
+
+enum class ReadProbeResult : uint8_t {
+    ReadableMz = 0,
+    AccessDenied = 1,
+    OtherReadError = 2,
+};
+
+ReadProbeResult ProbePeHeaderRead(HANDLE hProc, uintptr_t moduleBase, DWORD& outErr) noexcept {
+    outErr = ERROR_SUCCESS;
+    if (hProc == nullptr || hProc == INVALID_HANDLE_VALUE || !ProcessMemory::IsValidUserAddress(moduleBase)) {
+        outErr = ERROR_INVALID_ADDRESS;
+        return ReadProbeResult::OtherReadError;
+    }
+    uint16_t mz = 0;
+    SIZE_T bytesRead = 0;
+    SetLastError(ERROR_SUCCESS);
+    if (ReadProcessMemory(hProc, reinterpret_cast<LPCVOID>(moduleBase), &mz, sizeof(mz), &bytesRead) != FALSE &&
+        bytesRead == sizeof(mz)) {
+        return (mz == 0x5A4DU) ? ReadProbeResult::ReadableMz : ReadProbeResult::OtherReadError;
+    }
+    outErr = GetLastError();
+    if (outErr == ERROR_ACCESS_DENIED) {
+        return ReadProbeResult::AccessDenied;
+    }
+    return ReadProbeResult::OtherReadError;
+}
+
+struct UnityWindowDiscovery {
+    bool unityWindowFound = false;
+    std::wstring discoveredExeName;
+    std::vector<DWORD> pids;
+};
+
+BOOL CALLBACK EnumUnityGameWindowsProc(HWND hwnd, LPARAM lParam) {
+    auto* out = reinterpret_cast<UnityWindowDiscovery*>(lParam);
+    if (out == nullptr) {
+        return FALSE;
+    }
+    wchar_t cls[128]{};
+    if (GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls))) <= 0) {
+        return TRUE;
+    }
+    if (!EqualsIgnoreCase(cls, L"UnityWndClass")) {
+        return TRUE;
+    }
+    wchar_t title[512]{};
+    const int titleLen = GetWindowTextW(hwnd, title, static_cast<int>(std::size(title)));
+    if (titleLen <= 0 || !ContainsAsciiIgnoreCase(title, L"no rest for the wicked")) {
+        return TRUE;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) {
+        return TRUE;
+    }
+    out->unityWindowFound = true;
+    if (std::find(out->pids.begin(), out->pids.end(), pid) == out->pids.end()) {
+        out->pids.push_back(pid);
+    }
+    if (out->discoveredExeName.empty()) {
+        ScopedHandle qh(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+        if (qh.Valid()) {
+            const std::wstring imgPath = QueryProcessImagePath(qh.h);
+            if (!imgPath.empty()) {
+                out->discoveredExeName = BaseNameOfPath(imgPath);
+            }
+        }
+    }
+    return TRUE;
+}
+
 } // namespace
 
 // ============================================================================
 // ProcessMemory (Pure external OpenProcess + Read/WriteProcessMemory)
 // ============================================================================
 
+bool ProcessMemory::EnsurePrivilegeState() {
+    if (!privilegesInitialized_) {
+        processElevated_ = QueryCurrentProcessElevated();
+        seDebugEnabled_ = EnableSeDebugPrivilege();
+        privilegesInitialized_ = true;
+    } else if (processElevated_ && !seDebugEnabled_) {
+        seDebugEnabled_ = EnableSeDebugPrivilege();
+    }
+    lastAttachDiag_.processElevated = processElevated_;
+    lastAttachDiag_.seDebugEnabled = seDebugEnabled_;
+    return seDebugEnabled_;
+}
+
+void ProcessMemory::ResetAttachDiagnostics() {
+    EnsurePrivilegeState();
+    lastAttachDiag_ = {};
+    lastAttachDiag_.error = AttachError::ProcessNotFound;
+    lastAttachDiag_.processElevated = processElevated_;
+    lastAttachDiag_.seDebugEnabled = seDebugEnabled_;
+}
+
+void ProcessMemory::SetAttachDiagnostic(
+    AttachError error,
+    uint32_t win32Error,
+    uint32_t blockedPid,
+    std::wstring detailZh,
+    std::wstring detailEn) {
+    EnsurePrivilegeState();
+    lastAttachDiag_.error = error;
+    lastAttachDiag_.lastWin32Error = win32Error;
+    lastAttachDiag_.blockedPid = blockedPid;
+    lastAttachDiag_.processElevated = processElevated_;
+    lastAttachDiag_.seDebugEnabled = seDebugEnabled_;
+    lastAttachDiag_.detailZh = std::move(detailZh);
+    lastAttachDiag_.detailEn = std::move(detailEn);
+}
+
 bool ProcessMemory::AttachByName(const wchar_t* processName) {
     Detach();
+    EnsurePrivilegeState();
 
-    ScopedHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
-    if (!snap.Valid()) {
+    AttachDiagnostics diag{};
+    diag.error = AttachError::ProcessNotFound;
+    diag.processElevated = processElevated_;
+    diag.seDebugEnabled = seDebugEnabled_;
+
+    if (processName == nullptr || *processName == L'\0') {
+        lastAttachDiag_ = std::move(diag);
         return false;
     }
 
-    PROCESSENTRY32W entry{};
-    entry.dwSize = sizeof(entry);
-    if (!Process32FirstW(snap.h, &entry)) {
-        return false;
-    }
+    // 1. Enumerate ALL matching PIDs via Toolhelp32 (retry up to 3x on transient failure)
+    std::vector<DWORD> candidatePids;
+    bool snapOk = false;
+    DWORD snapErr = ERROR_SUCCESS;
+    const DWORD selfPid = GetCurrentProcessId();
 
-    DWORD foundPid = 0;
-    do {
-        if (EqualsIgnoreCase(entry.szExeFile, processName)) {
-            foundPid = entry.th32ProcessID;
-            break;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        candidatePids.clear();
+        SetLastError(ERROR_SUCCESS);
+        ScopedHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+        if (!snap.Valid()) {
+            snapErr = GetLastError();
+            if (attempt + 1 < 3) {
+                Sleep(15);
+            }
+            continue;
         }
-    } while (Process32NextW(snap.h, &entry));
 
-    if (foundPid == 0) {
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        SetLastError(ERROR_SUCCESS);
+        if (!Process32FirstW(snap.h, &entry)) {
+            snapErr = GetLastError();
+            if (attempt + 1 < 3) {
+                Sleep(15);
+            }
+            continue;
+        }
+
+        snapOk = true;
+        do {
+            if (entry.th32ProcessID != 0 &&
+                entry.th32ProcessID != selfPid &&
+                EqualsIgnoreCase(entry.szExeFile, processName)) {
+                if (std::find(candidatePids.begin(), candidatePids.end(), entry.th32ProcessID) == candidatePids.end()) {
+                    candidatePids.push_back(entry.th32ProcessID);
+                }
+            }
+        } while (Process32NextW(snap.h, &entry));
+        break;
+    }
+
+    if (!snapOk) {
+        diag.error = AttachError::SnapshotFailed;
+        diag.lastWin32Error = snapErr;
+        diag.detailZh = L"CreateToolhelp32Snapshot 连续重试失败 (Win32 E" + std::to_wstring(snapErr) + L")";
+        diag.detailEn = L"CreateToolhelp32Snapshot failed after retries (Win32 E" + std::to_wstring(snapErr) + L")";
+        lastAttachDiag_ = std::move(diag);
         return false;
     }
 
-    const DWORD access = PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION |
-                         PROCESS_QUERY_INFORMATION | SYNCHRONIZE;
-    HANDLE proc = OpenProcess(access, FALSE, foundPid);
-    if (proc == nullptr) {
+    // 2. Fallback discovery via EnumWindows when 0 exact executable matches were found
+    bool requireGameAssembly = false;
+    if (candidatePids.empty()) {
+        UnityWindowDiscovery discovery{};
+        EnumWindows(&EnumUnityGameWindowsProc, reinterpret_cast<LPARAM>(&discovery));
+        diag.unityWindowFound = discovery.unityWindowFound;
+        diag.discoveredExeName = discovery.discoveredExeName;
+        if (!discovery.pids.empty()) {
+            candidatePids = std::move(discovery.pids);
+            requireGameAssembly = true;
+        }
+    } else {
+        diag.discoveredExeName = processName;
+    }
+
+    diag.candidatePidCount = static_cast<uint32_t>(candidatePids.size());
+    if (candidatePids.empty()) {
+        diag.error = AttachError::ProcessNotFound;
+        diag.detailZh = L"未找到运行中的 NoRestForTheWicked.exe 进程";
+        diag.detailEn = L"No running NoRestForTheWicked.exe process found";
+        lastAttachDiag_ = std::move(diag);
         return false;
     }
 
-    moonknightVenompoolProcessHandle_ = proc;
-    pid_ = foundPid;
+    // 3. Probe every candidate PID: skip dead zombies, prefer live PID with readable GameAssembly.dll
+    AttachError bestErr = AttachError::None;
+    DWORD bestWin32Err = ERROR_SUCCESS;
+    DWORD bestBlockedPid = 0;
+    auto recordError = [&](AttachError err, DWORD win32Err, DWORD pid) {
+        if (AttachErrorPriority(err) > AttachErrorPriority(bestErr)) {
+            bestErr = err;
+            bestWin32Err = win32Err;
+            bestBlockedPid = pid;
+        }
+    };
 
-    wchar_t pathBuf[MAX_PATH * 2]{};
-    DWORD pathLen = static_cast<DWORD>(std::size(pathBuf));
-    if (QueryFullProcessImageNameW(moonknightVenompoolProcessHandle_, 0, pathBuf, &pathLen) && pathLen > 0) {
-        exeDir_ = DirectoryOfPath(std::wstring(pathBuf, pathLen));
+    ScopedHandle fallbackLiveHandle;
+    DWORD fallbackLivePid = 0;
+    uint32_t deadCandidateCount = 0;
+
+    auto commitAttach = [&](ScopedHandle& handleToAdopt, DWORD targetPid) {
+        moonknightVenompoolProcessHandle_ = handleToAdopt.Release();
+        pid_ = targetPid;
+
+        const std::wstring imgPath = QueryProcessImagePath(moonknightVenompoolProcessHandle_);
+        if (!imgPath.empty()) {
+            exeDir_ = DirectoryOfPath(imgPath);
+            const std::wstring baseName = BaseNameOfPath(imgPath);
+            if (!baseName.empty()) {
+                diag.discoveredExeName = baseName;
+            }
+        }
+        diag.error = AttachError::None;
+        diag.lastWin32Error = 0;
+        diag.blockedPid = 0;
+        diag.detailZh = L"已附加到 PID " + std::to_wstring(targetPid);
+        diag.detailEn = L"Attached to PID " + std::to_wstring(targetPid);
+        lastAttachDiag_ = std::move(diag);
+    };
+
+    const DWORD primaryAccess = PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION |
+                                PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE;
+    const DWORD fallbackAccess = PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION |
+                                 PROCESS_QUERY_INFORMATION | SYNCHRONIZE;
+
+    for (const DWORD candPid : candidatePids) {
+        SetLastError(ERROR_SUCCESS);
+        HANDLE rawProc = OpenProcess(primaryAccess, FALSE, candPid);
+        DWORD openErr = (rawProc == nullptr) ? GetLastError() : ERROR_SUCCESS;
+        if (rawProc == nullptr) {
+            SetLastError(ERROR_SUCCESS);
+            rawProc = OpenProcess(fallbackAccess, FALSE, candPid);
+            if (rawProc == nullptr) {
+                const DWORD fallbackErr = GetLastError();
+                if (openErr == ERROR_SUCCESS) {
+                    openErr = fallbackErr;
+                }
+                if (openErr == ERROR_INVALID_PARAMETER) {
+                    ++deadCandidateCount;
+                } else if (openErr == ERROR_ACCESS_DENIED) {
+                    recordError(AttachError::OpenProcessAccessDenied, openErr, candPid);
+                } else {
+                    recordError(AttachError::OpenProcessFailed, openErr, candPid);
+                }
+                continue;
+            }
+        }
+
+        ScopedHandle procHandle(rawProc);
+
+        // Liveness check via WaitForSingleObject (skips dead zombie PIDs cleanly)
+        SetLastError(ERROR_SUCCESS);
+        const DWORD waitRes = WaitForSingleObject(procHandle.h, 0);
+        if (waitRes == WAIT_OBJECT_0) {
+            ++deadCandidateCount;
+            continue;
+        }
+        if (waitRes != WAIT_TIMEOUT) {
+            const DWORD waitErr = GetLastError();
+            if (waitErr == ERROR_ACCESS_DENIED) {
+                recordError(AttachError::HandleStripped, waitErr, candPid);
+                continue;
+            }
+            DWORD exitCode = 0;
+            if (!GetExitCodeProcess(procHandle.h, &exitCode) || exitCode != STILL_ACTIVE) {
+                ++deadCandidateCount;
+                continue;
+            }
+        }
+
+        // Probe GameAssembly.dll & read access
+        ModuleInfo gaMod{};
+        uint32_t modErr = ERROR_SUCCESS;
+        if (GetModuleInfoForProcess(procHandle.h, candPid, kGameAssemblyName, gaMod, &modErr)) {
+            DWORD readErr = ERROR_SUCCESS;
+            const ReadProbeResult probe = ProbePeHeaderRead(procHandle.h, gaMod.base, readErr);
+            if (probe == ReadProbeResult::ReadableMz) {
+                commitAttach(procHandle, candPid);
+                return true;
+            }
+            if (probe == ReadProbeResult::AccessDenied) {
+                if (WaitForSingleObject(procHandle.h, 0) == WAIT_TIMEOUT) {
+                    recordError(AttachError::HandleStripped, ERROR_ACCESS_DENIED, candPid);
+                } else {
+                    ++deadCandidateCount;
+                }
+                continue;
+            }
+            if (!requireGameAssembly && !fallbackLiveHandle.Valid()) {
+                fallbackLiveHandle.Reset(procHandle.Release());
+                fallbackLivePid = candPid;
+            }
+            continue;
+        }
+
+        if (modErr == ERROR_ACCESS_DENIED) {
+            if (WaitForSingleObject(procHandle.h, 0) == WAIT_TIMEOUT) {
+                recordError(AttachError::HandleStripped, ERROR_ACCESS_DENIED, candPid);
+            } else {
+                ++deadCandidateCount;
+            }
+            continue;
+        }
+
+        if (requireGameAssembly) {
+            // Unity window fallback requires GameAssembly.dll to be loaded before attaching
+            continue;
+        }
+
+        // Early game startup: GameAssembly.dll not loaded yet — check main exe MZ header if available
+        ModuleInfo exeMod{};
+        uint32_t exeModErr = ERROR_SUCCESS;
+        if (GetModuleInfoForProcess(procHandle.h, candPid, processName, exeMod, &exeModErr)) {
+            DWORD readErr = ERROR_SUCCESS;
+            if (ProbePeHeaderRead(procHandle.h, exeMod.base, readErr) == ReadProbeResult::AccessDenied) {
+                if (WaitForSingleObject(procHandle.h, 0) == WAIT_TIMEOUT) {
+                    recordError(AttachError::HandleStripped, ERROR_ACCESS_DENIED, candPid);
+                } else {
+                    ++deadCandidateCount;
+                }
+                continue;
+            }
+        }
+
+        if (!fallbackLiveHandle.Valid()) {
+            fallbackLiveHandle.Reset(procHandle.Release());
+            fallbackLivePid = candPid;
+        }
     }
-    return true;
+
+    if (fallbackLiveHandle.Valid()) {
+        commitAttach(fallbackLiveHandle, fallbackLivePid);
+        return true;
+    }
+
+    if (bestErr != AttachError::None) {
+        diag.error = bestErr;
+        diag.lastWin32Error = bestWin32Err;
+        diag.blockedPid = bestBlockedPid;
+        if (bestErr == AttachError::HandleStripped) {
+            diag.detailZh = L"OpenProcess 成功但读取内存返回拒绝访问 (Win32 E" +
+                            std::to_wstring(bestWin32Err) + L", PID " +
+                            std::to_wstring(bestBlockedPid) +
+                            L")；进程句柄权限可能已被杀毒软件/内核驱动拦截";
+            diag.detailEn = L"OpenProcess succeeded but memory read returned Access Denied (Win32 E" +
+                            std::to_wstring(bestWin32Err) + L", PID " +
+                            std::to_wstring(bestBlockedPid) +
+                            L"); handle rights were likely stripped by AV/kernel filter";
+        } else if (bestErr == AttachError::OpenProcessAccessDenied) {
+            if (!processElevated_) {
+                diag.detailZh = L"OpenProcess 被拒绝 (Win32 E" + std::to_wstring(bestWin32Err) +
+                                L", PID " + std::to_wstring(bestBlockedPid) +
+                                L")；当前非管理员权限，请以管理员身份运行修改器";
+                diag.detailEn = L"OpenProcess denied (Win32 E" + std::to_wstring(bestWin32Err) +
+                                L", PID " + std::to_wstring(bestBlockedPid) +
+                                L"); trainer is not elevated — run as Administrator";
+            } else {
+                diag.detailZh = L"已管理员运行但 OpenProcess 仍被拒绝 (Win32 E" +
+                                std::to_wstring(bestWin32Err) + L", PID " +
+                                std::to_wstring(bestBlockedPid) +
+                                L")；可能被杀毒软件或反作弊拦截，请将修改器目录加入白名单";
+                diag.detailEn = L"OpenProcess denied even as Admin (Win32 E" +
+                                std::to_wstring(bestWin32Err) + L", PID " +
+                                std::to_wstring(bestBlockedPid) +
+                                L"); likely blocked by AV/anti-cheat — whitelist trainer folder";
+            }
+        } else {
+            diag.detailZh = L"OpenProcess 失败 (Win32 E" + std::to_wstring(bestWin32Err) +
+                            L", PID " + std::to_wstring(bestBlockedPid) + L")";
+            diag.detailEn = L"OpenProcess failed (Win32 E" + std::to_wstring(bestWin32Err) +
+                            L", PID " + std::to_wstring(bestBlockedPid) + L")";
+        }
+    } else {
+        diag.error = AttachError::ProcessNotFound;
+        if (diag.unityWindowFound && !diag.discoveredExeName.empty()) {
+            diag.detailZh = L"未找到 NoRestForTheWicked.exe，但检测到 Unity 窗口进程: " +
+                            diag.discoveredExeName + L"（未加载 GameAssembly.dll）";
+            diag.detailEn = L"NoRestForTheWicked.exe not found, but detected Unity window process: " +
+                            diag.discoveredExeName + L" (GameAssembly.dll not loaded)";
+        } else if (deadCandidateCount > 0) {
+            diag.detailZh = L"检测到 " + std::to_wstring(deadCandidateCount) +
+                            L" 个已退出残留进程，等待存活的游戏进程";
+            diag.detailEn = L"Found " + std::to_wstring(deadCandidateCount) +
+                            L" exited/zombie process(es); waiting for a live game process";
+        } else {
+            diag.detailZh = L"未找到运行中的 NoRestForTheWicked.exe 进程";
+            diag.detailEn = L"No running NoRestForTheWicked.exe process found";
+        }
+    }
+
+    lastAttachDiag_ = std::move(diag);
+    return false;
 }
 
 void ProcessMemory::Detach() {
@@ -2123,6 +2880,13 @@ bool ProcessMemory::IsProcessAlive() const {
     if (moonknightVenompoolProcessHandle_ == nullptr) {
         return false;
     }
+    const DWORD waitRes = WaitForSingleObject(moonknightVenompoolProcessHandle_, 0);
+    if (waitRes == WAIT_TIMEOUT) {
+        return true;
+    }
+    if (waitRes == WAIT_OBJECT_0) {
+        return false;
+    }
     DWORD exitCode = 0;
     if (!GetExitCodeProcess(moonknightVenompoolProcessHandle_, &exitCode)) {
         return false;
@@ -2130,33 +2894,8 @@ bool ProcessMemory::IsProcessAlive() const {
     return exitCode == STILL_ACTIVE;
 }
 
-bool ProcessMemory::GetModuleInfo(const wchar_t* moduleName, ModuleInfo& out) const {
-    out = {};
-    if (pid_ == 0 || moduleName == nullptr) {
-        return false;
-    }
-
-    ScopedHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid_));
-    if (!snap.Valid()) {
-        return false;
-    }
-
-    MODULEENTRY32W me{};
-    me.dwSize = sizeof(me);
-    if (!Module32FirstW(snap.h, &me)) {
-        return false;
-    }
-
-    do {
-        if (EqualsIgnoreCase(me.szModule, moduleName)) {
-            out.base = reinterpret_cast<uintptr_t>(me.modBaseAddr);
-            out.size = static_cast<uint32_t>(me.modBaseSize);
-            out.path = me.szExePath;
-            return true;
-        }
-    } while (Module32NextW(snap.h, &me));
-
-    return false;
+bool ProcessMemory::GetModuleInfo(const wchar_t* moduleName, ModuleInfo& out, uint32_t* outWin32Error) const {
+    return GetModuleInfoForProcess(moonknightVenompoolProcessHandle_, pid_, moduleName, out, outWin32Error);
 }
 
 bool ProcessMemory::ReadBytes(uintptr_t address, void* buffer, size_t size) const {
@@ -2382,12 +3121,10 @@ struct TrainerEngine::Impl {
         ULONGLONG lastProbe = 0;
     } upgrades;
 
-    // Tracks which debug/infinite flags were actively written by this trainer
-    bool appliedLockHp = false;
-    bool appliedLockStamina = false;
-    bool appliedInfiniteFocus = false;
-    bool appliedInvincible = false;
-    bool appliedInvisible = false;
+    uintptr_t ownerWindow = 0;
+    ToggleBinding toggleBinding{};
+    uint32_t publishedToggles = 0;
+    bool toggleWarningShown = false;
 
     HANDLE threadHandle = nullptr;
     HANDLE wakeEvent = nullptr;
@@ -2408,6 +3145,14 @@ struct TrainerEngine::Impl {
     ULONGLONG lastAttrResolveAttemptMs = 0;
     ComponentIds compIds{};
     bool runtimeResolved = false;
+    enum class RuntimeResolveStage : uint8_t {
+        Pending = 0,
+        Il2CppInit = 1,
+        ViewFrameClass = 2,
+        ComponentTypeIdClass = 3,
+        ComponentIdsMap = 4,
+    };
+    RuntimeResolveStage lastResolveStage = RuntimeResolveStage::Pending;
 
     // Quantum simulation bridge (pure-external W^X vtable hook on CommandProcessingSystem.Update)
     struct SimBridgeTargets {
@@ -2469,16 +3214,23 @@ struct TrainerEngine::Impl {
         for (size_t i = 0; i < snapshot.classInsights.size(); ++i) {
             snapshot.classInsights[i].classId = static_cast<int32_t>(i);
         }
+        proc.EnsurePrivilegeState();
+        const auto& diag = proc.LastAttachDiagnostics();
+        snapshot.attachError = AttachError::ProcessNotFound;
+        snapshot.processElevated = diag.processElevated;
+        snapshot.seDebugEnabled = diag.seDebugEnabled;
+        snapshot.attachDiagnosticDetail = L"正在扫描游戏进程...";
     }
 
     ~Impl() {
         Stop();
     }
 
-    bool Start() {
+    bool Start(uintptr_t window) {
         if (running.load()) {
             return true;
         }
+        ownerWindow = window;
         stopRequested.store(false);
         wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (wakeEvent == nullptr) {
@@ -2547,8 +3299,7 @@ struct TrainerEngine::Impl {
     bool HasAnyActiveOrPendingToggle() const noexcept {
         return lockHp.load() || lockStamina.load() || infiniteFocus.load() ||
                invincible.load() || invisible.load() || infiniteDurability.load() ||
-               appliedLockHp || appliedLockStamina || appliedInfiniteFocus ||
-               appliedInvincible || appliedInvisible;
+               publishedToggles != 0;
     }
 
     void ResetSessionState() {
@@ -2568,6 +3319,7 @@ struct TrainerEngine::Impl {
         lastAttrResolveAttemptMs = 0;
         compIds.Reset();
         runtimeResolved = false;
+        lastResolveStage = RuntimeResolveStage::Pending;
         simTargets = {};
         simRemoteBase = 0;
         simBridgeInstalled = false;
@@ -2593,11 +3345,9 @@ struct TrainerEngine::Impl {
         lastShortcutScanMs = 0;
         shortcutFollowUpRefreshMs = 0;
         forceShortcutRefresh.store(false);
-        appliedLockHp = false;
-        appliedLockStamina = false;
-        appliedInfiniteFocus = false;
-        appliedInvincible = false;
-        appliedInvisible = false;
+        toggleBinding = {};
+        publishedToggles = 0;
+        toggleWarningShown = false;
     }
 
     bool EnsureRuntimeResolved() {
@@ -2613,6 +3363,7 @@ struct TrainerEngine::Impl {
 
         if (!il2cpp.IsInitialized()) {
             if (!il2cpp.Initialize(proc, gameAssembly)) {
+                lastResolveStage = RuntimeResolveStage::Il2CppInit;
                 return false;
             }
         }
@@ -2623,6 +3374,7 @@ struct TrainerEngine::Impl {
                 viewFrameClass = il2cpp.FindClass(proc, "", "Moon.TheLoop", "ViewFrame");
             }
             if (viewFrameClass == 0) {
+                lastResolveStage = RuntimeResolveStage::ViewFrameClass;
                 return false;
             }
 
@@ -2647,6 +3399,7 @@ struct TrainerEngine::Impl {
                 componentTypeIdClass = il2cpp.FindClass(proc, "", "Quantum", "ComponentTypeId");
             }
             if (componentTypeIdClass == 0) {
+                lastResolveStage = RuntimeResolveStage::ComponentTypeIdClass;
                 return false;
             }
         }
@@ -2654,6 +3407,7 @@ struct TrainerEngine::Impl {
         if (!compIds.AllCoreValid()) {
             std::unordered_map<std::string, int32_t> idMap;
             if (!il2cpp.ReadComponentTypeIds(proc, componentTypeIdClass, idMap)) {
+                lastResolveStage = RuntimeResolveStage::ComponentIdsMap;
                 return false;
             }
             compIds.aiTargetable     = LookupComponentId(idMap, "AiTargetableComponent");
@@ -2679,6 +3433,7 @@ struct TrainerEngine::Impl {
             compIds.interactable      = LookupComponentId(idMap, "InteractableComponent");
 
             if (!compIds.AllCoreValid()) {
+                lastResolveStage = RuntimeResolveStage::ComponentIdsMap;
                 return false;
             }
         }
@@ -2868,6 +3623,8 @@ struct TrainerEngine::Impl {
         }
 
         uintptr_t curVtablePtr = 0;
+        toggleBinding = {};
+        publishedToggles = 0;
         if (!proc.ReadPointer(simTargets.vtableSlotAddr, curVtablePtr) ||
             !ProcessMemory::IsValidUserAddress(curVtablePtr)) {
             return false;
@@ -2881,6 +3638,11 @@ struct TrainerEngine::Impl {
                 oldMb.origUpdate == simTargets.origUpdate) {
                 if (oldMb.stubVersion == kSimBridgeVersion) {
                     const uintptr_t mbAddr = curVtablePtr + kSimBridgePageSz;
+                    // Never inherit requests from another window, including
+                    // during an immediate restart while simulation is paused.
+                    if (!proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, toggles), 0)) {
+                        return false;
+                    }
                     // Wait until idle before refreshing function pointers so we never tear an in-flight op.
                     const ULONGLONG waitStart = GetTickCount64();
                     while (oldMb.pendingSeq != oldMb.handledSeq || oldMb.inHookCount != 0) {
@@ -2987,32 +3749,32 @@ struct TrainerEngine::Impl {
             simRemoteBase = 0;
             return;
         }
-        // 1. Atomically restore the original CommandProcessingSystem.Update vtable slot.
-        if (ProcessMemory::IsValidUserAddress(simTargets.vtableSlotAddr) &&
-            ProcessMemory::IsValidUserAddress(simTargets.origUpdate)) {
-            uintptr_t cur = 0;
-            if (proc.ReadPointer(simTargets.vtableSlotAddr, cur) && cur == simRemoteBase) {
-                proc.Write<uintptr_t>(simTargets.vtableSlotAddr, simTargets.origUpdate);
+        // Allow Update to undo our bits before disconnecting it. A paused game
+        // cannot acknowledge yet. Leave the cancelled bridge in place in that
+        // case so the first update on resume can still finish the release.
+        const uintptr_t mbAddr = simRemoteBase + kSimBridgePageSz;
+        proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), 1);
+        proc.Write<uint32_t>(ToggleAddress(), 0);
+        const ULONGLONG start = GetTickCount64();
+        do {
+            SimBridgeMailbox mb{};
+            if (!proc.Read(mbAddr, mb) || mb.magic != kSimBridgeMagic ||
+                mb.stubVersion != kSimBridgeVersion) {
+                break;
             }
-        }
-        // 2. Mark any pending op cancelled and wait up to 300ms for inHookCount == 0.
-        // 3. Intentionally do NOT call VirtualFreeEx on the 8 KB stub page: a game thread
-        //    preempted/stalled inside the fast path, prologue, or epilogue runs with
-        //    inHookCount == 0; freeing the page would risk a use-after-free ACCESS_VIOLATION
-        //    on resume. Leaving 8 KB resident makes uninstall completely UAF-free.
-        if (ProcessMemory::IsValidUserAddress(simRemoteBase)) {
-            const uintptr_t mbAddr = simRemoteBase + kSimBridgePageSz;
-            const uint32_t cancelFlag = 1;
-            proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), cancelFlag);
-            for (int attempt = 0; attempt < 15; ++attempt) {
-                uint32_t activeCount = 1;
-                if (proc.Read<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, inHookCount), activeCount) &&
-                    activeCount == 0) {
-                    break;
+            if (!mb.inHookCount && !mb.toggles.requested &&
+                !mb.toggles.owned[0] && !mb.toggles.owned[1]) {
+                uintptr_t cur = 0;
+                if (proc.ReadPointer(simTargets.vtableSlotAddr, cur) && cur == simRemoteBase) {
+                    proc.Write(simTargets.vtableSlotAddr, simTargets.origUpdate);
                 }
-                Sleep(20);
+                break;
             }
-        }
+            Sleep(5);
+        } while (GetTickCount64() - start < 300);
+
+        // A paused thread may still be in the fast path or epilogue with
+        // inHookCount == 0. As before, never free a published 8 KB bridge.
         simBridgeInstalled = false;
         simRemoteBase = 0;
     }
@@ -3439,241 +4201,155 @@ struct TrainerEngine::Impl {
         next.freeUpgradesAvailable = u.available;
     }
 
-    // P1-1: Zero-syscall fast exit when all toggles are OFF; bulk reads + dirty-check skip on WPMs
-    void ApplyRealTimeToggles(const ActiveWorldContext& world) {
-        if (!HasAnyActiveOrPendingToggle()) {
+    uintptr_t ToggleAddress() const {
+        return simRemoteBase + kSimBridgePageSz + offsetof(SimBridgeMailbox, toggles);
+    }
+
+    bool ReleaseToggleRequest() {
+        if (publishedToggles == 0) {
+            return true;
+        }
+        if (!simBridgeInstalled || !proc.Write<uint32_t>(ToggleAddress(), 0)) {
+            return false;
+        }
+        publishedToggles = 0;
+        return true;
+    }
+
+    bool BindToggles(const ActiveWorldContext& world) {
+        if (toggleBinding.hero == world.hero &&
+            toggleBinding.frames[0] == world.verifiedFrame &&
+            toggleBinding.frames[1] == world.predictedFrame) {
+            return true;
+        }
+        if (!ReleaseToggleRequest()) {
+            return false;
+        }
+
+        // An idle first word keeps Update on the fast path during a rebind.
+        // A previous owner may still have cleanup pending after a crash.
+        SimBridgeMailbox mb{};
+        if (!proc.Read(simRemoteBase + kSimBridgePageSz, mb) ||
+            mb.magic != kSimBridgeMagic || mb.stubVersion != kSimBridgeVersion ||
+            mb.inHookCount != 0 || mb.toggles.requested != 0) {
+            return false;
+        }
+        if (mb.toggles.owned[0] || mb.toggles.owned[1]) {
+            // A new world or respawn can retire a frame or an entity before
+            // it gets another Update. Only forget a demonstrably stale entry.
+            // A failed read is transient and leaves cleanup armed.
+            for (size_t i = 0; i < 2; ++i) {
+                if (!mb.toggles.owned[i]) {
+                    continue;
+                }
+                const auto& ecs = i == 0 ? world.verEcs : world.predEcs;
+                const auto frame = i == 0 ? world.verifiedFrame : world.predictedFrame;
+                const auto oldHero = mb.toggles.binding.hero;
+                bool retired = mb.toggles.binding.frames[i] != frame;
+                if (!retired && oldHero != world.hero) {
+                    EntityRef live{};
+                    retired = !oldHero.IsActive() || oldHero.index >= ecs.capacity ||
+                        (proc.Read(ecs.pInfo + size_t(oldHero.index) * kEntityInfoStride, live) &&
+                         live.version != oldHero.version);
+                }
+                if (retired) {
+                    proc.Write<uint8_t>(ToggleAddress() + offsetof(BridgeToggles, owned) + i, 0);
+                }
+            }
+            return false;
+        }
+
+        ToggleBinding next{};
+        next.window = ownerWindow;
+        next.tid = GetWindowThreadProcessId(reinterpret_cast<HWND>(ownerWindow), &next.pid);
+        if (!next.tid || next.pid != GetCurrentProcessId()) {
+            return false;
+        }
+        // Never assume a local function pointer is valid in the game.
+        ModuleInfo remote{};
+        uint32_t rva = 0;
+        if (!proc.GetModuleInfo(L"user32.dll", remote) ||
+            !il2cpp.FindExportRva(proc, remote.base, "GetWindowThreadProcessId", rva) ||
+            rva >= remote.size) {
+            return false;
+        }
+        next.getWindowThreadProcessId = remote.base + rva;
+        next.hero = world.hero;
+        next.frames[0] = world.verifiedFrame;
+        next.frames[1] = world.predictedFrame;
+        next.fields[0] = {compIds.health, kOffHealthInfiniteEnabled, 1, kToggleHp};
+        next.fields[1] = {compIds.stamina, kOffStaminaInfiniteEnabled, 1, kToggleStamina};
+        next.fields[2] = {compIds.focus, kOffFocusInfiniteEnabled, 1, kToggleFocus};
+        next.fields[3] = {compIds.health, kOffHealthPreventDeath, kPreventDeathDebugFlag, kTogglePreventDeath};
+        next.fields[4] = {compIds.specialState, kOffSpecialStateFlags, kSpecialStateInvincible, kToggleInvincible};
+        next.fields[5] = {compIds.aiTargetable, kOffAiTargetableReasons, kNonTargetableDebugBit, kToggleInvisible};
+        if (!proc.Write(ToggleAddress() + offsetof(BridgeToggles, binding), next)) {
+            return false;
+        }
+        toggleBinding = next;
+        return true;
+    }
+
+    bool PublishToggles(const ActiveWorldContext& world, uint32_t wanted) {
+        if (!wanted) {
+            return ReleaseToggleRequest();
+        }
+        if (!simBridgeInstalled || !BindToggles(world)) {
+            return false;
+        }
+        if (publishedToggles != wanted) {
+            if (!proc.Write(ToggleAddress(), wanted)) {
+                return false;
+            }
+            publishedToggles = wanted;
+        }
+        return true;
+    }
+
+    // Refills (including durability) stop with the worker. They never write
+    // infinite/debug flags, even when the simulation bridge is unavailable.
+    template<size_t CapOffset, size_t MaxOffset>
+    void Refill(const ComponentLoc& loc) {
+        static_assert(CapOffset < MaxOffset && CapOffset % 8 == 0 && MaxOffset % 8 == 0);
+        static_assert(kOffHealthAmount == 0 && kOffStaminaAmount == 0 && kOffFocusAmount == 0);
+        int64_t values[MaxOffset / sizeof(int64_t) + 1]{};
+        if (!loc.Valid() || !proc.ReadBytes(loc.addr, values, sizeof(values))) {
             return;
         }
+        const auto amount = ComputeEffectiveMax(values[MaxOffset / 8], values[CapOffset / 8]);
+        if (amount > 0 && values[0] != amount) {
+            WriteComponentField(proc, loc, 0, amount);
+        }
+    }
 
-        const FrameEcsCache* ecsFrames[2] = {&world.verEcs, &world.predEcs};
-        const ComponentLoc healthLocs[2] = {world.verHealthLoc, world.predHealthLoc};
-
-        // F1: Lock HP
-        if (lockHp.load()) {
-            bool anyOk = false;
-            for (const ComponentLoc& hp : healthLocs) {
-                if (!hp.Valid()) {
-                    continue;
-                }
-                uint8_t buf[kHealthComponentSize]{};
-                if (!proc.ReadBytes(hp.addr, buf, sizeof(buf))) {
-                    continue;
-                }
-                int64_t rawAmt = 0;
-                int64_t rawCap = kFpOne;
-                int64_t rawMax = 0;
-                std::memcpy(&rawAmt, buf + kOffHealthAmount, sizeof(rawAmt));
-                std::memcpy(&rawCap, buf + kOffHealthCap, sizeof(rawCap));
-                std::memcpy(&rawMax, buf + kOffHealthMaxAmount, sizeof(rawMax));
-                const uint8_t curInf = buf[kOffHealthInfiniteEnabled];
-
-                if (rawMax > kFpOne) {
-                    const int64_t effMax = ComputeEffectiveMax(rawMax, rawCap);
-                    if (curInf != 1) {
-                        const uint8_t one = 1;
-                        WriteComponentField<uint8_t>(proc, hp, kOffHealthInfiniteEnabled, one);
-                    }
-                    if (effMax > 0 && rawAmt != effMax) {
-                        WriteComponentField<int64_t>(proc, hp, kOffHealthAmount, effMax);
-                    }
-                    anyOk = true;
-                }
-            }
-            if (anyOk) {
-                appliedLockHp = true;
-            }
-        } else if (appliedLockHp) {
-            for (const ComponentLoc& hp : healthLocs) {
-                if (hp.Valid()) {
-                    const uint8_t zero = 0;
-                    WriteComponentField<uint8_t>(proc, hp, kOffHealthInfiniteEnabled, zero);
-                }
-            }
-            appliedLockHp = false;
+    void ApplyRealTimeToggles(const ActiveWorldContext& world) {
+        const bool hp = lockHp.load(), stamina = lockStamina.load(), focus = infiniteFocus.load();
+        const uint32_t wanted = (hp ? kToggleHp : 0) | (stamina ? kToggleStamina : 0) |
+            (focus ? kToggleFocus : 0) | (invincible.load() ? kTogglePreventDeath | kToggleInvincible : 0) |
+            (invisible.load() ? kToggleInvisible : 0);
+        if (PublishToggles(world, wanted)) {
+            toggleWarningShown = false;
+        } else if (!toggleWarningShown) {
+            toggleWarningShown = true;
+            PublishActionFeedback(false, Tr(
+                L"等待安全同步保护状态，暂时仅提供资源补充",
+                L"Waiting for safe toggle sync. Only resource refills are available."));
         }
 
-        // F2: Lock Stamina
-        if (lockStamina.load()) {
-            bool anyOk = false;
-            for (const FrameEcsCache* ecs : ecsFrames) {
-                const ComponentLoc stam = GetHeroComponentLoc(proc, *ecs, compIds.stamina, 0x3D);
-                if (!stam.Valid()) {
-                    continue;
-                }
-                uint8_t buf[kStaminaComponentSize]{};
-                if (!proc.ReadBytes(stam.addr, buf, sizeof(buf))) {
-                    continue;
-                }
-                int64_t rawAmt = 0;
-                int64_t rawCap = kFpOne;
-                int64_t rawMax = 0;
-                std::memcpy(&rawAmt, buf + kOffStaminaAmount, sizeof(rawAmt));
-                std::memcpy(&rawCap, buf + kOffStaminaCap, sizeof(rawCap));
-                std::memcpy(&rawMax, buf + kOffStaminaMaxAmount, sizeof(rawMax));
-                const uint8_t curInf = buf[kOffStaminaInfiniteEnabled];
-
-                if (rawMax > 0) {
-                    const int64_t effMax = ComputeEffectiveMax(rawMax, rawCap);
-                    if (curInf != 1) {
-                        const uint8_t one = 1;
-                        WriteComponentField<uint8_t>(proc, stam, kOffStaminaInfiniteEnabled, one);
-                    }
-                    if (effMax > 0 && rawAmt != effMax) {
-                        WriteComponentField<int64_t>(proc, stam, kOffStaminaAmount, effMax);
-                    }
-                    anyOk = true;
-                }
-            }
-            if (anyOk) {
-                appliedLockStamina = true;
-            }
-        } else if (appliedLockStamina) {
-            for (const FrameEcsCache* ecs : ecsFrames) {
-                const ComponentLoc stam = GetHeroComponentLoc(proc, *ecs, compIds.stamina, 0x3D);
-                if (stam.Valid()) {
-                    const uint8_t zero = 0;
-                    WriteComponentField<uint8_t>(proc, stam, kOffStaminaInfiniteEnabled, zero);
-                }
-            }
-            appliedLockStamina = false;
+        if (hp) {
+            Refill<kOffHealthCap, kOffHealthMaxAmount>(world.verHealthLoc);
+            Refill<kOffHealthCap, kOffHealthMaxAmount>(world.predHealthLoc);
         }
-
-        // F3: Infinite Focus
-        if (infiniteFocus.load()) {
-            bool anyOk = false;
-            for (const FrameEcsCache* ecs : ecsFrames) {
-                const ComponentLoc foc = GetHeroComponentLoc(proc, *ecs, compIds.focus, 0x29);
-                if (!foc.Valid()) {
-                    continue;
-                }
-                uint8_t buf[kFocusComponentSize]{};
-                if (!proc.ReadBytes(foc.addr, buf, sizeof(buf))) {
-                    continue;
-                }
-                int64_t rawAmt = 0;
-                int64_t rawCap = kFpOne;
-                int64_t rawMax = 0;
-                std::memcpy(&rawAmt, buf + kOffFocusAmount, sizeof(rawAmt));
-                std::memcpy(&rawCap, buf + kOffFocusCap, sizeof(rawCap));
-                std::memcpy(&rawMax, buf + kOffFocusMaxAmount, sizeof(rawMax));
-                const uint8_t curInf = buf[kOffFocusInfiniteEnabled];
-
-                if (rawMax > 0) {
-                    const int64_t effMax = ComputeEffectiveMax(rawMax, rawCap);
-                    if (curInf != 1) {
-                        const uint8_t one = 1;
-                        WriteComponentField<uint8_t>(proc, foc, kOffFocusInfiniteEnabled, one);
-                    }
-                    if (effMax > 0 && rawAmt != effMax) {
-                        WriteComponentField<int64_t>(proc, foc, kOffFocusAmount, effMax);
-                    }
-                    anyOk = true;
-                }
+        for (const auto* ecs : {&world.verEcs, &world.predEcs}) {
+            if (stamina) {
+                Refill<kOffStaminaCap, kOffStaminaMaxAmount>(
+                    GetHeroComponentLoc(proc, *ecs, compIds.stamina, 0x3D));
             }
-            if (anyOk) {
-                appliedInfiniteFocus = true;
+            if (focus) {
+                Refill<kOffFocusCap, kOffFocusMaxAmount>(
+                    GetHeroComponentLoc(proc, *ecs, compIds.focus, 0x29));
             }
-        } else if (appliedInfiniteFocus) {
-            for (const FrameEcsCache* ecs : ecsFrames) {
-                const ComponentLoc foc = GetHeroComponentLoc(proc, *ecs, compIds.focus, 0x29);
-                if (foc.Valid()) {
-                    const uint8_t zero = 0;
-                    WriteComponentField<uint8_t>(proc, foc, kOffFocusInfiniteEnabled, zero);
-                }
-            }
-            appliedInfiniteFocus = false;
         }
-
-        // F4: Invincibility / Prevent Death
-        if (invincible.load()) {
-            bool anyOk = false;
-            for (size_t i = 0; i < 2; ++i) {
-                const ComponentLoc& hp = healthLocs[i];
-                if (hp.Valid()) {
-                    uint32_t prevent = 0;
-                    if (proc.Read<uint32_t>(hp.addr + kOffHealthPreventDeath, prevent)) {
-                        if ((prevent & kPreventDeathDebugFlag) == 0) {
-                            WriteComponentField<uint32_t>(
-                                proc, hp, kOffHealthPreventDeath, prevent | kPreventDeathDebugFlag);
-                        }
-                        anyOk = true;
-                    }
-                }
-                const ComponentLoc ss = GetHeroComponentLoc(proc, *ecsFrames[i], compIds.specialState, 0x08);
-                if (ss.Valid()) {
-                    uint64_t flags = 0;
-                    if (proc.Read<uint64_t>(ss.addr + kOffSpecialStateFlags, flags)) {
-                        if ((flags & kSpecialStateInvincible) == 0) {
-                            WriteComponentField<uint64_t>(
-                                proc, ss, kOffSpecialStateFlags, flags | kSpecialStateInvincible);
-                        }
-                        anyOk = true;
-                    }
-                }
-            }
-            if (anyOk) {
-                appliedInvincible = true;
-            }
-        } else if (appliedInvincible) {
-            for (size_t i = 0; i < 2; ++i) {
-                const ComponentLoc& hp = healthLocs[i];
-                if (hp.Valid()) {
-                    uint32_t prevent = 0;
-                    if (proc.Read<uint32_t>(hp.addr + kOffHealthPreventDeath, prevent) &&
-                        (prevent & kPreventDeathDebugFlag) != 0) {
-                        WriteComponentField<uint32_t>(
-                            proc, hp, kOffHealthPreventDeath, prevent & ~kPreventDeathDebugFlag);
-                    }
-                }
-                const ComponentLoc ss = GetHeroComponentLoc(proc, *ecsFrames[i], compIds.specialState, 0x08);
-                if (ss.Valid()) {
-                    uint64_t flags = 0;
-                    if (proc.Read<uint64_t>(ss.addr + kOffSpecialStateFlags, flags) &&
-                        (flags & kSpecialStateInvincible) != 0) {
-                        WriteComponentField<uint64_t>(
-                            proc, ss, kOffSpecialStateFlags, flags & ~kSpecialStateInvincible);
-                    }
-                }
-            }
-            appliedInvincible = false;
-        }
-
-        // F5: Invisibility (AiTargetableComponent.m_nonTargetableReasons bit 0x0008 = Debug)
-        if (invisible.load()) {
-            bool anyOk = false;
-            for (const FrameEcsCache* ecs : ecsFrames) {
-                const ComponentLoc ai = GetHeroComponentLoc(proc, *ecs, compIds.aiTargetable, 0xB2);
-                if (ai.Valid()) {
-                    uint16_t reasons = 0;
-                    if (proc.Read<uint16_t>(ai.addr + kOffAiTargetableReasons, reasons)) {
-                        if ((reasons & kNonTargetableDebugBit) == 0) {
-                            WriteComponentField<uint16_t>(
-                                proc, ai, kOffAiTargetableReasons,
-                                static_cast<uint16_t>(reasons | kNonTargetableDebugBit));
-                        }
-                        anyOk = true;
-                    }
-                }
-            }
-            if (anyOk) {
-                appliedInvisible = true;
-            }
-        } else if (appliedInvisible) {
-            for (const FrameEcsCache* ecs : ecsFrames) {
-                const ComponentLoc ai = GetHeroComponentLoc(proc, *ecs, compIds.aiTargetable, 0xB2);
-                if (ai.Valid()) {
-                    uint16_t reasons = 0;
-                    if (proc.Read<uint16_t>(ai.addr + kOffAiTargetableReasons, reasons) &&
-                        (reasons & kNonTargetableDebugBit) != 0) {
-                        WriteComponentField<uint16_t>(
-                            proc, ai, kOffAiTargetableReasons,
-                            static_cast<uint16_t>(reasons & ~kNonTargetableDebugBit));
-                    }
-                }
-            }
-            appliedInvisible = false;
-        }
-        // F6: Infinite Durability (pure dual-frame 60Hz refill; no native Hero debug flag)
         if (infiniteDurability.load()) {
             ApplyInfiniteDurabilityToggle(world);
         }
@@ -3770,24 +4446,13 @@ struct TrainerEngine::Impl {
     }
 
     void RestoreAllToggledFlags() {
-        // F6 (infiniteDurability) writes no native Hero debug flag; still clear it on exit.
-        infiniteDurability.store(false);
-        if (!appliedLockHp && !appliedLockStamina && !appliedInfiniteFocus &&
-            !appliedInvincible && !appliedInvisible) {
-            return;
-        }
         lockHp.store(false);
         lockStamina.store(false);
         infiniteFocus.store(false);
         invincible.store(false);
         invisible.store(false);
-
-        ActiveWorldContext world{};
-        bool hasVer = false;
-        bool hasPred = false;
-        if (ResolveActiveWorld(world, hasVer, hasPred)) {
-            ApplyRealTimeToggles(world);
-        }
+        infiniteDurability.store(false);
+        ReleaseToggleRequest();
     }
 
     void FinalizeItemMutation(
@@ -6660,15 +7325,91 @@ struct TrainerEngine::Impl {
         if (proc.IsAttached() && proc.IsProcessAlive()) {
             // Restoration only needs the original process, even while loading.
             for (int i = 0; i < 4 && !upgrades.changes.Restore(proc, gameAssembly.base); ++i) Sleep(10);
-            UninstallSimBridge();
             RestoreAllToggledFlags();
+            UninstallSimBridge();
         }
         proc.Detach();
         ResetSessionState();
     }
 
+    void PopulateCommonAttachDiag(LiveSnapshot& out) const {
+        const auto& diag = proc.LastAttachDiagnostics();
+        out.candidatePidCount = diag.candidatePidCount;
+        out.processElevated = diag.processElevated;
+        out.seDebugEnabled = diag.seDebugEnabled;
+        out.unityWindowFound = diag.unityWindowFound;
+        out.discoveredExeName = diag.discoveredExeName;
+    }
+
+    void PopulateNotAttachedSnapshot(LiveSnapshot& next) const {
+        const auto& diag = proc.LastAttachDiagnostics();
+        next.connected = false;
+        next.inWorld = false;
+        next.pid = 0;
+        next.attachError = diag.error;
+        next.lastAttachWin32Error = diag.lastWin32Error;
+        next.candidatePidCount = diag.candidatePidCount;
+        next.blockedPid = diag.blockedPid;
+        next.processElevated = diag.processElevated;
+        next.seDebugEnabled = diag.seDebugEnabled;
+        next.unityWindowFound = diag.unityWindowFound;
+        next.discoveredExeName = diag.discoveredExeName;
+        next.attachDiagnosticDetail = IsEnglish() ? diag.detailEn : diag.detailZh;
+
+        switch (diag.error) {
+        case AttachError::OpenProcessAccessDenied:
+            next.statusMessage = IsEnglish()
+                ? (L"Process Access Denied (PID " + std::to_wstring(diag.blockedPid) +
+                   L", E" + std::to_wstring(diag.lastWin32Error) + L")")
+                : (L"进程访问被拒 (PID " + std::to_wstring(diag.blockedPid) +
+                   L", E" + std::to_wstring(diag.lastWin32Error) + L")");
+            break;
+        case AttachError::HandleStripped:
+            next.statusMessage = IsEnglish()
+                ? (L"Process Handle Blocked by AV (PID " + std::to_wstring(diag.blockedPid) + L")")
+                : (L"进程句柄被拦截 (PID " + std::to_wstring(diag.blockedPid) + L")");
+            break;
+        case AttachError::SnapshotFailed:
+            next.statusMessage = IsEnglish()
+                ? (L"Process Snapshot Failed (E" + std::to_wstring(diag.lastWin32Error) + L")")
+                : (L"枚举进程快照失败 (E" + std::to_wstring(diag.lastWin32Error) + L")");
+            break;
+        case AttachError::OpenProcessFailed:
+            next.statusMessage = IsEnglish()
+                ? (L"OpenProcess Failed (PID " + std::to_wstring(diag.blockedPid) +
+                   L", E" + std::to_wstring(diag.lastWin32Error) + L")")
+                : (L"打开游戏进程失败 (PID " + std::to_wstring(diag.blockedPid) +
+                   L", E" + std::to_wstring(diag.lastWin32Error) + L")");
+            break;
+        default:
+            next.statusMessage = Tr(L"未检测到游戏", L"Game Not Detected");
+            break;
+        }
+    }
+
+    void HandlePostAttachStripped(LiveSnapshot& next, uint32_t strippedPid, uint32_t win32Err) {
+        ReleaseToggleRequest();
+        proc.Detach();
+        ResetSessionState();
+        proc.SetAttachDiagnostic(
+            AttachError::HandleStripped,
+            win32Err,
+            strippedPid,
+            L"已附加到 PID " + std::to_wstring(strippedPid) +
+                L" 但读取模块/内存返回拒绝访问 (Win32 E" + std::to_wstring(win32Err) +
+                L")；进程句柄权限已被安全软件/内核驱动剥离",
+            L"Attached to PID " + std::to_wstring(strippedPid) +
+                L" but module/memory read returned Access Denied (Win32 E" + std::to_wstring(win32Err) +
+                L"); handle rights were stripped by AV/kernel filter");
+        lastAttachAttemptMs = GetTickCount64();
+        PopulateNotAttachedSnapshot(next);
+        CommitSnapshot(next);
+        DrainPendingCommandsNotInWorld();
+    }
+
     void TickOnce() {
         ++tickCounter;
+        proc.EnsurePrivilegeState();
 
         LiveSnapshot next{};
         for (size_t i = 0; i < next.classInsights.size(); ++i) {
@@ -6684,7 +7425,9 @@ struct TrainerEngine::Impl {
 
         if (proc.IsAttached() && !proc.IsProcessAlive()) {
             proc.Detach();
+            proc.ResetAttachDiagnostics();
             ResetSessionState();
+            lastAttachAttemptMs = 0;
         }
 
         if (!proc.IsAttached()) {
@@ -6698,10 +7441,7 @@ struct TrainerEngine::Impl {
         }
 
         if (!proc.IsAttached()) {
-            next.connected = false;
-            next.inWorld = false;
-            next.pid = 0;
-            next.statusMessage = Tr(L"未检测到游戏", L"Game Not Detected");
+            PopulateNotAttachedSnapshot(next);
             CommitSnapshot(next);
             DrainPendingCommandsNotInWorld();
             return;
@@ -6709,10 +7449,47 @@ struct TrainerEngine::Impl {
 
         next.connected = true;
         next.pid = proc.Pid();
+        PopulateCommonAttachDiag(next);
 
         if (gameAssembly.base == 0) {
-            if (!proc.GetModuleInfo(kGameAssemblyName, gameAssembly)) {
+            uint32_t modErr = 0;
+            if (!proc.GetModuleInfo(kGameAssemblyName, gameAssembly, &modErr)) {
+                if (modErr == ERROR_ACCESS_DENIED && proc.IsProcessAlive()) {
+                    HandlePostAttachStripped(next, proc.Pid(), modErr);
+                    return;
+                }
+                next.attachError = AttachError::ModuleNotFound;
+                next.lastAttachWin32Error = modErr;
+                next.blockedPid = 0;
                 next.statusMessage = Tr(L"等待 GameAssembly.dll 加载", L"Waiting for GameAssembly.dll");
+                next.attachDiagnosticDetail = IsEnglish()
+                    ? (L"Attached to PID " + std::to_wstring(next.pid) +
+                       L", waiting for GameAssembly.dll to load (Win32 E" + std::to_wstring(modErr) + L")")
+                    : (L"已附加到 PID " + std::to_wstring(next.pid) +
+                       L"，等待 GameAssembly.dll 加载 (Win32 E" + std::to_wstring(modErr) + L")");
+                CommitSnapshot(next);
+                DrainPendingCommandsNotInWorld();
+                return;
+            }
+
+            uint16_t mz = 0;
+            SetLastError(ERROR_SUCCESS);
+            if (!proc.Read<uint16_t>(gameAssembly.base, mz) || mz != 0x5A4DU) {
+                const DWORD readErr = GetLastError();
+                gameAssembly = {};
+                if (readErr == ERROR_ACCESS_DENIED && proc.IsProcessAlive()) {
+                    HandlePostAttachStripped(next, proc.Pid(), readErr);
+                    return;
+                }
+                next.attachError = AttachError::ModuleNotFound;
+                next.lastAttachWin32Error = readErr;
+                next.blockedPid = 0;
+                next.statusMessage = Tr(L"等待 GameAssembly.dll 加载", L"Waiting for GameAssembly.dll");
+                next.attachDiagnosticDetail = IsEnglish()
+                    ? (L"GameAssembly.dll found in PID " + std::to_wstring(next.pid) +
+                       L", waiting for PE image to finish mapping (Win32 E" + std::to_wstring(readErr) + L")")
+                    : (L"已在 PID " + std::to_wstring(next.pid) +
+                       L" 发现 GameAssembly.dll，等待映像完成映射 (Win32 E" + std::to_wstring(readErr) + L")");
                 CommitSnapshot(next);
                 DrainPendingCommandsNotInWorld();
                 return;
@@ -6720,7 +7497,46 @@ struct TrainerEngine::Impl {
         }
 
         if (!EnsureRuntimeResolved()) {
+            uint16_t mz = 0;
+            SetLastError(ERROR_SUCCESS);
+            if (!proc.Read<uint16_t>(gameAssembly.base, mz)) {
+                const DWORD readErr = GetLastError();
+                if (readErr == ERROR_ACCESS_DENIED && proc.IsProcessAlive()) {
+                    HandlePostAttachStripped(next, proc.Pid(), readErr);
+                    return;
+                }
+            }
+            next.attachError = AttachError::RuntimeResolveFailed;
+            next.lastAttachWin32Error = 0;
+            next.blockedPid = 0;
             next.statusMessage = Tr(L"正在解析 IL2CPP 运行时...", L"Resolving IL2CPP runtime...");
+            switch (lastResolveStage) {
+            case RuntimeResolveStage::Il2CppInit:
+                next.attachDiagnosticDetail = Tr(
+                    L"已加载 GameAssembly.dll，正在解析 IL2CPP 导出表与程序集表",
+                    L"GameAssembly.dll loaded; resolving IL2CPP exports and assembly table");
+                break;
+            case RuntimeResolveStage::ViewFrameClass:
+                next.attachDiagnosticDetail = Tr(
+                    L"IL2CPP 已初始化，正在查找 Moon.TheLoop.ViewFrame 类",
+                    L"IL2CPP initialized; locating Moon.TheLoop.ViewFrame class");
+                break;
+            case RuntimeResolveStage::ComponentTypeIdClass:
+                next.attachDiagnosticDetail = Tr(
+                    L"已定位 ViewFrame，正在查找 Quantum.ComponentTypeId 类",
+                    L"ViewFrame found; locating Quantum.ComponentTypeId class");
+                break;
+            case RuntimeResolveStage::ComponentIdsMap:
+                next.attachDiagnosticDetail = Tr(
+                    L"已定位 ComponentTypeId，等待游戏初始化组件 ID 映射表",
+                    L"ComponentTypeId found; waiting for game to initialize component ID map");
+                break;
+            default:
+                next.attachDiagnosticDetail = Tr(
+                    L"正在解析 IL2CPP 运行时元数据...",
+                    L"Resolving IL2CPP runtime metadata...");
+                break;
+            }
             CommitSnapshot(next);
             DrainPendingCommandsNotInWorld();
             return;
@@ -6734,12 +7550,15 @@ struct TrainerEngine::Impl {
             next.hasVerifiedFrame = hasVerified;
             next.hasPredictedFrame = hasPredicted;
             next.inWorld = false;
+            next.attachError = AttachError::WaitingForWorld;
+            next.lastAttachWin32Error = 0;
+            next.blockedPid = 0;
             next.statusMessage = Tr(L"已连接游戏，等待进入世界", L"Attached, Waiting for World");
-            appliedLockHp = false;
-            appliedLockStamina = false;
-            appliedInfiniteFocus = false;
-            appliedInvincible = false;
-            appliedInvisible = false;
+            next.attachDiagnosticDetail = Tr(
+                L"已解析 IL2CPP 运行时，等待角色进入游戏世界",
+                L"IL2CPP runtime resolved; waiting for character to enter the world");
+            // Keep the simulation-side ownership records across loading screens.
+            ReleaseToggleRequest();
             // P0-4: Reset RuntimeItemTables when leaving world so realm/character reloads get fresh tables
             itemTables.Reset();
             lastTablesAttemptMs = 0;
@@ -6769,7 +7588,13 @@ struct TrainerEngine::Impl {
         next.inWorld = true;
         next.hasVerifiedFrame = hasVerified;
         next.hasPredictedFrame = hasPredicted;
+        next.attachError = AttachError::None;
+        next.lastAttachWin32Error = 0;
+        next.blockedPid = 0;
         next.statusMessage = Tr(L"已连接游戏", L"Connected");
+        next.attachDiagnosticDetail = IsEnglish()
+            ? (L"Attached to PID " + std::to_wstring(next.pid) + L" and in-world; live memory I/O active")
+            : (L"已附加到 PID " + std::to_wstring(next.pid) + L" 并进入世界，实时读写正常");
         UpdateUpgradeCosts(&world, next);
 
         if (!simBridgeInstalled) {
@@ -6849,8 +7674,8 @@ TrainerEngine::~TrainerEngine() {
     Stop();
 }
 
-bool TrainerEngine::Start() {
-    return impl_->Start();
+bool TrainerEngine::Start(uintptr_t ownerWindow) {
+    return impl_->Start(ownerWindow);
 }
 
 void TrainerEngine::Stop() {

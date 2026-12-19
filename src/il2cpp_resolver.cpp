@@ -201,7 +201,9 @@ bool Il2CppResolver::FindExportRva(
             funcRva)) {
         return false;
     }
-    if (funcRva == 0) {
+    // A forwarded export names another DLL/symbol and isn't executable code.
+    if (funcRva == 0 || funcRva >= nt.OptionalHeader.SizeOfImage ||
+        (funcRva >= expDirInfo.VirtualAddress && funcRva - expDirInfo.VirtualAddress < expDirInfo.Size)) {
         return false;
     }
 

@@ -70,6 +70,8 @@ inline const char* WebMimeTypeFromId(uint32_t mimeTypeId) noexcept {
         case 6:  return "image/svg+xml";
         case 7:  return "image/x-icon";
         case 8:  return "application/manifest+json; charset=utf-8";
+        case 9:  return "audio/mpeg";
+        case 10: return "audio/wav";
         default: return "application/octet-stream";
     }
 }

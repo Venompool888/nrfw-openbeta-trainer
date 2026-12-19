@@ -412,13 +412,21 @@ All Quantum decimal stats (`m_amount`, `m_maxAmount`, `m_cap`, `m_experience`, e
 
 ## 6. Disassembly-Verified Mechanics for Every Trainer Feature
 
-All toggle writes MUST target **both `Verified` and `Predicted` frames** (updating `denseBlockChanged` if `trackChanges != 0`).
+### Real-time protection lifetime (SimBridge v6)
+
+The worker publishes the requested F1–F5 bits after binding the active hero, frame identities and trainer window. Only `CommandProcessingSystem.Update` can apply those bits. On each live frame it checks the owner window, process and thread. Losing the owner cancels the request for both frames. A missing bridge leaves only the worker's resource refills available.
+
+The bridge records which bits it set independently for `Verified` and `Predicted`. It checks the current entity version and dense slot before each change and updates `denseBlockChanged` when tracking is enabled. Unavailable components are retried. Previously set bits and unrelated reasons are preserved. Toggle-off and exit use the same release path.
+
+Normal shutdown allows up to 300 ms for cleanup before detaching. If the game is paused, the bridge stays available for cleanup on resume. Following a forced exit, the bridge passes through to the original update once cleanup finishes. Restarting the trainer cancels any stale request before reuse.
+
+Resource refills for F1–F3 and F6 stop with the worker. Already replenished amounts remain in play. Run `.\build.ps1 -TestToggles` for isolated regression tests.
 
 ### 6.1 Real-Time Lock HP (`F1`)
 - **Disassembly Proof**:
   - `DebugToggleableAPI::SetToggle(InfiniteHealth = 0x08)` (`0x038062DD`): sets `HealthComponent + 0x48` (`m_infiniteEnabled`).
   - `DamageResolverSystem::ApplyDamage` (`0x01533124`): `cmp byte ptr [r15+0x48], 0; jne return` — skips ALL HP damage natively!
-- **Engine Behavior (60Hz while ON)**:
+- **While enabled**
   - Compute `effectiveMax = (m_maxAmount * m_cap + 0x8000) >> 16` (fallback to `m_maxAmount` if `m_cap <= 0`).
   - Write `HealthComponent + 0x48` (`m_infiniteEnabled`) = `1`.
   - Write `HealthComponent + 0x00` (`m_amount`) = `effectiveMax`.
@@ -429,30 +437,30 @@ All toggle writes MUST target **both `Verified` and `Predicted` frames** (updati
 - **Disassembly Proof**:
   - `DebugToggleableAPI::SetToggle(InfiniteStamina = 0x04)` (`0x03806362`): sets `StaminaComponent + 0x3C` (`m_infiniteEnabled`).
   - `StaminaComponent::Drain` (`0x016A1945`): `cmp byte ptr [rcx+0x3C], 0; jne return` — skips ALL stamina drain natively!
-- **Engine Behavior (60Hz while ON)**:
+- **While enabled**
   - Write `StaminaComponent + 0x3C` (`m_infiniteEnabled`) = `1`.
   - Compute `effectiveMax = (m_maxAmount * m_cap + 0x8000) >> 16`; write `StaminaComponent + 0x00` (`m_amount`) = `effectiveMax`.
 - **On Toggle OFF / Trainer Exit**:
-  - Write `StaminaComponent + 0x3C` (`m_infiniteEnabled`) = `0` on both frames.
+  - Write `StaminaComponent + 0x3C` (`m_infiniteEnabled`) = `0` only where the trainer set it.
 
 ### 6.3 Infinite Focus (`F3`)
 - **Disassembly Proof**:
   - `DebugToggleableAPI::SetToggle(InfiniteFocus = 0x02)` (`0x03806319`): refills `m_amount = m_maxAmount` and sets `FocusComponent + 0x28` (`m_infiniteEnabled`).
   - `FocusComponent::Drain` (`0x00981540`): `cmp byte ptr [rcx+0x28], 0; jne return` — skips ALL focus drain natively!
-- **Engine Behavior (60Hz while ON)**:
+- **While enabled**
   - Write `FocusComponent + 0x28` (`m_infiniteEnabled`) = `1`.
   - Compute `effectiveMax = (m_maxAmount * m_cap + 0x8000) >> 16`; write `FocusComponent + 0x00` (`m_amount`) = `effectiveMax`.
 - **On Toggle OFF / Trainer Exit**:
-  - Write `FocusComponent + 0x28` (`m_infiniteEnabled`) = `0` on both frames.
+  - Write `FocusComponent + 0x28` (`m_infiniteEnabled`) = `0` only where the trainer set it.
 
 ### 6.4 Invincibility / Prevent Death (`F4`)
 - **Disassembly Proof**:
   - `DebugToggleableAPI::SetToggle(PreventDeath = 0x4000000000)` (`0x03805C18`): sets bit `3` (`0x00000008` = `PreventDeathFlags.Debug`) in `HealthComponent + 0x40` (`m_preventDeath`). Checked in `DamageResolverSystem::ApplyDamage` (`0x015331EF`), preventing death even from lethal/fall hits.
   - `DamageResolverSystem::TryIgnoreDamage` (`0x00D7A3DB..0x00D7A3F3`): checks `SpecialStateAPI::HasSpecialState(entity, SpecialState.Invincible = 0x10)`. When set, incoming attacks are **completely ignored** (zero damage, zero hitstun, zero stagger, zero knockback!).
   - **Caveat verified in `SpecialStateSystem::UpdateSpecialStates` (`0x00ACAE98`)**: Whenever `ISignalOnActionExecuted` or `ISignalOnStatsUpdate` fires, the game clears `SpecialStateComponent` (`mov qword [rax], 0`) and recomputes it from actions & modifiers.
-- **Engine Behavior (60Hz while ON)**:
+- **While enabled**
   - Read `HealthComponent + 0x40` (`uint32_t`), write `val | 0x00000008U` (`PreventDeathFlags.Debug` — persistent, never cleared by `SpecialStateSystem`).
-  - Read `SpecialStateComponent + 0x00` (`uint64_t`), write `val | 0x0000000000000010ULL` (`SpecialState.Invincible` — re-asserted at 60Hz so hits are ignored cleanly).
+  - Read `SpecialStateComponent + 0x00` (`uint64_t`), write `val | 0x0000000000000010ULL` (`SpecialState.Invincible` — reapplied on simulation updates).
 - **On Toggle OFF / Trainer Exit**:
   - Clear ONLY our bits (preserving any game-owned flags!):
     - `HealthComponent + 0x40`: `val & ~0x00000008U`
@@ -464,10 +472,10 @@ All toggle writes MUST target **both `Verified` and `Predicted` frames** (updati
   - `AiTargetableComponent::get_IsTargetable` (`0x038AA954`) returns `*(uint16_t*)(comp + 0xB0) == 0`.
   - `AiTargetableComponent::IsValidTarget` (`0x008E7C55`) immediately returns `false` whenever `*(uint16_t*)(comp + 0xB0) != 0` — enemies cannot detect, target, or aggro the Hero!
   - *(Note: Do NOT rely on `SpecialState.Invisible` or `PlayerControllerComponent.Camouflaged` — both are cleared/overwritten by `SpecialStateSystem::UpdateSpecialStates` / `ResolveCamouflage`! `AiTargetableComponent.m_nonTargetableReasons` bit `0x0008` is the game's own official persistent debug invisibility flag.)*
-- **Engine Behavior (60Hz while ON)**:
+- **While enabled**
   - Read `AiTargetableComponent + 0xB0` (`uint16_t`), write `val | 0x0008U` (`NonTargetableReasons.Debug`).
 - **On Toggle OFF / Trainer Exit**:
-  - Clear ONLY bit `3`: `AiTargetableComponent + 0xB0 = val & ~0x0008U` (preserving any game-owned reasons like `Cinematic`, `NpcInteraction`, `BossBattle`).
+  - Clear bit `3` only where the trainer set it. Keep all other reasons, including `Cinematic`, `NpcInteraction` and `BossBattle`.
 
 ### 6.6 Edit Level
 - **Disassembly Proof**:

@@ -12,6 +12,7 @@
 #pragma once
 
 #include "moonknight_venompool_provenance.hpp"
+#include "trainer_api.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -35,6 +36,19 @@ struct ModuleInfo {
     std::wstring path;
 };
 
+struct AttachDiagnostics {
+    AttachError error = AttachError::ProcessNotFound;
+    uint32_t lastWin32Error = 0;
+    uint32_t candidatePidCount = 0;
+    uint32_t blockedPid = 0;
+    bool processElevated = false;
+    bool seDebugEnabled = false;
+    bool unityWindowFound = false;
+    std::wstring discoveredExeName;
+    std::wstring detailZh;
+    std::wstring detailEn;
+};
+
 // Pure external process memory helper using OpenProcess + ReadProcessMemory / WriteProcessMemory.
 // Strictly RAII: owns HANDLE and closes it on Detach() and destruction.
 class ProcessMemory {
@@ -45,11 +59,26 @@ public:
     ProcessMemory(const ProcessMemory&) = delete;
     ProcessMemory& operator=(const ProcessMemory&) = delete;
 
+    // Best-effort enables SeDebugPrivilege and detects TokenElevation (cached per process).
+    bool EnsurePrivilegeState();
+
     // Finds a running process by executable filename (case-insensitive) and opens it.
     bool AttachByName(const wchar_t* processName);
 
     // Closes the open handle and clears cached process info.
     void Detach();
+
+    void ResetAttachDiagnostics();
+    void SetAttachDiagnostic(
+        AttachError error,
+        uint32_t win32Error,
+        uint32_t blockedPid,
+        std::wstring detailZh,
+        std::wstring detailEn);
+
+    const AttachDiagnostics& LastAttachDiagnostics() const noexcept { return lastAttachDiag_; }
+    bool IsProcessElevated() const noexcept { return processElevated_; }
+    bool IsSeDebugEnabled() const noexcept { return seDebugEnabled_; }
 
     bool IsAttached() const noexcept { return moonknightVenompoolProcessHandle_ != nullptr; }
     bool IsProcessAlive() const;
@@ -58,7 +87,7 @@ public:
     const std::wstring& ExeDir() const noexcept { return exeDir_; }
 
     // Locates a loaded module (e.g. L"GameAssembly.dll") inside the attached process.
-    bool GetModuleInfo(const wchar_t* moduleName, ModuleInfo& out) const;
+    bool GetModuleInfo(const wchar_t* moduleName, ModuleInfo& out, uint32_t* outWin32Error = nullptr) const;
 
     static constexpr bool IsValidUserAddress(uintptr_t addr) noexcept {
         return addr >= 0x10000ULL && addr < 0x00007FFFFFFFFFFFULL;
@@ -104,6 +133,10 @@ private:
     HANDLE moonknightVenompoolProcessHandle_ = nullptr;
     uint32_t pid_ = 0;
     std::wstring exeDir_;
+    bool privilegesInitialized_ = false;
+    bool processElevated_ = false;
+    bool seDebugEnabled_ = false;
+    AttachDiagnostics lastAttachDiag_{};
 };
 
 // Quantum FP (signed Q48.16 fixed-point, RawValue / 65536.0)

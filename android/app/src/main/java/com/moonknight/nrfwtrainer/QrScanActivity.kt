@@ -13,6 +13,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.ImageButton
 import android.widget.Toast
@@ -76,9 +77,16 @@ class QrScanActivity : AppCompatActivity() {
             WindowInsetsCompat.CONSUMED
         }
 
-        findViewById<ImageButton>(R.id.btnQrCloseTop).setOnClickListener { finish() }
-        findViewById<MaterialButton>(R.id.btnQrCancel).setOnClickListener { finish() }
-        findViewById<MaterialButton>(R.id.btnQrTorch).setOnClickListener {
+        findViewById<ImageButton>(R.id.btnQrCloseTop).setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            finish()
+        }
+        findViewById<MaterialButton>(R.id.btnQrCancel).setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            finish()
+        }
+        findViewById<MaterialButton>(R.id.btnQrTorch).setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
             torchEnabled = !torchEnabled
             if (torchEnabled) barcodeView.setTorchOn() else barcodeView.setTorchOff()
         }

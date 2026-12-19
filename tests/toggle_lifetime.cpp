@@ -1,0 +1,447 @@
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// Non-commercial attribution license. 100% FREE / NOT FOR SALE. See LICENSE and NOTICE.
+//
+// The parent acts as the game. A disposable child runs the actual toggle writer
+// against this fixture only. No game installation, process search or UI input.
+#include "../src/memory_engine.cpp"
+#include <cstdio>
+#include <cstdlib>
+
+namespace {
+using namespace nrfw;
+
+#define CHECK(test) do { if (!(test)) { \
+    std::fprintf(stderr, "FAIL line %d: %s (Win32 %lu)\n", __LINE__, #test, GetLastError()); \
+    std::exit(1); } } while (false)
+
+using Update = void (*)(void*, void*, void*);
+int updates = 0;
+void OriginalUpdate(void*, void*, void*) { ++updates; }
+
+// Multi-word masks with IDs from the recorded build, plus a fixture inventory.
+constexpr int ids[] = {0, 94, 172, 88, 170, 28, 6};
+
+struct Frame {
+    alignas(8) uint8_t data[0x400]{};
+    EntityRef info[4]{{}, {}, {1, INT32_MIN + 3}, {}};
+    uint64_t masks[8]{};
+    SparseSetRaw sets[176]{};
+    uintptr_t shared[4]{}, inventories[3]{}, entries[8]{};
+    uint8_t item[0x1B8]{};
+    struct Block {
+        EntityRef entity{1, INT32_MIN + 3};
+        uint8_t bytes[0xB8]{};
+        uint16_t lookup[2]{0xFFFF, 0};
+        uintptr_t ptr = reinterpret_cast<uintptr_t>(this);
+        uint64_t dirty = 0;
+    } blocks[7]{};
+
+    template<class T> void field(size_t offset, T value) {
+        std::memcpy(data + offset, &value, sizeof(value));
+    }
+
+    explicit Frame(bool verified) {
+        field(0x18, uint8_t(verified));
+        field(0x28, 123);
+        field(0x354, 1);
+        field(0x94, 2);
+        field(0xA0, info);
+        field(0xB0, masks);
+        field(0xBC, 2);
+        field(0xC8, sets);
+        field(0xD0, 176);
+        field(0x1B0, shared);
+        shared[3] = uintptr_t(inventories);
+        inventories[2] = uintptr_t(entries);
+        entries[3] = 1;                    // one inventory
+        entries[6] = uintptr_t(item);
+        entries[7] = (1ULL << 32) | 1;     // count and capacity
+        item[4] = 1;                       // nonzero item handle
+        item[0x108] = 1;
+        item[0x10C] = 7;
+        item[0x110] = 100;
+        for (int i = 1; i <= 6; ++i) {
+            const int id = ids[i];
+            masks[4 + id / 64] |= 1ULL << (id % 64);
+            auto& ss = sets[id];
+            auto& block = blocks[i];
+            ss.componentId = id;
+            ss.componentStride = sizeof(block.bytes);
+            ss.denseBlockCapacity = 1;
+            ss.denseBlockOffset = 8;
+            ss.lookupPtr = uintptr_t(block.lookup);
+            ss.denseBlockArray = uintptr_t(&block.ptr);
+            ss.denseBlockArrayCount = 1;
+            ss.count = 1;
+            ss.trackChanges = 1;
+            ss.denseBlockChanged = uintptr_t(&block.dirty);
+        }
+        int64_t max = 100 * 65536;
+        std::memcpy(blocks[1].bytes + 0x28, &max, 8);
+        std::memcpy(blocks[2].bytes + 0x20, &max, 8);
+        std::memcpy(blocks[3].bytes + 0x10, &max, 8);
+        blocks[1].bytes[0x40] = 2;
+        blocks[4].bytes[0] = 1;
+        blocks[5].bytes[0xB0] = 0x40;
+    }
+
+    void expect(bool on) const {
+        CHECK(blocks[1].bytes[0x48] == on);
+        CHECK(blocks[2].bytes[0x3C] == on);
+        CHECK(blocks[3].bytes[0x28] == on);
+        CHECK(blocks[1].bytes[0x40] == (on ? 0x0A : 2));
+        CHECK(blocks[4].bytes[0] == (on ? 0x11 : 1));
+        CHECK(blocks[5].bytes[0xB0] == (on ? 0x48 : 0x40));
+    }
+};
+
+struct Fixture {
+    Frame verified{true}, predicted{false};
+    Update slot = &OriginalUpdate;
+    Update original = &OriginalUpdate;
+    uintptr_t lookup = uintptr_t(&OriginalUpdate);
+    uintptr_t lookupSlot = uintptr_t(&lookup);
+    uintptr_t assetClass[24]{};
+
+    Fixture() { assetClass[0xB8 / 8] = uintptr_t(&lookupSlot); }
+    void tick() {
+        const int before = updates;
+        slot(this, verified.data, nullptr);
+        slot(this, predicted.data, nullptr);
+        CHECK(updates == before + 2);
+    }
+};
+
+ActiveWorldContext Setup(TrainerEngine::Impl& engine, HANDLE parent, Fixture* game) {
+    engine.ownerWindow = uintptr_t(CreateWindowW(L"STATIC", L"Lifetime test", WS_POPUP,
+        0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+    CHECK(engine.ownerWindow);
+    engine.proc.moonknightVenompoolProcessHandle_ = parent;
+    engine.proc.pid_ = GetProcessId(parent);
+    engine.simTargets.targetsResolved = true;
+    engine.simTargets.assetOptClass = uintptr_t(game->assetClass);
+    engine.simTargets.vtableSlotAddr = uintptr_t(&game->slot);
+    CHECK(engine.proc.Read(uintptr_t(&game->original), engine.simTargets.origUpdate));
+    engine.compIds.health = ids[1];
+    engine.compIds.stamina = ids[2];
+    engine.compIds.focus = ids[3];
+    engine.compIds.specialState = ids[4];
+    engine.compIds.aiTargetable = ids[5];
+    engine.compIds.inventory = ids[6];
+    engine.compIds.heroInventory = 7;
+    engine.compIds.equipment = 8;
+    ActiveWorldContext world{};
+    world.game = uintptr_t(game);
+    world.hero = {1, INT32_MIN + 3};
+    world.verifiedFrame = uintptr_t(&game->verified);
+    world.predictedFrame = uintptr_t(&game->predicted);
+    CHECK(InitFrameEcsHeader(engine.proc, world.verifiedFrame, world.verEcs));
+    CHECK(InitFrameEcsHeader(engine.proc, world.predictedFrame, world.predEcs));
+    CHECK(BindHeroToFrameCache(engine.proc, world.verEcs, world.hero));
+    CHECK(BindHeroToFrameCache(engine.proc, world.predEcs, world.hero));
+    world.verHealthLoc = GetHeroComponentLoc(engine.proc, world.verEcs, ids[1]);
+    world.predHealthLoc = GetHeroComponentLoc(engine.proc, world.predEcs, ids[1]);
+    CHECK(engine.EnsureSimBridgeInstalled());
+
+    engine.lockHp = engine.lockStamina = engine.infiniteFocus = true;
+    engine.invincible = engine.invisible = engine.infiniteDurability = true;
+    engine.ApplyRealTimeToggles(world);
+    return world;
+}
+
+int Writer(HANDLE parent, Fixture* game, HANDLE ready) {
+    TrainerEngine::Impl engine;
+    Setup(engine, parent, game);
+    CHECK(SetEvent(ready));
+    Sleep(10000);
+    return 2;
+}
+
+void ForcedExit(bool wholeJob) {
+    Fixture game;
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    ScopedHandle ready(CreateEventW(&sa, TRUE, FALSE, nullptr));
+    ScopedHandle parent(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
+        PROCESS_VM_READ | PROCESS_VM_WRITE, TRUE, GetCurrentProcessId()));
+    CHECK(ready.Valid() && parent.Valid());
+    wchar_t exe[MAX_PATH]{};
+    CHECK(GetModuleFileNameW(nullptr, exe, MAX_PATH));
+    std::wstring command = std::wstring(L"\"") + exe + L"\" " + std::to_wstring(uintptr_t(parent.h)) +
+        L" " + std::to_wstring(uintptr_t(&game)) + L" " + std::to_wstring(uintptr_t(ready.h));
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    CHECK(CreateProcessW(exe, command.data(), nullptr, nullptr, TRUE, 0,
+        nullptr, nullptr, &si, &pi));
+    CloseHandle(pi.hThread);
+    ScopedHandle writer(pi.hProcess);
+    HANDLE events[]{ready.h, writer.h};
+    CHECK(WaitForMultipleObjects(2, events, FALSE, 5000) == WAIT_OBJECT_0);
+    game.tick();
+    game.verified.expect(true);
+    game.predicted.expect(true);
+    CHECK(game.verified.item[0x10C] == 100 && game.predicted.item[0x10C] == 100);
+    if (wholeJob) {
+        ScopedHandle job(CreateJobObjectW(nullptr, nullptr));
+        CHECK(job.Valid() && AssignProcessToJobObject(job.h, writer.h));
+        CHECK(TerminateJobObject(job.h, 42));
+    } else {
+        CHECK(TerminateProcess(writer.h, 42));
+    }
+    CHECK(WaitForSingleObject(writer.h, 5000) == WAIT_OBJECT_0);
+    game.tick();
+    game.verified.expect(false);
+    game.predicted.expect(false);
+    for (auto* f : {&game.verified, &game.predicted}) {
+        CHECK(f->item[0x10C] == 100);
+        f->item[0x10C] -= 5;
+        for (int id = 1; id <= 3; ++id) {
+            CHECK(f->blocks[id].bytes[2] == 100);
+            f->blocks[id].bytes[2] -= 10;
+        }
+    }
+    game.tick();
+    for (auto* f : {&game.verified, &game.predicted}) {
+        CHECK(f->item[0x10C] == 95);
+        for (int id = 1; id <= 3; ++id) CHECK(f->blocks[id].bytes[2] == 90);
+    }
+    std::puts(wholeJob ? "PASS: terminating the Windows job releases F1-F6"
+                       : "PASS: forced termination releases F1-F6 on the next update");
+}
+
+struct LocalTest {
+    Fixture game;
+    TrainerEngine::Impl engine;
+    ActiveWorldContext world = Setup(engine, OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+        PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId()), &game);
+
+    ~LocalTest() {
+        DestroyWindow(HWND(engine.ownerWindow));
+    }
+};
+
+void ManualRelease() {
+    LocalTest t;
+    auto& v = t.game.verified;
+    auto& p = t.game.predicted;
+    v.blocks[1].bytes[0x48] = 1;          // preexisting infinite health
+    v.blocks[4].bytes[0] = 0x11;          // invulnerability from an action
+    p.blocks[1].bytes[0x40] = 0x0A;       // preexisting prevent-death
+    p.blocks[5].bytes[0xB0] = 0x48;       // preexisting non-targetable
+    t.game.tick();
+    v.expect(true);
+    p.expect(true);
+    t.engine.invincible = false;
+    t.engine.lockHp = false;
+    t.engine.ApplyRealTimeToggles(t.world);
+    t.game.tick();
+    CHECK(v.blocks[1].bytes[0x48] == 1 && p.blocks[1].bytes[0x48] == 0);
+    CHECK(v.blocks[1].bytes[0x40] == 2 && p.blocks[1].bytes[0x40] == 0x0A);
+    CHECK(v.blocks[4].bytes[0] == 0x11 && p.blocks[4].bytes[0] == 1);
+    CHECK(v.blocks[2].bytes[0x3C] == 1 && p.blocks[3].bytes[0x28] == 1);
+    v.blocks[5].bytes[0xB0] |= 0x20;      // game adds another reason during use
+    v.blocks[5].dirty = 0;
+    t.engine.RestoreAllToggledFlags();
+    t.game.tick();
+    CHECK(v.blocks[5].bytes[0xB0] == 0x60 && p.blocks[5].bytes[0xB0] == 0x48);
+    CHECK(v.blocks[5].dirty == 1);
+    CHECK(v.blocks[2].bytes[0x3C] == 0 && p.blocks[3].bytes[0x28] == 0);
+    t.engine.UninstallSimBridge();
+    CHECK(t.game.slot == &OriginalUpdate);
+    std::puts("PASS: independent release preserves original flags and new game reasons");
+}
+
+void PausedExit() {
+    LocalTest t;
+    t.game.tick();
+    t.game.verified.expect(true);
+    t.engine.stopRequested = true;
+    t.engine.WorkerLoop();                 // no simulation updates during Stop
+    t.game.tick();                         // resume after the worker has detached
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    std::puts("PASS: paused exit releases on resume without resolving the world again");
+}
+
+void MissingComponent() {
+    LocalTest t;
+    t.game.tick();
+    auto& p = t.game.predicted;
+    p.blocks[2].entity.version++;
+    t.engine.ReleaseToggleRequest();        // world lookup briefly unavailable
+    t.game.tick();
+    t.game.verified.expect(false);
+    CHECK(p.blocks[2].bytes[0x3C] == 1);    // never edit a reused slot
+    p.blocks[2].entity.version--;
+    t.game.tick();
+    p.expect(false);
+    std::puts("PASS: delayed restore retries after a transient component mismatch");
+}
+
+void NewHero() {
+    LocalTest t;
+    t.game.tick();
+    t.engine.ReleaseToggleRequest();
+    ++t.world.hero.version;
+    for (auto* frame : {&t.game.verified, &t.game.predicted}) {
+        frame->info[2] = t.world.hero;
+        for (auto& block : frame->blocks) block.entity = t.world.hero;
+    }
+    t.game.tick();
+    t.game.predicted.expect(true);         // replacement hero owns these bits
+    t.game.verified.blocks[1].bytes[0x48] = 0;
+    t.engine.ApplyRealTimeToggles(t.world);
+    t.game.tick();
+    t.game.verified.expect(true);
+    t.engine.RestoreAllToggledFlags();
+    t.game.tick();
+    CHECK(t.game.verified.blocks[1].bytes[0x48] == 0);
+    t.game.predicted.expect(true);
+    std::puts("PASS: ownership cannot leak across entity versions");
+}
+
+void RestartWhilePaused() {
+    LocalTest t;
+    t.game.tick();
+    t.game.predicted.expect(true);
+    DestroyWindow(HWND(t.engine.ownerWindow));
+    t.engine.ownerWindow = 0;
+    // Reattach before the simulation has even observed the previous exit.
+    TrainerEngine::Impl next;
+    const auto world = Setup(next, OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+        PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId()), &t.game);
+    t.game.tick();
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    next.ApplyRealTimeToggles(world);
+    t.game.tick();
+    t.game.verified.expect(true);
+    t.game.predicted.expect(true);
+    DestroyWindow(HWND(next.ownerWindow));
+    t.game.tick();
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    std::puts("PASS: restart while paused cannot inherit the previous request");
+}
+
+void ReplacedWorld() {
+    LocalTest t;
+    t.game.tick();
+    t.engine.ReleaseToggleRequest();
+    Fixture replacement;
+    t.world.game = uintptr_t(&replacement);
+    t.world.verifiedFrame = uintptr_t(&replacement.verified);
+    t.world.predictedFrame = uintptr_t(&replacement.predicted);
+    replacement.slot = t.game.slot;
+    t.engine.lockHp = t.engine.lockStamina = t.engine.infiniteFocus = false;
+    t.engine.infiniteDurability = false;
+    for (int i = 0; i < 3; ++i) {
+        t.engine.ApplyRealTimeToggles(t.world);
+        replacement.tick();
+    }
+    CHECK(replacement.verified.blocks[1].bytes[0x40] == 0x0A);
+    CHECK(replacement.predicted.blocks[5].bytes[0xB0] == 0x48);
+    t.engine.RestoreAllToggledFlags();
+    replacement.tick();
+    replacement.verified.expect(false);
+    replacement.predicted.expect(false);
+    std::puts("PASS: replacing both frames cannot permanently block the new world");
+}
+
+void CommandIsolation() {
+    LocalTest t;
+    auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(t.game.slot) + kSimBridgePageSz);
+    // Use a cancelled request so no game functions are needed. Predicted
+    // must apply the toggles without consuming the one-shot command.
+    mb.cancelled = 1;
+    mb.op = kSimOpTriggerShortcut;
+    mb.pendingSeq = 23;
+    t.game.slot(&t.game, t.game.predicted.data, nullptr);
+    t.game.predicted.expect(true);
+    CHECK(mb.handledSeq == 0 && mb.inHookCount == 0);
+    t.game.slot(&t.game, t.game.verified.data, nullptr);
+    t.game.verified.expect(true);
+    CHECK(mb.handledSeq == 23 && mb.resultCode == -4 && mb.inHookCount == 0);
+    t.engine.RestoreAllToggledFlags();
+    t.game.tick();
+    CHECK(mb.handledSeq == 23 && mb.resultCode == -4 && mb.inHookCount == 0);
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    std::puts("PASS: one-shot commands still run only on the verified frame");
+}
+
+void LostBeforeFirstUpdate() {
+    LocalTest t;
+    CHECK(DestroyWindow(HWND(t.engine.ownerWindow)));
+    t.engine.ownerWindow = 0;
+    t.game.tick();
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    std::puts("PASS: a queued toggle cannot activate after the window is gone");
+}
+
+void RemovedHero() {
+    LocalTest t;
+    t.game.tick();
+    t.engine.ReleaseToggleRequest();
+    // The old slot became inactive. A different slot now holds the hero.
+    t.world.hero = {0, INT32_MIN + 4};
+    for (auto* f : {&t.game.verified, &t.game.predicted}) {
+        f->info[2] = {};
+        f->info[0] = t.world.hero;
+        for (size_t i = 0; i < 4; ++i) {
+            f->masks[i] = f->masks[i + 4];
+            f->masks[i + 4] = 0;
+        }
+        for (auto& block : f->blocks) {
+            block.entity = t.world.hero;
+            block.lookup[0] = 0;
+            block.lookup[1] = 0xFFFF;
+        }
+        f->blocks[1].bytes[0x48] = 0;
+    }
+    for (int i = 0; i < 3; ++i) {
+        t.engine.ApplyRealTimeToggles(t.world);
+        t.game.tick();
+    }
+    t.game.verified.expect(true);
+    t.game.predicted.expect(true);
+    t.engine.RestoreAllToggledFlags();
+    t.game.tick();
+    CHECK(t.game.verified.blocks[1].bytes[0x48] == 0);
+    CHECK(t.game.predicted.blocks[1].bytes[0x40] == 0x0A);
+    std::puts("PASS: a despawned hero cannot block a new entity index");
+}
+
+void NoBridge() {
+    LocalTest t;
+    t.engine.UninstallSimBridge();
+    CHECK(t.game.slot == &OriginalUpdate);
+    t.game.verified.blocks[1].bytes[2] = 60;
+    t.engine.ApplyRealTimeToggles(t.world);
+    t.game.tick();
+    t.game.verified.expect(false);
+    t.game.predicted.expect(false);
+    CHECK(t.game.verified.blocks[1].bytes[2] == 100);
+    std::puts("PASS: unavailable bridge allows only non-persistent refills");
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 4) return Writer(HANDLE(std::strtoull(argv[1], nullptr, 10)),
+        reinterpret_cast<Fixture*>(std::strtoull(argv[2], nullptr, 10)),
+        HANDLE(std::strtoull(argv[3], nullptr, 10)));
+    ForcedExit(false);
+    ForcedExit(true);
+    ManualRelease();
+    MissingComponent();
+    NewHero();
+    PausedExit();
+    RestartWhilePaused();
+    ReplacedWorld();
+    CommandIsolation();
+    LostBeforeFirstUpdate();
+    NoBridge();
+    RemovedHero();
+}

@@ -83,13 +83,14 @@ public:
         uintptr_t componentTypeIdClass,
         std::unordered_map<std::string, int32_t>& outMap) const;
 
-private:
+    // Only direct function exports can be used as a call target.
     bool FindExportRva(
         const ProcessMemory& proc,
         uintptr_t moduleBase,
         const char* exportName,
         uint32_t& outRva) const;
 
+private:
     bool moonknightResolverInitialized_ = false;
     uintptr_t moonknightAssembliesBegin_ = 0;
     uintptr_t venompoolAssembliesEnd_ = 0;

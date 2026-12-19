@@ -23,8 +23,8 @@ android {
         applicationId = "com.moonknight.nrfwtrainer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 37
-        versionName = "0.3.7"
+        versionCode = 38
+        versionName = "0.3.8"
 
         buildConfigField("String", "AUTHOR_DISPLAY", "\"MoonKnight (Venompool888)\"")
         buildConfigField("String", "GITHUB_URL", "\"https://github.com/Venompool888/nrfw-openbeta-trainer\"")
@@ -39,8 +39,9 @@ android {
     }
 
     androidResources {
-        // Keep NPAK archive uncompressed in APK so AssetManager.openFd() + mmap zero-copy works.
-        noCompress += listOf("pak")
+        // Keep NPAK archive & official game UI audio clips uncompressed in APK
+        // so AssetManager.openFd() zero-copy mmap and SoundPool loading work cleanly.
+        noCompress += listOf("pak", "mp3", "wav")
     }
 
     compileOptions {

@@ -74,6 +74,7 @@ constexpr wchar_t kGridClassName[]           = L"MoonKnight_Venompool888_NRFW_In
 constexpr wchar_t kLanDlgClassName[]         = L"MoonKnight_Venompool888_NRFW_LanRemoteDlg";
 constexpr wchar_t kSingleInstanceMutexName[] = L"Local\\NRFW_OpenBeta_Trainer_SingleInstance_Mutex_v1";
 constexpr wchar_t kActivateExistingMsgName[] = L"NRFW_OpenBeta_Trainer_ActivateExisting_v1";
+constexpr wchar_t kQuitForElevationMsgName[] = L"NRFW_OpenBeta_Trainer_QuitForElevation_v1";
 constexpr UINT    kAppIconResourceId         = 101;
 constexpr UINT    kMsgRemoteLangChanged      = WM_APP + 42;
 
@@ -160,6 +161,62 @@ inline bool VerifyAllMoonKnightVenompoolOwners() noexcept {
 UINT GetActivateExistingMsg() noexcept {
     static UINT msg = RegisterWindowMessageW(kActivateExistingMsgName);
     return msg;
+}
+
+UINT GetQuitForElevationMsg() noexcept {
+    static UINT msg = RegisterWindowMessageW(kQuitForElevationMsgName);
+    return msg;
+}
+
+bool IsProcessHandleElevated(HANDLE hProc, bool& outElevated) noexcept {
+    outElevated = false;
+    if (!hProc) return false;
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(hProc, TOKEN_QUERY, &token)) {
+        return false;
+    }
+    TOKEN_ELEVATION elev{};
+    DWORD retLen = 0;
+    const BOOL ok = GetTokenInformation(token, TokenElevation, &elev, sizeof(elev), &retLen);
+    CloseHandle(token);
+    if (ok == FALSE) {
+        return false;
+    }
+    outElevated = (elev.TokenIsElevated != 0);
+    return true;
+}
+
+bool IsCurrentProcessElevated() noexcept {
+    static const bool kElevated = []() noexcept {
+        bool elevated = false;
+        return IsProcessHandleElevated(GetCurrentProcess(), elevated) && elevated;
+    }();
+    return kElevated;
+}
+
+bool QueryPidElevated(DWORD pid, bool& outElevated) noexcept {
+    outElevated = false;
+    if (pid == 0) return false;
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hProc) return false;
+    const bool ok = IsProcessHandleElevated(hProc, outElevated);
+    CloseHandle(hProc);
+    return ok;
+}
+
+const wchar_t* AttachErrorNameW(nrfw::AttachError err) noexcept {
+    switch (err) {
+        case nrfw::AttachError::None:                    return L"None";
+        case nrfw::AttachError::ProcessNotFound:         return L"ProcessNotFound";
+        case nrfw::AttachError::SnapshotFailed:          return L"SnapshotFailed";
+        case nrfw::AttachError::OpenProcessAccessDenied: return L"OpenProcessAccessDenied";
+        case nrfw::AttachError::OpenProcessFailed:       return L"OpenProcessFailed";
+        case nrfw::AttachError::HandleStripped:          return L"HandleStripped";
+        case nrfw::AttachError::ModuleNotFound:          return L"ModuleNotFound";
+        case nrfw::AttachError::RuntimeResolveFailed:    return L"RuntimeResolveFailed";
+        case nrfw::AttachError::WaitingForWorld:         return L"WaitingForWorld";
+        default:                                         return L"Unknown";
+    }
 }
 
 void AllowWindowMessageAcrossUipi(HWND hwnd, UINT msg) noexcept {
@@ -388,6 +445,8 @@ enum ControlId : int {
     ID_EDIT_GAME_DIR,
     ID_BTN_SAVE_GAME_DIR,
     ID_BTN_OPEN_LAN,
+    ID_BTN_COPY_DIAG,
+    ID_BTN_RESTART_ADMIN,
 
     // Owned LAN Remote Companion dialog controls
     ID_LAN_BTN_TOGGLE,
@@ -407,6 +466,8 @@ enum ControlId : int {
 enum class ButtonStyle {
     Normal,
     PrimaryGold,
+    AccentTonal,
+    DangerTonal,
     TopmostPill,
     LangPill,
     LanPill,
@@ -523,6 +584,7 @@ struct UiLayout {
 
     RECT configCard{};
     RECT gameDirEditFrame{};
+    int  configLinksRight = 0;
 };
 
 inline COLORREF RarityColor(uint8_t rarity) noexcept {
@@ -756,12 +818,14 @@ bool IsChannelBusy(nrfw::UpdatePhase phase) noexcept {
     return phase == nrfw::UpdatePhase::Checking;
 }
 
-constexpr wchar_t kPropOrigProc[] = L"NRFW_OrigProc";
-constexpr wchar_t kPropBtnMeta[]  = L"NRFW_BtnMeta";
-constexpr wchar_t kPropEnterCmd[] = L"NRFW_EnterCmd";
-constexpr wchar_t kPropEscCmd[]   = L"NRFW_EscCmd";
-constexpr wchar_t kPropNavList[]  = L"NRFW_NavList";
-constexpr wchar_t kPropEscClear[] = L"NRFW_EscClear";
+constexpr wchar_t kPropOrigProc[]  = L"NRFW_OrigProc";
+constexpr wchar_t kPropBtnMeta[]   = L"NRFW_BtnMeta";
+constexpr wchar_t kPropEnterCmd[]  = L"NRFW_EnterCmd";
+constexpr wchar_t kPropEscCmd[]    = L"NRFW_EscCmd";
+constexpr wchar_t kPropNavList[]   = L"NRFW_NavList";
+constexpr wchar_t kPropEscClear[]  = L"NRFW_EscClear";
+constexpr wchar_t kPropComboHost[] = L"NRFW_ComboHost";
+constexpr wchar_t kPropComboHover[]= L"NRFW_ComboHover";
 
 LRESULT CALLBACK HoverButtonSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto origProc = reinterpret_cast<WNDPROC>(GetPropW(hwnd, kPropOrigProc));
@@ -1054,6 +1118,157 @@ private:
         return self ? self->LanDlgWndProc(hwnd, msg, wParam, lParam) : DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
+    static LRESULT CALLBACK StaticDarkComboProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        auto origProc = reinterpret_cast<WNDPROC>(GetPropW(hwnd, kPropOrigProc));
+        auto* self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(GetPropW(hwnd, kPropComboHost));
+
+        switch (msg) {
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_MOUSEMOVE: {
+                if (reinterpret_cast<intptr_t>(GetPropW(hwnd, kPropComboHover)) == 0) {
+                    SetPropW(hwnd, kPropComboHover, reinterpret_cast<HANDLE>(static_cast<intptr_t>(1)));
+                    TRACKMOUSEEVENT tme{};
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    TrackMouseEvent(&tme);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                break;
+            }
+            case WM_MOUSELEAVE: {
+                if (reinterpret_cast<intptr_t>(GetPropW(hwnd, kPropComboHover)) != 0) {
+                    SetPropW(hwnd, kPropComboHover, reinterpret_cast<HANDLE>(static_cast<intptr_t>(0)));
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                break;
+            }
+            case WM_PAINT: {
+                if (self) {
+                    self->PaintDarkComboBox(hwnd);
+                    return 0;
+                }
+                break;
+            }
+            case WM_SETFOCUS:
+            case WM_KILLFOCUS:
+            case WM_ENABLE:
+            case CB_SETCURSEL:
+            case CB_RESETCONTENT: {
+                LRESULT res = origProc ? CallWindowProcW(origProc, hwnd, msg, wParam, lParam)
+                                       : DefWindowProcW(hwnd, msg, wParam, lParam);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return res;
+            }
+            case WM_NCDESTROY: {
+                RemovePropW(hwnd, kPropOrigProc);
+                RemovePropW(hwnd, kPropComboHost);
+                RemovePropW(hwnd, kPropComboHover);
+                if (origProc) {
+                    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(origProc));
+                    return CallWindowProcW(origProc, hwnd, msg, wParam, lParam);
+                }
+                break;
+            }
+            default:
+                break;
+        }
+        return origProc ? CallWindowProcW(origProc, hwnd, msg, wParam, lParam)
+                        : DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    void PaintDarkComboBox(HWND hwnd) {
+        PAINTSTRUCT ps{};
+        HDC targetDc = BeginPaint(hwnd, &ps);
+        RECT cr{};
+        GetClientRect(hwnd, &cr);
+        const int w = cr.right - cr.left;
+        const int h = cr.bottom - cr.top;
+        if (w <= 0 || h <= 0) {
+            EndPaint(hwnd, &ps);
+            return;
+        }
+
+        HDC hdc = CreateCompatibleDC(targetDc);
+        HBITMAP hBmp = hdc ? CreateCompatibleBitmap(targetDc, w, h) : nullptr;
+        HGDIOBJ oldBmp = (hdc && hBmp) ? SelectObject(hdc, hBmp) : nullptr;
+        HDC drawDc = (hdc && hBmp) ? hdc : targetDc;
+
+        RECT local = { 0, 0, w, h };
+        FillSolidRect(drawDc, local, kBgCard);
+
+        const bool enabled = (IsWindowEnabled(hwnd) != FALSE);
+        const bool focused = (GetFocus() == hwnd);
+        const bool dropped = (SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0) != FALSE);
+        const bool hovered = (reinterpret_cast<intptr_t>(GetPropW(hwnd, kPropComboHover)) != 0);
+
+        const COLORREF fill = enabled
+            ? ((hovered && !dropped) ? RGB(0x19, 0x17, 0x14) : kBgInput)
+            : RGB(0x16, 0x14, 0x12);
+        const COLORREF border = ((focused || dropped) && enabled)
+            ? kBorderGold
+            : ((hovered && enabled) ? kBorderHover : CLR_INVALID);
+
+        const int rad = S(5);
+        DrawRoundRect(drawDc, local, rad, fill, border, (border != CLR_INVALID) ? 1 : 0);
+        if (border == CLR_INVALID) {
+            const int inset = std::max(2, rad);
+            if (w > inset * 2) {
+                DrawHLine(drawDc, inset, w - inset, h - 1,
+                          enabled ? RGB(0x2B, 0x26, 0x20) : RGB(0x20, 0x1D, 0x19));
+            }
+        }
+
+        const int ctlId = GetDlgCtrlID(hwnd);
+        const LRESULT sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+        if (sel >= 0) {
+            wchar_t text[256]{};
+            SendMessageW(hwnd, CB_GETLBTEXT, static_cast<WPARAM>(sel), reinterpret_cast<LPARAM>(text));
+            COLORREF txtCol = kTextPrimary;
+            if (!enabled) {
+                txtCol = kTextMuted;
+            } else if (ctlId == ID_COMBO_ITEM_RARITY && sel < 4) {
+                txtCol = RarityColor(static_cast<uint8_t>(sel));
+            } else if (ctlId == ID_COMBO_GIVE_RARITY && sel >= 1 && sel <= 3) {
+                txtCol = RarityColor(static_cast<uint8_t>(sel - 1));
+            }
+            RECT txtRc = { S(7), 0, std::max(S(14), w - S(20)), h };
+            DrawTextStyled(drawDc, text, txtRc, venompoolFonts_.small, txtCol,
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+
+        // Minimal warm-stone downward chevron (zero harsh white button!)
+        const int cx = w - S(10);
+        const int cy = h / 2;
+        const int arm = std::max(3, S(3));
+        POINT tri[3] = {
+            { cx - arm, cy - arm / 2 },
+            { cx + arm, cy - arm / 2 },
+            { cx,       cy + arm / 2 + 1 }
+        };
+        const COLORREF arrowCol = !enabled
+            ? kTextMuted
+            : ((focused || dropped || hovered) ? kAccentGold : kTextSecondary);
+        HGDIOBJ oldBr  = SelectObject(drawDc, GetStockObject(DC_BRUSH));
+        HGDIOBJ oldPen = SelectObject(drawDc, GetStockObject(NULL_PEN));
+        SetDCBrushColor(drawDc, arrowCol);
+        Polygon(drawDc, tri, 3);
+        SelectObject(drawDc, oldBr);
+        SelectObject(drawDc, oldPen);
+
+        if (hdc && hBmp) {
+            BitBlt(targetDc, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+            SelectObject(hdc, oldBmp);
+            DeleteObject(hBmp);
+            DeleteDC(hdc);
+        } else {
+            if (hBmp) DeleteObject(hBmp);
+            if (hdc) DeleteDC(hdc);
+        }
+        EndPaint(hwnd, &ps);
+    }
+
     int S(int px96) const noexcept {
         return Scale(px96, dpi_);
     }
@@ -1061,6 +1276,103 @@ private:
     bool DrawUiSprite(HDC hdc, nrfw::UiSprite s, const RECT& rc, BYTE alpha = 255, bool keepAspect = true) {
         if (!moonknightAssets_.IsLoaded() || s == nrfw::UiSprite::Count) return false;
         return moonknightAssets_.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(s), rc, alpha, keepAspect, true);
+    }
+
+    void DrawPainterlySurface(HDC hdc, const RECT& rc, int radius, COLORREF fill,
+                              bool warmWash = true, BYTE washAlpha = 24) {
+        DrawRoundRect(hdc, rc, radius, fill, CLR_INVALID, 0);
+        if (moonknightAssets_.IsLoaded() && washAlpha > 0) {
+            const nrfw::UiSprite washSp = warmWash
+                ? nrfw::UiSprite::CanvasWashUmber
+                : nrfw::UiSprite::CanvasWashMist;
+            moonknightAssets_.DrawSpriteRoundedCover(
+                hdc, nrfw::GetUiSpriteAssetIndex(washSp), rc, radius, washAlpha, true);
+        }
+    }
+
+    void DrawPainterlyDivider(HDC hdc, const RECT& rc, BYTE alpha = 125) {
+        if (!DrawUiSprite(hdc, nrfw::UiSprite::DividerInventory, rc, alpha, false)) {
+            DrawHLine(hdc, rc.left, rc.right, (rc.top + rc.bottom) / 2, RGB(0x25, 0x21, 0x1D));
+        }
+    }
+
+    int MeasureSingleLineWidth(HDC hdc, const wchar_t* text, HFONT font) const noexcept {
+        if (!text || text[0] == L'\0') return 0;
+        RECT calcRc = { 0, 0, 0, 0 };
+        HGDIOBJ oldFont = SelectObject(hdc, font);
+        DrawTextW(hdc, text, -1, &calcRc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(hdc, oldFont);
+        return std::max(0, static_cast<int>(calcRc.right - calcRc.left));
+    }
+
+    void DrawPainterlyCardHeader(HDC hdc, const RECT& rc,
+                                 const wchar_t* title,
+                                 const wchar_t* subtitle = nullptr,
+                                 COLORREF subtitleColor = kTextMuted,
+                                 HFONT subtitleFont = nullptr,
+                                 nrfw::UiSprite titleIcon = nrfw::UiSprite::Count) {
+        const int rad = S(10);
+        DrawPainterlySurface(hdc, rc, rad, kBgCard, true, 22);
+
+        const int padX = S(14);
+        const int padY = S(9);
+        int titleLeft = rc.left + padX;
+
+        if (titleIcon != nrfw::UiSprite::Count && moonknightAssets_.IsLoaded()) {
+            const int icSz = S(16);
+            RECT icRc = { titleLeft, rc.top + padY + S(1), titleLeft + icSz, rc.top + padY + S(1) + icSz };
+            DrawUiSprite(hdc, titleIcon, icRc, 215, true);
+            titleLeft = icRc.right + S(6);
+        } else if (moonknightAssets_.IsLoaded()) {
+            const int pipSz = S(12);
+            RECT pipRc = { titleLeft, rc.top + padY + S(3), titleLeft + pipSz, rc.top + padY + S(3) + pipSz };
+            DrawUiSprite(hdc, nrfw::UiSprite::PipDiamondOn, pipRc, 205, true);
+            titleLeft = pipRc.right + S(6);
+        } else {
+            const int dRad = std::max(3, S(3));
+            DrawDiamond(hdc, titleLeft + dRad, rc.top + padY + S(9), dRad, kAccentGold);
+            titleLeft += dRad * 2 + S(7);
+        }
+
+        const int innerR = rc.right - padX;
+        const int availW = std::max(S(40), innerR - titleLeft);
+        const int gap = S(12);
+        HFONT subFont = subtitleFont ? subtitleFont : venompoolFonts_.small;
+
+        int titleRight = innerR;
+        if (subtitle && subtitle[0] != L'\0') {
+            const int titleW = MeasureSingleLineWidth(hdc, title, venompoolFonts_.section) + S(4);
+            const int subW   = MeasureSingleLineWidth(hdc, subtitle, subFont) + S(4);
+            int allocTitleW = titleW;
+            if (titleW + gap + subW > availW) {
+                // Keep title generous while reserving space for subtitle
+                const int maxTitleW = std::max(S(80), availW - std::min(subW, availW * 42 / 100) - gap);
+                allocTitleW = std::min(titleW, maxTitleW);
+            }
+            titleRight = std::min(innerR, titleLeft + allocTitleW);
+            RECT subRc = {
+                std::min(innerR, titleRight + gap),
+                rc.top + padY,
+                innerR,
+                rc.top + padY + S(19)
+            };
+            if (subRc.right > subRc.left + S(12)) {
+                DrawTextStyled(hdc, subtitle, subRc, subFont, subtitleColor,
+                               DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+        }
+
+        RECT titleRc = {
+            titleLeft,
+            rc.top + padY,
+            titleRight,
+            rc.top + padY + S(19)
+        };
+        DrawTextStyled(hdc, title, titleRc, venompoolFonts_.section, kTextSection,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        RECT divRc = { rc.left + padX, rc.top + S(31), rc.right - padX, rc.top + S(36) };
+        DrawPainterlyDivider(hdc, divRc, 120);
     }
 
     static bool IsBagItemStackable(const nrfw::BagItemSnapshot& item) noexcept {
@@ -1135,11 +1447,12 @@ private:
 
         if (!mainBackDc_ || !mainBackBmp_ || !mainBgDc_ || !mainBgBmp_) return false;
 
-        // Pre-render painterly backdrop ONCE per resize (avoids 20Hz 4.6M-pixel AlphaBlend stretch!)
+        // Pre-render calm atmospheric painterly backdrop ONCE per resize (zero 20Hz AlphaBlend stretch!)
         RECT full = { 0, 0, cw, ch };
         FillSolidRect(mainBgDc_, full, kBgWindow);
         if (moonknightAssets_.IsLoaded()) {
-            moonknightAssets_.DrawSpriteCover(mainBgDc_, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::PanelBackdropWide), full, 28, true);
+            moonknightAssets_.DrawSpriteCover(mainBgDc_, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashMist), full, 130, true);
+            moonknightAssets_.DrawSpriteCover(mainBgDc_, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashUmber), full, 40, true);
         }
         return true;
     }
@@ -1167,7 +1480,8 @@ private:
         RECT full = { 0, 0, gw, gh };
         FillSolidRect(gridBgDc_, full, kBgInput);
         if (moonknightAssets_.IsLoaded()) {
-            moonknightAssets_.DrawSpriteCover(gridBgDc_, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::PanelBackdropSquare), full, 45, true);
+            moonknightAssets_.DrawSpriteCover(gridBgDc_, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashMist), full, 55, true);
+            moonknightAssets_.DrawSpriteCover(gridBgDc_, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashUmber), full, 28, true);
         }
         return true;
     }
@@ -1228,15 +1542,24 @@ private:
         return lb;
     }
 
-    HWND CreateDarkComboBox(int id) {
+    HWND CreateDarkComboBoxOnParent(HWND parent, int id) {
         HWND cb = CreateWindowExW(
             0, L"COMBOBOX", L"",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
             0, 0, 10, 180,
-            hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst_, nullptr);
+            parent, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst_, nullptr);
         ApplyDarkControlTheme(cb);
+        WNDPROC orig = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(cb, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(StaticDarkComboProc)));
+        SetPropW(cb, kPropOrigProc, reinterpret_cast<HANDLE>(orig));
+        SetPropW(cb, kPropComboHost, reinterpret_cast<HANDLE>(this));
+        SetPropW(cb, kPropComboHover, reinterpret_cast<HANDLE>(static_cast<intptr_t>(0)));
         return cb;
+    }
+
+    HWND CreateDarkComboBox(int id) {
+        return CreateDarkComboBoxOnParent(hwnd_, id);
     }
 
     void SetButtonTitleAndEnabled(int id, HWND hBtn, const std::wstring& newTitle, bool enabled) {
@@ -1447,6 +1770,7 @@ private:
         setBtn(ID_BTN_REFRESH_LOCAL,   hBtnRefreshLocal_, T(L"刷新本地检测",  L"Refresh"));
         setBtn(ID_BTN_SAVE_GAME_DIR,   hBtnSaveGameDir_,  T(L"保存路径",      L"Save"));
         setBtn(ID_BTN_OPEN_LAN,        hBtnOpenLan_,      T(L"手机/网页伴侣", L"LAN Companion"));
+        setBtn(ID_BTN_COPY_DIAG,       hBtnCopyDiag_,     T(L"复制诊断信息",  L"Copy Diagnostics"));
         if (hLanDlg_) {
             UpdateLanDialogLabels();
             InvalidateRect(hLanDlg_, nullptr, FALSE);
@@ -1496,6 +1820,7 @@ private:
 
     void OnCreate() {
         AllowWindowMessageAcrossUipi(hwnd_, GetActivateExistingMsg());
+        AllowWindowMessageAcrossUipi(hwnd_, GetQuitForElevationMsg());
         rawDpi_ = GetWindowDpiSafe(hwnd_);
         DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
         DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
@@ -1512,10 +1837,10 @@ private:
         // Persistent header navigation + language toggle + LAN + topmost
         hBtnTopmost_   = CreateCustomButton(hwnd_, ID_BTN_TOPMOST,   L"窗口置顶", ButtonStyle::TopmostPill);
         hBtnLang_      = CreateCustomButton(hwnd_, ID_BTN_LANG,      L"EN",       ButtonStyle::LangPill);
-        hBtnLan_       = CreateCustomButton(hwnd_, ID_BTN_LAN,       L"网页",     ButtonStyle::LanPill);
+        hBtnLan_       = CreateCustomButton(hwnd_, ID_BTN_LAN,       L"网页",     ButtonStyle::LanPill, nullptr, nrfw::UiSprite::IconRealmGlobe, nrfw::UiSprite::IconLanOnline);
         hTabCore_      = CreateCustomButton(hwnd_, ID_TAB_CORE,      L"基础与职业", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabStats);
         hTabItems_     = CreateCustomButton(hwnd_, ID_TAB_ITEMS,     L"物品与词条", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabInventory);
-        hTabShortcuts_ = CreateCustomButton(hwnd_, ID_TAB_SHORTCUTS, L"附近捷径",   ButtonStyle::NavTab, nullptr, nrfw::UiSprite::CatKeys);
+        hTabShortcuts_ = CreateCustomButton(hwnd_, ID_TAB_SHORTCUTS, L"附近捷径",   ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabShortcuts);
         hTabUpdates_   = CreateCustomButton(hwnd_, ID_TAB_UPDATES,   L"检测升级",   ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabSettings);
         buttonMeta_[ID_TAB_CORE].active = true;
 
@@ -1536,7 +1861,7 @@ private:
         hBtnLevelMax_   = CreateCustomButton(hwnd_, ID_BTN_LEVEL_MAX,   L"设为 60", ButtonStyle::Normal);
 
         hEditCerimCore_ = CreateDarkEdit(hwnd_, ID_EDIT_CERIM_CORE, L"0", ID_BTN_CERIM_APPLY, true, 6);
-        hBtnCerimApply_ = CreateCustomButton(hwnd_, ID_BTN_CERIM_APPLY, L"应用核心", ButtonStyle::PrimaryGold);
+        hBtnCerimApply_ = CreateCustomButton(hwnd_, ID_BTN_CERIM_APPLY, L"应用核心", ButtonStyle::AccentTonal);
         hBtnCerimDec1_  = CreateCustomButton(hwnd_, ID_BTN_CERIM_DEC1,  L"-1",      ButtonStyle::Normal);
         hBtnCerimInc1_  = CreateCustomButton(hwnd_, ID_BTN_CERIM_INC1,  L"+1",      ButtonStyle::Normal);
         hBtnCerimInc5_  = CreateCustomButton(hwnd_, ID_BTN_CERIM_INC5,  L"+5",      ButtonStyle::Normal);
@@ -1766,13 +2091,16 @@ private:
         hBtnRefreshLocal_ = CreateCustomButton(hwnd_, ID_BTN_REFRESH_LOCAL, L"刷新本地检测", ButtonStyle::Normal);
 
         hEditGameDir_     = CreateDarkEdit(hwnd_, ID_EDIT_GAME_DIR,   L"", ID_BTN_SAVE_GAME_DIR, false, 512);
-        hBtnSaveGameDir_  = CreateCustomButton(hwnd_, ID_BTN_SAVE_GAME_DIR,   L"保存路径", ButtonStyle::Normal);
+        hBtnSaveGameDir_  = CreateCustomButton(hwnd_, ID_BTN_SAVE_GAME_DIR,   L"保存路径",     ButtonStyle::Normal);
         hBtnOpenLan_      = CreateCustomButton(hwnd_, ID_BTN_OPEN_LAN,        L"手机/网页伴侣", ButtonStyle::PrimaryGold);
+        hBtnCopyDiag_     = CreateCustomButton(hwnd_, ID_BTN_COPY_DIAG,       L"复制诊断信息", ButtonStyle::Normal);
+        hBtnRestartAdmin_ = CreateCustomButton(hwnd_, ID_BTN_RESTART_ADMIN,   L"以管理员重启", ButtonStyle::Normal);
 
         updateControls_ = {
             hBtnCheckTrainer_, hBtnApplyTrainer_,
             hBtnCheckZh_, hBtnApplyZh_, hBtnZhHotReload_, hBtnRefreshLocal_,
-            hEditGameDir_, hBtnSaveGameDir_, hBtnOpenLan_
+            hEditGameDir_, hBtnSaveGameDir_, hBtnOpenLan_,
+            hBtnCopyDiag_, hBtnRestartAdmin_
         };
 
         ApplyFontsToControls();
@@ -1814,7 +2142,7 @@ private:
         }
         SyncLanStatusButton();
 
-        if (moonknightEngine_.Start()) {
+        if (moonknightEngine_.Start(reinterpret_cast<uintptr_t>(hwnd_))) {
             const bool ownersOk = VerifyAllMoonKnightVenompoolOwners();
             const std::wstring startupBase =
                 moonknight_venompool::provenance::ResolveVerifiedStartupToast(isEn_);
@@ -2305,12 +2633,12 @@ private:
         if (popoverVisible_) {
             RECT shRc = popoverRect_;
             OffsetRect(&shRc, S(2), S(3));
-            DrawRoundRect(hdc, shRc, S(7), RGB(0x06, 0x05, 0x04), RGB(0x06, 0x05, 0x04), 1);
+            DrawRoundRect(hdc, shRc, S(8), RGB(0x07, 0x06, 0x05), CLR_INVALID, 0);
 
-            DrawRoundRect(hdc, popoverRect_, S(7), kBgPopover, kAccentGold, 2);
+            DrawRoundRect(hdc, popoverRect_, S(8), kBgPopover, kBorderGold, 1);
             RECT lblRc = { popoverRect_.left + S(8), popoverRect_.top, popoverEditFrame_.left - S(2), popoverRect_.bottom };
             DrawTextStyled(hdc, T(L"数量:", L"Qty:"), lblRc, venompoolFonts_.smallBold, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, popoverEditFrame_, S(4), kBgInput, kAccentGold, 1);
+            DrawInputWell(hdc, popoverEditFrame_, S(4), true, true);
         }
 
         RestoreDC(hdc, savedDc);
@@ -2485,8 +2813,8 @@ private:
         layout_.clientW = cw;
         layout_.clientH = ch;
 
-        const int M = S(14);
-        const int G = S(10);
+        const int M = S(16);
+        const int G = S(12);
 
         // 1. Top Atmospheric Header (Logo | 4 Nav Tabs | Status Pill | LAN | Lang | Topmost)
         const int hdrH = S(48);
@@ -2495,7 +2823,7 @@ private:
 
         const int topBtnW  = S(64);
         const int langBtnW = S(40);
-        const int lanBtnW  = S(62);
+        const int lanBtnW  = S(64);
         const int topBtnH  = S(30);
         const int hdrMidY  = layout_.headerRc.top + (hdrH - topBtnH) / 2;
         int rightX = cw - M;
@@ -2504,17 +2832,17 @@ private:
         MoveWindow(hBtnLang_, rightX - langBtnW, hdrMidY, langBtnW, topBtnH, TRUE);
         rightX -= langBtnW + S(5);
         MoveWindow(hBtnLan_, rightX - lanBtnW, hdrMidY, lanBtnW, topBtnH, TRUE);
-        rightX -= lanBtnW + S(5);
+        rightX -= lanBtnW + S(6);
 
-        const int statusW = S(190);
+        const int statusW = std::clamp(cw - S(702), S(228), S(278));
         layout_.statusPill = { rightX - statusW, hdrMidY, rightX, hdrMidY + topBtnH };
 
         // 4 Navigation Tabs centered cleanly between Logo and Status Pill
-        const int navLeft = layout_.logoRc.right + S(8);
-        const int navRight = layout_.statusPill.left - S(8);
+        const int navLeft = layout_.logoRc.right + S(6);
+        const int navRight = layout_.statusPill.left - S(6);
         const int navAvail = std::max(S(320), navRight - navLeft);
         const int navGap = S(4);
-        const int navW = std::min(S(122), (navAvail - 3 * navGap) / 4);
+        const int navW = std::min(S(102), (navAvail - 3 * navGap) / 4);
         const int navTotalW = 4 * navW + 3 * navGap;
         const int navStartX = navLeft + (navAvail - navTotalW) / 2;
         const int navH = S(34);
@@ -2525,11 +2853,11 @@ private:
         MoveWindow(hTabUpdates_,   navStartX + 3*(navW + navGap), navY, navW, navH, TRUE);
 
         // Official DividerWicked below header
-        layout_.headerDivider = { M, layout_.headerRc.bottom + S(2), cw - M, layout_.headerRc.bottom + S(12) };
+        layout_.headerDivider = { M, layout_.headerRc.bottom + S(1), cw - M, layout_.headerRc.bottom + S(11) };
 
-        // Always-visible MoonKnight / Venompool888 Freeware & Anti-Resale Ribbon
-        const int bannerH = S(24);
-        layout_.moonknightFreewareBannerRc = { M, layout_.headerDivider.bottom + S(4), cw - M, layout_.headerDivider.bottom + S(4) + bannerH };
+        // Always-visible MoonKnight / Venompool888 Quiet Freeware Whisper Strip
+        const int bannerH = S(22);
+        layout_.moonknightFreewareBannerRc = { M, layout_.headerDivider.bottom + S(3), cw - M, layout_.headerDivider.bottom + S(3) + bannerH };
 
         // Bottom Toast Bar with right-side persistent author stamp
         const int toastH = S(26);
@@ -2537,34 +2865,36 @@ private:
         const int stampW = std::min<int>(S(336), (cw - 2 * M) * 38 / 100);
         layout_.venompoolStampRc = { layout_.toastBar.right - stampW - S(8), layout_.toastBar.top, layout_.toastBar.right - S(8), layout_.toastBar.bottom };
 
-        const int contentTop = layout_.moonknightFreewareBannerRc.bottom + S(6);
-        const int contentBottom = layout_.toastBar.top - S(8);
+        const int contentTop = layout_.moonknightFreewareBannerRc.bottom + S(8);
+        const int contentBottom = layout_.toastBar.top - S(10);
         const int contentH = std::max(S(440), contentBottom - contentTop);
         const int totalW = cw - 2 * M;
 
         // ==================== TAB 0: CORE & CLASSES (2 COLUMNS) ====================
         {
-            const int colGap = S(12);
+            const int colGap = S(14);
             const int leftW = (totalW - colGap) * 44 / 100;
             const int rightW = totalW - colGap - leftW;
             const int lx = M;
             const int rx = M + leftW + colGap;
 
             int ly = contentTop;
-            const bool compactH = (contentH < S(620));
+            const bool compactH = (contentH < S(616));
             const int vitalsH = compactH ? S(106) : S(124);
             layout_.vitalsCard = { lx, ly, lx + leftW, ly + vitalsH };
             {
                 const int padX = S(14);
-                const int lblW = S(78);
-                const int valW = S(108);
+                const int lblW = S(88);
+                const int valW = S(104);
                 const int barX = lx + padX + lblW;
                 const int barR = lx + leftW - padX - valW - S(6);
-                const int r0 = ly + (compactH ? S(35) : S(40));
+                const int r0 = ly + (compactH ? S(39) : S(44));
                 const int step = compactH ? S(23) : S(27);
-                layout_.hpBarTrack      = { barX, r0,          barR, r0 + S(16) };
-                layout_.staminaBarTrack = { barX, r0 + step,   barR, r0 + step + S(13) };
-                layout_.focusBarTrack   = { barX, r0 + 2*step, barR, r0 + 2*step + S(13) };
+                // Canonical 10dp vital tracks share uniform vertical centers across HP / Stamina / Focus;
+                // BarHpBack/BarHpFill sprite padding is optically compensated inside PaintVitalsCard.
+                layout_.hpBarTrack      = { barX, r0 + S(2),          barR, r0 + S(12) };
+                layout_.staminaBarTrack = { barX, r0 + step + S(2),   barR, r0 + step + S(12) };
+                layout_.focusBarTrack   = { barX, r0 + 2*step + S(2), barR, r0 + 2*step + S(12) };
             }
             ly += vitalsH + G;
 
@@ -2577,7 +2907,7 @@ private:
                                        hToggleInvisible_, hToggleDurability_, hToggleFreeUpgrades_};
                 const int rows = static_cast<int>(tiles.size());
                 const int rowGap = compactH ? S(1) : S(2);
-                const int top = ly + S(35);
+                const int top = ly + S(38);
                 const int span = ly + togglesH - S(24) - top + rowGap;
                 for (int i = 0; i < rows; ++i) {
                     const int y = top + span * i / rows;
@@ -2587,19 +2917,24 @@ private:
             }
             ly += togglesH + G;
 
-            layout_.levelCard = { lx, ly, lx + leftW, std::max<LONG>(ly + S(182), contentBottom) };
+            layout_.levelCard = { lx, ly, lx + leftW, std::max<LONG>(ly + S(186), contentBottom) };
             {
                 const int padX = S(14);
                 const int ctrlH = compactH ? S(22) : S(26);
                 const int rowGap = compactH ? S(4) : S(6);
                 const int editPadY = compactH ? S(3) : S(5);
                 const int editTrimH = compactH ? S(5) : S(8);
-                const int r0 = ly + (compactH ? S(36) : S(38));
-                int x = lx + padX + S(112);
-                const int editW = S(64);
+                const int r0 = ly + (compactH ? S(37) : S(40));
+                const int innerR = lx + leftW - padX;
+                const int lblEnd = lx + padX + S(112);
+                const int avail = std::max(S(140), innerR - lblEnd);
+                const int applyW = std::clamp(avail * 48 / 100, S(96), S(124));
+                const int editW  = std::clamp(avail - applyW - S(8), S(56), S(86));
+                const int btnX   = innerR - applyW;
+                const int x      = btnX - S(8) - editW;
                 layout_.levelEditFrame = { x, r0, x + editW, r0 + ctrlH };
                 MoveWindow(hEditLevel_, x + S(3), r0 + editPadY, editW - S(6), ctrlH - editTrimH, TRUE);
-                MoveWindow(hBtnLevelApply_, x + editW + S(8), r0, (lx + leftW - padX) - (x + editW + S(8)), ctrlH, TRUE);
+                MoveWindow(hBtnLevelApply_, btnX, r0, applyW, ctrlH, TRUE);
 
                 const int r1 = r0 + ctrlH + rowGap;
                 const int qGap = S(8);
@@ -2610,17 +2945,17 @@ private:
                 MoveWindow(hBtnLevelInc5_, qx, r1, qW, ctrlH, TRUE); qx += qW + qGap;
                 MoveWindow(hBtnLevelMax_,  qx, r1, (lx + leftW - padX) - qx, ctrlH, TRUE);
 
-                const int divY = r1 + ctrlH + (compactH ? S(4) : S(8));
-                layout_.cerimDivider = { lx + padX, divY, lx + leftW - padX, divY + 1 };
+                const int divY = r1 + ctrlH + (compactH ? S(5) : S(9));
+                layout_.cerimDivider = { lx + padX, divY, lx + leftW - padX, divY + S(5) };
 
-                const int subY = divY + (compactH ? S(3) : S(6));
-                const int subH = compactH ? S(17) : S(18);
+                const int subY = layout_.cerimDivider.bottom + (compactH ? S(2) : S(5));
+                const int subH = compactH ? S(16) : S(18);
                 layout_.cerimHeaderRc = { lx + padX, subY, lx + leftW - padX, subY + subH };
 
                 const int r2 = subY + subH + S(3);
                 layout_.cerimEditFrame = { x, r2, x + editW, r2 + ctrlH };
                 MoveWindow(hEditCerimCore_, x + S(3), r2 + editPadY, editW - S(6), ctrlH - editTrimH, TRUE);
-                MoveWindow(hBtnCerimApply_, x + editW + S(8), r2, (lx + leftW - padX) - (x + editW + S(8)), ctrlH, TRUE);
+                MoveWindow(hBtnCerimApply_, btnX, r2, applyW, ctrlH, TRUE);
 
                 const int r3 = r2 + ctrlH + rowGap;
                 qx = lx + padX;
@@ -2650,9 +2985,9 @@ private:
                 const int wAdd10 = S(54);
                 const int wAdd1  = S(48);
                 const int wSet   = S(40);
-                const int wEdit  = S(54);
-                const int gap    = S(4);
-                int arx = innerR - S(8);
+                const int wEdit  = S(52);
+                const int gap    = S(5);
+                int arx = innerR - S(11);
                 MoveWindow(hBtnActiveMax_,    arx - wMax,   abBtnY, wMax,   abBtnH, TRUE); arx -= wMax + gap;
                 MoveWindow(hBtnActiveAdd10k_, arx - wAdd10, abBtnY, wAdd10, abBtnH, TRUE); arx -= wAdd10 + gap;
                 MoveWindow(hBtnActiveAdd1k_,  arx - wAdd1,  abBtnY, wAdd1,  abBtnH, TRUE); arx -= wAdd1 + gap;
@@ -2697,7 +3032,7 @@ private:
 
         // ==================== TAB 1: AUTHENTIC VISUAL INVENTORY + RIGHT PANEL ====================
         {
-            const int colGap = S(12);
+            const int colGap = S(14);
             const int leftW = (totalW - colGap) * 50 / 100;
             const int rightW = totalW - colGap - leftW;
             const int lx = M;
@@ -3019,7 +3354,7 @@ private:
 
         // ==================== TAB 3: UPDATES (2 TOP CARDS + BOTTOM LINKS/CONFIG) ====================
         {
-            const int colGap = S(12);
+            const int colGap = S(14);
             const int halfW = (totalW - colGap) / 2;
             const int lx = M;
             const int rx = M + halfW + colGap;
@@ -3029,14 +3364,14 @@ private:
 
             // Left: Trainer Card
             layout_.trainerUpdCard = { lx, contentTop, lx + halfW, contentTop + topCardH };
-            layout_.trainerProgTrack = { lx + padX, contentTop + S(96), lx + halfW - padX, contentTop + S(108) };
-            layout_.trainerChangelogBox = { lx + padX, contentTop + S(118), lx + halfW - padX, contentTop + topCardH - S(52) };
+            layout_.trainerProgTrack = { lx + padX, contentTop + S(98), lx + halfW - padX, contentTop + S(103) };
+            layout_.trainerChangelogBox = { lx + padX, contentTop + S(112), lx + halfW - padX, contentTop + topCardH - S(52) };
 
             // Right: ZhPatch Card
             layout_.zhUpdCard = { rx, contentTop, rx + (totalW - halfW - colGap), contentTop + topCardH };
             const int rW = layout_.zhUpdCard.right - layout_.zhUpdCard.left;
-            layout_.zhProgTrack = { rx + padX, contentTop + S(96), layout_.zhUpdCard.right - padX, contentTop + S(108) };
-            layout_.zhChangelogBox = { rx + padX, contentTop + S(118), layout_.zhUpdCard.right - padX, contentTop + topCardH - S(86) };
+            layout_.zhProgTrack = { rx + padX, contentTop + S(98), layout_.zhUpdCard.right - padX, contentTop + S(103) };
+            layout_.zhChangelogBox = { rx + padX, contentTop + S(112), layout_.zhUpdCard.right - padX, contentTop + topCardH - S(86) };
             {
                 const int rowY2 = layout_.zhUpdCard.bottom - S(12) - btnH;
                 const int rowY1 = rowY2 - S(6) - btnH;
@@ -3065,6 +3400,14 @@ private:
                            (layout_.gameDirEditFrame.right - layout_.gameDirEditFrame.left) - S(12), editH - S(10), TRUE);
                 MoveWindow(hBtnSaveGameDir_, inR - lanCardW - S(8) - saveW, r0, saveW, editH, TRUE);
                 MoveWindow(hBtnOpenLan_, inR - lanCardW, r0, lanCardW, editH, TRUE);
+
+                const int diagRowY = r0 + editH + S(16);
+                const int wAdmin = S(142);
+                const int wDiag  = S(130);
+                const int diagBtnH = S(28);
+                MoveWindow(hBtnRestartAdmin_, inR - wAdmin, diagRowY, wAdmin, diagBtnH, TRUE);
+                MoveWindow(hBtnCopyDiag_, inR - wAdmin - S(8) - wDiag, diagRowY, wDiag, diagBtnH, TRUE);
+                layout_.configLinksRight = std::max(inL + S(160), inR - wAdmin - S(8) - wDiag - S(12));
             }
         }
 
@@ -3794,6 +4137,30 @@ private:
                 z.githubReachable);
         }
 
+        SetButtonTitleAndEnabled(ID_BTN_COPY_DIAG, hBtnCopyDiag_,
+                                 T(L"复制诊断信息", L"Copy Diagnostics"), true);
+        {
+            const bool elevated = IsCurrentProcessElevated();
+            const bool urgeAdmin = !elevated && !snapshot_.connected &&
+                (snapshot_.attachError == nrfw::AttachError::OpenProcessAccessDenied ||
+                 snapshot_.attachError == nrfw::AttachError::HandleStripped);
+            const ButtonStyle wantStyle = urgeAdmin ? ButtonStyle::PrimaryGold : ButtonStyle::Normal;
+            auto itAdmin = buttonMeta_.find(ID_BTN_RESTART_ADMIN);
+            bool styleChanged = false;
+            if (itAdmin != buttonMeta_.end() && itAdmin->second.style != wantStyle) {
+                itAdmin->second.style = wantStyle;
+                styleChanged = true;
+            }
+            SetButtonTitleAndEnabled(
+                ID_BTN_RESTART_ADMIN, hBtnRestartAdmin_,
+                elevated ? T(L"✓ 已管理员运行", L"✓ Running as Admin")
+                         : T(L"以管理员重启",   L"Restart as Admin"),
+                !elevated);
+            if (styleChanged && hBtnRestartAdmin_) {
+                InvalidateRect(hBtnRestartAdmin_, nullptr, FALSE);
+            }
+        }
+
         LayoutUpdaterActionButtons();
     }
 
@@ -3893,16 +4260,27 @@ private:
         // Strict per-region diffing so idle frames trigger ZERO repaints!
         auto q10 = [](float v) -> int { return static_cast<int>(std::lround(v * 10.0f)); };
         const bool simBridgeChanged = (next.simBridgeReady != snapshot_.simBridgeReady);
+        const bool attachDiagChanged =
+            (next.attachError != snapshot_.attachError) ||
+            (next.lastAttachWin32Error != snapshot_.lastAttachWin32Error) ||
+            (next.blockedPid != snapshot_.blockedPid) ||
+            (next.candidatePidCount != snapshot_.candidatePidCount) ||
+            (next.processElevated != snapshot_.processElevated) ||
+            (next.seDebugEnabled != snapshot_.seDebugEnabled) ||
+            (next.unityWindowFound != snapshot_.unityWindowFound) ||
+            (next.discoveredExeName != snapshot_.discoveredExeName);
         const bool statusChanged =
             (next.connected != snapshot_.connected) ||
             (next.inWorld != snapshot_.inWorld) ||
             (next.pid != snapshot_.pid) ||
             (next.hasVerifiedFrame != snapshot_.hasVerifiedFrame) ||
             (next.hasPredictedFrame != snapshot_.hasPredictedFrame) ||
+            attachDiagChanged ||
             simBridgeChanged;
 
         const bool vitalsChanged =
             (next.inWorld != snapshot_.inWorld) ||
+            (attachDiagChanged && !next.inWorld) ||
             (q10(next.hp) != q10(snapshot_.hp)) ||
             (q10(next.maxHp) != q10(snapshot_.maxHp)) ||
             (q10(next.stamina) != q10(snapshot_.stamina)) ||
@@ -3947,6 +4325,41 @@ private:
                                    (next.learnedRecipeCount != snapshot_.learnedRecipeCount) ||
                                    (next.totalScribeRecipeCount != snapshot_.totalScribeRecipeCount);
         snapshot_ = std::move(next);
+
+        // One-time actionable attach-error toast (deduped until reconnect or error/PID changes)
+        if (snapshot_.connected) {
+            lastNotifiedAttachError_ = nrfw::AttachError::None;
+            lastNotifiedBlockedPid_ = 0;
+            lastNotifiedUnityWindowHint_ = false;
+        } else if (snapshot_.attachError == nrfw::AttachError::OpenProcessAccessDenied ||
+                   snapshot_.attachError == nrfw::AttachError::HandleStripped) {
+            if (lastNotifiedAttachError_ != snapshot_.attachError ||
+                lastNotifiedBlockedPid_ != snapshot_.blockedPid) {
+                lastNotifiedAttachError_ = snapshot_.attachError;
+                lastNotifiedBlockedPid_ = snapshot_.blockedPid;
+                if (!snapshot_.processElevated) {
+                    SetToast(
+                        T(L"访问游戏进程被拒：请前往「检测升级」点击「以管理员重启」（或右键以管理员身份运行）",
+                          L"Game access denied — open Updates tab and click 'Restart as Admin' (or run as Administrator)"),
+                        false);
+                } else {
+                    SetToast(
+                        T(L"管理员权限仍被拒绝(E5/句柄拦截)：多为杀软内核防护(360核晶/电脑管家/火绒/卡巴斯基)或后台反作弊(如 ACE SGuard64)拦截，请将本目录加入信任区",
+                          L"Access denied even as Admin (E5/stripped handle): likely kernel AV or background anti-cheat (e.g. ACE SGuard64) — whitelist this folder"),
+                        false);
+                }
+            }
+        } else if (snapshot_.attachError == nrfw::AttachError::ProcessNotFound &&
+                   snapshot_.unityWindowFound && !snapshot_.discoveredExeName.empty()) {
+            if (!lastNotifiedUnityWindowHint_) {
+                lastNotifiedUnityWindowHint_ = true;
+                SetToast(
+                    isEn_
+                        ? (L"Unity window detected (" + snapshot_.discoveredExeName + L") — open Updates -> Copy Diagnostics")
+                        : (L"检测到游戏窗口 (" + snapshot_.discoveredExeName + L") 但进程未附加，请到「检测升级」复制诊断信息反馈"),
+                    false);
+            }
+        }
 
         if (bagChanged) {
             const nrfw::ItemRefHandle prevSelected = selectedBagRef_;
@@ -4984,6 +5397,12 @@ private:
                 }
                 break;
             }
+            case ID_BTN_COPY_DIAG:
+                CopyDiagnosticsToClipboard();
+                break;
+            case ID_BTN_RESTART_ADMIN:
+                RestartAsAdministrator();
+                break;
             default:
                 break;
         }
@@ -5065,25 +5484,15 @@ private:
         }
 
         const RECT& sp = layout_.statusPill;
-        DrawRoundRect(hdc, sp, S(6), kBgCard, kBorderSubtle, 1);
 
         COLORREF dotColor = kStatusOffline;
-        const wchar_t* badgeText = T(L"未检测到游戏", L"Offline");
+        std::wstring statusStr;
+        bool isAttachAlert = false;
         if (snapshot_.connected && snapshot_.inWorld) {
             dotColor = kStatusConnected;
-            badgeText = T(L"已连接", L"Online");
-        } else if (snapshot_.connected) {
-            dotColor = kStatusWaiting;
-            badgeText = T(L"等待进图", L"Waiting");
-        }
-
-        const int cy = (sp.top + sp.bottom) / 2;
-        DrawCircle(hdc, sp.left + S(12), cy, S(4), dotColor);
-
-        std::wstring statusStr = badgeText;
-        if (snapshot_.pid > 0) {
-            statusStr += L" · PID " + std::to_wstring(snapshot_.pid);
-            if (snapshot_.inWorld) {
+            statusStr = T(L"已连接", L"Online");
+            if (snapshot_.pid > 0) {
+                statusStr += L" · PID " + std::to_wstring(snapshot_.pid);
                 if (snapshot_.simBridgeReady && snapshot_.hasVerifiedFrame && snapshot_.hasPredictedFrame) {
                     statusStr += L" · V+P";
                 }
@@ -5091,15 +5500,66 @@ private:
                     ? T(L" · 原生桥", L" · Sim")
                     : T(L" · 桥未就绪", L" · No Sim");
             }
+        } else if (snapshot_.connected) {
+            dotColor = kStatusWaiting;
+            statusStr = T(L"等待进图", L"Waiting");
+            if (snapshot_.pid > 0) {
+                statusStr += L" · PID " + std::to_wstring(snapshot_.pid);
+            }
+        } else {
+            dotColor = kStatusOffline;
+            const uint32_t errCode = snapshot_.lastAttachWin32Error;
+            const uint32_t bPid = snapshot_.blockedPid;
+            switch (snapshot_.attachError) {
+                case nrfw::AttachError::OpenProcessAccessDenied:
+                    isAttachAlert = true;
+                    statusStr = T(L"权限被拒", L"Access Denied");
+                    if (bPid > 0) statusStr += L" · PID " + std::to_wstring(bPid);
+                    if (errCode > 0) statusStr += L" (E" + std::to_wstring(errCode) + L")";
+                    break;
+                case nrfw::AttachError::HandleStripped:
+                    isAttachAlert = true;
+                    statusStr = T(L"句柄被拦截", L"Blocked by AV");
+                    if (bPid > 0) statusStr += L" · PID " + std::to_wstring(bPid);
+                    break;
+                case nrfw::AttachError::SnapshotFailed:
+                    isAttachAlert = true;
+                    statusStr = T(L"进程快照失败", L"Snapshot Failed");
+                    if (errCode > 0) statusStr += L" (E" + std::to_wstring(errCode) + L")";
+                    break;
+                case nrfw::AttachError::OpenProcessFailed:
+                    isAttachAlert = true;
+                    statusStr = T(L"打开进程失败", L"Open Failed");
+                    if (bPid > 0) statusStr += L" · PID " + std::to_wstring(bPid);
+                    if (errCode > 0) statusStr += L" (E" + std::to_wstring(errCode) + L")";
+                    break;
+                case nrfw::AttachError::ProcessNotFound:
+                default:
+                    statusStr = T(L"未检测到游戏", L"Offline");
+                    break;
+            }
         }
-        RECT stRc = { sp.left + S(21), sp.top, sp.right - S(6), sp.bottom };
+
+        // Calm borderless tonal status pill (soft crimson wash only on attach alert)
+        const COLORREF pillBg = isAttachAlert
+            ? RGB(0x27, 0x18, 0x18)
+            : (snapshot_.inWorld ? RGB(0x18, 0x20, 0x1A) : kBgCard);
+        DrawRoundRect(hdc, sp, S(7), pillBg, CLR_INVALID, 0);
+
+        const int cy = (sp.top + sp.bottom) / 2;
+        DrawCircle(hdc, sp.left + S(12), cy, S(4), dotColor);
+
+        RECT stRc = { sp.left + S(21), sp.top, sp.right - S(8), sp.bottom };
+        const COLORREF stTextCol = snapshot_.inWorld
+            ? kTextPrimary
+            : (isAttachAlert ? kTextAlert : kTextSecondary);
         DrawTextStyled(hdc, statusStr.c_str(), stRc, venompoolFonts_.smallBold,
-                       snapshot_.inWorld ? kTextPrimary : kTextSecondary,
+                       stTextCol,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        if (!DrawUiSprite(hdc, nrfw::UiSprite::DividerWicked, layout_.headerDivider, 210, false)) {
+        if (!DrawUiSprite(hdc, nrfw::UiSprite::DividerWicked, layout_.headerDivider, 155, false)) {
             DrawHLine(hdc, layout_.headerDivider.left, layout_.headerDivider.right,
-                      (layout_.headerDivider.top + layout_.headerDivider.bottom) / 2, kBorderGold);
+                      (layout_.headerDivider.top + layout_.headerDivider.bottom) / 2, kBorderSubtle);
         }
     }
 
@@ -5107,67 +5567,129 @@ private:
         const RECT& rc = layout_.moonknightFreewareBannerRc;
         if (rc.right <= rc.left || rc.bottom <= rc.top) return;
 
-        DrawRoundRect(hdc, rc, S(5), kMoonKnightBannerBg, kVenompoolBannerBorder, 1);
-
-        RECT accentBar = { rc.left + S(1), rc.top + S(3), rc.left + S(5), rc.bottom - S(3) };
-        FillSolidRect(hdc, accentBar, kAccentGold);
+        // Quiet, borderless tinted whisper strip — preserves 100% freeware attribution without visual clutter
+        DrawRoundRect(hdc, rc, S(6), kMoonKnightBannerBg, CLR_INVALID, 0);
+        if (moonknightAssets_.IsLoaded()) {
+            moonknightAssets_.DrawSpriteStretchRounded(
+                hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::TabActiveWash), rc, S(6), 24, true);
+            const int pipSz = S(10);
+            const int pipY = (rc.top + rc.bottom - pipSz) / 2;
+            DrawUiSprite(hdc, nrfw::UiSprite::PipDiamondOff, { rc.left + S(10), pipY, rc.left + S(10) + pipSz, pipY + pipSz }, 115, true);
+            DrawUiSprite(hdc, nrfw::UiSprite::PipDiamondOff, { rc.right - S(10) - pipSz, pipY, rc.right - S(10), pipY + pipSz }, 115, true);
+        }
 
         const std::wstring bannerText =
             moonknight_venompool::provenance::ResolveVerifiedFreewareBanner(isEn_);
-        RECT txtRc = { rc.left + S(12), rc.top, rc.right - S(10), rc.bottom };
-        DrawTextStyled(hdc, bannerText.c_str(), txtRc, venompoolFonts_.smallBold,
+        RECT txtRc = { rc.left + S(26), rc.top, rc.right - S(26), rc.bottom };
+        DrawTextStyled(hdc, bannerText.c_str(), txtRc, venompoolFonts_.small,
                        kMoonKnightBannerText,
                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
     void PaintVitalsCard(HDC hdc) {
         const RECT& rc = layout_.vitalsCard;
-        RECT subRc = { rc.left + S(100), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"实时状态", L"Live Vitals"), venompoolFonts_, dpi_, subRc.left - S(8));
-        std::wstring vitalsSub = snapshot_.inWorld
-            ? (std::wstring(T(L"20Hz 实时监控 · v", L"20Hz Live · v")) + nrfw::kTrainerVersion)
-            : (std::wstring(T(L"等待进入世界 · v", L"Waiting for World · v")) + nrfw::kTrainerVersion);
-        DrawTextStyled(hdc, vitalsSub.c_str(),
-                       subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        std::wstring vitalsSub;
+        COLORREF vitalsSubCol = kTextMuted;
+        if (snapshot_.inWorld) {
+            vitalsSub = std::wstring(T(L"20Hz 实时监控 · v", L"20Hz Live · v")) + nrfw::kTrainerVersion;
+            vitalsSubCol = kTextSecondary;
+        } else if (snapshot_.connected && snapshot_.attachError == nrfw::AttachError::ModuleNotFound) {
+            vitalsSub = std::wstring(T(L"等待 GameAssembly 加载 · v", L"Waiting for GameAssembly · v")) + nrfw::kTrainerVersion;
+            vitalsSubCol = kStatusWaiting;
+        } else if (snapshot_.connected && snapshot_.attachError == nrfw::AttachError::RuntimeResolveFailed) {
+            vitalsSub = std::wstring(T(L"IL2CPP 元数据解析中 · v", L"Resolving IL2CPP Metadata · v")) + nrfw::kTrainerVersion;
+            vitalsSubCol = kStatusWaiting;
+        } else if (!snapshot_.connected && snapshot_.attachError == nrfw::AttachError::OpenProcessAccessDenied) {
+            vitalsSub = std::wstring(T(L"进程权限被拒 (E", L"Access Denied (E")) +
+                        std::to_wstring(snapshot_.lastAttachWin32Error) + L") · v" + nrfw::kTrainerVersion;
+            vitalsSubCol = kTextAlert;
+        } else if (!snapshot_.connected && snapshot_.attachError == nrfw::AttachError::HandleStripped) {
+            vitalsSub = std::wstring(T(L"进程句柄被拦截 · v", L"Handle Blocked by AV · v")) + nrfw::kTrainerVersion;
+            vitalsSubCol = kTextAlert;
+        } else {
+            vitalsSub = std::wstring(T(L"等待进入世界 · v", L"Waiting for World · v")) + nrfw::kTrainerVersion;
+        }
+        DrawPainterlyCardHeader(hdc, rc, T(L"实时状态", L"Live Vitals"), vitalsSub.c_str(), vitalsSubCol, venompoolFonts_.small);
 
         auto drawPainterlyVital = [&](const wchar_t* label, const RECT& barRc,
                                       float cur, float maxVal,
+                                      nrfw::UiSprite glyphSp,
                                       nrfw::UiSprite backSp, nrfw::UiSprite fillSp,
                                       COLORREF fbMain, COLORREF fbTop) {
-            RECT lblRc = { rc.left + S(14), barRc.top - S(4), barRc.left - S(4), barRc.bottom + S(4) };
+            const int midY = (barRc.top + barRc.bottom) / 2;
+            int lblLeft = rc.left + S(14);
+            if (moonknightAssets_.IsLoaded() && glyphSp != nrfw::UiSprite::Count) {
+                const int gSz = S(15);
+                RECT gRc = { lblLeft, midY - gSz / 2, lblLeft + gSz, midY - gSz / 2 + gSz };
+                DrawUiSprite(hdc, glyphSp, gRc, 235, true);
+                lblLeft = gRc.right + S(5);
+            }
+            RECT lblRc = { lblLeft, midY - S(10), barRc.left - S(4), midY + S(10) };
             DrawTextStyled(hdc, label, lblRc, venompoolFonts_.body, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             float ratio = (snapshot_.inWorld && maxVal > 0.0f) ? std::clamp(cur / maxVal, 0.0f, 1.0f) : 0.0f;
             if (moonknightAssets_.IsLoaded()) {
-                DrawUiSprite(hdc, backSp, barRc, 235, false);
-                if (ratio > 0.001f) {
-                    moonknightAssets_.DrawSpriteBarFill(hdc, nrfw::GetUiSpriteAssetIndex(fillSp), barRc, ratio, 255);
+                if (fillSp == nrfw::UiSprite::BarHpFill) {
+                    // BarHpFill (320x43) visible crimson body spans y=4..19 (center 11.5/43) and starts at x~27..41;
+                    // offset sprite rect optically so its crimson body centers dead-on midY and aligns cleanly with STA/FOC.
+                    RECT hpRc = { barRc.left - S(8), midY - S(7), barRc.right, midY + S(19) };
+                    DrawUiSprite(hdc, backSp, hpRc, 190, false);
+                    if (ratio > 0.001f) {
+                        moonknightAssets_.DrawSpriteBarFill(hdc, nrfw::GetUiSpriteAssetIndex(fillSp), hpRc, ratio, 255);
+                        if (ratio > 0.05f) {
+                            const int hw = hpRc.right - hpRc.left;
+                            const int hh = hpRc.bottom - hpRc.top;
+                            const int fillR = hpRc.left + static_cast<int>(static_cast<float>(hw) * ratio + 0.5f);
+                            POINT poly[4] = {
+                                { hpRc.left + (hw * 42) / 320,  hpRc.top + (hh * 5) / 43 },
+                                { hpRc.left + (hw * 309) / 320, hpRc.top + (hh * 5) / 43 },
+                                { hpRc.left + (hw * 296) / 320, hpRc.top + (hh * 18) / 43 },
+                                { hpRc.left + (hw * 29) / 320,  hpRc.top + (hh * 18) / 43 }
+                            };
+                            HRGN polyRgn = CreatePolygonRgn(poly, 4, WINDING);
+                            if (polyRgn) {
+                                int saved = SaveDC(hdc);
+                                SelectClipRgn(hdc, polyRgn);
+                                IntersectClipRect(hdc, hpRc.left, hpRc.top, fillR, hpRc.bottom);
+                                AlphaFillRect(hdc, hpRc, RGB(0xE0, 0x58, 0x52), 38);
+                                RestoreDC(hdc, saved);
+                                DeleteObject(polyRgn);
+                            }
+                        }
+                    }
+                } else {
+                    DrawUiSprite(hdc, backSp, barRc, 230, false);
+                    if (ratio > 0.001f) {
+                        moonknightAssets_.DrawSpriteBarFill(hdc, nrfw::GetUiSpriteAssetIndex(fillSp), barRc, ratio, 250);
+                    }
                 }
             } else {
                 DrawVitalBar(hdc, barRc, ratio, fbMain, fbTop, dpi_);
             }
 
             std::wstring valStr = FormatVitalPair(cur, maxVal, snapshot_.inWorld);
-            RECT valRc = { barRc.right + S(6), barRc.top - S(4), rc.right - S(14), barRc.bottom + S(4) };
+            RECT valRc = { barRc.right + S(6), midY - S(10), rc.right - S(14), midY + S(10) };
             DrawTextStyled(hdc, valStr.c_str(), valRc, venompoolFonts_.monoBold,
                            snapshot_.inWorld ? kTextPrimary : kTextMuted,
                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         };
 
         drawPainterlyVital(T(L"生命 HP", L"Health"),   layout_.hpBarTrack,      snapshot_.hp,      snapshot_.maxHp,
+                           nrfw::UiSprite::IconVitalHealth,
                            nrfw::UiSprite::BarHpBack,      nrfw::UiSprite::BarHpFill,      kHpColor,      kHpHighlight);
         drawPainterlyVital(T(L"体力 STA", L"Stamina"), layout_.staminaBarTrack, snapshot_.stamina, snapshot_.maxStamina,
+                           nrfw::UiSprite::IconVitalStamina,
                            nrfw::UiSprite::BarStaminaBack, nrfw::UiSprite::BarStaminaFill, kStaminaColor, kStaminaHighlight);
         drawPainterlyVital(T(L"专注 FOC", L"Focus"),   layout_.focusBarTrack,   snapshot_.focus,   snapshot_.maxFocus,
+                           nrfw::UiSprite::IconVitalFocus,
                            nrfw::UiSprite::BarFocusBack,   nrfw::UiSprite::BarFocusFill,   kFocusColor,   kFocusHighlight);
     }
 
     void PaintTogglesCard(HDC hdc) {
         const RECT& rc = layout_.togglesCard;
-        RECT subRc = { rc.left + S(168), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"实时开关", L"Real-Time Toggles"), venompoolFonts_, dpi_, subRc.left - S(8));
-        DrawTextStyled(hdc, T(L"全局热键 F1–F7 · 避让 F8/F9", L"Global Hotkeys F1–F7 · Avoids F8/F9"),
-                       subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        DrawPainterlyCardHeader(hdc, rc, T(L"实时开关", L"Real-Time Toggles"),
+                                T(L"全局热键 F1–F7 · 避让 F8/F9", L"Global Hotkeys F1–F7 · Avoids F8/F9"),
+                                kTextMuted, venompoolFonts_.small);
 
         RECT footRc = { rc.left + S(14), rc.bottom - S(22), rc.right - S(14), rc.bottom - S(4) };
         DrawTextStyled(hdc, T(L"F7 仅限离线单人，免材料和金钱，关闭或退出后恢复原价",
@@ -5177,28 +5699,24 @@ private:
 
     void PaintLevelCard(HDC hdc) {
         const RECT& rc = layout_.levelCard;
-        RECT liveRc = { rc.left + S(136), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"等级与核心", L"Level & Cores"), venompoolFonts_, dpi_, liveRc.left - S(6));
-
         std::wstring liveLv = (snapshot_.inWorld && snapshot_.level > 0)
             ? (std::wstring(L"Lv.") + std::to_wstring(snapshot_.level) + L"  ·  XP: " + FormatNumberWithCommas(snapshot_.experience))
             : L"Lv.—  ·  XP: —";
-        DrawTextStyled(hdc, liveLv.c_str(), liveRc, venompoolFonts_.monoBold,
-                       snapshot_.inWorld ? kTextPrimary : kTextMuted,
-                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawPainterlyCardHeader(hdc, rc, T(L"等级与核心", L"Level & Cores"),
+                                liveLv.c_str(), snapshot_.inWorld ? kTextPrimary : kTextMuted,
+                                venompoolFonts_.monoBold);
 
         RECT lblRc = { rc.left + S(14), layout_.levelEditFrame.top, layout_.levelEditFrame.left - S(4), layout_.levelEditFrame.bottom };
         DrawTextStyled(hdc, T(L"目标等级 (1–60):", L"Target Lv (1–60):"), lblRc, venompoolFonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawRoundRect(hdc, layout_.levelEditFrame, S(5), kBgInput,
-                      (GetFocus() == hEditLevel_) ? kAccentGold : kBorderSubtle, 1);
+        DrawInputWell(hdc, layout_.levelEditFrame, S(5), GetFocus() == hEditLevel_, true);
 
-        DrawHLine(hdc, layout_.cerimDivider.left, layout_.cerimDivider.right, layout_.cerimDivider.top, kBorderSubtle);
+        DrawPainterlyDivider(hdc, layout_.cerimDivider, 110);
 
         const RECT& ch = layout_.cerimHeaderRc;
         RECT cerimTitleRc = { ch.left, ch.top, ch.left + S(160), ch.bottom };
         RECT cerimValRc   = { ch.left + S(160), ch.top, ch.right, ch.bottom };
         DrawTextStyled(hdc, T(L"塞利姆核心 (未花费)", L"Cerim Cores (Unspent)"),
-                       cerimTitleRc, venompoolFonts_.small, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                       cerimTitleRc, venompoolFonts_.smallBold, kTextSection, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         std::wstring liveCore = (snapshot_.inWorld && snapshot_.hasCerimCore)
             ? (std::wstring(T(L"当前 ", L"Cur ")) + FormatNumberWithCommas(snapshot_.cerimCoreCurrency))
             : T(L"当前 —", L"Cur —");
@@ -5208,8 +5726,7 @@ private:
 
         RECT cerimLblRc = { rc.left + S(14), layout_.cerimEditFrame.top, layout_.cerimEditFrame.left - S(4), layout_.cerimEditFrame.bottom };
         DrawTextStyled(hdc, T(L"目标数量:", L"Target Count:"), cerimLblRc, venompoolFonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawRoundRect(hdc, layout_.cerimEditFrame, S(5), kBgInput,
-                      (GetFocus() == hEditCerimCore_) ? kAccentGold : kBorderSubtle, 1);
+        DrawInputWell(hdc, layout_.cerimEditFrame, S(5), GetFocus() == hEditCerimCore_, true);
 
         DrawTextStyled(hdc, T(L"改级自动重算属性；改核心后重开核心界面刷新显示",
                               L"Stats update next tick; reopen Core UI to refresh core count"),
@@ -5218,23 +5735,25 @@ private:
 
     void PaintInsightsCard(HDC hdc) {
         const RECT& rc = layout_.insightsCard;
-        RECT subRc = { rc.left + S(178), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"职业洞察编辑 · 24 职业", L"Class Insights · 24"), venompoolFonts_, dpi_, subRc.left - S(8));
-        DrawTextStyled(hdc, T(L"上限 60000 · 切换职业页刷新游戏内显示", L"Cap 60,000 · Reopen Class UI to refresh"),
-                       subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        DrawPainterlyCardHeader(hdc, rc, T(L"职业洞察编辑 · 24 职业", L"Class Insights · 24"),
+                                T(L"上限 60000 · 切换职业页刷新游戏内显示", L"Cap 60,000 · Reopen Class UI to refresh"),
+                                kTextMuted, venompoolFonts_.small, nrfw::UiSprite::NavTabClasses);
 
         const RECT& ab = layout_.activeBanner;
-        DrawRoundRect(hdc, ab, S(6), kBgCardElevated, kBorderGold, 1);
-        DrawUiSprite(hdc, nrfw::UiSprite::HeaderBannerGold, ab, 95, false);
+        DrawRoundRect(hdc, ab, S(8), kBgCardElevated, CLR_INVALID, 0);
+        if (moonknightAssets_.IsLoaded()) {
+            moonknightAssets_.DrawSpriteStretchRounded(
+                hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::HeaderBannerEmber), ab, S(8), 68, true);
+        }
 
-        RECT crestRc = { ab.left + S(8), ab.top + S(7), ab.left + S(52), ab.bottom - S(7) };
+        RECT crestRc = { ab.left + S(10), ab.top + S(7), ab.left + S(54), ab.bottom - S(7) };
         int32_t activeCrest = (snapshot_.inWorld && snapshot_.activeClassId > 0)
             ? nrfw::FindClassIconAssetIndex(snapshot_.activeClassId)
             : -1;
         if (activeCrest >= 0 && moonknightAssets_.IsLoaded()) {
             moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(activeCrest), crestRc, 255, true, true);
         } else {
-            DrawUiSprite(hdc, nrfw::UiSprite::NavTabClasses, crestRc, 160, true);
+            DrawUiSprite(hdc, nrfw::UiSprite::NavTabClasses, crestRc, 155, true);
         }
 
         std::wstring activeTitle = T(L"当前职业：未进入世界", L"Active Class: Not in World");
@@ -5259,8 +5778,7 @@ private:
                        snapshot_.inWorld ? kTextPrimary : kTextMuted,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        DrawRoundRect(hdc, layout_.activeEditFrame, S(4), kBgInput,
-                      (GetFocus() == hEditActiveInsight_) ? kAccentGold : kBorderSubtle, 1);
+        DrawInputWell(hdc, layout_.activeEditFrame, S(4), GetFocus() == hEditActiveInsight_, true);
 
         const RECT& ch = layout_.classColHeader;
         RECT listClient{};
@@ -5280,40 +5798,36 @@ private:
         DrawTextStyled(hdc, T(L"状态",          L"Status"),      { col2, ch.top, col3, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         DrawTextStyled(hdc, T(L"当前 / 累计",   L"Cur / Total"), { col3, ch.top, col4, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-        DrawRoundRect(hdc, layout_.listFrame, S(4), kBgInput, kBorderSubtle, 1);
+        DrawRoundRect(hdc, layout_.listFrame, S(6), kBgInput, CLR_INVALID, 0);
 
         RECT clsLblRc = { rc.left + S(14), layout_.classEditFrame.top, layout_.classEditFrame.left - S(4), layout_.classEditFrame.bottom };
         DrawTextStyled(hdc, T(L"洞察点数:", L"Insights:"), clsLblRc, venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawRoundRect(hdc, layout_.classEditFrame, S(5), kBgInput,
-                      (GetFocus() == hEditClassInsight_) ? kAccentGold : kBorderSubtle, 1);
+        DrawInputWell(hdc, layout_.classEditFrame, S(5), GetFocus() == hEditClassInsight_, true);
     }
 
     void PaintItemsTab(HDC hdc) {
         {
             const RECT& rc = layout_.invPanel;
-            DrawRoundRect(hdc, rc, S(8), kBgCard, kBorderGold, 1);
+            DrawPainterlySurface(hdc, rc, S(10), kBgCard, true, 22);
 
             DrawUiSprite(hdc, nrfw::UiSprite::CurrencyGold,     layout_.goldIconRc,     255, true);
             DrawUiSprite(hdc, nrfw::UiSprite::CurrencySilver,   layout_.silverIconRc,   255, true);
             DrawUiSprite(hdc, nrfw::UiSprite::CurrencyBronze,   layout_.copperIconRc,   255, true);
             DrawUiSprite(hdc, nrfw::UiSprite::CurrencyCrucible, layout_.crucibleIconRc, 255, true);
-            DrawUiSprite(hdc, nrfw::UiSprite::IconSearch,       layout_.bagSearchIconRc,220, true);
+            DrawUiSprite(hdc, nrfw::UiSprite::IconSearch,       layout_.bagSearchIconRc,205, true);
 
-            DrawRoundRect(hdc, layout_.goldEditFrame,     S(4), kBgInput, (GetFocus() == hEditGold_)      ? kAccentGold : kBorderSubtle, 1);
-            DrawRoundRect(hdc, layout_.silverEditFrame,   S(4), kBgInput, (GetFocus() == hEditSilver_)    ? kAccentGold : kBorderSubtle, 1);
-            DrawRoundRect(hdc, layout_.copperEditFrame,   S(4), kBgInput, (GetFocus() == hEditCopper_)    ? kAccentGold : kBorderSubtle, 1);
-            DrawRoundRect(hdc, layout_.crucibleEditFrame, S(4), kBgInput, (GetFocus() == hEditCrucible_)  ? kAccentGold : kBorderSubtle, 1);
-            DrawRoundRect(hdc, layout_.bagSearchFrame,    S(4), kBgInput, (GetFocus() == hEditBagSearch_) ? kAccentGold : kBorderSubtle, 1);
+            DrawInputWell(hdc, layout_.goldEditFrame,     S(4), GetFocus() == hEditGold_,      true);
+            DrawInputWell(hdc, layout_.silverEditFrame,   S(4), GetFocus() == hEditSilver_,    true);
+            DrawInputWell(hdc, layout_.copperEditFrame,   S(4), GetFocus() == hEditCopper_,    true);
+            DrawInputWell(hdc, layout_.crucibleEditFrame, S(4), GetFocus() == hEditCrucible_,  true);
+            DrawInputWell(hdc, layout_.bagSearchFrame,    S(4), GetFocus() == hEditBagSearch_, true);
 
-            if (!DrawUiSprite(hdc, nrfw::UiSprite::DividerInventory, layout_.invCatDivider, 200, false)) {
-                DrawHLine(hdc, layout_.invCatDivider.left, layout_.invCatDivider.right,
-                          (layout_.invCatDivider.top + layout_.invCatDivider.bottom) / 2, kBorderSubtle);
-            }
+            DrawPainterlyDivider(hdc, layout_.invCatDivider, 135);
 
-            DrawRoundRect(hdc, layout_.invGridFrame, S(5), kBgInput, kBorderSubtle, 1);
+            DrawRoundRect(hdc, layout_.invGridFrame, S(6), kBgInput, CLR_INVALID, 0);
 
-            // Scribe Table recipe unlock footer bar
-            DrawRoundRect(hdc, layout_.scribeBar, S(5), kBgInput, kBorderSubtle, 1);
+            // Scribe Table recipe unlock footer strip (borderless tonal recess)
+            DrawRoundRect(hdc, layout_.scribeBar, S(6), kBgSubtleStrip, CLR_INVALID, 0);
             std::wstring scribeLabel;
             COLORREF scribeCol = kTextSecondary;
             if (snapshot_.inWorld && snapshot_.hasRecipeProgress && snapshot_.totalScribeRecipeCount > 0) {
@@ -5336,15 +5850,12 @@ private:
         // Right Top Card: Selected Item Hero Inspector
         {
             const RECT& rc = layout_.heroCard;
-            RECT subRc = { rc.left + S(120), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-            DrawCardPanel(hdc, rc, T(L"当前选中物品", L"Selected Item"), venompoolFonts_, dpi_, subRc.left - S(8));
-
             std::wstring sub = snapshot_.inWorld
                 ? (isEn_
                     ? (std::to_wstring(snapshot_.bagItems.size()) + L" bag items · Click stackables to edit qty")
                     : (L"背包共 " + std::to_wstring(snapshot_.bagItems.size()) + L" 件 · 点击左侧格子可直接改数量"))
                 : T(L"进入游戏世界后实时同步", L"Syncs live once in world");
-            DrawTextStyled(hdc, sub.c_str(), subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawPainterlyCardHeader(hdc, rc, T(L"当前选中物品", L"Selected Item"), sub.c_str(), kTextMuted, venompoolFonts_.small);
 
             const auto* bagItem = GetSelectedBagItem();
             const RECT& tile = layout_.heroTileRc;
@@ -5352,7 +5863,7 @@ private:
                 const auto* cat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
                 const auto caps = nrfw::QueryItemCapabilities(bagItem->itemGuid, cat ? cat->cat : nrfw::ItemCat::Other);
                 if (!DrawUiSprite(hdc, RaritySlotSprite(bagItem->rarity), tile, 255, false)) {
-                    DrawRoundRect(hdc, tile, S(5), kBgInput, kBorderGold, 1);
+                    DrawRoundRect(hdc, tile, S(6), kBgInput, kBorderGold, 1);
                 }
                 RECT iconRc = { tile.left + S(6), tile.top + S(6), tile.right - S(6), tile.bottom - S(6) };
                 int32_t iconIdx = nrfw::FindItemIconAssetIndex(bagItem->itemGuid);
@@ -5430,29 +5941,31 @@ private:
                                    venompoolFonts_.small, stat2Col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 }
             } else {
-                DrawRoundRect(hdc, tile, S(5), kBgInput, kBorderSubtle, 1);
+                if (!DrawUiSprite(hdc, nrfw::UiSprite::SlotBgNormal, tile, 160, false)) {
+                    DrawRoundRect(hdc, tile, S(6), kBgInput, CLR_INVALID, 0);
+                }
                 DrawTextStyled(hdc, T(L"未选中物品（请在左侧物品栏点击任意格子）",
                                       L"No item selected (click any tile on the left)"),
                                { tile.right + S(12), tile.top, rc.right - S(14), tile.bottom },
                                venompoolFonts_.body, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
 
-            // Row 1 labels & frames
+            // Row 1 labels & recessed wells
             const bool lvEn = hEditItemLevel_ && IsWindowEnabled(hEditItemLevel_);
             const bool rarEn = hComboItemRarity_ && IsWindowEnabled(hComboItemRarity_);
             const bool cntEn = hEditItemCount_ && IsWindowEnabled(hEditItemCount_);
             DrawTextStyled(hdc, L"Lv:", { rc.left + S(14), layout_.itemLevelFrame.top, layout_.itemLevelFrame.left - S(2), layout_.itemLevelFrame.bottom },
                            venompoolFonts_.small, lvEn ? kTextSecondary : kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.itemLevelFrame, S(4), kBgInput, (lvEn && GetFocus() == hEditItemLevel_) ? kAccentGold : kBorderSubtle, 1);
+            DrawInputWell(hdc, layout_.itemLevelFrame, S(4), GetFocus() == hEditItemLevel_, lvEn);
 
             DrawTextStyled(hdc, T(L"稀有:", L"Rar:"), { layout_.itemLevelFrame.right + S(2), layout_.itemLevelFrame.top, layout_.itemLevelFrame.right + S(34), layout_.itemLevelFrame.bottom },
                            venompoolFonts_.small, rarEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
             DrawTextStyled(hdc, T(L"数量:", L"Qty:"), { layout_.itemCountFrame.left - S(34), layout_.itemCountFrame.top, layout_.itemCountFrame.left - S(2), layout_.itemCountFrame.bottom },
                            venompoolFonts_.small, cntEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.itemCountFrame, S(4), kBgInput, (cntEn && GetFocus() == hEditItemCount_) ? kAccentGold : kBorderSubtle, 1);
+            DrawInputWell(hdc, layout_.itemCountFrame, S(4), GetFocus() == hEditItemCount_, cntEn);
 
-            // Row 2 labels & frames (Potential Sockets / Fusion Links / Stored Potential)
+            // Row 2 labels & recessed wells (Potential Sockets / Fusion Links / Stored Potential)
             const bool sockEn = hComboPotSockets_ && IsWindowEnabled(hComboPotSockets_);
             const bool linkEn = hComboFusionLinks_ && IsWindowEnabled(hComboFusionLinks_);
             const bool ptsEn  = hEditStoredPot_ && IsWindowEnabled(hEditStoredPot_);
@@ -5463,16 +5976,14 @@ private:
                            venompoolFonts_.small, linkEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawTextStyled(hdc, T(L"潜能:", L"Pts:"), { layout_.potLinkRect.right + S(2), layout_.potStoredFrame.top, layout_.potStoredFrame.left - S(2), layout_.potStoredFrame.bottom },
                            venompoolFonts_.small, ptsEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.potStoredFrame, S(4), kBgInput, (ptsEn && GetFocus() == hEditStoredPot_) ? kAccentGold : kBorderSubtle, 1);
+            DrawInputWell(hdc, layout_.potStoredFrame, S(4), GetFocus() == hEditStoredPot_, ptsEn);
         }
 
         // Right Bottom Card: Mode 0 (Item Spawner) or Mode 1 (Affix Editor)
         const RECT& dc = layout_.rightDetailCard;
         if (rightMode_ == RightItemsMode::Spawn) {
-            RECT subRc = { dc.left + S(148), dc.top + S(9), dc.right - S(14), dc.top + S(28) };
-            DrawCardPanel(hdc, dc, T(L"刷装备 / 添加物品", L"Item Spawner"), venompoolFonts_, dpi_, subRc.left - S(8));
             const wchar_t* spawnerSub = T(L"满格自动掉地 · 支持替换", L"Overflow drops · or replace");
-            COLORREF spawnerSubCol = kTextSecondary;
+            COLORREF spawnerSubCol = kTextMuted;
             if (snapshot_.inWorld) {
                 if (snapshot_.simBridgeReady) {
                     spawnerSub = T(L"原生桥就绪 · 满格自动掉地", L"Sim Ready · Overflow drops");
@@ -5482,35 +5993,34 @@ private:
                     spawnerSubCol = kStatusWaiting;
                 }
             }
-            DrawTextStyled(hdc, spawnerSub,
-                           subRc, venompoolFonts_.small, spawnerSubCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawPainterlyCardHeader(hdc, dc, T(L"刷装备 / 添加物品", L"Item Spawner"), spawnerSub, spawnerSubCol, venompoolFonts_.small);
 
             DrawTextStyled(hdc, T(L"搜物品:", L"Find:"), { dc.left + S(14), layout_.catSearchFrame.top, layout_.catSearchFrame.left - S(2), layout_.catSearchFrame.bottom },
                            venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.catSearchFrame, S(4), kBgInput, (GetFocus() == hEditCatalogSearch_) ? kAccentGold : kBorderSubtle, 1);
+            DrawInputWell(hdc, layout_.catSearchFrame, S(4), GetFocus() == hEditCatalogSearch_, true);
 
             std::wstring cntText = isEn_
                 ? (std::to_wstring(filteredCatalogItems_.size()) + L" hits")
                 : (L"匹配 " + std::to_wstring(filteredCatalogItems_.size()));
             DrawTextStyled(hdc, cntText.c_str(), { dc.right - S(86), layout_.catSearchFrame.top, dc.right - S(14), layout_.catSearchFrame.bottom },
-                           venompoolFonts_.mono, kAccentGold, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.catListFrame, S(4), kBgInput, kBorderSubtle, 1);
+                           venompoolFonts_.mono, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawRoundRect(hdc, layout_.catListFrame, S(6), kBgInput, CLR_INVALID, 0);
 
             DrawTextStyled(hdc, T(L"数量:", L"Qty:"), { dc.left + S(14), layout_.giveCountFrame.top, layout_.giveCountFrame.left - S(2), layout_.giveCountFrame.bottom },
                            venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.giveCountFrame, S(4), kBgInput, (GetFocus() == hEditGiveCount_) ? kAccentGold : kBorderSubtle, 1);
+            DrawInputWell(hdc, layout_.giveCountFrame, S(4), GetFocus() == hEditGiveCount_, true);
 
             const bool giveLvEnabled = hEditGiveLevel_ && IsWindowEnabled(hEditGiveLevel_);
             const bool giveRarEnabled = hComboGiveRarity_ && IsWindowEnabled(hComboGiveRarity_);
             DrawTextStyled(hdc, T(L"等级:", L"Lv:"), { layout_.giveLevelFrame.left - S(34), layout_.giveLevelFrame.top, layout_.giveLevelFrame.left - S(2), layout_.giveLevelFrame.bottom },
                            venompoolFonts_.small, giveLvEnabled ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.giveLevelFrame, S(4), kBgInput, (giveLvEnabled && GetFocus() == hEditGiveLevel_) ? kAccentGold : kBorderSubtle, 1);
+            DrawInputWell(hdc, layout_.giveLevelFrame, S(4), GetFocus() == hEditGiveLevel_, giveLvEnabled);
 
             DrawTextStyled(hdc, T(L"品质:", L"Rar:"), { layout_.giveLevelFrame.right + S(4), layout_.giveLevelFrame.top, layout_.giveLevelFrame.right + S(34), layout_.giveLevelFrame.bottom },
                            venompoolFonts_.small, giveRarEnabled ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
             std::wstring infoText;
-            COLORREF infoCol = kTextSecondary;
+            COLORREF infoCol = kTextMuted;
             const auto* bagItem = GetSelectedBagItem();
             const auto* targetItem = GetSelectedCatalogItem();
             if (targetItem) {
@@ -5526,7 +6036,7 @@ private:
                 if (blockedReplace) {
                     infoText = T(L"⚠ 替换拦截：已装备禁跨类替换（“添加到背包”仍可用）",
                                  L"⚠ Replace blocked on equipped slot (Give Item still works)");
-                    infoCol = RGB(0xE8, 0x7A, 0x7A);
+                    infoCol = kTextAlert;
                 } else if (tCaps.maxSafeForcedRarity == 0) {
                     infoText = T(L"⚠ 烟斗安全限制：仅支持普通(白)品质（避免游戏断言崩溃）",
                                  L"⚠ Pipe safety: White-only (avoids game assert crash)");
@@ -5538,12 +6048,12 @@ private:
                 } else if (bagItem) {
                     infoText = T(L"提示：“添加到背包”自动堆叠/建格，超重满格掉在地上",
                                  L"Tip: Give Item stacks/allocates; overflow drops at feet");
-                    infoCol = kAccentGold;
+                    infoCol = kTextSecondary;
                 } else {
                     infoText = isEn_
                         ? (std::wstring(L"Click Give Item to grant [") + ItemDisplayName(targetItem) + L"]")
                         : (std::wstring(L"直接点“添加到背包”即可获得 [") + ItemDisplayName(targetItem) + L"]");
-                    infoCol = kAccentGold;
+                    infoCol = kTextSecondary;
                 }
             } else {
                 infoText = T(L"提示：支持多关键词搜索；“添加到背包”无需先选左侧槽位",
@@ -5552,35 +6062,31 @@ private:
             DrawTextStyled(hdc, infoText.c_str(), layout_.transformInfoRc, venompoolFonts_.small, infoCol,
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else {
-            RECT subRc = { dc.left + S(160), dc.top + S(9), dc.right - S(14), dc.top + S(28) };
-            DrawCardPanel(hdc, dc, T(L"装备词条搜索与编辑", L"Affix Search & Editor"), venompoolFonts_, dpi_, subRc.left - S(8));
-            DrawTextStyled(hdc, T(L"搜属性词条 (暴击/生命/攻击/专注/吸血)", L"Search stats (crit / health / attack / focus)"),
-                           subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawPainterlyCardHeader(hdc, dc, T(L"装备词条搜索与编辑", L"Affix Search & Editor"),
+                                    T(L"搜属性词条 (暴击/生命/攻击/专注/吸血)", L"Search stats (crit / health / attack / focus)"),
+                                    kTextMuted, venompoolFonts_.small);
 
             std::wstring curHdr = std::wstring(T(L"当前装备词条 (", L"Equipped Affixes (")) +
                                   std::to_wstring(workingAffixes_.size()) + L"/6)";
             if (workingAffixesDirty_) curHdr += T(L" · 未保存", L" · Unsaved");
             DrawTextStyled(hdc, curHdr.c_str(), layout_.curAffixHeaderRc, venompoolFonts_.smallBold,
                            workingAffixesDirty_ ? kAccentGold : kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.curAffixListFrame, S(4), kBgInput, kBorderSubtle, 1);
+            DrawRoundRect(hdc, layout_.curAffixListFrame, S(6), kBgInput, CLR_INVALID, 0);
 
             DrawTextStyled(hdc, T(L"阶:", L"T:"), { layout_.affixTierFrame.left - S(20), layout_.affixTierFrame.top, layout_.affixTierFrame.left - S(2), layout_.affixTierFrame.bottom },
                            venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.affixTierFrame, S(4), kBgInput, (GetFocus() == hEditAffixTier_) ? kAccentGold : kBorderSubtle, 1);
+            DrawInputWell(hdc, layout_.affixTierFrame, S(4), GetFocus() == hEditAffixTier_, true);
 
             DrawTextStyled(hdc, T(L"升华:", L"Ex:"), { layout_.affixExaltFrame.left - S(32), layout_.affixExaltFrame.top, layout_.affixExaltFrame.left - S(2), layout_.affixExaltFrame.bottom },
                            venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.affixExaltFrame, S(4), kBgInput, (GetFocus() == hEditAffixExalt_) ? kAccentGold : kBorderSubtle, 1);
+            DrawInputWell(hdc, layout_.affixExaltFrame, S(4), GetFocus() == hEditAffixExalt_, true);
 
-            if (!DrawUiSprite(hdc, nrfw::UiSprite::DividerInventory, layout_.affixDividerRc, 190, false)) {
-                DrawHLine(hdc, layout_.affixDividerRc.left, layout_.affixDividerRc.right,
-                          (layout_.affixDividerRc.top + layout_.affixDividerRc.bottom) / 2, kBorderSubtle);
-            }
+            DrawPainterlyDivider(hdc, layout_.affixDividerRc, 125);
 
             DrawTextStyled(hdc, T(L"搜词条:", L"Affix:"), { dc.left + S(14), layout_.affixSearchFrame.top, layout_.affixSearchFrame.left - S(2), layout_.affixSearchFrame.bottom },
                            venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawRoundRect(hdc, layout_.affixSearchFrame, S(4), kBgInput, (GetFocus() == hEditAffixSearch_) ? kAccentGold : kBorderSubtle, 1);
-            DrawRoundRect(hdc, layout_.catAffixListFrame, S(4), kBgInput, kBorderSubtle, 1);
+            DrawInputWell(hdc, layout_.affixSearchFrame, S(4), GetFocus() == hEditAffixSearch_, true);
+            DrawRoundRect(hdc, layout_.catAffixListFrame, S(6), kBgInput, CLR_INVALID, 0);
         }
     }
 
@@ -5590,11 +6096,8 @@ private:
         // 1. Top Filter & Hero Status Card
         {
             const RECT& rc = layout_.shortcutFilterCard;
-            RECT subRc = { rc.left + S(264), rc.top + S(9), rc.right - padX, rc.top + S(28) };
-            DrawCardPanel(hdc, rc, T(L"附近捷径雷达 · 原生互动", L"Nearby Shortcuts · Trigger"), venompoolFonts_, dpi_, subRc.left - S(8));
-
             std::wstring subText;
-            COLORREF subCol = kTextSecondary;
+            COLORREF subCol = kTextMuted;
             if (!snapshot_.inWorld) {
                 subText = T(L"进入游戏世界后自动实时扫描周围捷径", L"Enter the game world to scan nearby shortcuts");
             } else {
@@ -5621,10 +6124,11 @@ private:
                     : T(L"  ·  原生桥未就绪", L"  ·  Sim Bridge N/A");
                 subCol = snapshot_.shortcutBridgeReady ? kStatusConnected : kStatusWaiting;
             }
-            DrawTextStyled(hdc, subText.c_str(), subRc, venompoolFonts_.small, subCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawPainterlyCardHeader(hdc, rc, T(L"附近捷径雷达 · 原生互动", L"Nearby Shortcuts · Trigger"),
+                                    subText.c_str(), subCol, venompoolFonts_.small, nrfw::UiSprite::IconWhisperSwirl);
 
-            DrawUiSprite(hdc, nrfw::UiSprite::IconSearch, layout_.scSearchIconRc, 220, true);
-            DrawRoundRect(hdc, layout_.scSearchFrame, S(4), kBgInput, (GetFocus() == hEditScSearch_) ? kAccentGold : kBorderSubtle, 1);
+            DrawUiSprite(hdc, nrfw::UiSprite::IconSearch, layout_.scSearchIconRc, 205, true);
+            DrawInputWell(hdc, layout_.scSearchFrame, S(4), GetFocus() == hEditScSearch_, true);
 
             std::wstring cntStr;
             if (!snapshot_.inWorld) {
@@ -5646,10 +6150,9 @@ private:
         // 2. Middle Proximity List Card
         {
             const RECT& rc = layout_.shortcutListCard;
-            RECT subRc = { rc.left + S(252), rc.top + S(9), rc.right - padX, rc.top + S(28) };
-            DrawCardPanel(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Shortcuts"), venompoolFonts_, dpi_, subRc.left - S(8));
-            DrawTextStyled(hdc, T(L"按距离升序 · 双击条目直接触发游戏原生交互", L"Sorted by distance · Double-click any row to trigger"),
-                           subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawPainterlyCardHeader(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Shortcuts"),
+                                    T(L"按距离升序 · 双击条目直接触发游戏原生交互", L"Sorted by distance · Double-click any row to trigger"),
+                                    kTextMuted, venompoolFonts_.small, nrfw::UiSprite::IconShortcutDoor);
 
             const RECT& ch = layout_.shortcutColHeader;
             const int baseX = layout_.shortcutListFrame.left + 1;
@@ -5664,7 +6167,7 @@ private:
             DrawTextStyled(hdc, T(L"距离 · 方位 · 高度", L"Dist · Dir · Height"), { colDist, ch.top, colStat - S(6), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawTextStyled(hdc, T(L"状态", L"State"),              { colStat, ch.top, baseX + listW - S(6), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-            DrawRoundRect(hdc, layout_.shortcutListFrame, S(4), kBgInput, kBorderSubtle, 1);
+            DrawRoundRect(hdc, layout_.shortcutListFrame, S(6), kBgInput, CLR_INVALID, 0);
 
             if (filteredShortcuts_.empty()) {
                 const wchar_t* emptyMsg = !snapshot_.inWorld
@@ -5676,12 +6179,14 @@ private:
             }
         }
 
-        // 3. Bottom Selected Shortcut Detail & Trigger Bar
+        // 3. Bottom Selected Shortcut Detail & Trigger Bar (borderless elevated tonal card + left gold accent)
         {
             const RECT& rc = layout_.shortcutActionCard;
-            DrawRoundRect(hdc, rc, S(8), kBgCard, kBorderGold, 1);
+            DrawPainterlySurface(hdc, rc, S(10), kBgCardElevated, true, 28);
+            RECT accentRc = { rc.left + S(1), rc.top + S(12), rc.left + S(4), rc.bottom - S(12) };
+            FillSolidRect(hdc, accentRc, kAccentGold);
 
-            const int inL = rc.left + padX;
+            const int inL = rc.left + padX + S(2);
             const int textR = rc.right - padX - S(226);
             const auto* sel = GetSelectedShortcut();
 
@@ -5736,15 +6241,12 @@ private:
     void PaintUpdateChannelCard(HDC hdc, const RECT& cardRc, const RECT& progRc, const RECT& logRc,
                                 const wchar_t* title, const nrfw::ChannelUpdateStatus& st,
                                 const std::wstring& extraInfoLine) {
-        RECT badgeRc = { cardRc.right - S(124), cardRc.top + S(9), cardRc.right - S(14), cardRc.top + S(28) };
-        DrawCardPanel(hdc, cardRc, title, venompoolFonts_, dpi_, badgeRc.left - S(8));
-
         COLORREF badgeCol = kTextSecondary;
         if (st.phase == nrfw::UpdatePhase::UpdateAvailable) badgeCol = kAccentGold;
         else if (st.phase == nrfw::UpdatePhase::UpToDate) badgeCol = kStatusConnected;
         else if (st.phase == nrfw::UpdatePhase::Error) badgeCol = kStatusOffline;
 
-        DrawTextStyled(hdc, UpdatePhaseBadge(st, isEn_), badgeRc, venompoolFonts_.bodyBold, badgeCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        DrawPainterlyCardHeader(hdc, cardRc, title, UpdatePhaseBadge(st, isEn_), badgeCol, venompoolFonts_.bodyBold);
 
         const int padX = S(14);
         const int inL = cardRc.left + padX;
@@ -5776,19 +6278,23 @@ private:
         }
 
         float ratio = 0.0f;
-        COLORREF barMain = kAccentGold, barTop = kAccentGoldHover;
+        COLORREF barCol = kUpdateBarAvail;
         if (st.phase == nrfw::UpdatePhase::Checking) {
             ratio = 0.45f;
+            barCol = kUpdateBarChecking;
         } else if (st.phase == nrfw::UpdatePhase::UpdateAvailable) {
             ratio = 1.0f;
+            barCol = kUpdateBarAvail;
         } else if (st.phase == nrfw::UpdatePhase::UpToDate) {
-            ratio = 1.0f; barMain = kStatusConnected; barTop = kStaminaHighlight;
+            ratio = 1.0f;
+            barCol = kUpdateBarOk;
         } else if (st.phase == nrfw::UpdatePhase::Error) {
-            ratio = 1.0f; barMain = kStatusOffline; barTop = kHpHighlight;
+            ratio = 1.0f;
+            barCol = kUpdateBarErr;
         }
-        DrawVitalBar(hdc, progRc, ratio, barMain, barTop, dpi_);
+        DrawSleekStatusBar(hdc, progRc, ratio, barCol);
 
-        DrawRoundRect(hdc, logRc, S(5), kBgInput, kBorderSubtle, 1);
+        DrawRoundRect(hdc, logRc, S(6), kBgInput, CLR_INVALID, 0);
         std::wstring bodyText;
         if (!st.changelog.empty()) {
             bodyText = std::wstring(T(L"GitHub Release 说明：\r\n", L"GitHub Release Notes:\r\n")) + st.changelog;
@@ -5798,10 +6304,10 @@ private:
             bodyText = T(L"点击「检测更新」直连 GitHub Releases 检查版本；连通时自动显示 GitHub 更新按钮，点击直达最新 Release。任何网络环境下均可点击「夸克网盘下载」。",
                          L"Click 'Check Update' to query GitHub Releases directly. When GitHub is reachable, the Update button appears and opens the latest release.");
         }
-        RECT logTxt = { logRc.left + S(10), logRc.top + S(8), logRc.right - S(10), logRc.bottom - S(8) };
+        RECT logTxt = { logRc.left + S(10), logRc.top + S(9), logRc.right - S(10), logRc.bottom - S(9) };
         DrawTextStyled(hdc, bodyText.c_str(), logTxt, venompoolFonts_.small,
-                       st.lastSuccess ? kTextSecondary : RGB(0xE8, 0x7A, 0x7A),
-                       DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                       st.lastSuccess ? kTextSecondary : kTextAlert,
+                       DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
     }
 
     void PaintUpdatesTab(HDC hdc) {
@@ -5836,16 +6342,15 @@ private:
                                updaterSnap_.zhPatch, zhExtra);
 
         const RECT& cfg = layout_.configCard;
-        RECT subRc = { cfg.left + S(210), cfg.top + S(9), cfg.right - S(14), cfg.top + S(28) };
-        DrawCardPanel(hdc, cfg, T(L"游戏目录与夸克永久更新地址", L"Game Folder & Permanent Quark Drive Links"), venompoolFonts_, dpi_, subRc.left - S(8));
-        DrawTextStyled(hdc, T(L"纯单文件直连 GitHub 检测 · 国内始终保留夸克永久链接",
-                              L"Direct GitHub check · Permanent Quark Drive links always ready"),
-                       subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        DrawPainterlyCardHeader(hdc, cfg, T(L"游戏目录与夸克永久更新地址", L"Game Folder & Permanent Quark Drive Links"),
+                                T(L"纯单文件直连 GitHub 检测 · 国内始终保留夸克永久链接",
+                                  L"Direct GitHub check · Permanent Quark Drive links always ready"),
+                                kTextMuted, venompoolFonts_.small);
 
         const int padX = S(14);
         DrawTextStyled(hdc, T(L"游戏根目录:", L"Game Folder:"), { cfg.left + padX, layout_.gameDirEditFrame.top, layout_.gameDirEditFrame.left - S(4), layout_.gameDirEditFrame.bottom },
                        venompoolFonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawRoundRect(hdc, layout_.gameDirEditFrame, S(5), kBgInput, (GetFocus() == hEditGameDir_) ? kAccentGold : kBorderSubtle, 1);
+        DrawInputWell(hdc, layout_.gameDirEditFrame, S(5), GetFocus() == hEditGameDir_, true);
 
         const int linkTop = layout_.gameDirEditFrame.bottom + S(10);
         const std::wstring trQuark = !updaterSnap_.trainer.externalUrl.empty()
@@ -5860,9 +6365,12 @@ private:
         std::wstring line2 = std::wstring(T(L"汉化包夸克更新地址（免提取码·覆盖最新）: ",
                                             L"ZH Patch Quark Drive (Permanent): ")) + zhQuark;
 
-        DrawTextStyled(hdc, line1.c_str(), { cfg.left + padX, linkTop, cfg.right - padX, linkTop + S(19) },
+        const int linksR = (layout_.configLinksRight > cfg.left + padX)
+            ? layout_.configLinksRight
+            : (cfg.right - padX);
+        DrawTextStyled(hdc, line1.c_str(), { cfg.left + padX, linkTop, linksR, linkTop + S(19) },
                        venompoolFonts_.mono, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        DrawTextStyled(hdc, line2.c_str(), { cfg.left + padX, linkTop + S(21), cfg.right - padX, linkTop + S(40) },
+        DrawTextStyled(hdc, line2.c_str(), { cfg.left + padX, linkTop + S(21), linksR, linkTop + S(40) },
                        venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         const std::wstring copyrightLine =
@@ -5878,8 +6386,8 @@ private:
 
     void PaintToastBar(HDC hdc) {
         const RECT& rc = layout_.toastBar;
-        COLORREF borderCol = toastSuccess_ ? kBorderSubtle : kStatusOffline;
-        DrawRoundRect(hdc, rc, S(5), kBgInput, borderCol, 1);
+        const COLORREF toastBg = toastSuccess_ ? kBgSubtleStrip : RGB(0x28, 0x17, 0x17);
+        DrawRoundRect(hdc, rc, S(6), toastBg, CLR_INVALID, 0);
 
         const int cy = (rc.top + rc.bottom) / 2;
         DrawCircle(hdc, rc.left + S(12), cy, S(3), toastSuccess_ ? kAccentGold : kStatusOffline);
@@ -5888,15 +6396,15 @@ private:
         const int msgRight = (stampRc.left > rc.left + S(120)) ? (stampRc.left - S(10)) : (rc.right - S(10));
         RECT txtRc = { rc.left + S(22), rc.top, msgRight, rc.bottom };
         DrawTextStyled(hdc, toastMessage_.c_str(), txtRc, venompoolFonts_.small,
-                       toastSuccess_ ? kTextSecondary : RGB(0xE8, 0x7A, 0x7A),
+                       toastSuccess_ ? kTextSecondary : kTextAlert,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         if (stampRc.left > rc.left + S(120)) {
-            RECT sepRc = { stampRc.left - S(6), rc.top + S(4), stampRc.left - S(5), rc.bottom - S(4) };
-            FillSolidRect(hdc, sepRc, kBorderSubtle);
+            RECT sepRc = { stampRc.left - S(6), rc.top + S(6), stampRc.left - S(5), rc.bottom - S(6) };
+            FillSolidRect(hdc, sepRc, RGB(0x2B, 0x26, 0x20));
             const std::wstring stampText =
                 moonknight_venompool::provenance::ResolveVerifiedFooterStamp(isEn_);
-            DrawTextStyled(hdc, stampText.c_str(), stampRc, venompoolFonts_.smallBold,
+            DrawTextStyled(hdc, stampText.c_str(), stampRc, venompoolFonts_.small,
                            kVenompoolStampGold, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
     }
@@ -5918,7 +6426,8 @@ private:
             case ID_COMBO_CATALOG_CAT:
             case ID_COMBO_AFFIX_TYPE:
             case ID_COMBO_SC_TYPE:
-            case ID_COMBO_SC_RADIUS:      DrawDarkComboItem(dis);        return;
+            case ID_COMBO_SC_RADIUS:
+            case ID_LAN_COMBO_IP:         DrawDarkComboItem(dis);        return;
             default:                      DrawCustomButton(dis);         return;
         }
     }
@@ -5931,10 +6440,10 @@ private:
         bool focused = (dis->itemState & ODS_FOCUS) != 0;
         bool comboEdit = (dis->itemState & ODS_COMBOBOXEDIT) != 0;
         bool disabled = (dis->itemState & ODS_DISABLED) != 0 || !IsWindowEnabled(dis->hwndItem);
-        COLORREF bg = disabled ? kBgCard : (comboEdit ? kBgInput : (selected ? kBgRowSelected : kBgCard));
+        COLORREF bg = disabled ? kBgCard : (comboEdit ? kBgInput : (selected ? kBgRowSelected : kBgCardElevated));
         FillSolidRect(dis->hDC, rc, bg);
         if (focused && comboEdit && !disabled) {
-            DrawRoundRect(dis->hDC, rc, S(3), CLR_INVALID, kAccentGold, 1);
+            DrawRoundRect(dis->hDC, rc, S(3), CLR_INVALID, kBorderGold, 1);
         }
 
         if (dis->itemID != static_cast<UINT>(-1)) {
@@ -5980,30 +6489,43 @@ private:
         bool focused = (dis->itemState & ODS_FOCUS) != 0;
         bool disabled = meta.disabled || ((dis->itemState & ODS_DISABLED) != 0);
 
-        COLORREF parentBg = kBgCard;
-        if (meta.style == ButtonStyle::NavTab || meta.style == ButtonStyle::TopmostPill ||
-            meta.style == ButtonStyle::LangPill || meta.style == ButtonStyle::LanPill ||
-            (meta.style == ButtonStyle::SubTab && (id == ID_RMODE_SPAWN || id == ID_RMODE_AFFIX))) {
-            parentBg = kBgWindow;
-        } else if (id == ID_LAN_BTN_TOGGLE || id == ID_LAN_BTN_GEN_PIN || id == ID_LAN_BTN_APPLY ||
-                   id == ID_LAN_BTN_COPY_URL || id == ID_LAN_BTN_OPEN_BROWSER ||
-                   id == ID_LAN_BTN_FW_ALLOW || id == ID_LAN_BTN_FW_REMOVE ||
-                   id == ID_LAN_BTN_MDNS_ANNOUNCE) {
-            parentBg = kBgCard;
-        } else if (id == ID_BTN_ACTIVE_SET || id == ID_BTN_ACTIVE_ADD1K || id == ID_BTN_ACTIVE_ADD10K || id == ID_BTN_ACTIVE_MAX) {
-            parentBg = kBgCardElevated;
-        } else if (id == ID_POP_BTN_X10 || id == ID_POP_BTN_X99 || id == ID_POP_BTN_APPLY || id == ID_POP_BTN_CLOSE) {
-            parentBg = kBgPopover;
+        const bool onMainCanvas =
+            (meta.style == ButtonStyle::NavTab || meta.style == ButtonStyle::TopmostPill ||
+             meta.style == ButtonStyle::LangPill || meta.style == ButtonStyle::LanPill ||
+             id == ID_RMODE_SPAWN || id == ID_RMODE_AFFIX);
+
+        bool paintedCanvasBg = false;
+        if (onMainCanvas && mainBgDc_ && hwnd_) {
+            POINT pt{ 0, 0 };
+            MapWindowPoints(dis->hwndItem, hwnd_, &pt, 1);
+            if (pt.x >= 0 && pt.y >= 0 && pt.x + w <= mainBgW_ && pt.y + h <= mainBgH_) {
+                BitBlt(hdc, 0, 0, w, h, mainBgDc_, pt.x, pt.y, SRCCOPY);
+                paintedCanvasBg = true;
+            }
         }
-        FillSolidRect(hdc, local, parentBg);
+        if (!paintedCanvasBg) {
+            COLORREF parentBg = kBgCard;
+            if (onMainCanvas || id == ID_LAN_BTN_COPY_URL || id == ID_LAN_BTN_OPEN_BROWSER) {
+                parentBg = kBgWindow;
+            } else if (id == ID_BTN_ACTIVE_SET || id == ID_BTN_ACTIVE_ADD1K ||
+                       id == ID_BTN_ACTIVE_ADD10K || id == ID_BTN_ACTIVE_MAX ||
+                       id == ID_BTN_SC_TRIGGER || id == ID_BTN_SC_TRIGGER_NEAREST) {
+                parentBg = kBgCardElevated;
+            } else if (id == ID_BTN_UNLOCK_RECIPES) {
+                parentBg = kBgSubtleStrip;
+            } else if (id == ID_POP_BTN_X10 || id == ID_POP_BTN_X99 || id == ID_POP_BTN_APPLY || id == ID_POP_BTN_CLOSE) {
+                parentBg = kBgPopover;
+            }
+            FillSolidRect(hdc, local, parentBg);
+        }
 
         if (meta.style == ButtonStyle::InvCatTab) {
             const int ringSz = std::min(w, S(44));
             RECT ringRc = { (w - ringSz) / 2, S(0), (w + ringSz) / 2, ringSz };
             if (meta.active) {
-                DrawUiSprite(hdc, nrfw::UiSprite::TabSelectionRing, ringRc, 255, true);
+                DrawUiSprite(hdc, nrfw::UiSprite::TabSelectionRing, ringRc, 250, true);
             } else if (meta.hovered) {
-                DrawUiSprite(hdc, nrfw::UiSprite::TabSelectionRing, ringRc, 90, true);
+                DrawUiSprite(hdc, nrfw::UiSprite::TabSelectionRing, ringRc, 95, true);
             }
 
             const int iconSz = S(28);
@@ -6017,117 +6539,198 @@ private:
                            meta.active ? kAccentGold : (meta.hovered ? kTextPrimary : kTextMuted),
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else if (meta.style == ButtonStyle::NavTab) {
-            COLORREF fill = meta.active ? kBgCard : (meta.hovered ? RGB(0x1E, 0x1A, 0x16) : kBgInput);
-            COLORREF border = meta.active ? kBorderGold : (meta.hovered ? kBorderHover : kBorderSubtle);
-            DrawRoundRect(hdc, local, S(7), fill, border, 1);
-
+            // Borderless open painterly navigation tab: zero cage around inactive tabs!
             if (meta.active) {
-                RECT underline = { S(14), h - S(3), w - S(14), h - 1 };
+                DrawRoundRect(hdc, local, S(7), RGB(0x21, 0x1D, 0x18), CLR_INVALID, 0);
+                if (moonknightAssets_.IsLoaded()) {
+                    moonknightAssets_.DrawSpriteStretchRounded(
+                        hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::TabActiveWash), local, S(7), 95, true);
+                }
+                RECT underline = { S(16), h - S(3), w - S(16), h - S(1) };
                 FillSolidRect(hdc, underline, kAccentGold);
+                if (moonknightAssets_.IsLoaded()) {
+                    const int pSz = S(9);
+                    DrawUiSprite(hdc, nrfw::UiSprite::PipDiamondOn,
+                                 { (w - pSz) / 2, h - pSz + S(1), (w + pSz) / 2, h + S(1) }, 235, true);
+                }
+            } else if (meta.hovered) {
+                DrawRoundRect(hdc, local, S(7), RGB(0x1C, 0x19, 0x16), CLR_INVALID, 0);
+                if (moonknightAssets_.IsLoaded()) {
+                    moonknightAssets_.DrawSpriteStretchRounded(
+                        hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::TabActiveWash), local, S(7), 38, true);
+                }
             }
 
             int textX = S(5);
             if (meta.iconNormal != nrfw::UiSprite::Count && moonknightAssets_.IsLoaded()) {
                 const int icSz = S(16);
                 RECT icRc = { S(7), (h - icSz) / 2, S(7) + icSz, (h + icSz) / 2 };
-                DrawUiSprite(hdc, meta.iconNormal, icRc, meta.active ? 255 : 175, true);
+                DrawUiSprite(hdc, meta.iconNormal, icRc, meta.active ? 255 : (meta.hovered ? 225 : 175), true);
                 textX = icRc.right + S(2);
             }
-            RECT txtRc = { textX, 0, w - S(5), h };
+            RECT txtRc = { textX, 0, w - S(5), h - S(1) };
             const bool compactTab = isEn_ || (w < S(104));
             HFONT tabFont = compactTab
                 ? (meta.active ? venompoolFonts_.smallBold : venompoolFonts_.small)
                 : (meta.active ? venompoolFonts_.bodyBold  : venompoolFonts_.body);
             DrawTextStyled(hdc, meta.title.c_str(), txtRc, tabFont,
-                           meta.active ? kAccentGold : kTextSecondary,
+                           meta.active ? kAccentGold : (meta.hovered ? kTextPrimary : kTextSecondary),
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             if (meta.badgeDot) {
-                DrawCircle(hdc, w - S(10), S(9), S(4), kAccentGold);
+                DrawCircle(hdc, w - S(9), S(8), S(3), kAccentGold);
             }
         } else if (meta.style == ButtonStyle::SubTab) {
-            COLORREF fill = meta.active ? kToggleOnBg : (meta.hovered ? kBtnHover : kBgCard);
-            COLORREF border = meta.active ? kAccentGold : (meta.hovered ? kBorderHover : kBorderSubtle);
-            DrawRoundRect(hdc, local, S(6), fill, border, 1);
+            const bool inCard = (id == ID_BTN_SC_CORE_ONLY || id == ID_BTN_SC_CLOSED_ONLY);
+            COLORREF restBg = inCard ? kBtnBg : kBgCard;
+            COLORREF fill = meta.active ? kToggleOnBg : (meta.hovered ? kBtnHover : restBg);
+            DrawRoundRect(hdc, local, S(7), fill, CLR_INVALID, 0);
+            if (meta.active) {
+                if (moonknightAssets_.IsLoaded()) {
+                    moonknightAssets_.DrawSpriteStretchRounded(
+                        hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::TabActiveWash), local, S(7), 65, true);
+                }
+                RECT bar = { S(14), h - S(2), w - S(14), h };
+                FillSolidRect(hdc, bar, kAccentGold);
+            }
             RECT subTxtRc = { S(6), 0, w - S(6), h };
             DrawTextStyled(hdc, meta.title.c_str(), subTxtRc,
                            meta.active ? venompoolFonts_.smallBold : venompoolFonts_.small,
-                           meta.active ? kAccentGold : kTextSecondary,
+                           meta.active ? kAccentGold : (meta.hovered ? kTextPrimary : kTextSecondary),
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else if (meta.style == ButtonStyle::ToggleTile) {
+            // Sleek borderless toggle row with official Open Beta diamond emblem & capsule switch
             COLORREF fill = meta.active ? (meta.hovered ? kToggleOnHover : kToggleOnBg)
                                         : (meta.hovered ? kToggleOffHover : kToggleOffBg);
             if (disabled) fill = kBgInput;
             else if (pressed) fill = kBtnPressed;
-            COLORREF border = meta.active ? kAccentGold : (meta.hovered && !disabled ? kBorderHover : kBorderSubtle);
-            DrawRoundRect(hdc, local, S(6), fill, border, 1);
+            DrawRoundRect(hdc, local, S(7), fill, CLR_INVALID, 0);
+            if (meta.active) {
+                if (moonknightAssets_.IsLoaded()) {
+                    moonknightAssets_.DrawSpriteStretchRounded(
+                        hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::TabActiveWash), local, S(7), 52, true);
+                }
+                RECT accentBar = { S(1), S(4), S(4), h - S(4) };
+                FillSolidRect(hdc, accentBar, kAccentGold);
+            }
 
+            // Official Open Beta diamond emblem (crisp hollow cream pip when OFF, burnished gold diamond when ON)
+            int xCursor = S(9);
+            if (moonknightAssets_.IsLoaded()) {
+                const int dSz = std::min(h - S(6), S(15));
+                RECT dRc = { xCursor, (h - dSz) / 2, xCursor + dSz, (h + dSz) / 2 };
+                DrawUiSprite(hdc, meta.active ? nrfw::UiSprite::ToggleDiamondOn : nrfw::UiSprite::PipDiamondOff,
+                             dRc, meta.active ? 255 : 165, true);
+                xCursor = dRc.right + S(5);
+            }
+
+            // Quiet borderless hotkey chip
             const int hkPadY = (h <= S(24)) ? S(3) : S(5);
-            RECT hkRc = { S(8), hkPadY, S(38), h - hkPadY };
-            DrawRoundRect(hdc, hkRc, S(4), meta.active ? kAccentGoldDim : kBgInput,
-                          meta.active ? kBorderGold : kBorderSubtle, 1);
+            RECT hkRc = { xCursor, hkPadY, xCursor + S(28), h - hkPadY };
+            DrawRoundRect(hdc, hkRc, S(4), meta.active ? kAccentGoldDim : RGB(0x1E, 0x1B, 0x18), CLR_INVALID, 0);
             DrawTextStyled(hdc, meta.hotkeyLabel ? meta.hotkeyLabel : L"", hkRc, venompoolFonts_.monoBold,
-                           disabled ? kTextMuted : (meta.active ? kAccentGold : kTextSecondary),
-                           DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                           meta.active ? kAccentGold : kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-            const int swW = S(36), swH = S(18);
+            const int swW = S(34), swH = S(17);
             RECT swRc = { w - S(10) - swW, (h - swH) / 2, w - S(10), (h + swH) / 2 };
-            RECT lblRc = { hkRc.right + S(10), 0, swRc.left - S(6), h };
+            RECT lblRc = { hkRc.right + S(8), 0, swRc.left - S(6), h };
             DrawTextStyled(hdc, meta.title.c_str(), lblRc, meta.active ? venompoolFonts_.bodyBold : venompoolFonts_.body,
                            disabled ? kTextMuted : (meta.active ? kTextPrimary : kTextSecondary),
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-            DrawRoundRect(hdc, swRc, swH / 2, meta.active ? kSwitchTrackOn : kSwitchTrackOff,
-                          meta.active ? kAccentGold : kBorderHover, 1);
-            const int knobR = (swH - S(6)) / 2;
+            DrawRoundRect(hdc, swRc, swH / 2, meta.active ? kSwitchTrackOn : kSwitchTrackOff, CLR_INVALID, 0);
+            const int knobR = (swH - S(5)) / 2;
             const int knobX = meta.active ? (swRc.right - knobR - S(3)) : (swRc.left + knobR + S(3));
             DrawCircle(hdc, knobX, (swRc.top + swRc.bottom) / 2, knobR, disabled ? kTextMuted : kSwitchKnob);
         } else if (meta.style == ButtonStyle::TopmostPill) {
             COLORREF fill = meta.active ? (meta.hovered ? kToggleOnHover : kToggleOnBg)
-                                        : (meta.hovered ? kBtnHover : kBgCard);
+                                        : (meta.hovered ? kBtnHover : RGB(0x1C, 0x1A, 0x17));
             if (pressed) fill = kBtnPressed;
-            COLORREF border = meta.active ? kAccentGold : (meta.hovered ? kBorderHover : kBorderSubtle);
-            DrawRoundRect(hdc, local, S(6), fill, border, 1);
+            COLORREF border = meta.hovered ? kBorderHover : CLR_INVALID;
+            DrawRoundRect(hdc, local, S(7), fill, border, (border != CLR_INVALID) ? 1 : 0);
             const wchar_t* label = meta.active ? T(L"★ 已置顶", L"★ Pinned") : T(L"☆ 置顶", L"☆ Pin");
             DrawTextStyled(hdc, label, local, venompoolFonts_.small,
-                           meta.active ? kAccentGold : kTextSecondary, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                           meta.active ? kAccentGold : (meta.hovered ? kTextPrimary : kTextSecondary),
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else if (meta.style == ButtonStyle::LangPill) {
-            COLORREF fill = pressed ? kBtnPressed : (meta.hovered ? kBtnHover : kBgCard);
-            COLORREF border = meta.hovered ? kAccentGold : kBorderGold;
-            DrawRoundRect(hdc, local, S(6), fill, border, 1);
-            DrawTextStyled(hdc, meta.title.c_str(), local, venompoolFonts_.smallBold, kAccentGold,
+            COLORREF fill = pressed ? kBtnPressed : (meta.hovered ? kBtnHover : RGB(0x1C, 0x1A, 0x17));
+            COLORREF border = meta.hovered ? kBorderHover : CLR_INVALID;
+            DrawRoundRect(hdc, local, S(7), fill, border, (border != CLR_INVALID) ? 1 : 0);
+            DrawTextStyled(hdc, meta.title.c_str(), local, venompoolFonts_.smallBold,
+                           meta.hovered ? kAccentGoldHover : kAccentGold,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else if (meta.style == ButtonStyle::LanPill) {
-            COLORREF fill = meta.active ? (meta.hovered ? kToggleOnHover : RGB(0x16, 0x26, 0x1A))
-                                        : (pressed ? kBtnPressed : (meta.hovered ? kBtnHover : kBgCard));
-            COLORREF border = meta.active ? kStatusConnected : (meta.hovered ? kBorderHover : kBorderSubtle);
-            DrawRoundRect(hdc, local, S(6), fill, border, 1);
-            const COLORREF dotCol = meta.active ? kStatusConnected : RGB(0x6E, 0x67, 0x5E);
-            const int cy = (local.top + local.bottom) / 2;
-            DrawCircle(hdc, local.left + S(12), cy, S(4), dotCol);
-            RECT txtRc = { local.left + S(20), local.top, local.right - S(4), local.bottom };
+            COLORREF fill = meta.active ? (meta.hovered ? RGB(0x20, 0x31, 0x24) : RGB(0x18, 0x26, 0x1C))
+                                        : (pressed ? kBtnPressed : (meta.hovered ? kBtnHover : RGB(0x1C, 0x1A, 0x17)));
+            COLORREF border = meta.hovered ? kBorderHover : CLR_INVALID;
+            DrawRoundRect(hdc, local, S(7), fill, border, (border != CLR_INVALID) ? 1 : 0);
+            int txtLeft = S(18);
+            if (moonknightAssets_.IsLoaded()) {
+                const int gSz = S(15);
+                RECT gRc = { S(7), (h - gSz) / 2, S(7) + gSz, (h + gSz) / 2 };
+                DrawUiSprite(hdc, meta.active ? nrfw::UiSprite::IconLanOnline : nrfw::UiSprite::IconRealmGlobe,
+                             gRc, meta.active ? 250 : (meta.hovered ? 230 : 190), true);
+                if (meta.active) {
+                    DrawCircle(hdc, gRc.right - S(1), gRc.bottom - S(2), S(2), kStatusConnected);
+                }
+                txtLeft = gRc.right + S(2);
+            } else {
+                const COLORREF dotCol = meta.active ? kStatusConnected : RGB(0x6E, 0x67, 0x5E);
+                DrawCircle(hdc, local.left + S(12), (local.top + local.bottom) / 2, S(4), dotCol);
+            }
+            RECT txtRc = { txtLeft, local.top, local.right - S(5), local.bottom };
             DrawTextStyled(hdc, meta.title.c_str(), txtRc, venompoolFonts_.smallBold,
-                           meta.active ? kTextPrimary : kTextSecondary,
+                           meta.active ? kTextPrimary : (meta.hovered ? kTextPrimary : kTextSecondary),
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else if (meta.style == ButtonStyle::PrimaryGold) {
-            COLORREF fill = disabled ? kBtnBg : (pressed ? kBtnPrimaryPress : (meta.hovered ? kBtnPrimaryHover : kBtnPrimaryBg));
-            COLORREF border = disabled ? kBorderSubtle : kAccentGold;
+            DrawBurnishedBrassButton(hdc, local, S(6), meta.hovered, pressed, disabled);
+            if (!disabled && !pressed && moonknightAssets_.IsLoaded()) {
+                moonknightAssets_.DrawSpriteStretchRounded(
+                    hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::TabActiveWash), local, S(6), meta.hovered ? 34 : 22, true);
+            }
             COLORREF txtCol = disabled ? kTextMuted : kTextDark;
-            DrawRoundRect(hdc, local, S(5), fill, border, 1);
+            DrawTextStyled(hdc, meta.title.c_str(), local, venompoolFonts_.smallBold, txtCol,
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        } else if (meta.style == ButtonStyle::AccentTonal) {
+            COLORREF fill = disabled ? RGB(0x17, 0x15, 0x13)
+                                     : (pressed ? kBtnAccentPress : (meta.hovered ? kBtnAccentHover : kBtnAccentBg));
+            COLORREF border = disabled ? CLR_INVALID
+                                       : (pressed ? kBtnAccentBorder : (meta.hovered ? kBtnAccentBorderHover : kBtnAccentBorder));
+            COLORREF txtCol = disabled ? kTextMuted : (meta.hovered ? kAccentGoldHover : kBtnAccentText);
+            DrawRoundRect(hdc, local, S(6), fill, border, (border != CLR_INVALID) ? 1 : 0);
+            if (!disabled && !pressed && (local.bottom - local.top) >= 6) {
+                const int inset = std::max(2, S(3));
+                AlphaFillRect(hdc, { local.left + inset, local.top + 1, local.right - inset, local.top + 2 },
+                              kBtnPrimarySpecular, meta.hovered ? 48 : 30);
+            }
+            DrawTextStyled(hdc, meta.title.c_str(), local, venompoolFonts_.smallBold, txtCol,
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        } else if (meta.style == ButtonStyle::DangerTonal) {
+            COLORREF fill = disabled ? RGB(0x17, 0x15, 0x13)
+                                     : (pressed ? kBtnDangerPress : (meta.hovered ? kBtnDangerHover : kBtnDangerBg));
+            COLORREF border = disabled ? CLR_INVALID : kBtnDangerBorder;
+            COLORREF txtCol = disabled ? kTextMuted : kBtnDangerText;
+            DrawRoundRect(hdc, local, S(6), fill, border, (border != CLR_INVALID) ? 1 : 0);
             DrawTextStyled(hdc, meta.title.c_str(), local, venompoolFonts_.smallBold, txtCol,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else {
-            COLORREF fill = disabled ? kBgInput : (pressed ? kBtnPressed : (meta.hovered ? kBtnHover : kBtnBg));
-            COLORREF border = disabled ? kBorderSubtle : (meta.hovered ? kBorderHover : kBorderSubtle);
-            COLORREF txtCol = disabled ? kTextMuted : kTextPrimary;
-            DrawRoundRect(hdc, local, S(5), fill, border, 1);
-            DrawTextStyled(hdc, meta.title.c_str(), local, venompoolFonts_.small, txtCol,
+            const bool isAdminVerifiedBadge = (id == ID_BTN_RESTART_ADMIN && disabled);
+            COLORREF fill = isAdminVerifiedBadge
+                ? RGB(0x18, 0x26, 0x1C)
+                : (disabled ? RGB(0x17, 0x15, 0x13) : (pressed ? kBtnPressed : (meta.hovered ? kBtnHover : kBtnBg)));
+            COLORREF border = (!disabled && meta.hovered && !pressed) ? kBorderHover : CLR_INVALID;
+            COLORREF txtCol = isAdminVerifiedBadge
+                ? kStatusConnected
+                : (disabled ? kTextMuted : kTextPrimary);
+            DrawRoundRect(hdc, local, S(6), fill, border, (border != CLR_INVALID) ? 1 : 0);
+            DrawTextStyled(hdc, meta.title.c_str(), local,
+                           isAdminVerifiedBadge ? venompoolFonts_.smallBold : venompoolFonts_.small, txtCol,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
         if (focused && !disabled && meta.style != ButtonStyle::InvCatTab) {
-            RECT focusRc = { local.left + 2, local.top + 2, local.right - 2, local.bottom - 2 };
-            DrawRoundRect(hdc, focusRc, S(4), CLR_INVALID, kAccentGold, 1);
+            RECT focusRc = { local.left + 1, local.top + 1, local.right - 1, local.bottom - 1 };
+            DrawRoundRect(hdc, focusRc, S(5), CLR_INVALID, kBorderGold, 1);
         }
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
@@ -6158,9 +6761,12 @@ private:
         HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
 
         FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
-        if (selected) FillSolidRect(hdc, { 0, 1, S(3), h - 1 }, kAccentGold);
-        else if (isActive) FillSolidRect(hdc, { 0, S(4), S(3), h - S(4) }, kStatusConnected);
-        if ((dis->itemState & ODS_FOCUS) != 0) DrawRoundRect(hdc, { 0, 0, w, h }, 0, CLR_INVALID, kBorderGold, 1);
+        if (selected) {
+            DrawUiSprite(hdc, nrfw::UiSprite::RowSelectedLines, { 0, 0, w, h }, 95, false);
+            FillSolidRect(hdc, { 0, S(3), S(3), h - S(3) }, kAccentGold);
+        } else if (isActive) {
+            FillSolidRect(hdc, { 0, S(5), S(3), h - S(5) }, kStatusConnected);
+        }
 
         // Real embedded 22x22 Class Crest Icon (pinned in cache)
         const int icoSz = S(22);
@@ -6205,7 +6811,6 @@ private:
             ptsCol = (live->currentPoints > 0) ? kAccentGold : kTextPrimary;
         }
         DrawTextStyled(hdc, ptsText.c_str(), { col3, 0, col4, h }, venompoolFonts_.mono, ptsCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
         SelectObject(hdc, oldBmp);
@@ -6237,8 +6842,10 @@ private:
         HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
 
         FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
-        if (selected) FillSolidRect(hdc, { 0, 1, S(3), h - 1 }, kAccentGold);
-        if ((dis->itemState & ODS_FOCUS) != 0) DrawRoundRect(hdc, { 0, 0, w, h }, 0, CLR_INVALID, kBorderGold, 1);
+        if (selected) {
+            DrawUiSprite(hdc, nrfw::UiSprite::RowSelectedLines, { 0, 0, w, h }, 95, false);
+            FillSolidRect(hdc, { 0, S(3), S(3), h - S(3) }, kAccentGold);
+        }
 
         // Real embedded 24x24 item icon thumbnail!
         const int icoSz = S(24);
@@ -6253,7 +6860,7 @@ private:
         const int xLv   = w - S(44);
 
         std::wstring catTag = std::wstring(L"[") + CatName(it.cat) + L"]";
-        DrawTextStyled(hdc, catTag.c_str(), { xCat, 0, xName - S(2), h }, venompoolFonts_.small, kAccentGold,
+        DrawTextStyled(hdc, catTag.c_str(), { xCat, 0, xName - S(2), h }, venompoolFonts_.small, kTextMuted,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         const wchar_t* zhN = it.nameZh ? it.nameZh : L"";
@@ -6272,7 +6879,6 @@ private:
 
         std::wstring lvStr = (it.dropLevel > 0) ? (L"Lv." + std::to_wstring(it.dropLevel)) : L"—";
         DrawTextStyled(hdc, lvStr.c_str(), { xLv, 0, w - S(8), h }, venompoolFonts_.mono, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
         SelectObject(hdc, oldBmp);
@@ -6301,8 +6907,10 @@ private:
         HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
 
         FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
-        if (selected) FillSolidRect(hdc, { 0, 1, S(3), h - 1 }, kAccentGold);
-        if ((dis->itemState & ODS_FOCUS) != 0) DrawRoundRect(hdc, { 0, 0, w, h }, 0, CLR_INVALID, kBorderGold, 1);
+        if (selected) {
+            DrawUiSprite(hdc, nrfw::UiSprite::RowSelectedLines, { 0, 0, w, h }, 90, false);
+            FillSolidRect(hdc, { 0, S(2), S(3), h - S(2) }, kAccentGold);
+        }
 
         std::wstring label = std::to_wstring(dis->itemID + 1) + L". " +
                              (af ? std::wstring(AffixDisplayName(af))
@@ -6311,11 +6919,10 @@ private:
 
         const int metaW = S(60);
         DrawTextStyled(hdc, label.c_str(), { S(8), 0, w - metaW - S(6), h },
-                       venompoolFonts_.small, (af && af->enchType == 2) ? RGB(0xE0, 0x6C, 0x75) : kTextPrimary,
+                       venompoolFonts_.small, (af && af->enchType == 2) ? kTextAlert : kTextPrimary,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawTextStyled(hdc, meta.c_str(), { w - metaW - S(4), 0, w - S(6), h },
                        venompoolFonts_.mono, kAccentGold, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
         SelectObject(hdc, oldBmp);
@@ -6347,8 +6954,10 @@ private:
         HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
 
         FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
-        if (selected) FillSolidRect(hdc, { 0, 1, S(3), h - 1 }, kAccentGold);
-        if ((dis->itemState & ODS_FOCUS) != 0) DrawRoundRect(hdc, { 0, 0, w, h }, 0, CLR_INVALID, kBorderGold, 1);
+        if (selected) {
+            DrawUiSprite(hdc, nrfw::UiSprite::RowSelectedLines, { 0, 0, w, h }, 90, false);
+            FillSolidRect(hdc, { 0, S(2), S(3), h - S(2) }, kAccentGold);
+        }
 
         std::wstring tag = std::wstring(L"[") + AffixTypeName(af.enchType) + L"]";
         const int tagW = S(isEn_ ? 72 : 48);
@@ -6356,7 +6965,6 @@ private:
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawTextStyled(hdc, AffixDisplayName(&af), { S(8) + tagW, 0, w - S(6), h },
                        venompoolFonts_.small, selected ? kAccentGold : kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
         SelectObject(hdc, oldBmp);
@@ -6387,17 +6995,16 @@ private:
         HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
 
         FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
+        if (selected) {
+            DrawUiSprite(hdc, nrfw::UiSprite::RowSelectedLines, { 0, 0, w, h }, 95, false);
+        }
 
         COLORREF stripeCol = kStatusConnected;
         if (selected) stripeCol = kAccentGold;
         else if (sc.isDisabled) stripeCol = kTextMuted;
         else if (!sc.isOpen) stripeCol = kStatusWaiting;
         else if (sc.isReusable) stripeCol = RGB(0x56, 0xB6, 0xC2);
-        FillSolidRect(hdc, { 0, 1, S(3), h - 1 }, stripeCol);
-
-        if ((dis->itemState & ODS_FOCUS) != 0) {
-            DrawRoundRect(hdc, { 0, 0, w, h }, 0, CLR_INVALID, kBorderGold, 1);
-        }
+        FillSolidRect(hdc, { 0, S(4), S(3), h - S(4) }, stripeCol);
 
         const uint8_t kIdx = static_cast<uint8_t>(sc.kind);
         const int colKind = S(10);
@@ -6405,10 +7012,10 @@ private:
         const int colStat = w - S(86);
         const int colDist = colStat - S(144);
 
-        // Kind badge pill
+        // Borderless tonal kind pill
         RECT kindRc = { colKind, (h - S(22)) / 2, colDesc - S(6), (h + S(22)) / 2 };
         const COLORREF kCol = ShortcutKindColor(sc.kind);
-        DrawRoundRect(hdc, kindRc, S(4), kBgCard, kCol, 1);
+        DrawRoundRect(hdc, kindRc, S(5), kBgCardElevated, CLR_INVALID, 0);
         DrawTextStyled(hdc, ShortcutKindShortName(kIdx, isEn_), kindRc, venompoolFonts_.smallBold, kCol,
                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -6451,32 +7058,26 @@ private:
         DrawTextStyled(hdc, dyStr.c_str(), { colDist, h / 2, colStat - S(8), h - S(3) },
                        venompoolFonts_.mono, dyCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-        // State Pill
+        // Borderless semantic State Pill
         RECT pillRc = { colStat, (h - S(22)) / 2, w - S(8), (h + S(22)) / 2 };
         const wchar_t* stText = T(L"未开启", L"Closed");
-        COLORREF stBg = RGB(0x2F, 0x24, 0x13);
-        COLORREF stBd = kStatusWaiting;
+        COLORREF stBg = RGB(0x2B, 0x22, 0x15);
         COLORREF stTx = kAccentGold;
         if (sc.isDisabled) {
             stText = T(L"已锁定", L"Locked");
             stBg = kBgCard;
-            stBd = kBorderSubtle;
             stTx = kTextMuted;
         } else if (sc.isOpen && sc.isReusable) {
             stText = T(L"可切换", L"Toggle");
-            stBg = RGB(0x14, 0x2A, 0x2E);
-            stBd = RGB(0x56, 0xB6, 0xC2);
-            stTx = RGB(0x78, 0xD2, 0xDE);
+            stBg = RGB(0x16, 0x28, 0x2C);
+            stTx = RGB(0x78, 0xCC, 0xD8);
         } else if (sc.isOpen) {
             stText = T(L"已开启", L"Open");
-            stBg = RGB(0x17, 0x2A, 0x1C);
-            stBd = kStatusConnected;
-            stTx = RGB(0x78, 0xCF, 0x8E);
+            stBg = RGB(0x18, 0x28, 0x1D);
+            stTx = RGB(0x78, 0xC6, 0x8C);
         }
-        DrawRoundRect(hdc, pillRc, S(4), stBg, stBd, 1);
+        DrawRoundRect(hdc, pillRc, S(5), stBg, CLR_INVALID, 0);
         DrawTextStyled(hdc, stText, pillRc, venompoolFonts_.smallBold, stTx, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-        DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
         SelectObject(hdc, oldBmp);
@@ -6515,7 +7116,7 @@ private:
         };
         const bool running = remoteServer_.IsRunning();
         setBtn(ID_LAN_BTN_TOGGLE, hLanBtnToggle_, running ? T(L"停止服务", L"Stop Server") : T(L"启动服务", L"Start Server"));
-        buttonMeta_[ID_LAN_BTN_TOGGLE].style = running ? ButtonStyle::Normal : ButtonStyle::PrimaryGold;
+        buttonMeta_[ID_LAN_BTN_TOGGLE].style = running ? ButtonStyle::DangerTonal : ButtonStyle::PrimaryGold;
         setBtn(ID_LAN_BTN_GEN_PIN, hLanBtnGenPin_, T(L"随机 PIN", L"New PIN"));
         setBtn(ID_LAN_BTN_APPLY, hLanBtnApply_, T(L"保存并应用", L"Save & Apply"));
         setBtn(ID_LAN_BTN_COPY_URL, hLanBtnCopyUrl_, T(L"复制链接", L"Copy URL"));
@@ -6526,7 +7127,7 @@ private:
         const bool fwOk = fwStatus_.tcpRuleAllowed && fwStatus_.mdnsRuleAllowed;
         setBtn(ID_LAN_BTN_FW_ALLOW, hLanBtnFwAllow_,
                fwOk ? T(L"重新配置防火墙", L"Re-allow Firewall") : T(L"申请放行防火墙 (UAC)", L"Allow Firewall (UAC)"));
-        buttonMeta_[ID_LAN_BTN_FW_ALLOW].style = fwOk ? ButtonStyle::Normal : ButtonStyle::PrimaryGold;
+        buttonMeta_[ID_LAN_BTN_FW_ALLOW].style = fwOk ? ButtonStyle::Normal : ButtonStyle::AccentTonal;
         setBtn(ID_LAN_BTN_FW_REMOVE, hLanBtnFwRemove_, T(L"移除放行规则", L"Remove Rule"));
         if (hLanEditPort_) {
             SendMessageW(hLanEditPort_, EM_SETCUEBANNER, TRUE,
@@ -6646,18 +7247,15 @@ private:
 
         ApplyDarkTitleBar(hLanDlg_);
 
-        // Create controls inside the dialog
+        // Create controls inside the dialog (single primary CTA: Start Server)
         hLanBtnToggle_      = CreateCustomButton(hLanDlg_, ID_LAN_BTN_TOGGLE,        L"启动服务",          ButtonStyle::PrimaryGold);
         hLanEditPort_       = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_PORT,             L"0",                 ID_LAN_BTN_APPLY, true, 5);
         hLanEditPin_        = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_PIN,              L"",                  ID_LAN_BTN_APPLY, false, 8);
         hLanBtnGenPin_      = CreateCustomButton(hLanDlg_, ID_LAN_BTN_GEN_PIN,       L"随机 PIN",          ButtonStyle::Normal);
-        hLanBtnApply_       = CreateCustomButton(hLanDlg_, ID_LAN_BTN_APPLY,         L"保存并应用",        ButtonStyle::PrimaryGold);
-        hLanComboIp_        = CreateWindowExW(0, L"COMBOBOX", L"",
-                                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL | CBS_HASSTRINGS,
-                                              0, 0, 100, S(180), hLanDlg_,
-                                              reinterpret_cast<HMENU>(static_cast<intptr_t>(ID_LAN_COMBO_IP)), hInst_, nullptr);
+        hLanBtnApply_       = CreateCustomButton(hLanDlg_, ID_LAN_BTN_APPLY,         L"保存并应用",        ButtonStyle::Normal);
+        hLanComboIp_        = CreateDarkComboBoxOnParent(hLanDlg_, ID_LAN_COMBO_IP);
         hLanBtnMdns_        = CreateCustomButton(hLanDlg_, ID_LAN_BTN_MDNS_ANNOUNCE, L"重新广播 mDNS",     ButtonStyle::Normal);
-        hLanBtnFwAllow_     = CreateCustomButton(hLanDlg_, ID_LAN_BTN_FW_ALLOW,      L"申请放行防火墙 (UAC)", ButtonStyle::PrimaryGold);
+        hLanBtnFwAllow_     = CreateCustomButton(hLanDlg_, ID_LAN_BTN_FW_ALLOW,      L"申请放行防火墙 (UAC)", ButtonStyle::AccentTonal);
         hLanBtnFwRemove_    = CreateCustomButton(hLanDlg_, ID_LAN_BTN_FW_REMOVE,     L"移除放行规则",      ButtonStyle::Normal);
         hLanEditUrl_        = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_URL,              L"",                  0, false, 512);
         SendMessageW(hLanEditUrl_, EM_SETREADONLY, TRUE, 0);
@@ -6667,6 +7265,8 @@ private:
         SendMessageW(hLanEditPort_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hLanEditPin_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hLanComboIp_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.small), TRUE);
+        SendMessageW(hLanComboIp_,  CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), S(20));
+        SendMessageW(hLanComboIp_,  CB_SETITEMHEIGHT, 0, S(22));
         SendMessageW(hLanEditUrl_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.mono), TRUE);
 
         // Layout dialog controls
@@ -6687,7 +7287,7 @@ private:
         MoveWindow(hLanEditPin_,  rx + S(56) + S(6), bodyTop + S(56) + S(4), S(78), editH - S(8), TRUE);
         MoveWindow(hLanBtnGenPin_, rx + S(56) + S(92), bodyTop + S(56), rw - S(56) - S(92), editH, TRUE);
         MoveWindow(hLanBtnApply_, rx, bodyTop + S(88), rw, S(26), TRUE);
-        MoveWindow(hLanComboIp_,  rx, bodyTop + S(142), rw, S(24), TRUE);
+        MoveWindow(hLanComboIp_,  rx, bodyTop + S(142), rw, S(160), TRUE);
         MoveWindow(hLanBtnMdns_,  rx, bodyTop + S(174), rw, S(26), TRUE);
 
         const int fwTop = bodyTop + qrSize + S(10);
@@ -6728,8 +7328,9 @@ private:
         return true;
     }
 
-    void CopyTextToClipboard(const std::wstring& text) {
-        if (text.empty() || !OpenClipboard(hwnd_)) return;
+    bool CopyTextToClipboard(const std::wstring& text) {
+        if (text.empty() || !OpenClipboard(hwnd_)) return false;
+        bool ok = false;
         EmptyClipboard();
         const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
         HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -6738,12 +7339,90 @@ private:
             if (ptr) {
                 std::memcpy(ptr, text.c_str(), bytes);
                 GlobalUnlock(hMem);
-                SetClipboardData(CF_UNICODETEXT, hMem);
+                if (SetClipboardData(CF_UNICODETEXT, hMem) != nullptr) {
+                    ok = true;
+                } else {
+                    GlobalFree(hMem);
+                }
             } else {
                 GlobalFree(hMem);
             }
         }
         CloseClipboard();
+        return ok;
+    }
+
+    void CopyDiagnosticsToClipboard() {
+        const bool elevatedNow = IsCurrentProcessElevated();
+        const std::wstring gameDir = !updaterSnap_.config.gameDirOverride.empty()
+            ? updaterSnap_.config.gameDirOverride
+            : updaterSnap_.detectedGameDir;
+        const std::wstring detail = !snapshot_.attachDiagnosticDetail.empty()
+            ? snapshot_.attachDiagnosticDetail
+            : snapshot_.statusMessage;
+
+        std::wstring out;
+        out.reserve(768);
+        out += L"=== NRFW Open Beta Trainer Diagnostics ===\r\n";
+        out += L"Version: ";
+        out += nrfw::kTrainerVersion;
+        out += L"\r\nElevated: ";
+        out += (elevatedNow || snapshot_.processElevated) ? L"yes" : L"no";
+        out += L"\r\nSeDebugPrivilege: ";
+        out += snapshot_.seDebugEnabled ? L"enabled" : L"disabled";
+        out += L"\r\nAttachError: ";
+        out += AttachErrorNameW(snapshot_.attachError);
+        out += L" (" + std::to_wstring(static_cast<unsigned>(snapshot_.attachError)) + L")";
+        out += L"\r\nWin32Error: " + std::to_wstring(snapshot_.lastAttachWin32Error);
+        out += L"\r\nCandidatePids: " + std::to_wstring(snapshot_.candidatePidCount);
+        out += L"\r\nBlockedPid: " + std::to_wstring(snapshot_.blockedPid);
+        out += L"\r\nUnityWindowFound: ";
+        out += snapshot_.unityWindowFound ? L"yes" : L"no";
+        out += L"\r\nDiscoveredExe: ";
+        out += snapshot_.discoveredExeName.empty() ? L"(none)" : snapshot_.discoveredExeName;
+        out += L"\r\nGameDir: ";
+        out += gameDir.empty() ? L"(none)" : gameDir;
+        out += L"\r\nConnected: ";
+        out += snapshot_.connected ? (L"yes (PID " + std::to_wstring(snapshot_.pid) + L")") : L"no";
+        out += L"\r\nInWorld: ";
+        out += snapshot_.inWorld ? L"yes" : L"no";
+        out += L" (V=" + std::to_wstring(snapshot_.hasVerifiedFrame ? 1 : 0) +
+               L", P=" + std::to_wstring(snapshot_.hasPredictedFrame ? 1 : 0) + L")";
+        out += L"\r\nSimBridge: ";
+        out += snapshot_.simBridgeReady ? L"ready" : L"not-ready";
+        out += L"\r\nStatusDetail: ";
+        out += detail.empty() ? L"(none)" : detail;
+        out += L"\r\n";
+
+        if (CopyTextToClipboard(out)) {
+            SetToast(T(L"已复制诊断信息到剪贴板，可直接粘贴反馈",
+                       L"Copied diagnostics to clipboard"), true);
+        } else {
+            SetToast(T(L"复制诊断信息失败（剪贴板可能被占用）",
+                       L"Failed to copy diagnostics to clipboard"), false);
+        }
+    }
+
+    void RestartAsAdministrator() {
+        if (IsCurrentProcessElevated()) {
+            SetToast(T(L"当前已以管理员身份运行", L"Already running as Administrator"), true);
+            return;
+        }
+        const std::wstring exePath = nrfw::fw_detail::GetCurrentExePath();
+        if (exePath.empty()) {
+            SetToast(T(L"无法获取当前程序路径，请右键手动以管理员身份运行",
+                       L"Could not resolve executable path — please right-click and Run as Administrator"), false);
+            return;
+        }
+        const INT_PTR ret = reinterpret_cast<INT_PTR>(
+            ShellExecuteW(hwnd_, L"runas", exePath.c_str(), L"", nullptr, SW_SHOWNORMAL));
+        if (ret <= 32) {
+            SetToast(T(L"已取消管理员提权（或 UAC 启动失败），当前窗口保持运行",
+                       L"Admin elevation cancelled or failed — keeping current window open"), false);
+            return;
+        }
+        SetToast(T(L"正在以管理员权限重启，当前窗口将自动关闭...",
+                   L"Relaunching as Administrator — this window will close automatically..."), true);
     }
 
     void OnLanDlgCommand(WPARAM wParam) {
@@ -6906,9 +7585,22 @@ private:
         }
     }
 
-    void PaintLanDialog(HDC hdc, RECT cr) {
-        FillSolidRect(hdc, cr, kBgWindow);
+    void PaintLanDialog(HDC targetHdc, RECT cr) {
         const int dlgW = cr.right - cr.left;
+        const int dlgH = cr.bottom - cr.top;
+        if (dlgW <= 0 || dlgH <= 0) return;
+
+        HDC memDc = CreateCompatibleDC(targetHdc);
+        HBITMAP memBmp = memDc ? CreateCompatibleBitmap(targetHdc, dlgW, dlgH) : nullptr;
+        HGDIOBJ oldBmp = (memDc && memBmp) ? SelectObject(memDc, memBmp) : nullptr;
+        HDC hdc = (memDc && memBmp) ? memDc : targetHdc;
+
+        FillSolidRect(hdc, cr, kBgWindow);
+        if (moonknightAssets_.IsLoaded()) {
+            moonknightAssets_.DrawSpriteCover(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashMist), cr, 115, true);
+            moonknightAssets_.DrawSpriteCover(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashUmber), cr, 34, true);
+        }
+
         const int M = S(14);
         const int pad = S(12);
         const int innerL = M + pad;
@@ -6918,17 +7610,31 @@ private:
         const bool mdnsOn = remoteServer_.IsMdnsRunning();
         const int clients = remoteServer_.GetActiveClientCount();
 
-        // Top status card
+        // Top status panel (borderless tonal surface + official LAN globe icon)
         RECT statusCard = { M, M, dlgW - M, M + S(50) };
-        DrawRoundRect(hdc, statusCard, S(6), kBgCard, running ? kStatusConnected : kBorderSubtle, 1);
+        DrawPainterlySurface(hdc, statusCard, S(9), kBgCard, true, 22);
+        if (running) {
+            FillSolidRect(hdc, { statusCard.left + S(1), statusCard.top + S(8), statusCard.left + S(4), statusCard.bottom - S(8) }, kStatusConnected);
+        }
         const int scy = (statusCard.top + statusCard.bottom) / 2;
-        DrawCircle(hdc, innerL + S(6), scy, S(5), running ? kStatusConnected : RGB(0x6E, 0x67, 0x5E));
+        int titleX = innerL + S(20);
+        if (moonknightAssets_.IsLoaded()) {
+            const int gSz = S(26);
+            RECT gRc = { innerL, scy - gSz / 2, innerL + gSz, scy - gSz / 2 + gSz };
+            DrawCircle(hdc, (gRc.left + gRc.right) / 2, (gRc.top + gRc.bottom) / 2,
+                       gSz / 2 + S(2), running ? RGB(0x1E, 0x2A, 0x20) : RGB(0x27, 0x23, 0x1E));
+            DrawUiSprite(hdc, running ? nrfw::UiSprite::IconLanOnline : nrfw::UiSprite::IconLanOffline,
+                         gRc, 255, true);
+            titleX = gRc.right + S(12);
+        } else {
+            DrawCircle(hdc, innerL + S(6), scy, S(5), running ? kStatusConnected : RGB(0x6E, 0x67, 0x5E));
+        }
 
         std::wstring stTitle = running
             ? (isEn_ ? (L"Running · Port " + std::to_wstring(remoteServer_.GetPort()))
                      : (L"服务运行中 · 实际端口 " + std::to_wstring(remoteServer_.GetPort())))
             : T(L"服务已停止（默认关闭，需手动开启）", L"Server Stopped (OFF by default)");
-        DrawTextStyled(hdc, stTitle.c_str(), { innerL + S(18), statusCard.top + S(6), innerR - S(114), scy + S(1) },
+        DrawTextStyled(hdc, stTitle.c_str(), { titleX, statusCard.top + S(6), innerR - S(114), scy + S(1) },
                        venompoolFonts_.bodyBold, running ? kTextPrimary : kTextSecondary,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -6939,7 +7645,7 @@ private:
         std::wstring stSub = isEn_
             ? (L"Clients: " + std::to_wstring(clients) + L" · " + mdnsTxt)
             : (L"连接数: " + std::to_wstring(clients) + L" · " + mdnsTxt);
-        DrawTextStyled(hdc, stSub.c_str(), { innerL + S(18), scy + S(1), innerR - S(114), statusCard.bottom - S(6) },
+        DrawTextStyled(hdc, stSub.c_str(), { titleX, scy + S(1), innerR - S(114), statusCard.bottom - S(6) },
                        venompoolFonts_.small, (running && !mdnsOn) ? kStatusWaiting : kTextMuted,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -6947,8 +7653,8 @@ private:
         const int bodyTop = M + S(56) + S(10);
         const int qrSize = S(212);
         RECT qrCard = { M, bodyTop, M + qrSize, bodyTop + qrSize };
-        DrawRoundRect(hdc, qrCard, S(6), RGB(0xFF, 0xFF, 0xFF), running ? kBorderGold : kBorderSubtle, 1);
         if (running && !lanQrMatrix_.empty()) {
+            DrawRoundRect(hdc, qrCard, S(9), RGB(0xFA, 0xF8, 0xF4), CLR_INVALID, 0);
             const int quiet = 4;
             const int totalMods = lanQrMatrix_.size + quiet * 2;
             const int innerBox = qrSize - S(12);
@@ -6965,48 +7671,60 @@ private:
                             ox + (x + quiet + 1) * modPx,
                             oy + (y + quiet + 1) * modPx
                         };
-                        FillSolidRect(hdc, mr, RGB(0x00, 0x00, 0x00));
+                        FillSolidRect(hdc, mr, RGB(0x10, 0x0E, 0x0C));
                     }
                 }
             }
         } else {
-            DrawRoundRect(hdc, qrCard, S(6), kBgCard, kBorderSubtle, 1);
+            DrawPainterlySurface(hdc, qrCard, S(9), kBgCard, true, 22);
+            if (moonknightAssets_.IsLoaded()) {
+                // Keep 40x40 IconWhisperSwirl near 1:1 native pixel resolution so it stays razor-sharp at high DPI
+                const int icSz = std::min(S(24), 48);
+                const int icCx = (qrCard.left + qrCard.right) / 2;
+                const int icCy = qrCard.top + S(74);
+                DrawCircle(hdc, icCx, icCy, icSz / 2 + S(6), RGB(0x20, 0x1D, 0x19));
+                RECT icRc = { icCx - icSz / 2, icCy - icSz / 2, icCx + icSz / 2, icCy + icSz / 2 };
+                DrawUiSprite(hdc, nrfw::UiSprite::IconWhisperSwirl, icRc, 190, true);
+            }
+            RECT qrTxtRc = { qrCard.left + S(12), qrCard.top + S(112), qrCard.right - S(12), qrCard.bottom - S(16) };
             DrawTextStyled(hdc, T(L"点击右上角「启动服务」\n生成 LAN/VPN 扫码二维码", L"Click Start Server\nto generate LAN/VPN QR"),
-                           qrCard, venompoolFonts_.small, kTextMuted,
-                           DT_CENTER | DT_VCENTER | DT_WORDBREAK);
+                           qrTxtRc, venompoolFonts_.small, kTextMuted,
+                           DT_CENTER | DT_TOP | DT_WORDBREAK);
         }
 
-        // Right settings & Adapter selector card
+        // Right settings & Adapter selector card (borderless tonal panel + painterly divider)
         const int rightCardX = qrCard.right + S(12);
         RECT cfgCard = { rightCardX, bodyTop, dlgW - M, bodyTop + qrSize };
-        DrawRoundRect(hdc, cfgCard, S(6), kBgCard, kBorderSubtle, 1);
+        DrawPainterlySurface(hdc, cfgCard, S(9), kBgCard, true, 22);
 
         const int rx = rightCardX + pad;
         const int rw = innerR - rx;
         DrawTextStyled(hdc, T(L"连接设置", L"Connection Settings"), { rx, bodyTop + S(4), rx + rw, bodyTop + S(20) },
-                       venompoolFonts_.smallBold, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                       venompoolFonts_.smallBold, kTextSection, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         DrawTextStyled(hdc, T(L"端口:", L"Port:"), { rx, bodyTop + S(24), rx + S(52), bodyTop + S(50) },
                        venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawRoundRect(hdc, { rx + S(56), bodyTop + S(24), rx + S(140), bodyTop + S(50) }, S(4), kBgInput, kBorderSubtle, 1);
+        DrawInputWell(hdc, { rx + S(56), bodyTop + S(24), rx + S(140), bodyTop + S(50) }, S(4), GetFocus() == hLanEditPort_, true);
         DrawTextStyled(hdc, T(L"0=自动端口", L"0=Auto port"), { rx + S(148), bodyTop + S(24), rx + rw, bodyTop + S(50) },
                        venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         DrawTextStyled(hdc, T(L"PIN 码:", L"PIN:"), { rx, bodyTop + S(56), rx + S(52), bodyTop + S(82) },
                        venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawRoundRect(hdc, { rx + S(56), bodyTop + S(56), rx + S(140), bodyTop + S(82) }, S(4), kBgInput, kBorderSubtle, 1);
+        DrawInputWell(hdc, { rx + S(56), bodyTop + S(56), rx + S(140), bodyTop + S(82) }, S(4), GetFocus() == hLanEditPin_, true);
 
-        DrawHLine(hdc, rx, rx + rw, bodyTop + S(120), kBorderSubtle);
+        DrawPainterlyDivider(hdc, { rx, bodyTop + S(118), rx + rw, bodyTop + S(123) }, 120);
         DrawTextStyled(hdc, T(L"二维码网卡 / IP 选择 (LAN + VPN):", L"QR Adapter / IP (LAN + VPN):"),
-                       { rx, bodyTop + S(124), rx + rw, bodyTop + S(140) },
+                       { rx, bodyTop + S(125), rx + rw, bodyTop + S(141) },
                        venompoolFonts_.smallBold, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        // Windows Firewall Card
+        // Windows Firewall Card (borderless tonal panel + soft left status accent)
         const int fwTop = bodyTop + qrSize + S(10);
         const int fwH = S(46);
         RECT fwCard = { M, fwTop, dlgW - M, fwTop + fwH };
         const bool fwOk = fwStatus_.tcpRuleAllowed && fwStatus_.mdnsRuleAllowed;
-        DrawRoundRect(hdc, fwCard, S(6), kBgCard, fwOk ? kStatusConnected : kBorderGold, 1);
+        DrawPainterlySurface(hdc, fwCard, S(9), kBgCard, true, 20);
+        FillSolidRect(hdc, { fwCard.left + S(1), fwCard.top + S(8), fwCard.left + S(4), fwCard.bottom - S(8) },
+                      fwOk ? kStatusConnected : kStatusWaiting);
         const int fcy = fwTop + fwH / 2;
         DrawCircle(hdc, innerL + S(6), fcy, S(4), fwOk ? kStatusConnected : kStatusWaiting);
         const wchar_t* fwTitle = fwOk
@@ -7023,12 +7741,12 @@ private:
                        venompoolFonts_.small, kTextMuted,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        // URL box frame
+        // URL recessed well
         const int urlY = fwTop + fwH + S(10);
         const int btnCopyW = S(78);
         const int btnOpenW = S(84);
         const int urlEditW = (innerR - innerL) - btnCopyW - btnOpenW - S(12);
-        DrawRoundRect(hdc, { innerL, urlY, innerL + urlEditW, urlY + S(28) }, S(4), kBgInput, kBorderSubtle, 1);
+        DrawInputWell(hdc, { innerL, urlY, innerL + urlEditW, urlY + S(28) }, S(5), GetFocus() == hLanEditUrl_, true);
 
         // Tip + Attribution footer
         DrawTextStyled(hdc,
@@ -7037,11 +7755,22 @@ private:
                        { innerL, urlY + S(36), innerR, urlY + S(68) },
                        venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_WORDBREAK);
 
+        DrawPainterlyDivider(hdc, { innerL, cr.bottom - S(30), innerR, cr.bottom - S(26) }, 95);
         DrawTextStyled(hdc,
                        T(L"MoonKnight (Venompool888) · 免费开源工具，严禁倒卖",
                          L"MoonKnight (Venompool888) · 100% Freeware / Not For Sale"),
-                       { innerL, cr.bottom - S(26), innerR, cr.bottom - S(8) },
-                       venompoolFonts_.smallBold, kVenompoolStampGold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                       { innerL, cr.bottom - S(24), innerR, cr.bottom - S(6) },
+                       venompoolFonts_.small, kVenompoolStampGold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        if (memDc && memBmp) {
+            BitBlt(targetHdc, 0, 0, dlgW, dlgH, memDc, 0, 0, SRCCOPY);
+            SelectObject(memDc, oldBmp);
+            DeleteObject(memBmp);
+            DeleteDC(memDc);
+        } else {
+            if (memBmp) DeleteObject(memBmp);
+            if (memDc) DeleteDC(memDc);
+        }
     }
 
     LRESULT LanDlgWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -7049,6 +7778,14 @@ private:
             case WM_COMMAND:
                 OnLanDlgCommand(wParam);
                 return 0;
+            case WM_MEASUREITEM: {
+                auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
+                if (mis && mis->CtlID == ID_LAN_COMBO_IP) {
+                    mis->itemHeight = static_cast<UINT>(S(22));
+                    return TRUE;
+                }
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            }
             case WM_DRAWITEM:
                 OnDrawItem(reinterpret_cast<const DRAWITEMSTRUCT*>(lParam));
                 return TRUE;
@@ -7060,6 +7797,8 @@ private:
                 SetBkColor(hdc, kBgInput);
                 return reinterpret_cast<LRESULT>(brushes_.bgInput);
             }
+            case WM_ERASEBKGND:
+                return 1;
             case WM_PAINT: {
                 PAINTSTRUCT ps{};
                 HDC hdc = BeginPaint(hwnd, &ps);
@@ -7093,6 +7832,12 @@ private:
     }
 
     LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        const UINT quitElevMsg = GetQuitForElevationMsg();
+        if (quitElevMsg != 0 && msg == quitElevMsg) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+
         const UINT actMsg = GetActivateExistingMsg();
         if (actMsg != 0 && msg == actMsg) {
             if (IsIconic(hwnd)) {
@@ -7320,6 +8065,9 @@ private:
     nrfw::TrainerEngine moonknightEngine_{};
     nrfw::LiveSnapshot snapshot_{};
     uint64_t lastEngineActionSeq_ = 0;
+    nrfw::AttachError lastNotifiedAttachError_ = nrfw::AttachError::None;
+    uint32_t lastNotifiedBlockedPid_ = 0;
+    bool lastNotifiedUnityWindowHint_ = false;
 
     nrfw::UpdateManager venompoolUpdater_{};
     nrfw::UpdaterSnapshot updaterSnap_{};
@@ -7529,9 +8277,11 @@ private:
     HWND hBtnLinkZh_       = nullptr;
     HWND hBtnRefreshLocal_ = nullptr;
 
-    HWND hEditGameDir_    = nullptr;
-    HWND hBtnSaveGameDir_ = nullptr;
-    HWND hBtnOpenLan_     = nullptr;
+    HWND hEditGameDir_     = nullptr;
+    HWND hBtnSaveGameDir_  = nullptr;
+    HWND hBtnOpenLan_      = nullptr;
+    HWND hBtnCopyDiag_     = nullptr;
+    HWND hBtnRestartAdmin_ = nullptr;
 
     // Owned LAN Remote Companion dialog controls
     HWND hLanDlg_            = nullptr;
@@ -7575,16 +8325,78 @@ void ShowAlreadyRunningNotice(bool legacyOtherVersion) {
     MessageBoxW(nullptr, body, title.c_str(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
 }
 
-void ActivateExistingInstanceAndNotify(bool legacyOtherVersion) {
-    HWND existing = nullptr;
-    for (int attempt = 0; attempt < 12; ++attempt) {
-        existing = FindWindowW(kWindowClassName, nullptr);
-        if (!existing && legacyOtherVersion) {
+void ShowCloseOldNonAdminNotice() {
+    const bool en = !trainer::i18n::DetectSystemIsChinese();
+    const std::wstring title = moonknight_venompool::provenance::ResolveVerifiedWindowTitle(en);
+    const wchar_t* body = Tr(
+        en,
+        L"检测到已有一个普通权限的修改器窗口正在运行，且在 3 秒内未能自动关闭。\n\n"
+        L"为确保以真正的管理员权限运行，请先手动关闭旧的普通权限修改器窗口，然后再以管理员身份重新启动。",
+        L"An existing non-administrator trainer window is still running and did not close within 3 seconds.\n\n"
+        L"To run with real Administrator privileges, please close the old non-admin window first and then relaunch as Administrator.");
+    MessageBoxW(nullptr, body, title.c_str(), MB_OK | MB_ICONWARNING | MB_TOPMOST);
+}
+
+HWND FindExistingTrainerWindow(bool includeLegacy, int maxAttempts = 12) noexcept {
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        HWND existing = FindWindowW(kWindowClassName, nullptr);
+        if (!existing && includeLegacy) {
             existing = FindWindowW(kLegacyWindowClassName, nullptr);
         }
-        if (existing) break;
+        if (existing) return existing;
+        if (attempt + 1 < maxAttempts) Sleep(50);
+    }
+    return nullptr;
+}
+
+bool TryTakeOverFromNonElevatedInstance(HWND existing, bool& outTakeoverAttempted) noexcept {
+    outTakeoverAttempted = false;
+    if (!existing) return false;
+
+    DWORD existingPid = 0;
+    GetWindowThreadProcessId(existing, &existingPid);
+    if (existingPid == 0 || existingPid == GetCurrentProcessId()) {
+        return false;
+    }
+
+    bool existingElevated = false;
+    if (!QueryPidElevated(existingPid, existingElevated) || existingElevated) {
+        return false;
+    }
+
+    outTakeoverAttempted = true;
+    HANDLE hProc = OpenProcess(SYNCHRONIZE, FALSE, existingPid);
+    const UINT quitMsg = GetQuitForElevationMsg();
+    if (quitMsg != 0) {
+        PostMessageW(existing, quitMsg, 0, 0);
+    }
+
+    if (hProc != nullptr) {
+        DWORD wr = WaitForSingleObject(hProc, 300);
+        if (wr == WAIT_TIMEOUT) {
+            if (IsWindow(existing)) {
+                PostMessageW(existing, WM_CLOSE, 0, 0);
+            }
+            wr = WaitForSingleObject(hProc, 2700);
+        }
+        CloseHandle(hProc);
+        return (wr == WAIT_OBJECT_0);
+    }
+
+    if (IsWindow(existing)) {
+        PostMessageW(existing, WM_CLOSE, 0, 0);
+    }
+    for (int i = 0; i < 60; ++i) {
+        if (!IsWindow(existing)) {
+            return true;
+        }
         Sleep(50);
     }
+    return !IsWindow(existing);
+}
+
+void ActivateExistingInstanceAndNotify(bool legacyOtherVersion) {
+    HWND existing = FindExistingTrainerWindow(legacyOtherVersion, 12);
 
     if (existing) {
         DWORD existingPid = 0;
@@ -7617,32 +8429,92 @@ void ActivateExistingInstanceAndNotify(bool legacyOtherVersion) {
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR cmdLine, int nCmdShow) {
     if (cmdLine && std::wstring_view(cmdLine).starts_with(nrfw::upgrade_costs::kGuardArg))
         return nrfw::upgrade_costs::RunGuard(cmdLine);
+    const bool newIsElevated = IsCurrentProcessElevated();
 
     SingleInstanceGuard singleInstance;
     SetLastError(ERROR_SUCCESS);
     HANDLE hMutex = CreateMutexW(nullptr, FALSE, kSingleInstanceMutexName);
-    const DWORD err = GetLastError();
+    DWORD err = GetLastError();
 
     if ((hMutex != nullptr && err == ERROR_ALREADY_EXISTS) ||
         (hMutex == nullptr && err == ERROR_ACCESS_DENIED)) {
-        if (hMutex) CloseHandle(hMutex);
-        ActivateExistingInstanceAndNotify(false);
-        return 0;
+        if (hMutex) {
+            CloseHandle(hMutex);
+            hMutex = nullptr;
+        }
+
+        if (newIsElevated) {
+            HWND existing = FindExistingTrainerWindow(true, 12);
+            bool takeoverAttempted = false;
+            const bool oldExited = TryTakeOverFromNonElevatedInstance(existing, takeoverAttempted);
+            if (takeoverAttempted) {
+                if (!oldExited) {
+                    ShowCloseOldNonAdminNotice();
+                    return 0;
+                }
+                bool acquired = false;
+                for (int retry = 0; retry < 20; ++retry) {
+                    SetLastError(ERROR_SUCCESS);
+                    hMutex = CreateMutexW(nullptr, FALSE, kSingleInstanceMutexName);
+                    err = GetLastError();
+                    if (hMutex != nullptr && err != ERROR_ALREADY_EXISTS) {
+                        acquired = true;
+                        break;
+                    }
+                    if (hMutex) {
+                        CloseHandle(hMutex);
+                        hMutex = nullptr;
+                    }
+                    Sleep(50);
+                }
+                if (!acquired) {
+                    ShowCloseOldNonAdminNotice();
+                    return 0;
+                }
+            } else {
+                ActivateExistingInstanceAndNotify(false);
+                return 0;
+            }
+        } else {
+            ActivateExistingInstanceAndNotify(false);
+            return 0;
+        }
     }
 
     if (hMutex != nullptr) {
         singleInstance.hMutex = hMutex;
     }
 
-    // Secondary guard: detect an already-running legacy version (v0.3.5 or earlier) via main window class
-    if (FindWindowW(kWindowClassName, nullptr) != nullptr ||
-        FindWindowW(kLegacyWindowClassName, nullptr) != nullptr) {
-        if (singleInstance.hMutex) {
-            CloseHandle(singleInstance.hMutex);
-            singleInstance.hMutex = nullptr;
+    // Secondary guard: detect an already-running legacy version (v0.3.4 or earlier) via main window class
+    HWND legacyWnd = FindWindowW(kWindowClassName, nullptr);
+    if (!legacyWnd) {
+        legacyWnd = FindWindowW(kLegacyWindowClassName, nullptr);
+    }
+    if (legacyWnd != nullptr) {
+        bool takenOver = false;
+        if (newIsElevated) {
+            bool takeoverAttempted = false;
+            const bool oldExited = TryTakeOverFromNonElevatedInstance(legacyWnd, takeoverAttempted);
+            if (takeoverAttempted) {
+                if (!oldExited) {
+                    if (singleInstance.hMutex) {
+                        CloseHandle(singleInstance.hMutex);
+                        singleInstance.hMutex = nullptr;
+                    }
+                    ShowCloseOldNonAdminNotice();
+                    return 0;
+                }
+                takenOver = true;
+            }
         }
-        ActivateExistingInstanceAndNotify(true);
-        return 0;
+        if (!takenOver) {
+            if (singleInstance.hMutex) {
+                CloseHandle(singleInstance.hMutex);
+                singleInstance.hMutex = nullptr;
+            }
+            ActivateExistingInstanceAndNotify(true);
+            return 0;
+        }
     }
 
     // MoonKnight / Venompool888 provenance attribution mutex held for process lifetime
