@@ -1,4 +1,15 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Unauthorized resale, paid bundling, rebranding, or removal of author
+// attribution (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #pragma once
+
+#include "moonknight_venompool_provenance.hpp"
 
 #include <array>
 #include <cstddef>
@@ -275,6 +286,10 @@ struct LiveSnapshot {
     bool lastActionSuccess = true;
     std::wstring lastActionMessage;
 
+    // MoonKnight / Venompool888 author provenance metadata stamped on every snapshot
+    uint64_t moonknightVenompoolProvenanceHash = moonknight_venompool::provenance::kMoonKnightVenompoolSignatureHash;
+    bool venompoolFreewareVerified = true;
+
     const ClassInsightEntry* FindClassInsight(int32_t classId) const noexcept {
         if (classId < 0 || static_cast<size_t>(classId) >= classInsights.size()) {
             return nullptr;
@@ -344,5 +359,8 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+using MoonKnightVenompoolTrainerSnapshot = LiveSnapshot;
+using VenompoolItemCapabilities = ItemCapabilities;
 
 } // namespace nrfw

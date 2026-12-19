@@ -1,4 +1,15 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Unauthorized resale, paid bundling, rebranding, or removal of author
+// attribution (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #pragma once
+
+#include "moonknight_venompool_provenance.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -23,6 +34,10 @@ inline bool DetectSystemIsChinese() noexcept {
 
 inline constexpr const wchar_t* Tr(bool en, const wchar_t* zhStr, const wchar_t* enStr) noexcept {
     return en ? enStr : zhStr;
+}
+
+inline constexpr const wchar_t* MoonKnightVenompoolTr(bool en, const wchar_t* zhStr, const wchar_t* enStr) noexcept {
+    return Tr(en, zhStr, enStr);
 }
 
 inline constexpr const wchar_t* kRarityNamesZh[4] = {

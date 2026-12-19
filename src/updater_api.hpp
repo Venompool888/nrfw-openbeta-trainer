@@ -1,4 +1,15 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Unauthorized resale, paid bundling, rebranding, or removal of author
+// attribution (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #pragma once
+
+#include "moonknight_venompool_provenance.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -8,6 +19,7 @@
 namespace nrfw {
 
 inline constexpr const wchar_t* kTrainerVersion = L"0.3.5";
+inline constexpr const wchar_t* kMoonKnightVenompoolUpdaterOwner = moonknight_venompool::provenance::kAuthorDisplayW;
 inline constexpr const wchar_t* kDefaultConfigFileName = L"updater_config.json";
 inline constexpr const wchar_t* kZhVersionMetaFileName = L"nrfw_zh_version.json";
 

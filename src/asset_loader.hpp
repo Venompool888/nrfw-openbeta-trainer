@@ -1,4 +1,15 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Unauthorized resale, paid bundling, rebranding, or removal of author
+// attribution (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #pragma once
+
+#include "moonknight_venompool_provenance.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -40,7 +51,7 @@ public:
                     size_t maxUnpinnedSprites = kDefaultMaxUnpinnedSprites);
     void Shutdown();
 
-    bool IsLoaded() const noexcept { return pakData_ != nullptr && entryCount_ > 0; }
+    bool IsLoaded() const noexcept { return moonknightAssetPakData_ != nullptr && entryCount_ > 0; }
     uint32_t EntryCount() const noexcept { return entryCount_; }
 
     // Lazily decodes and returns a cached 32bpp premultiplied BGRA bitmap.
@@ -78,10 +89,10 @@ private:
         std::list<uint32_t>::iterator lruIt{};
     };
 
-    bool DecodePngToBitmap(const uint8_t* pngData, uint32_t pngSize, DecodedSprite& out);
+    bool MoonKnightDecodePngToBitmap(const uint8_t* pngData, uint32_t pngSize, DecodedSprite& out);
     void EvictIfNeeded();
 
-    const uint8_t* pakData_ = nullptr;
+    const uint8_t* moonknightAssetPakData_ = nullptr;
     uint32_t pakSize_ = 0;
     uint32_t entryCount_ = 0;
     const PakDirEntry* dir_ = nullptr;
@@ -92,7 +103,7 @@ private:
 
     size_t maxUnpinned_ = kDefaultMaxUnpinnedSprites;
     std::list<uint32_t> lruOrder_; // front = most recently used, back = eviction victim
-    std::unordered_map<uint32_t, CacheNode> cache_;
+    std::unordered_map<uint32_t, CacheNode> venompoolBitmapCache_;
 };
 
 } // namespace trainer

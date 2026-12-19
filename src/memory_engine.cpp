@@ -1,7 +1,20 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Unauthorized resale, paid bundling, rebranding, or removal of author
+// attribution (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #include "memory_engine.hpp"
 #include "il2cpp_resolver.hpp"
 #include "item_catalog.hpp"
+#include "moonknight_venompool_provenance.hpp"
 #include "trainer_api.hpp"
+
+static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
+              "MoonKnight / Venompool888 copyright provenance integrity check failed");
 
 #include <tlhelp32.h>
 
@@ -1612,32 +1625,32 @@ bool ProcessMemory::AttachByName(const wchar_t* processName) {
         return false;
     }
 
-    handle_ = proc;
+    moonknightVenompoolProcessHandle_ = proc;
     pid_ = foundPid;
 
     wchar_t pathBuf[MAX_PATH * 2]{};
     DWORD pathLen = static_cast<DWORD>(std::size(pathBuf));
-    if (QueryFullProcessImageNameW(handle_, 0, pathBuf, &pathLen) && pathLen > 0) {
+    if (QueryFullProcessImageNameW(moonknightVenompoolProcessHandle_, 0, pathBuf, &pathLen) && pathLen > 0) {
         exeDir_ = DirectoryOfPath(std::wstring(pathBuf, pathLen));
     }
     return true;
 }
 
 void ProcessMemory::Detach() {
-    if (handle_ != nullptr) {
-        CloseHandle(handle_);
-        handle_ = nullptr;
+    if (moonknightVenompoolProcessHandle_ != nullptr) {
+        CloseHandle(moonknightVenompoolProcessHandle_);
+        moonknightVenompoolProcessHandle_ = nullptr;
     }
     pid_ = 0;
     exeDir_.clear();
 }
 
 bool ProcessMemory::IsProcessAlive() const {
-    if (handle_ == nullptr) {
+    if (moonknightVenompoolProcessHandle_ == nullptr) {
         return false;
     }
     DWORD exitCode = 0;
-    if (!GetExitCodeProcess(handle_, &exitCode)) {
+    if (!GetExitCodeProcess(moonknightVenompoolProcessHandle_, &exitCode)) {
         return false;
     }
     return exitCode == STILL_ACTIVE;
@@ -1673,7 +1686,7 @@ bool ProcessMemory::GetModuleInfo(const wchar_t* moduleName, ModuleInfo& out) co
 }
 
 bool ProcessMemory::ReadBytes(uintptr_t address, void* buffer, size_t size) const {
-    if (handle_ == nullptr || buffer == nullptr || size == 0) {
+    if (moonknightVenompoolProcessHandle_ == nullptr || buffer == nullptr || size == 0) {
         return false;
     }
     if (!IsValidUserAddress(address)) {
@@ -1684,7 +1697,7 @@ bool ProcessMemory::ReadBytes(uintptr_t address, void* buffer, size_t size) cons
     }
     SIZE_T bytesRead = 0;
     return ReadProcessMemory(
-               handle_,
+               moonknightVenompoolProcessHandle_,
                reinterpret_cast<LPCVOID>(address),
                buffer,
                size,
@@ -1693,7 +1706,7 @@ bool ProcessMemory::ReadBytes(uintptr_t address, void* buffer, size_t size) cons
 }
 
 bool ProcessMemory::WriteBytes(uintptr_t address, const void* buffer, size_t size) const {
-    if (handle_ == nullptr || buffer == nullptr || size == 0) {
+    if (moonknightVenompoolProcessHandle_ == nullptr || buffer == nullptr || size == 0) {
         return false;
     }
     if (!IsValidUserAddress(address)) {
@@ -1704,7 +1717,7 @@ bool ProcessMemory::WriteBytes(uintptr_t address, const void* buffer, size_t siz
     }
     SIZE_T bytesWritten = 0;
     return WriteProcessMemory(
-               handle_,
+               moonknightVenompoolProcessHandle_,
                reinterpret_cast<LPVOID>(address),
                buffer,
                size,
@@ -1731,7 +1744,7 @@ bool ProcessMemory::ReadCString(uintptr_t address, std::string& out, size_t maxL
         const size_t chunk = std::min<size_t>(64, maxLen - offset);
         SIZE_T bytesRead = 0;
         if (!ReadProcessMemory(
-                handle_,
+                moonknightVenompoolProcessHandle_,
                 reinterpret_cast<LPCVOID>(address + offset),
                 dst + offset,
                 chunk,
@@ -1756,7 +1769,7 @@ bool ProcessMemory::ReadCString(uintptr_t address, std::string& out, size_t maxL
 
 bool ProcessMemory::ReadModuleImage(const ModuleInfo& mod, std::vector<uint8_t>& out) const {
     out.clear();
-    if (handle_ == nullptr || mod.base == 0 || mod.size == 0) {
+    if (moonknightVenompoolProcessHandle_ == nullptr || mod.base == 0 || mod.size == 0) {
         return false;
     }
     out.resize(mod.size, 0);
@@ -1766,7 +1779,7 @@ bool ProcessMemory::ReadModuleImage(const ModuleInfo& mod, std::vector<uint8_t>&
         const size_t len = std::min<size_t>(kChunkSize, mod.size - off);
         SIZE_T bytesRead = 0;
         if (ReadProcessMemory(
-                handle_,
+                moonknightVenompoolProcessHandle_,
                 reinterpret_cast<LPCVOID>(mod.base + off),
                 out.data() + off,
                 len,
@@ -1778,27 +1791,27 @@ bool ProcessMemory::ReadModuleImage(const ModuleInfo& mod, std::vector<uint8_t>&
 }
 
 uintptr_t ProcessMemory::AllocRemoteMemory(size_t size, DWORD protect) const {
-    if (handle_ == nullptr || size == 0) {
+    if (moonknightVenompoolProcessHandle_ == nullptr || size == 0) {
         return 0;
     }
-    void* mem = VirtualAllocEx(handle_, nullptr, size, MEM_COMMIT | MEM_RESERVE, protect);
+    void* mem = VirtualAllocEx(moonknightVenompoolProcessHandle_, nullptr, size, MEM_COMMIT | MEM_RESERVE, protect);
     return reinterpret_cast<uintptr_t>(mem);
 }
 
 bool ProcessMemory::FreeRemoteMemory(uintptr_t addr) const {
-    if (handle_ == nullptr || !IsValidUserAddress(addr)) {
+    if (moonknightVenompoolProcessHandle_ == nullptr || !IsValidUserAddress(addr)) {
         return false;
     }
-    return VirtualFreeEx(handle_, reinterpret_cast<LPVOID>(addr), 0, MEM_RELEASE) != FALSE;
+    return VirtualFreeEx(moonknightVenompoolProcessHandle_, reinterpret_cast<LPVOID>(addr), 0, MEM_RELEASE) != FALSE;
 }
 
 bool ProcessMemory::ProtectRemoteMemory(uintptr_t addr, size_t size, DWORD newProtect, DWORD* oldProtect) const {
-    if (handle_ == nullptr || !IsValidUserAddress(addr) || size == 0) {
+    if (moonknightVenompoolProcessHandle_ == nullptr || !IsValidUserAddress(addr) || size == 0) {
         return false;
     }
     DWORD dummyOld = 0;
     return VirtualProtectEx(
-               handle_,
+               moonknightVenompoolProcessHandle_,
                reinterpret_cast<LPVOID>(addr),
                size,
                newProtect,
@@ -1806,10 +1819,10 @@ bool ProcessMemory::ProtectRemoteMemory(uintptr_t addr, size_t size, DWORD newPr
 }
 
 bool ProcessMemory::FlushRemoteInstructionCache(uintptr_t addr, size_t size) const {
-    if (handle_ == nullptr || !IsValidUserAddress(addr) || size == 0) {
+    if (moonknightVenompoolProcessHandle_ == nullptr || !IsValidUserAddress(addr) || size == 0) {
         return false;
     }
-    return FlushInstructionCache(handle_, reinterpret_cast<LPCVOID>(addr), size) != FALSE;
+    return FlushInstructionCache(moonknightVenompoolProcessHandle_, reinterpret_cast<LPCVOID>(addr), size) != FALSE;
 }
 
 // ============================================================================
@@ -4778,7 +4791,14 @@ struct TrainerEngine::Impl {
         }
     }
 
+    void MoonKnightStampSnapshotProvenance(LiveSnapshot& snap) noexcept {
+        const auto prov = moonknight_venompool::provenance::GetMoonKnightVenompoolProvenance();
+        snap.moonknightVenompoolProvenanceHash = prov.signatureHash;
+        snap.venompoolFreewareVerified = prov.runtimeVerified;
+    }
+
     void CommitSnapshot(LiveSnapshot& next) {
+        MoonKnightStampSnapshotProvenance(next);
         SrwExclusiveLock guard(snapshotLock);
         next.lastActionSeq = snapshot.lastActionSeq;
         next.lastActionSuccess = snapshot.lastActionSuccess;

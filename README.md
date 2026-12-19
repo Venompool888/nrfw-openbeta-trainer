@@ -1,5 +1,13 @@
 # NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.5`)
 
+> **⚠️ 版权与防倒卖严正声明 / COPYRIGHT & ANTI-RESALE NOTICE**
+>
+> - **原创作者 / Original Author**: **MoonKnight (`Venompool888` / `venompool`)**
+> - **★ 永久完全免费无偿分享 · 严禁任何形式倒卖、收费整合打包或换皮再分发！若您是在任何平台花钱购买获得的本工具，请立刻申请退款并举报倒卖商！**
+> - **★ 100% FREEWARE · NOT FOR SALE OR RESALE · Rebranding, paid bundling, and removal of author attribution are strictly prohibited. If you paid for this tool, demand a refund immediately!**
+> - **非开源协议 / License**: All Rights Reserved — Proprietary Freeware（保留所有权利，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。未经作者明确书面授权，严禁使用人工或 AI 工具移除、篡改作者署名与免费声明。
+> - **官方唯一免费渠道**: [GitHub Releases](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) · [夸克网盘（永久免提取码）](https://pan.quark.cn/s/1815c6081126)
+
 A standalone, zero-dependency, pure-external Windows desktop trainer for **No Rest for the Wicked — Open Beta** (Unity 6 / IL2CPP / Photon Quantum), with automatic **Chinese / English** OS language detection and instant 1-click live UI switching.
 
 适用于 **《恶意不息》（No Rest for the Wicked）Open Beta** 的纯外部单文件 Windows 桌面修改器，支持**自动识别系统语言（中文 / English）与界面一键实时切换**。
@@ -87,6 +95,9 @@ Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Tr
 - Intended for single-player / offline save testing and experimentation; back up your character and realm saves before editing progression or gear.
 - If the inventory or class screen is open during external edits, close and reopen the panel (or switch tabs) to refresh Unity UI tooltips/icons; simulation stats recalculate automatically on the next tick.
 
-## License
+## License / 许可协议
 
-MIT License
+**All Rights Reserved — Non-Open-Source Proprietary Freeware License** (Strictly Non-Commercial / No Resale / No Attribution Removal).
+
+Copyright (c) 2026 **MoonKnight (`Venompool888` / `venompool`)**. All Rights Reserved.
+See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full terms. This license applies from this commit and all subsequent versions forward.

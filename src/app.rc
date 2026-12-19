@@ -1,3 +1,12 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Unauthorized resale, paid bundling, rebranding, or removal of author
+// attribution (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 // Win32 Application Resource Script (UTF-8 / ASCII safe for llvm-rc & windres)
 1 24 "app.manifest"
 201 RCDATA "nrfw_assets.pak"
@@ -15,12 +24,15 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName",      "NRFW Open Beta Trainer"
-            VALUE "FileDescription",  "No Rest for the Wicked Open Beta External Trainer"
+            VALUE "Comments",         "100% FREEWARE - NOT FOR SALE. Original Author: MoonKnight (Venompool888). Resale or removing attribution is strictly prohibited. Official: https://github.com/Venompool888/nrfw-openbeta-trainer"
+            VALUE "CompanyName",      "MoonKnight (Venompool888)"
+            VALUE "FileDescription",  "NRFW Open Beta Trainer [100% FREE / NOT FOR SALE] by MoonKnight (Venompool888)"
             VALUE "FileVersion",      "0.3.5"
-            VALUE "InternalName",     "NRFW_OpenBeta_Trainer"
+            VALUE "InternalName",     "MoonKnight_Venompool888_NRFW_OpenBeta_Trainer"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved. Freeware - Not For Sale."
+            VALUE "LegalTrademarks",  "MoonKnight / Venompool888"
             VALUE "OriginalFilename", "NRFW_OpenBeta_Trainer_v0.3.5.exe"
-            VALUE "ProductName",      "NRFW Open Beta Trainer"
+            VALUE "ProductName",      "NRFW Open Beta Trainer by MoonKnight (Venompool888)"
             VALUE "ProductVersion",   "0.3.5"
         END
     END

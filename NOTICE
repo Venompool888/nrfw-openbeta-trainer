@@ -1,0 +1,33 @@
+NOTICE — AUTHORSHIP, COPYRIGHT & ANTI-RESALE STATEMENT
+作者署名、著作权与防倒卖声明
+
+Product / 软件名称:
+  NRFW Open Beta External Trainer / 《恶意不息》Open Beta 外部修改器
+
+Original Author / 原创作者:
+  MoonKnight (Venompool888 / venompool)
+
+Copyright / 版权声明:
+  Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+  This software is proprietary freeware and is NOT open-source.
+  See LICENSE for full terms.
+
+Official Free Download Channels / 官方唯一免费下载渠道:
+  - GitHub Releases : https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest
+  - Quark Drive (CN): https://pan.quark.cn/s/1815c6081126
+
+Freeware & Anti-Resale Warning / 免费无偿与严禁倒卖警示:
+  - This trainer is released 100% FREE OF CHARGE by MoonKnight (Venompool888).
+  - Commercial resale, paywalling, paid bundling, redistribution of modified
+    or rebranded builds, and removal/alteration of author attribution are all
+    STRICTLY PROHIBITED.
+  - 本修改器由原作者 MoonKnight (Venompool888) 永久免费无偿发布，严禁任何形式
+    的倒卖、收费整合打包、二次换皮分发以及去除作者署名。
+  - 若您在任何平台花钱购买了本工具，请立刻申请退款并举报倒卖者！
+
+Integrity & Provenance Notice / 完整性与溯源说明:
+  The source code integrates MoonKnight / Venompool888 provenance checks
+  (src/moonknight_venompool_provenance.hpp), cross-translation-unit static
+  assertions, runtime self-verification, PE VERSIONINFO metadata, and a
+  mandatory post-build audit in build.ps1. Do not remove or falsify these
+  copyright identifiers.

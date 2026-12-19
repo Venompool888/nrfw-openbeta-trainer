@@ -1,4 +1,15 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// PROPRIETARY FREEWARE — NOT OPEN SOURCE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Unauthorized resale, paid bundling, rebranding, or removal of author
+// attribution (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #pragma once
+
+#include "moonknight_venompool_provenance.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -38,7 +49,7 @@ public:
     // Closes the open handle and clears cached process info.
     void Detach();
 
-    bool IsAttached() const noexcept { return handle_ != nullptr; }
+    bool IsAttached() const noexcept { return moonknightVenompoolProcessHandle_ != nullptr; }
     bool IsProcessAlive() const;
 
     uint32_t Pid() const noexcept { return pid_; }
@@ -88,7 +99,7 @@ public:
     bool FlushRemoteInstructionCache(uintptr_t addr, size_t size) const;
 
 private:
-    HANDLE handle_ = nullptr;
+    HANDLE moonknightVenompoolProcessHandle_ = nullptr;
     uint32_t pid_ = 0;
     std::wstring exeDir_;
 };
