@@ -8036,6 +8036,10 @@ private:
                 DestroyWindow(hwnd);
                 return 0;
 
+            case WM_ENDSESSION:
+                if (wParam) Shutdown();
+                return 0;
+
             case WM_DESTROY:
                 Shutdown();
                 PostQuitMessage(0);

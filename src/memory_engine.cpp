@@ -1447,14 +1447,16 @@ struct alignas(8) BridgeToggles {
     uint32_t requested;              // enabled | Predicted clear << 8 | remaining updates << 16
     uint8_t owned[2];
     uint8_t pendingCopy;             // Verified changed these before Predicted had a chance to run
-    uint8_t reserved;
+    uint8_t upgradeMask;             // F7 journal, one bit per known site
     ToggleBinding binding;
+    uint32_t upgradeBudget;
 
-    bool NeedsRelease() const noexcept { return owned[0] || owned[1] || pendingCopy; }
+    bool NeedsRelease() const noexcept { return owned[0] || owned[1] || pendingCopy || upgradeMask; }
 };
 static_assert(sizeof(ToggleField) == 8 && offsetof(ToggleField, request) == 6);
 static_assert(offsetof(BridgeToggles, owned) == 4 && offsetof(BridgeToggles, pendingCopy) == 6);
 static_assert(offsetof(BridgeToggles, binding) == 8);
+static_assert(offsetof(BridgeToggles, upgradeMask) == 7 && offsetof(BridgeToggles, upgradeBudget) == 104);
 static_assert(offsetof(ToggleBinding, window) == 8 && offsetof(ToggleBinding, pid) == 16);
 static_assert(offsetof(ToggleBinding, hero) == 24 && offsetof(ToggleBinding, frames) == 32);
 static_assert(offsetof(ToggleBinding, fields) == 48 && sizeof(ToggleBinding) == 96);
@@ -1625,7 +1627,38 @@ struct X64Emit {
 
 extern "C" const uint8_t NrfwToggleUpdate[], NrfwToggleUpdateEnd[];
 
-std::vector<uint8_t> BuildSimBridgeStub() {
+// The F7 fallback is restore-only. All eight destinations, expected
+// signatures and original bytes live in the immutable code page. The
+// mailbox can only select which of those eight sites need checking.
+struct UpgradeRecovery {
+    uintptr_t image = 0;
+    uintptr_t writeSelf = 0;
+    uintptr_t flushSelf = 0;
+
+    void Append(X64Emit& e) const {
+        using namespace upgrade_costs;
+        static_assert(std::size(kSites) == 8 && kWindow == 40);
+        e.Emit64(image);
+        e.Emit64(writeSelf);
+        e.Emit64(flushSelf);
+        if (!image) return;
+        for (size_t i = 0; i < std::size(kSites); ++i) {
+            const auto& site = kSites[i];
+            e.Emit32(site.rva);
+            e.Emit8(static_cast<uint8_t>(site.original.size()));
+            e.Emit8(static_cast<uint8_t>(site.offset));
+            e.Emit8(static_cast<uint8_t>(site.replacement.size()));
+            e.Emit8(static_cast<uint8_t>(1u << i));
+            std::array<uint8_t, kWindow> bytes{};
+            std::memcpy(bytes.data(), site.original.data(), site.original.size());
+            e.code.insert(e.code.end(), bytes.begin(), bytes.end());
+            std::memcpy(bytes.data() + site.offset, site.replacement.data(), site.replacement.size());
+            e.code.insert(e.code.end(), bytes.begin(), bytes.end());
+        }
+    }
+};
+
+std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     X64Emit e;
     X64Emit::Label lToggleUpdate, lCheckCommand;
     constexpr auto toggleOff = static_cast<uint32_t>(offsetof(SimBridgeMailbox, toggles));
@@ -2054,6 +2087,7 @@ std::vector<uint8_t> BuildSimBridgeStub() {
 
     e.Bind(lToggleUpdate);
     e.code.insert(e.code.end(), NrfwToggleUpdate, NrfwToggleUpdateEnd);
+    recovery.Append(e);
     return e.code;
 }
 
@@ -3183,6 +3217,7 @@ struct TrainerEngine::Impl {
 
     // Quantum simulation bridge (pure-external W^X vtable hook on CommandProcessingSystem.Update)
     struct SimBridgeTargets {
+        UpgradeRecovery recovery{};
         uintptr_t cmdSysClass = 0;
         uintptr_t invApiClass = 0;
         uintptr_t assetOptClass = 0;
@@ -3707,6 +3742,17 @@ struct TrainerEngine::Impl {
              live.version != old.hero.version);
     }
 
+    UpgradeRecovery ResolveUpgradeRecovery() const {
+        if (!upgrade_costs::IsSupportedImage(proc, gameAssembly)) return {};
+        ModuleInfo module{};
+        uint32_t write = 0, flush = 0;
+        if (!proc.GetModuleInfo(L"kernelbase.dll", module) ||
+            !il2cpp.FindExportRva(proc, module.base, "WriteProcessMemory", write) ||
+            !il2cpp.FindExportRva(proc, module.base, "FlushInstructionCache", flush) ||
+            write >= module.size || flush >= module.size) return {};
+        return {gameAssembly.base, module.base + write, module.base + flush};
+    }
+
     bool EnsureSimBridgeInstalled(const ActiveWorldContext* liveWorld = nullptr) {
         if (!simTargets.targetsResolved && !ResolveSimTargets()) {
             return false;
@@ -3726,6 +3772,7 @@ struct TrainerEngine::Impl {
         }
 
         uintptr_t curVtablePtr = 0;
+        simTargets.recovery = ResolveUpgradeRecovery();
         toggleBinding = {};
         toggleRequestPublished = false;
         if (!proc.ReadPointer(simTargets.vtableSlotAddr, curVtablePtr) ||
@@ -3764,7 +3811,7 @@ struct TrainerEngine::Impl {
             if (current) {
                 // Reuse only the same implementation, even if another build
                 // happens to share our version and structure layout.
-                const auto expected = BuildSimBridgeStub();
+                const auto expected = BuildSimBridgeStub(simTargets.recovery);
                 std::vector<uint8_t> actual(expected.size());
                 if (expected.empty() || expected.size() > kSimBridgePageSz ||
                     !proc.ReadBytes(curVtablePtr, actual.data(), actual.size()) || actual != expected ||
@@ -3773,7 +3820,9 @@ struct TrainerEngine::Impl {
                 }
                 // Preserve owned bits and deferred copies until each live
                 // frame has acknowledged the release. BindToggles enforces it.
-                if (!proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, toggles), 0)) {
+                if (!proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, toggles), 0) ||
+                    !proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, toggles) +
+                                              offsetof(BridgeToggles, upgradeBudget), 0)) {
                     return false;
                 }
                 // ResolveSimTargets returned the same process's static game
@@ -3806,7 +3855,7 @@ struct TrainerEngine::Impl {
             }
         }
 
-        const std::vector<uint8_t> stub = BuildSimBridgeStub();
+        const std::vector<uint8_t> stub = BuildSimBridgeStub(simTargets.recovery);
         if (stub.empty() || stub.size() > kSimBridgePageSz) {
             return false;
         }
@@ -3867,6 +3916,7 @@ struct TrainerEngine::Impl {
         const uintptr_t mbAddr = simRemoteBase + kSimBridgePageSz;
         proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), 1);
         proc.Write<uint32_t>(ToggleAddress(), 0);
+        proc.Write<uint32_t>(ToggleAddress() + offsetof(BridgeToggles, upgradeBudget), 0);
         const ULONGLONG start = GetTickCount64();
         do {
             SimBridgeMailbox mb{};
@@ -4253,9 +4303,45 @@ struct TrainerEngine::Impl {
         return true;
     }
 
+    // Mirror ownership BEFORE each F7 write. The guard handles ordinary
+    // crashes while paused. The update callback covers loss of the whole job.
+    struct UpgradeLog {
+        Impl& owner;
+        bool Publish(uint32_t mask) const {
+            auto* journal = owner.upgradeGuard.Record();
+            const uint32_t prev = journal ? journal->Read() : 0;
+            SimBridgeMailbox mb{};
+            if ((mask & ~prev) != 0) {
+                if (!journal || !owner.ReadInstalledBridge(mb) ||
+                    !owner.proc.Write<uint8_t>(owner.ToggleAddress() + offsetof(BridgeToggles, upgradeMask),
+                                              static_cast<uint8_t>(mask))) {
+                    return false;
+                }
+                return journal->Publish(mask);
+            }
+            if (journal) journal->Publish(mask);
+            if (owner.ReadInstalledBridge(mb)) {
+                owner.proc.Write<uint8_t>(owner.ToggleAddress() + offsetof(BridgeToggles, upgradeMask),
+                                          static_cast<uint8_t>(mask));
+            }
+            return true;
+        }
+    };
+
+    bool RefreshUpgradeRecovery() {
+        SimBridgeMailbox mb{};
+        auto* journal = upgradeGuard.Record();
+        if (!CanWork() || !journal || !ReadInstalledBridge(mb) ||
+            mb.toggles.upgradeMask != journal->Read()) return false;
+        return mb.toggles.upgradeBudget > kToggleUpdateBudget / 2 ||
+               proc.Write<uint32_t>(ToggleAddress() + offsetof(BridgeToggles, upgradeBudget),
+                                    kToggleUpdateBudget);
+    }
+
     void UpdateUpgradeCosts(const ActiveWorldContext* world, LiveSnapshot& next) {
         using namespace upgrade_costs;
         auto& u = upgrades;
+        UpgradeLog log{*this};
         const auto request = costRequest.exchange(CostRequest::None);
         const bool sameWorld = world && world->sessionHandle == u.session &&
                                world->game == u.game && world->hero == u.hero;
@@ -4267,7 +4353,8 @@ struct TrainerEngine::Impl {
         // cached result to authorize a write or keep it active after a swap.
         if (u.starting || u.active || request != CostRequest::None || !sameWorld || now - u.lastProbe >= 1000) {
             u.lastProbe = now;
-            const bool supported = world && IsSupportedImage(proc, gameAssembly);
+            const bool supported = world && simBridgeInstalled && simTargets.recovery.image == base &&
+                                   IsSupportedImage(proc, gameAssembly);
             if (supported && !u.networkClass) {
                 u.networkClass = il2cpp.FindClass(proc, "Quantum.Engine.dll", "Photon.Deterministic",
                                                   "DeterministicNetworkLocal");
@@ -4277,15 +4364,16 @@ struct TrainerEngine::Impl {
         }
 
         const auto cancelled = [&] {
-            return stopRequested.load() || request == CostRequest::Disable ||
+            return !CanWork() || request == CostRequest::Disable ||
                    costRequest.load() == CostRequest::Disable;
         };
         const bool wasActive = u.active;
-        if (u.active && (!u.available || !sameWorld || !upgradeGuard.Alive() || cancelled()))
+        if (u.active && (!u.available || !sameWorld || !upgradeGuard.Alive() || cancelled() ||
+                         !RefreshUpgradeRecovery()))
             u.active = false;
 
         if (!u.active && u.changes.Pending()) {
-            if (u.changes.Restore(proc, base, upgradeGuard.Record())) {
+            if (u.changes.Restore(proc, base, &log)) {
                 PublishActionFeedback(true, Tr(L"F7 已关闭，已恢复原费用，请重新打开商人界面",
                                                L"F7 off. Normal costs restored. Reopen the vendor screen."));
             } else if (wasActive) {
@@ -4305,14 +4393,15 @@ struct TrainerEngine::Impl {
                                                 L"F7 not activated. The local realm or recovery process changed."));
             } else if (upgradeGuard.Ready()) {
                 u.starting = false;
-                if (u.changes.Enable(proc, base, upgradeGuard.Record()) &&
+                if (BindToggles(*world) && RefreshUpgradeRecovery() &&
+                    u.changes.Enable(proc, base, &log) &&
                     upgradeGuard.Alive() && !cancelled()) {
                     u.active = true;
                     PublishActionFeedback(true, Tr(L"F7 已开启，升级、附魔与达诺斯建造免费，请重新打开商人界面",
                                                    L"F7 on. Free upgrades, enchants and Danos projects. Reopen the vendor screen."));
                 } else {
                     u.available = false;
-                    const bool restored = u.changes.Restore(proc, base, upgradeGuard.Record());
+                    const bool restored = u.changes.Restore(proc, base, &log);
                     PublishActionFeedback(false, restored
                         ? Tr(L"F7 开启已中止，费用未更改", L"F7 activation stopped. Costs unchanged.")
                         : Tr(L"F7 未能完整还原，正在重试，请暂停操作", L"F7 rollback incomplete. Retrying. Please pause purchases."));
@@ -7486,7 +7575,8 @@ struct TrainerEngine::Impl {
         RestoreAllToggledFlags();
         if (proc.IsAttached() && proc.IsProcessAlive()) {
             // Restoration only needs the original process, even while loading.
-            for (int i = 0; i < 4 && !upgrades.changes.Restore(proc, gameAssembly.base, upgradeGuard.Record()); ++i) Sleep(10);
+            UpgradeLog log{*this};
+            for (int i = 0; i < 4 && !upgrades.changes.Restore(proc, gameAssembly.base, &log); ++i) Sleep(10);
             UninstallSimBridge();
         }
         proc.Detach();
@@ -7756,8 +7846,6 @@ struct TrainerEngine::Impl {
         next.attachDiagnosticDetail = IsEnglish()
             ? (L"Attached to PID " + std::to_wstring(next.pid) + L" and in-world; live memory I/O active")
             : (L"已附加到 PID " + std::to_wstring(next.pid) + L" 并进入世界，实时读写正常");
-        UpdateUpgradeCosts(&world, next);
-
         if (!simBridgeInstalled) {
             const ULONGLONG now = GetTickCount64();
             if (lastSimBridgeAttemptMs == 0 || now - lastSimBridgeAttemptMs >= 1000) {
@@ -7772,6 +7860,7 @@ struct TrainerEngine::Impl {
             }
         }
 
+        UpdateUpgradeCosts(&world, next);
         ApplyRealTimeToggles(world);
         ExecutePendingCommands(world);
         if (!CanWork()) {

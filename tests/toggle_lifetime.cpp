@@ -882,6 +882,98 @@ void VanishedWindow() {
     t.game.verified.expect(false);
     std::puts("PASS: the worker cannot refill once its owner window disappears");
 }
+
+void SceneTransitionExit() {
+    for (bool replaceFrames : {false, true}) {
+        Fixture game;
+        WorldView view;
+        TrainerEngine::Impl engine;
+        auto world = Setup(engine, OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+            PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId()), &game);
+        view.bind(engine, game);
+        // Set preexisting protection flags on both frames to ensure they survive.
+        game.verified.blocks[1].bytes[0x48] = 1;    // preexisting HP infinite
+        game.verified.blocks[4].bytes[0] = 0x11;    // preexisting invincible
+        game.predicted.blocks[1].bytes[0x40] = 0x0A; // preexisting prevent-death
+        game.predicted.blocks[5].bytes[0xB0] = 0x48; // preexisting non-targetable
+        engine.ApplyRealTimeToggles(world);
+        game.tick();
+        game.verified.expect(true);
+        game.predicted.expect(true);
+        // Simulate loading screen / scene switch: ResolveActiveWorld fails temporarily.
+        view.session[0x10 / 8] = 0;
+        ActiveWorldContext probe{};
+        bool v = false, p = false;
+        CHECK(!engine.ResolveActiveWorld(probe, v, p));
+        CHECK(engine.ReleaseToggleRequest());
+        auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(game.slot) + kSimBridgePageSz);
+        CHECK(!mb.toggles.requested && mb.toggles.NeedsRelease());
+        // Trainer exits / window destroyed during loading before simulation resumes.
+        CHECK(DestroyWindow(HWND(engine.ownerWindow)));
+        engine.ownerWindow = 0;
+        if (!replaceFrames) {
+            game.tick();
+            // Trainer-owned bits released; preexisting flags preserved.
+            CHECK(game.verified.blocks[1].bytes[0x48] == 1);
+            CHECK(game.verified.blocks[1].bytes[0x40] == 2);
+            CHECK(game.verified.blocks[2].bytes[0x3C] == 0);
+            CHECK(game.verified.blocks[3].bytes[0x28] == 0);
+            CHECK(game.verified.blocks[4].bytes[0] == 0x11);
+            CHECK(game.verified.blocks[5].bytes[0xB0] == 0x40);
+            CHECK(game.predicted.blocks[1].bytes[0x48] == 0);
+            CHECK(game.predicted.blocks[1].bytes[0x40] == 0x0A);
+            CHECK(game.predicted.blocks[2].bytes[0x3C] == 0);
+            CHECK(game.predicted.blocks[3].bytes[0x28] == 0);
+            CHECK(game.predicted.blocks[4].bytes[0] == 1);
+            CHECK(game.predicted.blocks[5].bytes[0xB0] == 0x48);
+            CHECK(!mb.toggles.owned[0] && !mb.toggles.owned[1] && !mb.toggles.pendingCopy &&
+                  !mb.toggles.NeedsRelease());
+            TrainerEngine::Impl cleanup;
+            cleanup.proc.moonknightVenompoolProcessHandle_ = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+                PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId());
+            cleanup.proc.pid_ = GetCurrentProcessId();
+            cleanup.simTargets = engine.simTargets;
+            CHECK(cleanup.EnsureSimBridgeInstalled());
+            cleanup.UninstallSimBridge();
+            CHECK(game.slot == &OriginalUpdate);
+        } else {
+            Fixture replacement;
+            replacement.slot = game.slot;
+            replacement.verified.blocks[1].bytes[0x48] = 1;
+            replacement.predicted.blocks[5].bytes[0xB0] = 0x48;
+            replacement.tick();
+            // Stale ownership cannot touch replacement frames.
+            CHECK(replacement.verified.blocks[1].bytes[0x48] == 1);
+            CHECK(replacement.verified.blocks[1].bytes[0x40] == 2);
+            CHECK(replacement.verified.blocks[2].bytes[0x3C] == 0);
+            CHECK(replacement.verified.blocks[3].bytes[0x28] == 0);
+            CHECK(replacement.verified.blocks[4].bytes[0] == 1);
+            CHECK(replacement.verified.blocks[5].bytes[0xB0] == 0x40);
+            CHECK(replacement.predicted.blocks[1].bytes[0x48] == 0);
+            CHECK(replacement.predicted.blocks[1].bytes[0x40] == 2);
+            CHECK(replacement.predicted.blocks[5].bytes[0xB0] == 0x48);
+            // Next trainer retires orphaned owned/pendingCopy bits on replacement frames.
+            TrainerEngine::Impl next;
+            next.proc.moonknightVenompoolProcessHandle_ = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+                PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId());
+            next.proc.pid_ = GetCurrentProcessId();
+            next.ownerWindow = uintptr_t(CreateWindowW(L"STATIC", L"Scene transition next", WS_POPUP,
+                0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+            CHECK(next.ownerWindow);
+            next.simTargets = engine.simTargets;
+            ActiveWorldContext newWorld = world;
+            RefreshFrames(next, newWorld, replacement);
+            CHECK(next.EnsureSimBridgeInstalled(&newWorld));
+            CHECK(!next.BindToggles(newWorld)); // retires stale owned/pendingCopy bits
+            CHECK(!mb.toggles.owned[0] && !mb.toggles.owned[1] && !mb.toggles.pendingCopy &&
+                  !mb.toggles.NeedsRelease());
+            CHECK(next.BindToggles(newWorld));
+            next.UninstallSimBridge();
+            CHECK(game.slot == &OriginalUpdate && DestroyWindow(HWND(next.ownerWindow)));
+        }
+    }
+    std::puts("PASS: scene-transition exit releases same frames or retires replacement frames cleanly");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -901,7 +993,8 @@ int main(int argc, char** argv) {
         CASE(UnknownBridge), CASE(StaleWriter), CASE(PendingAfterCrash),
         CASE(UpgradeRetiredHero), CASE(LateForeignOwner), CASE(InvalidStorage), CASE(InvalidMask),
         CASE(StoppedWriter), CASE(StopDuringWork), CASE(NoRestartAfterCrash), CASE(VanishedWindow),
-        CASE(RollbackDuringRelease), CASE(PartialCopy), CASE(SustainedUpdates), CASE(WorkerExit)
+        CASE(RollbackDuringRelease), CASE(PartialCopy), CASE(SustainedUpdates), CASE(WorkerExit),
+        CASE(SceneTransitionExit)
     };
 #undef CASE
     int ran = 0;

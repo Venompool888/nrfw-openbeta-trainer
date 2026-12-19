@@ -21,10 +21,13 @@ NrfwToggleUpdate:
     mov dword ptr [rsp + 52], 0
     mov r11d, [rbx]                     // requested
     test r11d, r11d
+    jnz .Lwindow
+    cmp byte ptr [rbx + 7], 0           // F7 can be the only active option
     jz .Lframe
 
     // A killed trainer cannot run Stop(). Windows destroys its window even
     // on taskkill /T /F. Validate both IDs to reject a recycled window handle.
+.Lwindow:
     mov rcx, [rbx + 16]
     lea rdx, [rsp + 32]
     call qword ptr [rbx + 8]            // GetWindowThreadProcessId
@@ -40,22 +43,41 @@ NrfwToggleUpdate:
 .Lbudget:
     mov r11d, eax
     test eax, eax
-    jz .Lframe
+    jz .Lcosts
     sub r11d, 0x10000
     jb .LbudgetExpired
     lock cmpxchg [rbx], r11d
     jne .Lbudget
-    jmp .Lframe
+    jmp .Lcosts
 .LbudgetExpired:
     xor r11d, r11d
     lock cmpxchg [rbx], r11d
     jne .Lbudget
+    mov dword ptr [rbx + 104], 0
     jmp .Llost
 .Lexpired:
     xor r11d, r11d
     mov [rbx], r11d                     // latch off for BOTH frames
+    mov dword ptr [rbx + 104], 0
 .Llost:
     mov dword ptr [rsp + 52], 1
+.Lcosts:
+    cmp byte ptr [rbx + 7], 0
+    je .Lframe
+.LcostBudget:
+    mov eax, [rbx + 104]
+    test eax, eax
+    jz .LcostExpired
+    lea edx, [rax - 1]
+    lock cmpxchg [rbx + 104], edx
+    jne .LcostBudget
+    test edx, edx
+    jnz .Lframe
+.LcostExpired:
+    mov dword ptr [rsp + 52], 1
+    mov [rsp + 56], r11d
+    call .LrestoreCosts
+    mov r11d, [rsp + 56]
 .Lframe:
     xor eax, eax
     cmp byte ptr [rsi + 0x18], 0
@@ -270,4 +292,73 @@ NrfwToggleUpdate:
     pop rsi
     pop rbx
     ret
+
+// F7 emergency rollback after loss of both the trainer and its helper.
+// UpgradeRecovery::Append supplies the immutable eight-site table. The only
+// writable input is the ownership byte. Restore only an exact known change,
+// never another editor's bytes. A failed check stays armed for the next tick.
+.LrestoreCosts:
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    sub rsp, 48
+    lea r12, [rip + .LcostTable]
+    cmp qword ptr [r12], 0
+    je .LcostDone
+    lea r13, [r12 + 24 + 7*88]          // reverse order, as in Changes::Restore
+.LcostSite:
+    mov al, [r13 + 7]
+    test [rbx + 7], al
+    jz .LcostNext
+    mov r14d, [r13]                     // site RVA
+    add r14, [r12]                      // current supported image
+    mov rdi, r14
+    lea rsi, [r13 + 8]                  // original window
+    movzx ecx, byte ptr [r13 + 4]
+    repe cmpsb
+    je .LcostFlush
+    mov rdi, r14
+    lea rsi, [r13 + 48]                 // expected F7 window
+    movzx ecx, byte ptr [r13 + 4]
+    repe cmpsb
+    jne .LcostNext
+    mov rcx, -1                         // current process only
+    movzx edx, byte ptr [r13 + 5]
+    lea r8, [r13 + rdx + 8]             // original bytes only
+    add rdx, r14
+    movzx r9d, byte ptr [r13 + 6]
+    mov qword ptr [rsp + 32], 0
+    call qword ptr [r12 + 8]
+    test eax, eax
+    jz .LcostNext
+.LcostFlush:
+    mov rcx, -1
+    mov rdx, r14
+    movzx r8d, byte ptr [r13 + 4]
+    call qword ptr [r12 + 16]
+    test eax, eax
+    jz .LcostNext
+    mov rdi, r14
+    lea rsi, [r13 + 8]
+    movzx ecx, byte ptr [r13 + 4]
+    repe cmpsb
+    jne .LcostNext
+    mov al, [r13 + 7]
+    not al
+    lock and [rbx + 7], al
+.LcostNext:
+    sub r13, 88
+    cmp r13, r12
+    ja .LcostSite
+.LcostDone:
+    add rsp, 48
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    ret
+.LcostTable:
 NrfwToggleUpdateEnd:
