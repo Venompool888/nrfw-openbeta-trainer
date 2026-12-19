@@ -73,6 +73,7 @@ constexpr wchar_t kGridClassName[]           = L"MoonKnight_Venompool888_NRFW_In
 constexpr wchar_t kLanDlgClassName[]         = L"MoonKnight_Venompool888_NRFW_LanRemoteDlg";
 constexpr wchar_t kSingleInstanceMutexName[] = L"Local\\NRFW_OpenBeta_Trainer_SingleInstance_Mutex_v1";
 constexpr wchar_t kActivateExistingMsgName[] = L"NRFW_OpenBeta_Trainer_ActivateExisting_v1";
+constexpr UINT    kAppIconResourceId         = 101;
 constexpr UINT    kMsgRemoteLangChanged      = WM_APP + 42;
 
 struct CliOptions {
@@ -881,11 +882,22 @@ public:
         brushes_.Create();
         moonknightAssets_.Initialize(hInst_, nrfw::kAssetPakResourceId);
 
+        const int bigIconW = std::max(32, GetSystemMetrics(SM_CXICON));
+        const int bigIconH = std::max(32, GetSystemMetrics(SM_CYICON));
+        const int smIconW  = std::max(16, GetSystemMetrics(SM_CXSMICON));
+        const int smIconH  = std::max(16, GetSystemMetrics(SM_CYSMICON));
+        hAppIconBig_ = static_cast<HICON>(LoadImageW(
+            hInst_, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON, bigIconW, bigIconH, LR_DEFAULTCOLOR));
+        hAppIconSmall_ = static_cast<HICON>(LoadImageW(
+            hInst_, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON, smIconW, smIconH, LR_DEFAULTCOLOR));
+
         WNDCLASSEXW wc{};
         wc.cbSize        = sizeof(wc);
         wc.style         = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc   = StaticWndProc;
         wc.hInstance     = hInst_;
+        wc.hIcon         = hAppIconBig_;
+        wc.hIconSm       = hAppIconSmall_;
         wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
         wc.hbrBackground = brushes_.bgWindow;
         wc.lpszClassName = kWindowClassName;
@@ -906,6 +918,8 @@ public:
         lc.style         = CS_HREDRAW | CS_VREDRAW;
         lc.lpfnWndProc   = StaticLanDlgWndProc;
         lc.hInstance     = hInst_;
+        lc.hIcon         = hAppIconBig_;
+        lc.hIconSm       = hAppIconSmall_;
         lc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
         lc.hbrBackground = brushes_.bgWindow;
         lc.lpszClassName = kLanDlgClassName;
@@ -950,6 +964,9 @@ public:
             nullptr, nullptr, hInst_, this);
 
         if (!hwnd_) return 1;
+
+        if (hAppIconBig_)   SendMessageW(hwnd_, WM_SETICON, ICON_BIG,   reinterpret_cast<LPARAM>(hAppIconBig_));
+        if (hAppIconSmall_) SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hAppIconSmall_));
 
         ApplyDarkTitleBar(hwnd_);
         ShowWindow(hwnd_, nCmdShow);
@@ -1995,6 +2012,14 @@ private:
         moonknightAssets_.Shutdown();
         venompoolFonts_.Destroy();
         brushes_.Destroy();
+        if (hAppIconBig_) {
+            DestroyIcon(hAppIconBig_);
+            hAppIconBig_ = nullptr;
+        }
+        if (hAppIconSmall_) {
+            DestroyIcon(hAppIconSmall_);
+            hAppIconSmall_ = nullptr;
+        }
     }
 
     // ==================== FLOATING INLINE QUANTITY POPOVER ====================
@@ -6587,6 +6612,9 @@ private:
             hwnd_, nullptr, hInst_, this);
         if (!hLanDlg_) return;
 
+        if (hAppIconBig_)   SendMessageW(hLanDlg_, WM_SETICON, ICON_BIG,   reinterpret_cast<LPARAM>(hAppIconBig_));
+        if (hAppIconSmall_) SendMessageW(hLanDlg_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hAppIconSmall_));
+
         ApplyDarkTitleBar(hLanDlg_);
 
         // Create controls inside the dialog
@@ -7235,6 +7263,8 @@ private:
     }
 
     HINSTANCE hInst_ = nullptr;
+    HICON hAppIconBig_ = nullptr;
+    HICON hAppIconSmall_ = nullptr;
     HWND hwnd_ = nullptr;
     UINT rawDpi_ = 96;
     UINT dpi_ = 96;

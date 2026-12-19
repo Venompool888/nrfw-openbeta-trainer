@@ -12,10 +12,11 @@
  * ============================================================================ */
 
 // Zero-dependency Node.js packer for NRFW Open Beta Trainer LAN Web Companion.
-// 1. Generates crisp painterly composite PNG app icons from src/nrfw_assets.pak (NPAK v1):
+// 1. Generates crisp painterly composite app icons from src/nrfw_assets.pak (NPAK v1):
 //      - web/icons/icon-192.png (192x192)
 //      - web/icons/icon-512.png (512x512)
 //      - web/icons/apple-touch-icon.png (180x180)
+//      - src/app.ico (multi-res Windows icon: 16/24/32/48 DIB + 64/128/256 PNG)
 // 2. Packs everything under web/ into src/web_assets.pak using WPAK v1 format:
 //      16B header: "WPAK", uint32 LE version=1, uint32 LE entryCount, uint32 LE reserved=0
 //      N * 20B dir entries: uint32 LE pathOffset, pathLen, dataOffset, dataLen, mimeTypeId
@@ -33,6 +34,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIR = path.join(REPO_ROOT, 'web');
 const ICONS_DIR = path.join(WEB_DIR, 'icons');
 const NPAK_PATH = path.join(REPO_ROOT, 'src', 'nrfw_assets.pak');
+const OUT_ICO = path.join(REPO_ROOT, 'src', 'app.ico');
 const OUT_PAK = path.join(REPO_ROOT, 'src', 'web_assets.pak');
 
 // NPAK UiSprite indices from src/asset_manifest.hpp
@@ -262,7 +264,7 @@ function blitScaled(dst, dstSize, src, dx, dy, dw, dh, opacity = 1) {
   }
 }
 
-function composePainterlyIcon(size, backdropImg, ringImg, ichorImg) {
+function composePainterlyIconRgba(size, backdropImg, ringImg, ichorImg, rounded = false) {
   const out = new Uint8Array(size * size * 4);
   const cx = size / 2;
   const cy = size / 2;
@@ -287,32 +289,157 @@ function composePainterlyIcon(size, backdropImg, ringImg, ichorImg) {
   blitScaled(out, size, backdropImg, padBg, padBg, size - padBg * 2, size - padBg * 2, 0.34);
 
   // 3. Antique gold circular halo (TabSelectionRing)
-  const ringSz = size * 0.78;
-  blitScaled(out, size, ringImg, (size - ringSz) / 2, (size - ringSz) / 2, ringSz, ringSz, 0.88);
+  const ringSz = rounded ? size * 0.80 : size * 0.78;
+  blitScaled(out, size, ringImg, (size - ringSz) / 2, (size - ringSz) / 2, ringSz, ringSz, 0.90);
 
   // 4. Centered official Plague Ichor emblem (aspect ratio 40:48)
-  const crestH = size * 0.56;
+  const crestH = rounded ? size * 0.62 : size * 0.56;
   const crestW = crestH * (ichorImg.width / ichorImg.height);
   blitScaled(out, size, ichorImg, (size - crestW) / 2, (size - crestH) / 2, crestW, crestH, 1.0);
 
-  // 5. Crisp antique-gold double border (#DEBE78 outer, #967A48 inner bevel)
-  const outerT = Math.max(2, Math.round(size * 0.022));
-  const innerGap = outerT + Math.max(2, Math.round(size * 0.018));
-  const innerT = Math.max(1, Math.round(size * 0.008));
+  if (!rounded) {
+    // 5a. Crisp square antique-gold double border (#DEBE78 outer, #967A48 inner bevel)
+    const outerT = Math.max(2, Math.round(size * 0.022));
+    const innerGap = outerT + Math.max(2, Math.round(size * 0.018));
+    const innerT = Math.max(1, Math.round(size * 0.008));
+
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const dEdge = Math.min(x, y, size - 1 - x, size - 1 - y);
+        const i = (y * size + x) * 4;
+        if (dEdge < outerT) {
+          blendPixel(out, i, 0xde, 0xbe, 0x78, 0.96);
+        } else if (dEdge >= innerGap && dEdge < innerGap + innerT) {
+          blendPixel(out, i, 0x96, 0x7a, 0x48, 0.78);
+        }
+      }
+    }
+    return out;
+  }
+
+  // 5b. Anti-aliased rounded-square mask + antique-gold double border for Windows desktop icon
+  const radius = Math.max(2.5, size * 0.18);
+  const outerT = size <= 24 ? 1.2 : Math.max(1.5, size * 0.036);
+  const innerGap = outerT + (size <= 32 ? 0 : Math.max(1.2, size * 0.026));
+  const innerT = size <= 32 ? 0 : Math.max(1.0, size * 0.012);
+  const half = size / 2;
+  const rx = half - radius;
+  const ry = half - radius;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const dEdge = Math.min(x, y, size - 1 - x, size - 1 - y);
+      const px = Math.abs(x + 0.5 - half);
+      const py = Math.abs(y + 0.5 - half);
+      const qx = Math.max(px - rx, 0);
+      const qy = Math.max(py - ry, 0);
+      const outside = Math.sqrt(qx * qx + qy * qy) + Math.min(Math.max(px - rx, py - ry), 0) - radius;
+      const coverage = Math.max(0, Math.min(1, 0.5 - outside));
       const i = (y * size + x) * 4;
-      if (dEdge < outerT) {
-        blendPixel(out, i, 0xde, 0xbe, 0x78, 0.96);
-      } else if (dEdge >= innerGap && dEdge < innerGap + innerT) {
+      if (coverage <= 0.001) {
+        out[i] = 0;
+        out[i + 1] = 0;
+        out[i + 2] = 0;
+        out[i + 3] = 0;
+        continue;
+      }
+
+      const dIn = -outside;
+      if (dIn <= outerT) {
+        const edgeFade = Math.max(0, Math.min(1, outerT - dIn + 0.5));
+        blendPixel(out, i, 0xde, 0xbe, 0x78, 0.98 * edgeFade);
+      } else if (innerT > 0 && dIn >= innerGap && dIn <= innerGap + innerT) {
         blendPixel(out, i, 0x96, 0x7a, 0x48, 0.78);
+      }
+      out[i + 3] = Math.round(out[i + 3] * coverage);
+    }
+  }
+  return out;
+}
+
+function composePainterlyIcon(size, backdropImg, ringImg, ichorImg) {
+  return encodePngRgba(size, size, composePainterlyIconRgba(size, backdropImg, ringImg, ichorImg, false));
+}
+
+function encodeIcoDibFrame(size, rgba) {
+  const headerSize = 40;
+  const xorRowBytes = size * 4;
+  const xorSize = xorRowBytes * size;
+  const andRowBytes = Math.ceil(size / 32) * 4;
+  const andSize = andRowBytes * size;
+  const buf = Buffer.alloc(headerSize + xorSize + andSize);
+
+  // BITMAPINFOHEADER
+  buf.writeUInt32LE(40, 0);          // biSize
+  buf.writeInt32LE(size, 4);         // biWidth
+  buf.writeInt32LE(size * 2, 8);     // biHeight (XOR + AND)
+  buf.writeUInt16LE(1, 12);          // biPlanes
+  buf.writeUInt16LE(32, 14);         // biBitCount
+  buf.writeUInt32LE(0, 16);          // biCompression (BI_RGB)
+  buf.writeUInt32LE(xorSize + andSize, 20); // biSizeImage
+
+  // Bottom-up BGRA XOR bitmap + 1bpp AND mask
+  const andBase = headerSize + xorSize;
+  for (let y = 0; y < size; y++) {
+    const srcY = size - 1 - y;
+    const dstRow = headerSize + y * xorRowBytes;
+    const andRow = andBase + y * andRowBytes;
+    for (let x = 0; x < size; x++) {
+      const si = (srcY * size + x) * 4;
+      const di = dstRow + x * 4;
+      const a = rgba[si + 3];
+      buf[di] = rgba[si + 2];     // B
+      buf[di + 1] = rgba[si + 1]; // G
+      buf[di + 2] = rgba[si];     // R
+      buf[di + 3] = a;            // A
+      if (a < 16) {
+        buf[andRow + (x >> 3)] |= (0x80 >> (x & 7));
       }
     }
   }
+  return buf;
+}
 
-  return encodePngRgba(size, size, out);
+function buildWindowsIco(backdropImg, ringImg, ichorImg) {
+  const specs = [
+    { size: 16, png: false },
+    { size: 24, png: false },
+    { size: 32, png: false },
+    { size: 48, png: false },
+    { size: 64, png: true },
+    { size: 128, png: true },
+    { size: 256, png: true },
+  ];
+  const frames = specs.map((spec) => {
+    const rgba = composePainterlyIconRgba(spec.size, backdropImg, ringImg, ichorImg, true);
+    const data = spec.png ? encodePngRgba(spec.size, spec.size, rgba) : encodeIcoDibFrame(spec.size, rgba);
+    return { size: spec.size, data };
+  });
+
+  const headerSize = 6;
+  const entrySize = 16;
+  let offset = headerSize + frames.length * entrySize;
+  const totalSize = offset + frames.reduce((acc, f) => acc + f.data.length, 0);
+  const out = Buffer.alloc(totalSize);
+
+  out.writeUInt16LE(0, 0);             // reserved
+  out.writeUInt16LE(1, 2);             // type = 1 (icon)
+  out.writeUInt16LE(frames.length, 4); // count
+
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    const eo = headerSize + i * entrySize;
+    out.writeUInt8(f.size >= 256 ? 0 : f.size, eo);
+    out.writeUInt8(f.size >= 256 ? 0 : f.size, eo + 1);
+    out.writeUInt8(0, eo + 2);  // palette count
+    out.writeUInt8(0, eo + 3);  // reserved
+    out.writeUInt16LE(1, eo + 4);  // planes
+    out.writeUInt16LE(32, eo + 6); // bpp
+    out.writeUInt32LE(f.data.length, eo + 8);
+    out.writeUInt32LE(offset, eo + 12);
+    f.data.copy(out, offset);
+    offset += f.data.length;
+  }
+  return { buffer: out, count: frames.length };
 }
 
 function generateIcons() {
@@ -336,6 +463,10 @@ function generateIcons() {
     fs.writeFileSync(outPath, png);
     console.log(`[pack_web] Generated ${path.relative(REPO_ROOT, outPath)} (${size}x${size}, ${png.length} B)`);
   }
+
+  const ico = buildWindowsIco(backdropImg, ringImg, ichorImg);
+  fs.writeFileSync(OUT_ICO, ico.buffer);
+  console.log(`[pack_web] Generated ${path.relative(REPO_ROOT, OUT_ICO)} (${ico.count} frames: 16..256, ${ico.buffer.length} B)`);
 }
 
 function mimeTypeIdFor(relPath) {
