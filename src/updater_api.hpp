@@ -7,7 +7,7 @@
 
 namespace nrfw {
 
-inline constexpr const wchar_t* kTrainerVersion = L"0.3.4";
+inline constexpr const wchar_t* kTrainerVersion = L"0.3.5";
 inline constexpr const wchar_t* kDefaultConfigFileName = L"updater_config.json";
 inline constexpr const wchar_t* kZhVersionMetaFileName = L"nrfw_zh_version.json";
 
@@ -28,7 +28,7 @@ struct ChannelUpdateStatus {
     UpdateChannel channel = UpdateChannel::Trainer;
     UpdatePhase phase = UpdatePhase::Idle;
 
-    std::wstring localVersion;   // e.g. L"0.3.4", L"0.2.5", L"未安装", L"已安装(版本未知)"
+    std::wstring localVersion;   // e.g. L"0.3.5", L"0.2.5", L"未安装", L"已安装(版本未知)"
     std::wstring remoteVersion;  // Version reported by GitHub Releases API
     std::wstring publishedAt;    // Optional ISO date from GitHub Release
     std::wstring changelog;      // Release notes / summary for display

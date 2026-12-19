@@ -46,10 +46,30 @@ using namespace trainer::theme;
 #define EM_SETCUEBANNER 0x1501
 #endif
 
-constexpr wchar_t kWindowClassName[] = L"NRFW_OpenBeta_Trainer_MainWnd";
-constexpr wchar_t kGridClassName[]   = L"NRFW_OpenBeta_InventoryGridWnd";
-constexpr wchar_t kWindowTitleZh[]   = L"恶意不息 Open Beta 外部修改器 - NRFW Open Beta Trainer";
-constexpr wchar_t kWindowTitleEn[]   = L"NRFW Open Beta External Trainer";
+constexpr wchar_t kWindowClassName[]         = L"NRFW_OpenBeta_Trainer_MainWnd";
+constexpr wchar_t kGridClassName[]           = L"NRFW_OpenBeta_InventoryGridWnd";
+constexpr wchar_t kWindowTitleZh[]           = L"恶意不息 Open Beta 外部修改器 - NRFW Open Beta Trainer";
+constexpr wchar_t kWindowTitleEn[]           = L"NRFW Open Beta External Trainer";
+constexpr wchar_t kSingleInstanceMutexName[] = L"Local\\NRFW_OpenBeta_Trainer_SingleInstance_Mutex_v1";
+constexpr wchar_t kActivateExistingMsgName[] = L"NRFW_OpenBeta_Trainer_ActivateExisting_v1";
+
+UINT GetActivateExistingMsg() noexcept {
+    static UINT msg = RegisterWindowMessageW(kActivateExistingMsgName);
+    return msg;
+}
+
+void AllowWindowMessageAcrossUipi(HWND hwnd, UINT msg) noexcept {
+    if (!hwnd || msg == 0) return;
+    using ChangeFilterExFn = BOOL(WINAPI*)(HWND, UINT, DWORD, PVOID);
+    static ChangeFilterExFn fn = []() -> ChangeFilterExFn {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        return u32 ? reinterpret_cast<ChangeFilterExFn>(GetProcAddress(u32, "ChangeWindowMessageFilterEx")) : nullptr;
+    }();
+    constexpr DWORD kMsgFltAllow = 1; // MSGFLT_ALLOW
+    if (fn) {
+        fn(hwnd, msg, kMsgFltAllow, nullptr);
+    }
+}
 
 constexpr int kDefaultClientW = 940;
 constexpr int kDefaultClientH = 740;
@@ -1153,6 +1173,7 @@ private:
     }
 
     void OnCreate() {
+        AllowWindowMessageAcrossUipi(hwnd_, GetActivateExistingMsg());
         rawDpi_ = GetWindowDpiSafe(hwnd_);
         DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
         DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
@@ -5169,6 +5190,26 @@ private:
     }
 
     LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        const UINT actMsg = GetActivateExistingMsg();
+        if (actMsg != 0 && msg == actMsg) {
+            if (IsIconic(hwnd)) {
+                ShowWindow(hwnd, SW_RESTORE);
+            } else if (!IsWindowVisible(hwnd)) {
+                ShowWindow(hwnd, SW_SHOW);
+            }
+            // Raise cleanly above normal windows even if foreground lock is active
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            if (!alwaysOnTop_) {
+                SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            }
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            FlashWindow(hwnd, FALSE);
+            SetToast(T(L"修改器已在运行中，已自动切换到当前窗口（禁止重复启动）",
+                       L"Trainer is already running — switched to existing window"), true);
+            return 0;
+        }
+
         switch (msg) {
             case WM_CREATE:
                 OnCreate();
@@ -5520,9 +5561,99 @@ private:
     HWND hBtnSaveGameDir_ = nullptr;
 };
 
+struct SingleInstanceGuard {
+    HANDLE hMutex = nullptr;
+    ~SingleInstanceGuard() {
+        if (hMutex) {
+            CloseHandle(hMutex);
+            hMutex = nullptr;
+        }
+    }
+    SingleInstanceGuard() = default;
+    SingleInstanceGuard(const SingleInstanceGuard&) = delete;
+    SingleInstanceGuard& operator=(const SingleInstanceGuard&) = delete;
+};
+
+void ShowAlreadyRunningNotice(bool legacyOtherVersion) {
+    const bool en = !trainer::i18n::DetectSystemIsChinese();
+    const wchar_t* title = en ? kWindowTitleEn : kWindowTitleZh;
+    const wchar_t* body = legacyOtherVersion
+        ? Tr(en,
+             L"检测到已有另一个版本的修改器正在运行！\n\n同时运行多个修改器会导致内存状态和热键冲突，请先关闭已打开的修改器窗口后再启动。",
+             L"Another instance of NRFW Open Beta Trainer is already running.\n\nRunning multiple instances at once can cause memory and hotkey conflicts. Please close the existing window first.")
+        : Tr(en,
+             L"修改器已在运行中，禁止重复启动！\n\n请直接切换到已打开的修改器窗口（或等待旧窗口完全退出后再重新打开）。",
+             L"NRFW Open Beta Trainer is already running.\n\nPlease switch to the existing window (or wait for it to finish closing) before launching again.");
+    MessageBoxW(nullptr, body, title, MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+}
+
+void ActivateExistingInstanceAndNotify(bool legacyOtherVersion) {
+    HWND existing = nullptr;
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        existing = FindWindowW(kWindowClassName, nullptr);
+        if (existing) break;
+        Sleep(50);
+    }
+
+    if (existing) {
+        DWORD existingPid = 0;
+        GetWindowThreadProcessId(existing, &existingPid);
+        if (existingPid != 0) {
+            AllowSetForegroundWindow(existingPid);
+        }
+        const UINT actMsg = GetActivateExistingMsg();
+        BOOL posted = (!legacyOtherVersion && actMsg != 0)
+            ? PostMessageW(existing, actMsg, 0, 0)
+            : FALSE;
+
+        // Best-effort direct restore/foreground (works same-IL or High->Medium)
+        if (IsIconic(existing)) {
+            ShowWindowAsync(existing, SW_RESTORE);
+        }
+        SetForegroundWindow(existing);
+
+        if (posted != FALSE) {
+            return; // Existing v0.3.5+ instance received activation & shows toast
+        }
+    }
+
+    // Fallback modal notice if window wasn't found, PostMessage failed (UIPI), or legacy v0.3.4 window detected
+    ShowAlreadyRunningNotice(legacyOtherVersion);
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*lpCmdLine*/, int nCmdShow) {
-    TrainerApp app;
-    return app.Run(hInstance, nCmdShow);
+    SingleInstanceGuard singleInstance;
+    SetLastError(ERROR_SUCCESS);
+    HANDLE hMutex = CreateMutexW(nullptr, FALSE, kSingleInstanceMutexName);
+    const DWORD err = GetLastError();
+
+    if ((hMutex != nullptr && err == ERROR_ALREADY_EXISTS) ||
+        (hMutex == nullptr && err == ERROR_ACCESS_DENIED)) {
+        if (hMutex) CloseHandle(hMutex);
+        ActivateExistingInstanceAndNotify(false);
+        return 0;
+    }
+
+    if (hMutex != nullptr) {
+        singleInstance.hMutex = hMutex;
+    }
+
+    // Secondary guard: detect an already-running legacy version (v0.3.4 or earlier) via main window class
+    if (FindWindowW(kWindowClassName, nullptr) != nullptr) {
+        if (singleInstance.hMutex) {
+            CloseHandle(singleInstance.hMutex);
+            singleInstance.hMutex = nullptr;
+        }
+        ActivateExistingInstanceAndNotify(true);
+        return 0;
+    }
+
+    int exitCode = 0;
+    {
+        TrainerApp app;
+        exitCode = app.Run(hInstance, nCmdShow);
+    } // Ensure TrainerApp::~TrainerApp() / Shutdown() finishes before releasing single-instance mutex
+    return exitCode;
 }

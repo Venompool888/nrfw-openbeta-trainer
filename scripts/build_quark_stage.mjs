@@ -42,12 +42,13 @@ const LINKS = {
 
 function parseArgs(argv) {
   const opts = {
-    version: '0.3.4',
+    version: '0.3.5',
     exe: null,
     out: null,
     tab0: null,
     tab1: null,
     tab2: null,
+    skipGuide: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -58,6 +59,7 @@ function parseArgs(argv) {
     else if (k === '--tab0' && v) { opts.tab0 = path.resolve(v); i++; }
     else if (k === '--tab1' && v) { opts.tab1 = path.resolve(v); i++; }
     else if (k === '--tab2' && v) { opts.tab2 = path.resolve(v); i++; }
+    else if (k === '--skip-guide') { opts.skipGuide = true; }
   }
   if (!opts.exe) {
     opts.exe = path.join(trainerRoot, 'dist', `NRFW_OpenBeta_Trainer_v${opts.version}.exe`);
@@ -894,6 +896,9 @@ function buildFaqTxt(version) {
 3. 退出自动还原：
    - 本工具通过标准 Windows API 同步游戏 Quantum 双帧状态（Verified + Predicted）。
    - 当你关闭 F1–F5 任意保护开关，或完全退出修改器时，会自动把游戏内的锁定/无敌/隐身标记还原为原始状态。
+4. 防多开单实例保护：
+   - 同一时间仅允许运行 1 个修改器进程，彻底避免双份模拟桥接、状态还原互相覆盖与热键冲突。
+   - 若已运行再双击启动，新进程会立即退出并自动唤起/还原已有窗口；同时支持跨 UAC 权限拦截（例如已有窗口为管理员权限运行）以及旧版本（v0.3.4 及更早）窗口检测。
 
 【二、全局热键一览（零冲突设计）】
   F1  -  实时锁血（锁定生命值并持续维持满血）
@@ -964,7 +969,17 @@ function buildChangelogTxt(version, exeSize, exeSha256) {
 - 汉化包 · 海外 GitHub Release：        ${LINKS.zhGithub}
 
 --------------------------------------------------------------------
-■ v${version} 更新内容（7 项红队深度加固 · 文件名内置版本号）
+■ v${version} 更新内容（防多开单实例保护 · 跨权限自动唤起已有窗口）
+--------------------------------------------------------------------
+1. 【进程级单实例互斥锁保护】
+   - 新增 Local\\NRFW_OpenBeta_Trainer_SingleInstance_Mutex_v1 命名互斥锁，彻底禁止同时运行两个修改器进程，避免双份模拟桥接（SimBridge v3）、F1–F5 状态还原打架与全局热键冲突。
+   - 重复启动时自动唤起并还原已最小化的现有窗口，顶部弹出中/英切换提示；退出还原逻辑（~TrainerApp / Shutdown）完全结束后才释放互斥锁，确保重启时序安全。
+
+2. 【跨 UAC 权限 & 旧版本窗口兼容拦截】
+   - 正确处理 ERROR_ACCESS_DENIED（已有窗口为管理员权限、第二次以普通权限双击）并经 ChangeWindowMessageFilterEx 放行跨 UIPI 唤醒消息；若唤醒受阻或检测到旧版（v0.3.4 及更早）窗口，则弹出清晰的中/英提示并安全退出。
+
+--------------------------------------------------------------------
+■ v0.3.4 更新内容（7 项红队深度加固 · 文件名内置版本号）
 --------------------------------------------------------------------
 1. 【红队 P0/P1 加固】
    - 烟斗禁插词条 + 紫词条自动正确升紫（不再错挂在蓝装上）+ 封死 autoUpgradeRarity=false 绕过潜能孔位夹紧。
@@ -975,7 +990,7 @@ function buildChangelogTxt(version, exeSize, exeSha256) {
    - 修复初始窗口边框 rawDpi_ 计算、未知热更物品 GUID 动态推断能力、潜能应用仅写变更字段（dirty-only）。
 
 2. 【发布规范升级】
-   - 构建与发布产物统一采用带版本号文件名：${exeName}。
+   - 构建与发布产物统一采用带版本号文件名：NRFW_OpenBeta_Trainer_v0.3.4.exe。
 
 --------------------------------------------------------------------
 ■ v0.3.3 热修复（修复「孔位」「融合」下拉框空白显示 bug）
@@ -1042,9 +1057,13 @@ async function main() {
   const stagedExePath = path.join(opts.out, exeName);
   fs.copyFileSync(opts.exe, stagedExePath);
 
-  // 2. Render 2560x1440 dark-gold visual guide PNG
+  // 2. Render 2560x1440 dark-gold visual guide PNG (optional --skip-guide when UI is unchanged)
   const guidePngPath = path.join(guideDir, '01_一图看懂使用_高清功能图解.png');
-  await buildVisualGuidePng(opts, guidePngPath);
+  if (!opts.skipGuide) {
+    await buildVisualGuidePng(opts, guidePngPath);
+  } else {
+    console.log('[build_quark_stage] Skipped visual guide PNG (--skip-guide); keeping existing guide on Quark Drive.');
+  }
 
   // 3. Write player-friendly TXT guides
   const pinnedTxtPath = path.join(opts.out, `【必看】当前最新_v${opts.version}_使用与更新说明.txt`);
@@ -1060,7 +1079,9 @@ async function main() {
   console.log(`  - ${path.basename(pinnedTxtPath)} (${fs.statSync(pinnedTxtPath).size} B)`);
   console.log(`  - ${exeName} (${exeSize.toLocaleString('en-US')} B, SHA-256: ${exeSha256})`);
   console.log(`  - 01_使用图文指南与说明书/`);
-  console.log(`      - 01_一图看懂使用_高清功能图解.png (${fs.statSync(guidePngPath).size.toLocaleString('en-US')} B)`);
+  if (!opts.skipGuide && fs.existsSync(guidePngPath)) {
+    console.log(`      - 01_一图看懂使用_高清功能图解.png (${fs.statSync(guidePngPath).size.toLocaleString('en-US')} B)`);
+  }
   console.log(`      - 02_详细使用说明与常见问题FAQ.txt (${fs.statSync(faqTxtPath).size} B)`);
   console.log(`      - 03_更新日志_v${opts.version}.txt (${fs.statSync(changelogTxtPath).size} B)`);
 }
