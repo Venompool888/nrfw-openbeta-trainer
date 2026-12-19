@@ -1,4 +1,19 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #include "updater_api.hpp"
+#include "moonknight_venompool_provenance.hpp"
+
+static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
+              "MoonKnight / Venompool888 copyright provenance integrity check failed");
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -29,7 +44,7 @@ constexpr const wchar_t* kZhDllFileName        = L"version.dll";
 constexpr const wchar_t* kZhJsonFileName       = L"runtime_patch_delta.json";
 constexpr const wchar_t* kZhLogFileName        = L"nrfw_zh_patch.log";
 constexpr const wchar_t* kAppDataSubDir        = L"NRFWOpenBetaTrainer";
-constexpr const wchar_t* kHttpUserAgent            = L"NRFW-OpenBeta-Trainer-Updater/0.3.5";
+constexpr const wchar_t* kMoonKnightVenompoolUserAgent = L"MoonKnight-Venompool888-NRFW-OpenBeta-Trainer/0.3.5";
 constexpr const wchar_t* kDefaultTrainerQuarkUrl   = L"https://pan.quark.cn/s/1815c6081126";
 constexpr const wchar_t* kDefaultZhPatchQuarkUrl   = L"https://pan.quark.cn/s/41f4b68413eb";
 constexpr const wchar_t* kDefaultTrainerGitHubUrl  = L"https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest";
@@ -1123,11 +1138,11 @@ struct ScopedTrackedHandle {
 
 HINTERNET CreateWinHttpSessionRaw() {
     HINTERNET h = WinHttpOpen(
-        kHttpUserAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        kMoonKnightVenompoolUserAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!h) {
         h = WinHttpOpen(
-            kHttpUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            kMoonKnightVenompoolUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     }
     if (h) {
@@ -1496,7 +1511,7 @@ struct ParsedChannelManifest {
     std::wstring githubUrl;
 };
 
-bool FetchGitHubRelease(UpdateChannel ch,
+bool MoonKnightFetchGitHubRelease(UpdateChannel ch,
                         const std::atomic<bool>& cancelFlag,
                         CancellableHttpSlot& cancelSlot,
                         bool en,
@@ -1617,7 +1632,7 @@ std::wstring FormatZhLocalVersion(ZhLocalState st, const std::wstring& knownVer,
 struct SharedState {
     mutable SRWLOCK lock = SRWLOCK_INIT;
     UpdaterSnapshot snapshot{};
-    std::wstring configFilePath;
+    std::wstring moonknightConfigFilePath;
 
     // Cached local nrfw_zh state so SetEnglishUi never runs SHA-256 on the UI thread
     ZhLocalState zhLocalState = ZhLocalState::NotFound;
@@ -1666,7 +1681,7 @@ struct SharedState {
             raw = kBuiltinDefaultConfigJson;
             chosenPath = !appCfg.empty() ? appCfg : exeCfg;
         }
-        configFilePath = chosenPath;
+        moonknightConfigFilePath = chosenPath;
 
         UpdaterConfig cfg{};
         if (!raw.empty()) {
@@ -1695,7 +1710,7 @@ struct SharedState {
         const std::wstring exeCfg = JoinPath(exeDir, kDefaultConfigFileName);
         if (FileExists(exeCfg)) {
             if (WriteUtf8FileAtomic(exeCfg, json)) {
-                configFilePath = exeCfg;
+                moonknightConfigFilePath = exeCfg;
                 return true;
             }
             // Do NOT silently fall back to %LOCALAPPDATA%, because LoadConfigLocked prefers exeCfg on next start.
@@ -1705,12 +1720,12 @@ struct SharedState {
         if (!appDir.empty()) {
             const std::wstring appCfg = JoinPath(appDir, kDefaultConfigFileName);
             if (WriteUtf8FileAtomic(appCfg, json)) {
-                configFilePath = appCfg;
+                moonknightConfigFilePath = appCfg;
                 return true;
             }
         }
         if (WriteUtf8FileAtomic(exeCfg, json)) {
-            configFilePath = exeCfg;
+            moonknightConfigFilePath = exeCfg;
             return true;
         }
         return false;
@@ -1818,7 +1833,7 @@ struct SharedState {
 
         ParsedChannelManifest parsed{};
         std::wstring ghErr;
-        if (!FetchGitHubRelease(ch, cancelRequested, HttpSlotRef(ch), en, parsed, ghErr)) {
+        if (!MoonKnightFetchGitHubRelease(ch, cancelRequested, HttpSlotRef(ch), en, parsed, ghErr)) {
             const bool enNow = englishUi.load(std::memory_order_acquire);
             SrwExclusiveLock guard(lock);
             auto& st = ChannelRefLocked(ch);
@@ -2176,7 +2191,7 @@ bool UpdateManager::ReloadConfig() {
 std::wstring UpdateManager::GetConfigFilePath() const {
     auto st = impl_->state;
     SrwSharedLock guard(st->lock);
-    return st->configFilePath;
+    return st->moonknightConfigFilePath;
 }
 
 bool UpdateManager::CheckForUpdateAsync(UpdateChannel channel) {

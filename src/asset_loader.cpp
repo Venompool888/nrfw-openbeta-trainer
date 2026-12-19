@@ -1,4 +1,19 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #include "asset_loader.hpp"
+#include "moonknight_venompool_provenance.hpp"
+
+static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
+              "MoonKnight / Venompool888 copyright provenance integrity check failed");
 
 #include <objbase.h>
 #include <wincodec.h>
@@ -78,7 +93,7 @@ bool AssetLoader::Initialize(HINSTANCE hInst, uint32_t resourceId, size_t maxUnp
         return false;
     }
 
-    pakData_ = base;
+    moonknightAssetPakData_ = base;
     pakSize_ = resSize;
     entryCount_ = hdr.entryCount;
     dir_ = reinterpret_cast<const PakDirEntry*>(base + sizeof(PakHeader));
@@ -92,13 +107,13 @@ bool AssetLoader::Initialize(HINSTANCE hInst, uint32_t resourceId, size_t maxUnp
 }
 
 void AssetLoader::Shutdown() {
-    for (auto& kv : cache_) {
+    for (auto& kv : venompoolBitmapCache_) {
         if (kv.second.sprite.hBitmap) {
             DeleteObject(kv.second.sprite.hBitmap);
             kv.second.sprite.hBitmap = nullptr;
         }
     }
-    cache_.clear();
+    venompoolBitmapCache_.clear();
     lruOrder_.clear();
 
     if (memDc_) {
@@ -116,13 +131,13 @@ void AssetLoader::Shutdown() {
         comOwned_ = false;
     }
 
-    pakData_ = nullptr;
+    moonknightAssetPakData_ = nullptr;
     pakSize_ = 0;
     entryCount_ = 0;
     dir_ = nullptr;
 }
 
-bool AssetLoader::DecodePngToBitmap(const uint8_t* pngData, uint32_t pngSize, DecodedSprite& out) {
+bool AssetLoader::MoonKnightDecodePngToBitmap(const uint8_t* pngData, uint32_t pngSize, DecodedSprite& out) {
     if (!wicFactory_ || !pngData || pngSize == 0) return false;
     auto* factory = static_cast<IWICImagingFactory*>(wicFactory_);
 
@@ -193,24 +208,24 @@ void AssetLoader::EvictIfNeeded() {
     while (lruOrder_.size() > maxUnpinned_) {
         uint32_t victimIdx = lruOrder_.back();
         lruOrder_.pop_back();
-        auto it = cache_.find(victimIdx);
-        if (it != cache_.end()) {
+        auto it = venompoolBitmapCache_.find(victimIdx);
+        if (it != venompoolBitmapCache_.end()) {
             if (it->second.sprite.hBitmap) {
                 DeleteObject(it->second.sprite.hBitmap);
                 it->second.sprite.hBitmap = nullptr;
             }
-            cache_.erase(it);
+            venompoolBitmapCache_.erase(it);
         }
     }
 }
 
 const DecodedSprite* AssetLoader::GetSprite(uint32_t assetIndex, bool pin) {
-    if (!pakData_ || !dir_ || assetIndex >= entryCount_) {
+    if (!moonknightAssetPakData_ || !dir_ || assetIndex >= entryCount_) {
         return nullptr;
     }
 
-    auto it = cache_.find(assetIndex);
-    if (it != cache_.end()) {
+    auto it = venompoolBitmapCache_.find(assetIndex);
+    if (it != venompoolBitmapCache_.end()) {
         if (pin && !it->second.pinned) {
             lruOrder_.erase(it->second.lruIt);
             it->second.pinned = true;
@@ -225,7 +240,7 @@ const DecodedSprite* AssetLoader::GetSprite(uint32_t assetIndex, bool pin) {
     DecodedSprite decoded{};
     if (entry.size > 0 &&
         static_cast<uint64_t>(entry.offset) + static_cast<uint64_t>(entry.size) <= pakSize_) {
-        DecodePngToBitmap(pakData_ + entry.offset, entry.size, decoded);
+        MoonKnightDecodePngToBitmap(moonknightAssetPakData_ + entry.offset, entry.size, decoded);
     }
     if (!decoded.hBitmap) {
         // Do not pollute LRU cache or pin failed/corrupt entries forever.
@@ -242,7 +257,7 @@ const DecodedSprite* AssetLoader::GetSprite(uint32_t assetIndex, bool pin) {
         node.lruIt = lruOrder_.end();
     }
 
-    auto [insIt, _] = cache_.emplace(assetIndex, std::move(node));
+    auto [insIt, _] = venompoolBitmapCache_.emplace(assetIndex, std::move(node));
     if (!pin) {
         EvictIfNeeded();
     }

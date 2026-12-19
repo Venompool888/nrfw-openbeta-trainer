@@ -1,3 +1,14 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -32,10 +43,14 @@
 #include "class_catalog.hpp"
 #include "i18n.hpp"
 #include "item_catalog.hpp"
+#include "moonknight_venompool_provenance.hpp"
 #include "shortcut_catalog.hpp"
 #include "theme.hpp"
 #include "trainer_api.hpp"
 #include "updater_api.hpp"
+
+static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
+              "MoonKnight / Venompool888 copyright provenance integrity check failed");
 
 namespace {
 
@@ -47,12 +62,21 @@ using namespace trainer::theme;
 #define EM_SETCUEBANNER 0x1501
 #endif
 
-constexpr wchar_t kWindowClassName[]         = L"NRFW_OpenBeta_Trainer_MainWnd";
-constexpr wchar_t kGridClassName[]           = L"NRFW_OpenBeta_InventoryGridWnd";
-constexpr wchar_t kWindowTitleZh[]           = L"恶意不息 Open Beta 外部修改器 - NRFW Open Beta Trainer";
-constexpr wchar_t kWindowTitleEn[]           = L"NRFW Open Beta External Trainer";
+constexpr wchar_t kWindowClassName[]         = L"MoonKnight_Venompool888_NRFW_OpenBeta_Trainer_MainWnd";
+constexpr wchar_t kLegacyWindowClassName[]   = L"NRFW_OpenBeta_Trainer_MainWnd";
+constexpr wchar_t kGridClassName[]           = L"MoonKnight_Venompool888_NRFW_InventoryGridWnd";
 constexpr wchar_t kSingleInstanceMutexName[] = L"Local\\NRFW_OpenBeta_Trainer_SingleInstance_Mutex_v1";
 constexpr wchar_t kActivateExistingMsgName[] = L"NRFW_OpenBeta_Trainer_ActivateExisting_v1";
+
+inline bool VerifyAllMoonKnightVenompoolOwners() noexcept {
+    using namespace moonknight_venompool::provenance;
+    return ContainsAscii(nrfw::kMoonKnightVenompoolCatalogOwner, kMoonKnightHandleA) &&
+           ContainsAscii(nrfw::kMoonKnightVenompoolCatalogOwner, kVenompoolHandleA) &&
+           ContainsAscii(trainer::kMoonKnightVenompoolClassCatalogOwner, kMoonKnightHandleA) &&
+           ContainsAscii(nrfw::kMoonKnightVenompoolManifestOwner, kMoonKnightHandleA) &&
+           HasBothAuthorMarksW(nrfw::kMoonKnightVenompoolUpdaterOwner) &&
+           VerifyRuntimeProvenanceStrings();
+}
 
 UINT GetActivateExistingMsg() noexcept {
     static UINT msg = RegisterWindowMessageW(kActivateExistingMsgName);
@@ -73,9 +97,9 @@ void AllowWindowMessageAcrossUipi(HWND hwnd, UINT msg) noexcept {
 }
 
 constexpr int kDefaultClientW = 940;
-constexpr int kDefaultClientH = 740;
+constexpr int kDefaultClientH = 774;
 constexpr int kMinClientW     = 920;
-constexpr int kMinClientH     = 640;
+constexpr int kMinClientH     = 680;
 
 bool AdjustWindowRectForDpiSafe(RECT* rc, DWORD style, BOOL hasMenu, DWORD exStyle, UINT dpi) noexcept {
     using AdjustFn = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
@@ -300,14 +324,16 @@ struct ButtonMeta {
 
 struct UiLayout {
     int clientW = 940;
-    int clientH = 740;
+    int clientH = 774;
 
     // Persistent chrome
     RECT headerRc{};
     RECT logoRc{};
     RECT statusPill{};
     RECT headerDivider{};
+    RECT moonknightFreewareBannerRc{};
     RECT toastBar{};
+    RECT venompoolStampRc{};
 
     // Tab 0 (Core & Classes — 2 columns)
     RECT vitalsCard{};
@@ -728,10 +754,10 @@ LRESULT CALLBACK EditEnterSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     : DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-class TrainerApp {
+class MoonKnightVenompoolTrainerWindow {
 public:
-    TrainerApp() = default;
-    ~TrainerApp() {
+    MoonKnightVenompoolTrainerWindow() = default;
+    ~MoonKnightVenompoolTrainerWindow() {
         Shutdown();
     }
 
@@ -744,7 +770,7 @@ public:
         InitCommonControlsEx(&icc);
 
         brushes_.Create();
-        assets_.Initialize(hInst_, nrfw::kAssetPakResourceId);
+        moonknightAssets_.Initialize(hInst_, nrfw::kAssetPakResourceId);
 
         WNDCLASSEXW wc{};
         wc.cbSize        = sizeof(wc);
@@ -797,8 +823,10 @@ public:
         int posX = mi.rcWork.left + (workW - winW) / 2;
         int posY = mi.rcWork.top + (workH - winH) / 2;
 
+        const std::wstring initTitle =
+            moonknight_venompool::provenance::ResolveVerifiedWindowTitle(!DetectSystemIsChinese());
         hwnd_ = CreateWindowExW(
-            0, kWindowClassName, kWindowTitleZh, style,
+            0, kWindowClassName, initTitle.c_str(), style,
             posX, posY, winW, winH,
             nullptr, nullptr, hInst_, this);
 
@@ -849,27 +877,27 @@ public:
 
 private:
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-        TrainerApp* self = nullptr;
+        MoonKnightVenompoolTrainerWindow* self = nullptr;
         if (msg == WM_NCCREATE) {
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
-            self = reinterpret_cast<TrainerApp*>(cs->lpCreateParams);
+            self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
             self->hwnd_ = hwnd;
         } else {
-            self = reinterpret_cast<TrainerApp*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         }
         return self ? self->WndProc(hwnd, msg, wParam, lParam) : DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
     static LRESULT CALLBACK StaticGridWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-        TrainerApp* self = nullptr;
+        MoonKnightVenompoolTrainerWindow* self = nullptr;
         if (msg == WM_NCCREATE) {
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
-            self = reinterpret_cast<TrainerApp*>(cs->lpCreateParams);
+            self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
             self->hInvGrid_ = hwnd;
         } else {
-            self = reinterpret_cast<TrainerApp*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         }
         return self ? self->GridWndProc(hwnd, msg, wParam, lParam) : DefWindowProcW(hwnd, msg, wParam, lParam);
     }
@@ -879,8 +907,8 @@ private:
     }
 
     bool DrawUiSprite(HDC hdc, nrfw::UiSprite s, const RECT& rc, BYTE alpha = 255, bool keepAspect = true) {
-        if (!assets_.IsLoaded() || s == nrfw::UiSprite::Count) return false;
-        return assets_.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(s), rc, alpha, keepAspect, true);
+        if (!moonknightAssets_.IsLoaded() || s == nrfw::UiSprite::Count) return false;
+        return moonknightAssets_.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(s), rc, alpha, keepAspect, true);
     }
 
     static bool IsBagItemStackable(const nrfw::BagItemSnapshot& item) noexcept {
@@ -958,8 +986,8 @@ private:
         // Pre-render painterly backdrop ONCE per resize (avoids 20Hz 4.6M-pixel AlphaBlend stretch!)
         RECT full = { 0, 0, cw, ch };
         FillSolidRect(mainBgDc_, full, kBgWindow);
-        if (assets_.IsLoaded()) {
-            assets_.DrawSpriteCover(mainBgDc_, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::PanelBackdropWide), full, 28, true);
+        if (moonknightAssets_.IsLoaded()) {
+            moonknightAssets_.DrawSpriteCover(mainBgDc_, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::PanelBackdropWide), full, 28, true);
         }
         return true;
     }
@@ -986,8 +1014,8 @@ private:
 
         RECT full = { 0, 0, gw, gh };
         FillSolidRect(gridBgDc_, full, kBgInput);
-        if (assets_.IsLoaded()) {
-            assets_.DrawSpriteCover(gridBgDc_, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::PanelBackdropSquare), full, 45, true);
+        if (moonknightAssets_.IsLoaded()) {
+            moonknightAssets_.DrawSpriteCover(gridBgDc_, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::PanelBackdropSquare), full, 45, true);
         }
         return true;
     }
@@ -1162,15 +1190,15 @@ private:
 
     void ApplyLanguage(bool english, bool persist) {
         isEn_ = english;
-        engine_.SetEnglishUi(isEn_);
+        moonknightEngine_.SetEnglishUi(isEn_);
         if (persist) {
-            updater_.SetLanguagePreference(isEn_ ? L"en" : L"zh");
+            venompoolUpdater_.SetLanguagePreference(isEn_ ? L"en" : L"zh");
         } else {
-            updater_.SetEnglishUi(isEn_);
+            venompoolUpdater_.SetEnglishUi(isEn_);
         }
-        updaterSnap_ = updater_.GetSnapshot();
+        updaterSnap_ = venompoolUpdater_.GetSnapshot();
 
-        SetWindowTextW(hwnd_, isEn_ ? kWindowTitleEn : kWindowTitleZh);
+        SetWindowTextW(hwnd_, moonknight_venompool::provenance::ResolveVerifiedWindowTitle(isEn_).c_str());
 
         auto setBtn = [&](int id, HWND hBtn, const std::wstring& txt) {
             auto it = buttonMeta_.find(id);
@@ -1313,7 +1341,7 @@ private:
         } else {
             dpi_ = rawDpi_;
         }
-        fonts_.CreateForDpi(dpi_);
+        venompoolFonts_.CreateForDpi(dpi_);
 
         // Persistent header navigation + language toggle + topmost
         hBtnTopmost_   = CreateCustomButton(hwnd_, ID_BTN_TOPMOST,   L"窗口置顶", ButtonStyle::TopmostPill);
@@ -1575,8 +1603,8 @@ private:
 
         std::wstring failedKeys = RegisterGlobalHotkeys();
 
-        updater_.Initialize();
-        updaterSnap_ = updater_.GetSnapshot();
+        venompoolUpdater_.Initialize();
+        updaterSnap_ = venompoolUpdater_.GetSnapshot();
         SetWindowTextW(hEditGameDir_,
                        (!updaterSnap_.config.gameDirOverride.empty()
                             ? updaterSnap_.config.gameDirOverride
@@ -1590,16 +1618,20 @@ private:
             startEnglish = true;
         }
         ApplyLanguage(startEnglish, false);
-        updater_.CheckAllAsync();
+        venompoolUpdater_.CheckAllAsync();
 
-        if (engine_.Start()) {
+        if (moonknightEngine_.Start()) {
+            const bool ownersOk = VerifyAllMoonKnightVenompoolOwners();
+            const std::wstring startupBase =
+                moonknight_venompool::provenance::ResolveVerifiedStartupToast(isEn_);
             if (!failedKeys.empty()) {
                 SetToast(isEn_
-                    ? (L"Trainer ready · Note: Hotkeys " + failedKeys + L" are in use by another app (UI toggles still work)")
-                    : (L"外部修改器已就绪 · 注意：全局热键 " + failedKeys + L" 已被占用，仍可点击界面开关"), true);
+                    ? (startupBase + L" | Hotkeys in use: " + failedKeys)
+                    : (startupBase + L" | 热键被占用: " + failedKeys), ownersOk);
             } else {
-                SetToast(T(L"外部修改器已就绪 · 正在监测 NoRestForTheWicked.exe（热键 F1–F6 · 堆叠物品点击格子可改数量）",
-                           L"Trainer ready · Watching NoRestForTheWicked.exe (Hotkeys F1–F6 · Click stackable tiles to edit qty)"), true);
+                SetToast(startupBase + Tr(isEn_,
+                    L"（热键 F1–F6 · 堆叠物品点击格子改数量）",
+                    L" (Hotkeys F1–F6 · Click stackable tiles to edit qty)"), ownersOk);
             }
         } else {
             SetToast(T(L"内存引擎启动失败，请尝试以与游戏相同的权限运行",
@@ -1642,16 +1674,16 @@ private:
             if (hBtnLinkZh_)      ShowWindow(hBtnLinkZh_, SW_HIDE);
         }
 
-        engine_.SetShortcutsScanEnabled(tab == ActiveTab::Shortcuts);
+        moonknightEngine_.SetShortcutsScanEnabled(tab == ActiveTab::Shortcuts);
 
         if (tab == ActiveTab::Items) {
-            engine_.RequestRefreshBag();
+            moonknightEngine_.RequestRefreshBag();
         } else if (tab == ActiveTab::Shortcuts) {
-            engine_.RequestRefreshShortcuts();
+            moonknightEngine_.RequestRefreshShortcuts();
             RebuildShortcutFilter();
         } else if (tab == ActiveTab::Updates) {
-            updater_.RefreshLocalState();
-            updaterSnap_ = updater_.GetSnapshot();
+            venompoolUpdater_.RefreshLocalState();
+            updaterSnap_ = venompoolUpdater_.GetSnapshot();
             SyncUpdaterButtons();
         }
 
@@ -1690,36 +1722,36 @@ private:
     }
 
     void ApplyFontsToControls() {
-        SendMessageW(hEditLevel_,         WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditActiveInsight_, WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditClassInsight_,  WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hListClasses_,       WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.body),     TRUE);
+        SendMessageW(hEditLevel_,         WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditActiveInsight_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditClassInsight_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hListClasses_,       WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.body),     TRUE);
         SendMessageW(hListClasses_, LB_SETITEMHEIGHT, 0, S(28));
 
-        SendMessageW(hEditBagSearch_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.small),    TRUE);
-        SendMessageW(hEditGold_,          WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditSilver_,        WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditCopper_,        WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditCrucible_,      WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hPopEditQty_,        WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditItemLevel_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditItemCount_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditStoredPot_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditCatalogSearch_, WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.body),     TRUE);
-        SendMessageW(hEditGiveCount_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditGiveLevel_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditAffixTier_,     WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditAffixExalt_,    WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.monoBold), TRUE);
-        SendMessageW(hEditAffixSearch_,   WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.body),     TRUE);
+        SendMessageW(hEditBagSearch_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.small),    TRUE);
+        SendMessageW(hEditGold_,          WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditSilver_,        WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditCopper_,        WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditCrucible_,      WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hPopEditQty_,        WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditItemLevel_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditItemCount_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditStoredPot_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditCatalogSearch_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.body),     TRUE);
+        SendMessageW(hEditGiveCount_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditGiveLevel_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditAffixTier_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditAffixExalt_,    WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditAffixSearch_,   WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.body),     TRUE);
 
         SendMessageW(hListCatalogItems_,   LB_SETITEMHEIGHT, 0, S(30));
         SendMessageW(hListCurAffixes_,     LB_SETITEMHEIGHT, 0, S(24));
         SendMessageW(hListCatalogAffixes_, LB_SETITEMHEIGHT, 0, S(24));
         SendMessageW(hListShortcuts_,      LB_SETITEMHEIGHT, 0, S(42));
-        SendMessageW(hEditScSearch_,       WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.small), TRUE);
+        SendMessageW(hEditScSearch_,       WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.small), TRUE);
 
         auto setupCombo = [&](HWND cb) {
-            SendMessageW(cb, WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.small), TRUE);
+            SendMessageW(cb, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.small), TRUE);
             SendMessageW(cb, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), S(20));
             SendMessageW(cb, CB_SETITEMHEIGHT, 0, S(22));
         };
@@ -1732,7 +1764,7 @@ private:
         setupCombo(hComboScType_);
         setupCombo(hComboScRadius_);
 
-        SendMessageW(hEditGameDir_,   WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.body), TRUE);
+        SendMessageW(hEditGameDir_,   WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.body), TRUE);
     }
 
     std::wstring RegisterGlobalHotkeys() {
@@ -1771,11 +1803,11 @@ private:
             KillTimer(hwnd_, kRefreshTimerId);
             UnregisterGlobalHotkeys();
         }
-        updater_.Shutdown();
-        engine_.Stop();
+        venompoolUpdater_.Shutdown();
+        moonknightEngine_.Stop();
         DestroyCachedBuffers();
-        assets_.Shutdown();
-        fonts_.Destroy();
+        moonknightAssets_.Shutdown();
+        venompoolFonts_.Destroy();
         brushes_.Destroy();
     }
 
@@ -1870,7 +1902,7 @@ private:
         req.itemRef = bagItem->itemRef;
         req.setCount = true;
         req.count = static_cast<uint16_t>(qty);
-        engine_.RequestEditBagItemStats(req);
+        moonknightEngine_.RequestEditBagItemStats(req);
 
         const auto* cat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
         std::wstring name = cat ? ItemDisplayName(cat)
@@ -1969,11 +2001,11 @@ private:
         if (!snapshot_.inWorld) {
             DrawTextStyled(hdc, T(L"进入游戏世界后将自动显示实时物品栏网格",
                                   L"Enter the game world to inspect live inventory"),
-                           cr, fonts_.body, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                           cr, venompoolFonts_.body, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else if (filteredBagIndices_.empty()) {
             DrawTextStyled(hdc, T(L"当前分类或搜索条件下暂无匹配物品",
                                   L"No matching items in this filter"),
-                           cr, fonts_.body, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                           cr, venompoolFonts_.body, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else {
             for (size_t i = 0; i < filteredBagIndices_.size(); ++i) {
                 RECT tr = CalcGridTileRect(i, gw);
@@ -2007,11 +2039,11 @@ private:
                 const int pad = S(7);
                 RECT iconRc = { tr.left + pad, tr.top + pad, tr.right - pad, tr.bottom - pad };
                 int32_t iconIdx = nrfw::FindItemIconAssetIndex(item.itemGuid);
-                if (iconIdx >= 0 && assets_.IsLoaded()) {
-                    assets_.DrawSprite(hdc, static_cast<uint32_t>(iconIdx), iconRc, 255, true, false);
+                if (iconIdx >= 0 && moonknightAssets_.IsLoaded()) {
+                    moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(iconIdx), iconRc, 255, true, false);
                 } else {
                     std::wstring fallback = cat ? std::wstring(ItemDisplayName(cat)).substr(0, 2) : L"?";
-                    DrawTextStyled(hdc, fallback.c_str(), iconRc, fonts_.smallBold, RarityColor(item.rarity),
+                    DrawTextStyled(hdc, fallback.c_str(), iconRc, venompoolFonts_.smallBold, RarityColor(item.rarity),
                                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
 
@@ -2029,12 +2061,12 @@ private:
                     DrawUiSprite(hdc, nrfw::UiSprite::SlotCountBackdrop, smudgeRc, 220, false);
                     std::wstring cntStr = std::to_wstring(item.count);
                     RECT cntRc = { tr.left + S(4), tr.bottom - S(22), tr.right - S(6), tr.bottom - S(3) };
-                    DrawTextShadowed(hdc, cntStr.c_str(), cntRc, fonts_.countBold, RGB(0xFF, 0xFD, 0xF7),
+                    DrawTextShadowed(hdc, cntStr.c_str(), cntRc, venompoolFonts_.countBold, RGB(0xFF, 0xFD, 0xF7),
                                      DT_RIGHT | DT_BOTTOM | DT_SINGLELINE);
                 } else if (item.level > 0) {
                     std::wstring lvStr = L"Lv." + std::to_wstring(item.level);
                     RECT lvRc = { tr.left + S(5), tr.bottom - S(18), tr.right - S(5), tr.bottom - S(3) };
-                    DrawTextShadowed(hdc, lvStr.c_str(), lvRc, fonts_.small, kTextPrimary,
+                    DrawTextShadowed(hdc, lvStr.c_str(), lvRc, venompoolFonts_.small, kTextPrimary,
                                      DT_RIGHT | DT_BOTTOM | DT_SINGLELINE);
                 }
 
@@ -2059,7 +2091,7 @@ private:
 
             DrawRoundRect(hdc, popoverRect_, S(7), kBgPopover, kAccentGold, 2);
             RECT lblRc = { popoverRect_.left + S(8), popoverRect_.top, popoverEditFrame_.left - S(2), popoverRect_.bottom };
-            DrawTextStyled(hdc, T(L"数量:", L"Qty:"), lblRc, fonts_.smallBold, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"数量:", L"Qty:"), lblRc, venompoolFonts_.smallBold, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, popoverEditFrame_, S(4), kBgInput, kAccentGold, 1);
         }
 
@@ -2274,11 +2306,17 @@ private:
         // Official DividerWicked below header
         layout_.headerDivider = { M, layout_.headerRc.bottom + S(2), cw - M, layout_.headerRc.bottom + S(12) };
 
-        // Bottom Toast Bar
+        // Always-visible MoonKnight / Venompool888 Freeware & Anti-Resale Ribbon
+        const int bannerH = S(24);
+        layout_.moonknightFreewareBannerRc = { M, layout_.headerDivider.bottom + S(4), cw - M, layout_.headerDivider.bottom + S(4) + bannerH };
+
+        // Bottom Toast Bar with right-side persistent author stamp
         const int toastH = S(26);
         layout_.toastBar = { M, ch - S(10) - toastH, cw - M, ch - S(10) };
+        const int stampW = std::min<int>(S(300), (cw - 2 * M) * 38 / 100);
+        layout_.venompoolStampRc = { layout_.toastBar.right - stampW - S(8), layout_.toastBar.top, layout_.toastBar.right - S(8), layout_.toastBar.bottom };
 
-        const int contentTop = layout_.headerDivider.bottom + S(6);
+        const int contentTop = layout_.moonknightFreewareBannerRc.bottom + S(6);
         const int contentBottom = layout_.toastBar.top - S(8);
         const int contentH = std::max(S(440), contentBottom - contentTop);
         const int totalW = cw - 2 * M;
@@ -2725,7 +2763,7 @@ private:
             const int halfW = (totalW - colGap) / 2;
             const int lx = M;
             const int rx = M + halfW + colGap;
-            const int topCardH = std::max(S(300), (contentH * 62) / 100);
+            const int topCardH = std::max(S(280), (contentH * 58) / 100);
             const int padX = S(14);
             const int btnH = S(28);
 
@@ -3404,7 +3442,7 @@ private:
             SetToast(T(L"该捷径已处于开启状态，无需重复触发", L"This shortcut is already open"), true);
             return;
         }
-        engine_.RequestTriggerShortcut(sc.instanceGuid, sc.entityIndex, sc.entityVersion, sc.kind, sc.isReusable);
+        moonknightEngine_.RequestTriggerShortcut(sc.instanceGuid, sc.entityIndex, sc.entityVersion, sc.kind, sc.isReusable);
         const std::wstring& label = isEn_ ? (sc.descEn.empty() ? sc.descZh : sc.descEn)
                                           : (sc.descZh.empty() ? sc.descEn : sc.descZh);
         SetToast(isEn_
@@ -3507,7 +3545,7 @@ private:
             }
         }
 
-        nrfw::LiveSnapshot next = engine_.GetSnapshot();
+        nrfw::LiveSnapshot next = moonknightEngine_.GetSnapshot();
 
         if (next.lastActionSeq != lastEngineActionSeq_ && !next.lastActionMessage.empty()) {
             lastEngineActionSeq_ = next.lastActionSeq;
@@ -3632,7 +3670,7 @@ private:
             UpdateSpawnerControlsForSelection();
         }
 
-        nrfw::UpdaterSnapshot nextUpd = updater_.GetSnapshot();
+        nrfw::UpdaterSnapshot nextUpd = venompoolUpdater_.GetSnapshot();
         if (nextUpd.trainer.statusSeq != lastTrainerUpdSeq_ && !nextUpd.trainer.statusMessage.empty()) {
             lastTrainerUpdSeq_ = nextUpd.trainer.statusSeq;
             SetToast(std::wstring(T(L"[修改器升级] ", L"[Trainer Update] ")) + nextUpd.trainer.statusMessage,
@@ -3688,42 +3726,42 @@ private:
         switch (controlId) {
             case ID_TOGGLE_HP: {
                 bool next = !snapshot_.lockHp;
-                engine_.SetLockHp(next);
+                moonknightEngine_.SetLockHp(next);
                 SetToast(next ? T(L"已开启 [F1] 实时锁血", L"Enabled [F1] Lock HP")
                               : T(L"已关闭 [F1] 实时锁血（已恢复游戏原始标记）", L"Disabled [F1] Lock HP (original flags restored)"), true);
                 break;
             }
             case ID_TOGGLE_STAMINA: {
                 bool next = !snapshot_.lockStamina;
-                engine_.SetLockStamina(next);
+                moonknightEngine_.SetLockStamina(next);
                 SetToast(next ? T(L"已开启 [F2] 实时锁体力", L"Enabled [F2] Lock Stamina")
                               : T(L"已关闭 [F2] 实时锁体力（已恢复游戏原始标记）", L"Disabled [F2] Lock Stamina (original flags restored)"), true);
                 break;
             }
             case ID_TOGGLE_FOCUS: {
                 bool next = !snapshot_.infiniteFocus;
-                engine_.SetInfiniteFocus(next);
+                moonknightEngine_.SetInfiniteFocus(next);
                 SetToast(next ? T(L"已开启 [F3] 无限专注", L"Enabled [F3] Infinite Focus")
                               : T(L"已关闭 [F3] 无限专注（已恢复游戏原始标记）", L"Disabled [F3] Infinite Focus (original flags restored)"), true);
                 break;
             }
             case ID_TOGGLE_INVINCIBLE: {
                 bool next = !snapshot_.invincible;
-                engine_.SetInvincible(next);
+                moonknightEngine_.SetInvincible(next);
                 SetToast(next ? T(L"已开启 [F4] 无敌防死", L"Enabled [F4] Invincible / No Death")
                               : T(L"已关闭 [F4] 无敌防死（已恢复游戏原始标记）", L"Disabled [F4] Invincible (original flags restored)"), true);
                 break;
             }
             case ID_TOGGLE_INVISIBLE: {
                 bool next = !snapshot_.invisible;
-                engine_.SetInvisible(next);
+                moonknightEngine_.SetInvisible(next);
                 SetToast(next ? T(L"已开启 [F5] 隐身模式", L"Enabled [F5] Invisibility")
                               : T(L"已关闭 [F5] 隐身模式（已恢复游戏原始标记）", L"Disabled [F5] Invisibility (original flags restored)"), true);
                 break;
             }
             case ID_TOGGLE_DURABILITY: {
                 bool next = !snapshot_.infiniteDurability;
-                engine_.SetInfiniteDurability(next);
+                moonknightEngine_.SetInfiniteDurability(next);
                 SetToast(next ? T(L"已开启 [F6] 无限耐久（装备与工具瞬间回满且不掉耐久）",
                                   L"Enabled [F6] Infinite Durability (all gear & tools stay at full durability)")
                               : T(L"已关闭 [F6] 无限耐久（已恢复默认耐久机制）",
@@ -3745,7 +3783,7 @@ private:
             SetToast(T(L"请先进入游戏世界后再修改角色等级", L"Enter the game world before editing level"), false);
             return;
         }
-        engine_.RequestSetLevel(level);
+        moonknightEngine_.RequestSetLevel(level);
         SetToast(isEn_ ? (L"Requested character level -> Lv." + lvStr)
                        : (L"已请求将角色等级设为 Lv." + lvStr), true);
     }
@@ -3845,7 +3883,7 @@ private:
                 RebuildShortcutFilter();
                 break;
             case ID_BTN_SC_REFRESH:
-                engine_.RequestRefreshShortcuts();
+                moonknightEngine_.RequestRefreshShortcuts();
                 SetToast(T(L"已请求刷新附近捷径雷达", L"Requested nearby shortcuts scan"), true);
                 break;
             case ID_BTN_SC_TRIGGER:
@@ -3908,7 +3946,7 @@ private:
                                    : (L"请输入有效的洞察点数 (0–" + std::to_wstring(maxPts) + L")"), false);
                     return;
                 }
-                engine_.RequestSetClassInsight(snapshot_.activeClassId, pts, true);
+                moonknightEngine_.RequestSetClassInsight(snapshot_.activeClassId, pts, true);
                 SetToast(isEn_
                     ? (std::wstring(L"Requested [") + GetClassName(snapshot_.activeClassId, true) + L"] Insights -> " + std::to_wstring(pts))
                     : (std::wstring(L"已请求将当前职业 [") + GetClassNameZh(snapshot_.activeClassId) + L"] 洞察设为 " + std::to_wstring(pts)), true);
@@ -3921,7 +3959,7 @@ private:
                     return;
                 }
                 int32_t delta = (id == ID_BTN_ACTIVE_ADD1K) ? 1000 : 10000;
-                engine_.RequestAddClassInsight(snapshot_.activeClassId, delta);
+                moonknightEngine_.RequestAddClassInsight(snapshot_.activeClassId, delta);
                 SetToast(isEn_
                     ? (std::wstring(L"Requested +") + std::to_wstring(delta) + L" Insights for [" + GetClassName(snapshot_.activeClassId, true) + L"]")
                     : (std::wstring(L"已请求为当前职业 [") + GetClassNameZh(snapshot_.activeClassId) + L"] 增加 +" + std::to_wstring(delta) + L" 洞察"), true);
@@ -3934,7 +3972,7 @@ private:
                 }
                 const int32_t maxPts = std::min<int32_t>(nrfw::kMaxInsightPoints, 60000);
                 SetWindowTextW(hEditActiveInsight_, std::to_wstring(maxPts).c_str());
-                engine_.RequestSetClassInsight(snapshot_.activeClassId, maxPts, true);
+                moonknightEngine_.RequestSetClassInsight(snapshot_.activeClassId, maxPts, true);
                 SetToast(isEn_
                     ? (std::wstring(L"Requested max Insights (") + std::to_wstring(maxPts) + L") for [" + GetClassName(snapshot_.activeClassId, true) + L"]")
                     : (std::wstring(L"已请求将当前职业 [") + GetClassNameZh(snapshot_.activeClassId) + L"] 洞察设满 (" + std::to_wstring(maxPts) + L")"), true);
@@ -3951,7 +3989,7 @@ private:
                     return;
                 }
                 int32_t clsId = GetSelectedClassId();
-                engine_.RequestSetClassInsight(clsId, pts, true);
+                moonknightEngine_.RequestSetClassInsight(clsId, pts, true);
                 SetToast(isEn_
                     ? (std::wstring(L"Requested [") + GetClassName(clsId, true) + L"] Insights -> " + std::to_wstring(pts))
                     : (std::wstring(L"已请求将 [") + GetClassNameZh(clsId) + L"] 洞察设为 " + std::to_wstring(pts)), true);
@@ -3962,7 +4000,7 @@ private:
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再修改职业洞察", L"Enter the game world before editing Insights"), false); return; }
                 int32_t delta = (id == ID_BTN_CLASS_ADD1K) ? 1000 : 10000;
                 int32_t clsId = GetSelectedClassId();
-                engine_.RequestAddClassInsight(clsId, delta);
+                moonknightEngine_.RequestAddClassInsight(clsId, delta);
                 SetToast(isEn_
                     ? (std::wstring(L"Requested +") + std::to_wstring(delta) + L" Insights for [" + GetClassName(clsId, true) + L"]")
                     : (std::wstring(L"已请求为 [") + GetClassNameZh(clsId) + L"] 增加 +" + std::to_wstring(delta) + L" 洞察"), true);
@@ -3973,7 +4011,7 @@ private:
                 const int32_t maxPts = std::min<int32_t>(nrfw::kMaxInsightPoints, 60000);
                 int32_t clsId = GetSelectedClassId();
                 SetWindowTextW(hEditClassInsight_, std::to_wstring(maxPts).c_str());
-                engine_.RequestSetClassInsight(clsId, maxPts, true);
+                moonknightEngine_.RequestSetClassInsight(clsId, maxPts, true);
                 SetToast(isEn_
                     ? (std::wstring(L"Requested max Insights (") + std::to_wstring(maxPts) + L") for [" + GetClassName(clsId, true) + L"]")
                     : (std::wstring(L"已请求将 [") + GetClassNameZh(clsId) + L"] 洞察设满 (" + std::to_wstring(maxPts) + L")"), true);
@@ -4000,7 +4038,7 @@ private:
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再批量增加洞察", L"Enter the game world first"), false); return; }
                 std::array<int32_t, kPlayableClassCount> ids{};
                 for (size_t i = 0; i < kPlayableClassCount; ++i) ids[i] = kPlayableClasses[i].classId;
-                engine_.RequestAddClassesInsight(ids.data(), ids.size(), 10000);
+                moonknightEngine_.RequestAddClassesInsight(ids.data(), ids.size(), 10000);
                 SetToast(T(L"已请求为全部 24 个职业各增加 +10000 洞察", L"Requested +10,000 Insights for all 24 classes"), true);
                 break;
             }
@@ -4008,7 +4046,7 @@ private:
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再解锁职业发现状态", L"Enter the game world first"), false); return; }
                 std::array<int32_t, kPlayableClassCount> ids{};
                 for (size_t i = 0; i < kPlayableClassCount; ++i) ids[i] = kPlayableClasses[i].classId;
-                engine_.RequestUnlockClasses(ids.data(), ids.size());
+                moonknightEngine_.RequestUnlockClasses(ids.data(), ids.size());
                 SetToast(T(L"已请求解锁全部 24 个职业的发现状态", L"Requested discovery unlock for all 24 classes"), true);
                 break;
             }
@@ -4017,7 +4055,7 @@ private:
             case ID_BTN_BAG_REFRESH:
                 HideQuantityPopover();
                 workingAffixesDirty_ = false;
-                engine_.RequestRefreshBag();
+                moonknightEngine_.RequestRefreshBag();
                 SetToast(T(L"已请求刷新实时物品栏", L"Requested live inventory refresh"), true);
                 break;
 
@@ -4049,7 +4087,7 @@ private:
                 SetWindowTextW(hEditGold_,   std::to_wstring(g).c_str());
                 SetWindowTextW(hEditSilver_, std::to_wstring(s).c_str());
                 SetWindowTextW(hEditCopper_, std::to_wstring(c).c_str());
-                engine_.RequestSetGold(total);
+                moonknightEngine_.RequestSetGold(total);
                 SetToast(isEn_
                     ? (L"Requested Money -> " + std::to_wstring(g) + L"g " + std::to_wstring(s) + L"s " + std::to_wstring(c) + L"c")
                     : (L"已请求将金钱设为 " + std::to_wstring(g) + L"金 " + std::to_wstring(s) + L"银 " + std::to_wstring(c) + L"铜"), true);
@@ -4057,13 +4095,13 @@ private:
             }
             case ID_BTN_GOLD_ADD10G: {
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再增加金钱", L"Enter the game world first"), false); return; }
-                engine_.RequestAddGold(100000);
+                moonknightEngine_.RequestAddGold(100000);
                 SetToast(T(L"已请求增加 +10 金", L"Requested +10 Gold"), true);
                 break;
             }
             case ID_BTN_GOLD_ADD100G: {
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再增加金钱", L"Enter the game world first"), false); return; }
-                engine_.RequestAddGold(1000000);
+                moonknightEngine_.RequestAddGold(1000000);
                 SetToast(T(L"已请求增加 +100 金", L"Requested +100 Gold"), true);
                 break;
             }
@@ -4075,7 +4113,7 @@ private:
                     return;
                 }
                 SetWindowTextW(hEditCrucible_, std::to_wstring(val).c_str());
-                engine_.RequestSetCrucibleCurrency(val);
+                moonknightEngine_.RequestSetCrucibleCurrency(val);
                 SetToast(isEn_ ? (L"Requested Gloamseed -> " + FormatNumberWithCommas(val))
                                : (L"已请求将坩埚货币设为 " + FormatNumberWithCommas(val)), true);
                 break;
@@ -4140,7 +4178,7 @@ private:
                     SetToast(T(L"未检测到属性变更", L"No stat changes to apply"), true);
                     return;
                 }
-                engine_.RequestEditBagItemStats(req);
+                moonknightEngine_.RequestEditBagItemStats(req);
                 SetToast(T(L"已请求应用物品属性修改...", L"Applying item stat changes..."), true);
                 break;
             }
@@ -4151,7 +4189,7 @@ private:
                 nrfw::EditItemStatsRequest req{};
                 req.itemRef = bagItem->itemRef;
                 req.repairDurability = true;
-                engine_.RequestEditBagItemStats(req);
+                moonknightEngine_.RequestEditBagItemStats(req);
                 SetToast(T(L"已请求修复选中装备耐久至满值", L"Requested full durability repair"), true);
                 break;
             }
@@ -4211,7 +4249,7 @@ private:
                         SetToast(T(L"未检测到潜能变更", L"No Potential changes to apply"), true);
                         return;
                     }
-                    engine_.RequestEditBagItemStats(req);
+                    moonknightEngine_.RequestEditBagItemStats(req);
                     SetToast(T(L"已请求更新潜能属性...", L"Updating Potential attributes..."), true);
                 } else {
                     const uint8_t extra = static_cast<uint8_t>(std::clamp<LRESULT>(sockSel, 0, nrfw::kMaxExtraGemSlots));
@@ -4221,7 +4259,7 @@ private:
                     }
                     req.setExtraGemSlots = true;
                     req.extraGemSlots = extra;
-                    engine_.RequestEditBagItemStats(req);
+                    moonknightEngine_.RequestEditBagItemStats(req);
                     SetToast(T(L"已请求更新独特/非潜能装备额外宝石槽", L"Updating extra gem sockets"), true);
                 }
                 break;
@@ -4243,13 +4281,13 @@ private:
                     req.potentialGemSlots = (bagItem->rarity == 0)
                         ? static_cast<uint8_t>(nrfw::kMaxPotentialGemSlots)
                         : static_cast<uint8_t>(nrfw::kMaxExtraGemSlots);
-                    engine_.RequestEditBagItemStats(req);
+                    moonknightEngine_.RequestEditBagItemStats(req);
                     SetToast(T(L"已请求解锁最大潜能宝石槽（白装4孔 / 附魔按规则≤3孔）",
                                L"Requested max Potential sockets (4 White / up to 3 Enchanted)"), true);
                 } else {
                     req.setExtraGemSlots = true;
                     req.extraGemSlots = static_cast<uint8_t>(nrfw::kMaxExtraGemSlots);
-                    engine_.RequestEditBagItemStats(req);
+                    moonknightEngine_.RequestEditBagItemStats(req);
                     SetToast(T(L"已请求解锁 3 个额外宝石槽（独特/非潜能）",
                                L"Requested 3 extra gem sockets (Unique / non-Potential)"), true);
                 }
@@ -4302,7 +4340,7 @@ private:
                     }
                 }
 
-                engine_.RequestGiveItem(req);
+                moonknightEngine_.RequestGiveItem(req);
                 SetToast(isEn_
                     ? (std::wstring(L"Granting \"") + ItemDisplayName(targetItem) + L"\" x" + std::to_wstring(cnt) + L" (overflow drops to ground)...")
                     : (std::wstring(L"正在添加 [") + ItemDisplayName(targetItem) + L"] ×" + std::to_wstring(cnt) + L"（超出背包将掉落地面）..."), true);
@@ -4331,7 +4369,7 @@ private:
                 req.resetAffixes = false;
                 workingAffixesDirty_ = false;
                 HideQuantityPopover();
-                engine_.RequestTransformBagItem(req);
+                moonknightEngine_.RequestTransformBagItem(req);
                 SetToast(isEn_
                     ? (L"Requested Slot #" + std::to_wstring(bagItem->slotIndex) + L" -> [" + ItemDisplayName(targetItem) + L"] (reopen bag to refresh icon)")
                     : (std::wstring(L"已请求将槽位 #") + std::to_wstring(bagItem->slotIndex) + L" 替换为 [" + ItemDisplayName(targetItem) + L"]（如背包已打开请重开刷新图标）"), true);
@@ -4459,7 +4497,7 @@ private:
                 req.affixes = workingAffixes_;
                 req.autoUpgradeRarity = true;
                 awaitingAffixApplyResult_ = true;
-                engine_.RequestSetBagItemAffixes(req);
+                moonknightEngine_.RequestSetBagItemAffixes(req);
                 SetToast(isEn_
                     ? (L"Requested writing " + std::to_wstring(workingAffixes_.size()) + L" affix(es) and recalculating stats")
                     : (L"已请求写入 " + std::to_wstring(workingAffixes_.size()) + L" 条装备词条并重算属性"), true);
@@ -4468,13 +4506,13 @@ private:
 
             // ---------------- Tab 2 Commands ----------------
             case ID_BTN_CHECK_TRAINER: {
-                if (!updater_.CheckForUpdateAsync(nrfw::UpdateChannel::Trainer)) {
+                if (!venompoolUpdater_.CheckForUpdateAsync(nrfw::UpdateChannel::Trainer)) {
                     SetToast(T(L"修改器更新检测正在进行中，请稍候", L"Trainer update check already in progress"), true);
                 }
                 break;
             }
             case ID_BTN_APPLY_TRAINER: {
-                if (updater_.OpenExternalDownloadLink(nrfw::UpdateChannel::Trainer)) {
+                if (venompoolUpdater_.OpenExternalDownloadLink(nrfw::UpdateChannel::Trainer)) {
                     SetToast(T(L"已在默认浏览器打开修改器夸克网盘页面",
                                L"Opened Trainer Quark Drive page in browser"), true);
                 } else {
@@ -4483,7 +4521,7 @@ private:
                 break;
             }
             case ID_BTN_LINK_TRAINER:
-                if (updater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::Trainer)) {
+                if (venompoolUpdater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::Trainer)) {
                     SetToast(T(L"已在默认浏览器打开修改器最新 GitHub Release 页面",
                                L"Opened latest Trainer GitHub Release in default browser"), true);
                 } else {
@@ -4491,13 +4529,13 @@ private:
                 }
                 break;
             case ID_BTN_CHECK_ZHPATCH: {
-                if (!updater_.CheckForUpdateAsync(nrfw::UpdateChannel::ZhPatch)) {
+                if (!venompoolUpdater_.CheckForUpdateAsync(nrfw::UpdateChannel::ZhPatch)) {
                     SetToast(T(L"汉化包更新检测正在进行中，请稍候", L"ZH Patch update check already in progress"), true);
                 }
                 break;
             }
             case ID_BTN_APPLY_ZHPATCH: {
-                if (updater_.OpenExternalDownloadLink(nrfw::UpdateChannel::ZhPatch)) {
+                if (venompoolUpdater_.OpenExternalDownloadLink(nrfw::UpdateChannel::ZhPatch)) {
                     SetToast(T(L"已在默认浏览器打开汉化包夸克网盘页面",
                                L"Opened ZH Patch Quark Drive page in browser"), true);
                 } else {
@@ -4506,7 +4544,7 @@ private:
                 break;
             }
             case ID_BTN_ZH_HOTRELOAD: {
-                if (updater_.TriggerZhPatchHotReloadAsync()) {
+                if (venompoolUpdater_.TriggerZhPatchHotReloadAsync()) {
                     SetToast(T(L"正在后台向游戏发送 F9 热重载指令...", L"Sending F9 hot-reload signal to game..."), true);
                 } else {
                     SetToast(T(L"F9 热重载指令正在执行中，请稍候", L"F9 hot-reload already in progress"), true);
@@ -4514,7 +4552,7 @@ private:
                 break;
             }
             case ID_BTN_LINK_ZHPATCH:
-                if (updater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::ZhPatch)) {
+                if (venompoolUpdater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::ZhPatch)) {
                     SetToast(T(L"已在默认浏览器打开汉化包最新 GitHub Release 页面",
                                L"Opened latest ZH Patch GitHub Release in default browser"), true);
                 } else {
@@ -4522,8 +4560,8 @@ private:
                 }
                 break;
             case ID_BTN_REFRESH_LOCAL:
-                updater_.RefreshLocalState();
-                updaterSnap_ = updater_.GetSnapshot();
+                venompoolUpdater_.RefreshLocalState();
+                updaterSnap_ = venompoolUpdater_.GetSnapshot();
                 if (GetFocus() != hEditGameDir_) {
                     SetWindowTextW(hEditGameDir_,
                                    (!updaterSnap_.config.gameDirOverride.empty()
@@ -4537,8 +4575,8 @@ private:
                 break;
             case ID_BTN_SAVE_GAME_DIR: {
                 std::wstring dir = GetEditText(hEditGameDir_);
-                const bool saved = updater_.SetGameDirOverride(dir);
-                updaterSnap_ = updater_.GetSnapshot();
+                const bool saved = venompoolUpdater_.SetGameDirOverride(dir);
+                updaterSnap_ = venompoolUpdater_.GetSnapshot();
                 InvalidateRect(hwnd_, &layout_.zhUpdCard, FALSE);
                 InvalidateRect(hwnd_, &layout_.configCard, FALSE);
                 if (!saved) {
@@ -4606,6 +4644,7 @@ private:
 
         RECT hdrBand = { layout_.headerRc.left, layout_.headerRc.top, layout_.headerRc.right, layout_.headerDivider.bottom };
         if (overlaps(hdrBand)) PaintHeader(hdc);
+        if (overlaps(layout_.moonknightFreewareBannerRc)) PaintMoonKnightVenompoolBanner(hdc);
 
         if (activeTab_ == ActiveTab::Core) {
             if (overlaps(layout_.vitalsCard))   PaintVitalsCard(hdc);
@@ -4631,7 +4670,7 @@ private:
 
     void PaintHeader(HDC hdc) {
         if (!DrawUiSprite(hdc, nrfw::UiSprite::LogoHorizontal, layout_.logoRc, 245, true)) {
-            DrawTextStyled(hdc, T(L"恶意不息 · Open Beta", L"NRFW · Open Beta"), layout_.logoRc, fonts_.title, kAccentGold,
+            DrawTextStyled(hdc, T(L"恶意不息 · Open Beta", L"NRFW · Open Beta"), layout_.logoRc, venompoolFonts_.title, kAccentGold,
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         }
 
@@ -4664,7 +4703,7 @@ private:
             }
         }
         RECT stRc = { sp.left + S(21), sp.top, sp.right - S(6), sp.bottom };
-        DrawTextStyled(hdc, statusStr.c_str(), stRc, fonts_.smallBold,
+        DrawTextStyled(hdc, statusStr.c_str(), stRc, venompoolFonts_.smallBold,
                        snapshot_.inWorld ? kTextPrimary : kTextSecondary,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -4674,28 +4713,45 @@ private:
         }
     }
 
+    void PaintMoonKnightVenompoolBanner(HDC hdc) {
+        const RECT& rc = layout_.moonknightFreewareBannerRc;
+        if (rc.right <= rc.left || rc.bottom <= rc.top) return;
+
+        DrawRoundRect(hdc, rc, S(5), kMoonKnightBannerBg, kVenompoolBannerBorder, 1);
+
+        RECT accentBar = { rc.left + S(1), rc.top + S(3), rc.left + S(5), rc.bottom - S(3) };
+        FillSolidRect(hdc, accentBar, kAccentGold);
+
+        const std::wstring bannerText =
+            moonknight_venompool::provenance::ResolveVerifiedFreewareBanner(isEn_);
+        RECT txtRc = { rc.left + S(12), rc.top, rc.right - S(10), rc.bottom };
+        DrawTextStyled(hdc, bannerText.c_str(), txtRc, venompoolFonts_.smallBold,
+                       kMoonKnightBannerText,
+                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
     void PaintVitalsCard(HDC hdc) {
         const RECT& rc = layout_.vitalsCard;
         RECT subRc = { rc.left + S(100), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"实时状态", L"Live Vitals"), fonts_, dpi_, subRc.left - S(8));
+        DrawCardPanel(hdc, rc, T(L"实时状态", L"Live Vitals"), venompoolFonts_, dpi_, subRc.left - S(8));
         std::wstring vitalsSub = snapshot_.inWorld
             ? (std::wstring(T(L"20Hz 实时监控 · v", L"20Hz Live · v")) + nrfw::kTrainerVersion)
             : (std::wstring(T(L"等待进入世界 · v", L"Waiting for World · v")) + nrfw::kTrainerVersion);
         DrawTextStyled(hdc, vitalsSub.c_str(),
-                       subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                       subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         auto drawPainterlyVital = [&](const wchar_t* label, const RECT& barRc,
                                       float cur, float maxVal,
                                       nrfw::UiSprite backSp, nrfw::UiSprite fillSp,
                                       COLORREF fbMain, COLORREF fbTop) {
             RECT lblRc = { rc.left + S(14), barRc.top - S(4), barRc.left - S(4), barRc.bottom + S(4) };
-            DrawTextStyled(hdc, label, lblRc, fonts_.body, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, label, lblRc, venompoolFonts_.body, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             float ratio = (snapshot_.inWorld && maxVal > 0.0f) ? std::clamp(cur / maxVal, 0.0f, 1.0f) : 0.0f;
-            if (assets_.IsLoaded()) {
+            if (moonknightAssets_.IsLoaded()) {
                 DrawUiSprite(hdc, backSp, barRc, 235, false);
                 if (ratio > 0.001f) {
-                    assets_.DrawSpriteBarFill(hdc, nrfw::GetUiSpriteAssetIndex(fillSp), barRc, ratio, 255);
+                    moonknightAssets_.DrawSpriteBarFill(hdc, nrfw::GetUiSpriteAssetIndex(fillSp), barRc, ratio, 255);
                 }
             } else {
                 DrawVitalBar(hdc, barRc, ratio, fbMain, fbTop, dpi_);
@@ -4703,7 +4759,7 @@ private:
 
             std::wstring valStr = FormatVitalPair(cur, maxVal, snapshot_.inWorld);
             RECT valRc = { barRc.right + S(6), barRc.top - S(4), rc.right - S(14), barRc.bottom + S(4) };
-            DrawTextStyled(hdc, valStr.c_str(), valRc, fonts_.monoBold,
+            DrawTextStyled(hdc, valStr.c_str(), valRc, venompoolFonts_.monoBold,
                            snapshot_.inWorld ? kTextPrimary : kTextMuted,
                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         };
@@ -4719,45 +4775,45 @@ private:
     void PaintTogglesCard(HDC hdc) {
         const RECT& rc = layout_.togglesCard;
         RECT subRc = { rc.left + S(120), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"实时保护开关", L"Real-Time Toggles"), fonts_, dpi_, subRc.left - S(8));
+        DrawCardPanel(hdc, rc, T(L"实时保护开关", L"Real-Time Toggles"), venompoolFonts_, dpi_, subRc.left - S(8));
         DrawTextStyled(hdc, T(L"全局热键 F1–F6 · 避让 F8/F9", L"Global Hotkeys F1–F6 · Avoids F8/F9"),
-                       subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                       subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         RECT footRc = { rc.left + S(14), rc.bottom - S(23), rc.right - S(14), rc.bottom - S(5) };
         DrawTextStyled(hdc, T(L"关闭开关或退出时自动恢复默认状态与原始标记",
                               L"Original flags & default behavior restored on toggle-off/exit"),
-                       footRc, fonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                       footRc, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
     void PaintLevelCard(HDC hdc) {
         const RECT& rc = layout_.levelCard;
         RECT liveRc = { rc.left + S(110), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"角色等级编辑", L"Level Editor"), fonts_, dpi_, liveRc.left - S(8));
+        DrawCardPanel(hdc, rc, T(L"角色等级编辑", L"Level Editor"), venompoolFonts_, dpi_, liveRc.left - S(8));
 
         std::wstring liveLv = (snapshot_.inWorld && snapshot_.level > 0)
             ? (std::wstring(T(L"当前 Lv.", L"Lv.")) + std::to_wstring(snapshot_.level) + L"  ·  XP: " + FormatNumberWithCommas(snapshot_.experience))
             : T(L"当前 Lv.—  ·  XP: —", L"Lv.—  ·  XP: —");
-        DrawTextStyled(hdc, liveLv.c_str(), liveRc, fonts_.monoBold,
+        DrawTextStyled(hdc, liveLv.c_str(), liveRc, venompoolFonts_.monoBold,
                        snapshot_.inWorld ? kTextPrimary : kTextMuted,
                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         RECT lblRc = { rc.left + S(14), layout_.levelEditFrame.top, layout_.levelEditFrame.left - S(4), layout_.levelEditFrame.bottom };
-        DrawTextStyled(hdc, T(L"目标等级 (1–60):", L"Target Lv (1–60):"), lblRc, fonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, T(L"目标等级 (1–60):", L"Target Lv (1–60):"), lblRc, venompoolFonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         DrawRoundRect(hdc, layout_.levelEditFrame, S(5), kBgInput,
                       (GetFocus() == hEditLevel_) ? kAccentGold : kBorderSubtle, 1);
 
         RECT noteRc = { rc.left + S(14), rc.bottom - S(26), rc.right - S(14), rc.bottom - S(7) };
         DrawTextStyled(hdc, T(L"改级后自动重算属性；HUD 经验条在下次获取经验或切菜单后刷新",
                               L"Stats recalculate next tick; HUD XP bar refreshes on XP gain or menu"),
-                       noteRc, fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                       noteRc, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
     void PaintInsightsCard(HDC hdc) {
         const RECT& rc = layout_.insightsCard;
         RECT subRc = { rc.left + S(178), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-        DrawCardPanel(hdc, rc, T(L"职业洞察编辑 · 24 职业", L"Class Insights · 24"), fonts_, dpi_, subRc.left - S(8));
+        DrawCardPanel(hdc, rc, T(L"职业洞察编辑 · 24 职业", L"Class Insights · 24"), venompoolFonts_, dpi_, subRc.left - S(8));
         DrawTextStyled(hdc, T(L"上限 60000 · 切换职业页刷新游戏内显示", L"Cap 60,000 · Reopen Class UI to refresh"),
-                       subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                       subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         const RECT& ab = layout_.activeBanner;
         DrawRoundRect(hdc, ab, S(6), kBgCardElevated, kBorderGold, 1);
@@ -4767,8 +4823,8 @@ private:
         int32_t activeCrest = (snapshot_.inWorld && snapshot_.activeClassId > 0)
             ? nrfw::FindClassIconAssetIndex(snapshot_.activeClassId)
             : -1;
-        if (activeCrest >= 0 && assets_.IsLoaded()) {
-            assets_.DrawSprite(hdc, static_cast<uint32_t>(activeCrest), crestRc, 255, true, true);
+        if (activeCrest >= 0 && moonknightAssets_.IsLoaded()) {
+            moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(activeCrest), crestRc, 255, true, true);
         } else {
             DrawUiSprite(hdc, nrfw::UiSprite::NavTabClasses, crestRc, 160, true);
         }
@@ -4788,10 +4844,10 @@ private:
         const int textRight = layout_.activeEditFrame.left - S(6);
         RECT abTop = { crestRc.right + S(8), ab.top + S(8),  textRight, ab.top + S(30) };
         RECT abBot = { crestRc.right + S(8), ab.top + S(30), textRight, ab.bottom - S(6) };
-        DrawTextStyled(hdc, activeTitle.c_str(), abTop, fonts_.bodyBold,
+        DrawTextStyled(hdc, activeTitle.c_str(), abTop, venompoolFonts_.bodyBold,
                        (snapshot_.inWorld && snapshot_.activeClassId > 0) ? kAccentGold : kTextMuted,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        DrawTextStyled(hdc, activePts.c_str(), abBot, fonts_.mono,
+        DrawTextStyled(hdc, activePts.c_str(), abBot, venompoolFonts_.mono,
                        snapshot_.inWorld ? kTextPrimary : kTextMuted,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -4811,15 +4867,15 @@ private:
         const int col3 = baseX + (listW * (isEn_ ? 76 : 75)) / 100;
         const int col4 = baseX + listW - S(8);
 
-        DrawTextStyled(hdc, T(L"职业 (含徽章)", L"Class"),       { col0, ch.top, col1, ch.bottom }, fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, T(L"阵营",          L"Faction"),     { col1, ch.top, col2, ch.bottom }, fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, T(L"状态",          L"Status"),      { col2, ch.top, col3, ch.bottom }, fonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, T(L"当前 / 累计",   L"Cur / Total"), { col3, ch.top, col4, ch.bottom }, fonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, T(L"职业 (含徽章)", L"Class"),       { col0, ch.top, col1, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, T(L"阵营",          L"Faction"),     { col1, ch.top, col2, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, T(L"状态",          L"Status"),      { col2, ch.top, col3, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, T(L"当前 / 累计",   L"Cur / Total"), { col3, ch.top, col4, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         DrawRoundRect(hdc, layout_.listFrame, S(4), kBgInput, kBorderSubtle, 1);
 
         RECT clsLblRc = { rc.left + S(14), layout_.classEditFrame.top, layout_.classEditFrame.left - S(4), layout_.classEditFrame.bottom };
-        DrawTextStyled(hdc, T(L"洞察点数:", L"Insights:"), clsLblRc, fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, T(L"洞察点数:", L"Insights:"), clsLblRc, venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         DrawRoundRect(hdc, layout_.classEditFrame, S(5), kBgInput,
                       (GetFocus() == hEditClassInsight_) ? kAccentGold : kBorderSubtle, 1);
     }
@@ -4853,14 +4909,14 @@ private:
         {
             const RECT& rc = layout_.heroCard;
             RECT subRc = { rc.left + S(120), rc.top + S(9), rc.right - S(14), rc.top + S(28) };
-            DrawCardPanel(hdc, rc, T(L"当前选中物品", L"Selected Item"), fonts_, dpi_, subRc.left - S(8));
+            DrawCardPanel(hdc, rc, T(L"当前选中物品", L"Selected Item"), venompoolFonts_, dpi_, subRc.left - S(8));
 
             std::wstring sub = snapshot_.inWorld
                 ? (isEn_
                     ? (std::to_wstring(snapshot_.bagItems.size()) + L" bag items · Click stackables to edit qty")
                     : (L"背包共 " + std::to_wstring(snapshot_.bagItems.size()) + L" 件 · 点击左侧格子可直接改数量"))
                 : T(L"进入游戏世界后实时同步", L"Syncs live once in world");
-            DrawTextStyled(hdc, sub.c_str(), subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextStyled(hdc, sub.c_str(), subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             const auto* bagItem = GetSelectedBagItem();
             const RECT& tile = layout_.heroTileRc;
@@ -4872,8 +4928,8 @@ private:
                 }
                 RECT iconRc = { tile.left + S(6), tile.top + S(6), tile.right - S(6), tile.bottom - S(6) };
                 int32_t iconIdx = nrfw::FindItemIconAssetIndex(bagItem->itemGuid);
-                if (iconIdx >= 0 && assets_.IsLoaded()) {
-                    assets_.DrawSprite(hdc, static_cast<uint32_t>(iconIdx), iconRc, 255, true, false);
+                if (iconIdx >= 0 && moonknightAssets_.IsLoaded()) {
+                    moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(iconIdx), iconRc, 255, true, false);
                 }
                 if (bagItem->equipped) {
                     RECT eqRc = { tile.left + S(3), tile.top + S(3), tile.left + S(20), tile.top + S(20) };
@@ -4936,21 +4992,21 @@ private:
                 }
 
                 DrawTextStyled(hdc, primaryName.c_str(), { tx, tile.top - S(2), tr, tile.top + S(20) },
-                               fonts_.title, RarityColor(bagItem->rarity), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                               venompoolFonts_.title, RarityColor(bagItem->rarity), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 DrawTextStyled(hdc, subLine.c_str(), { tx, tile.top + S(20), tr, tile.top + S(38) },
-                               fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                               venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 DrawTextStyled(hdc, statLine1.c_str(), { tx, tile.top + S(38), tr, tile.top + S(56) },
-                               fonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                               venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 if (!statLine2.empty()) {
                     DrawTextStyled(hdc, statLine2.c_str(), { tx, tile.top + S(56), tr, tile.bottom + S(6) },
-                                   fonts_.small, stat2Col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                                   venompoolFonts_.small, stat2Col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 }
             } else {
                 DrawRoundRect(hdc, tile, S(5), kBgInput, kBorderSubtle, 1);
                 DrawTextStyled(hdc, T(L"未选中物品（请在左侧物品栏点击任意格子）",
                                       L"No item selected (click any tile on the left)"),
                                { tile.right + S(12), tile.top, rc.right - S(14), tile.bottom },
-                               fonts_.body, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                               venompoolFonts_.body, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
 
             // Row 1 labels & frames
@@ -4958,14 +5014,14 @@ private:
             const bool rarEn = hComboItemRarity_ && IsWindowEnabled(hComboItemRarity_);
             const bool cntEn = hEditItemCount_ && IsWindowEnabled(hEditItemCount_);
             DrawTextStyled(hdc, L"Lv:", { rc.left + S(14), layout_.itemLevelFrame.top, layout_.itemLevelFrame.left - S(2), layout_.itemLevelFrame.bottom },
-                           fonts_.small, lvEn ? kTextSecondary : kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, lvEn ? kTextSecondary : kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.itemLevelFrame, S(4), kBgInput, (lvEn && GetFocus() == hEditItemLevel_) ? kAccentGold : kBorderSubtle, 1);
 
             DrawTextStyled(hdc, T(L"稀有:", L"Rar:"), { layout_.itemLevelFrame.right + S(2), layout_.itemLevelFrame.top, layout_.itemLevelFrame.right + S(34), layout_.itemLevelFrame.bottom },
-                           fonts_.small, rarEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, rarEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
             DrawTextStyled(hdc, T(L"数量:", L"Qty:"), { layout_.itemCountFrame.left - S(34), layout_.itemCountFrame.top, layout_.itemCountFrame.left - S(2), layout_.itemCountFrame.bottom },
-                           fonts_.small, cntEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, cntEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.itemCountFrame, S(4), kBgInput, (cntEn && GetFocus() == hEditItemCount_) ? kAccentGold : kBorderSubtle, 1);
 
             // Row 2 labels & frames (Potential Sockets / Fusion Links / Stored Potential)
@@ -4974,11 +5030,11 @@ private:
             const bool ptsEn  = hEditStoredPot_ && IsWindowEnabled(hEditStoredPot_);
             const wchar_t* sockLbl = (potSocketsComboMode_ == 3) ? T(L"外孔:", L"Ext:") : T(L"孔位:", L"Sock:");
             DrawTextStyled(hdc, sockLbl, { rc.left + S(12), layout_.potSockRect.top, layout_.potSockRect.left - S(2), layout_.potSockRect.bottom },
-                           fonts_.small, sockEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, sockEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawTextStyled(hdc, T(L"融合:", L"Link:"), { layout_.potSockRect.right + S(2), layout_.potLinkRect.top, layout_.potLinkRect.left - S(2), layout_.potLinkRect.bottom },
-                           fonts_.small, linkEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, linkEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawTextStyled(hdc, T(L"潜能:", L"Pts:"), { layout_.potLinkRect.right + S(2), layout_.potStoredFrame.top, layout_.potStoredFrame.left - S(2), layout_.potStoredFrame.bottom },
-                           fonts_.small, ptsEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, ptsEn ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.potStoredFrame, S(4), kBgInput, (ptsEn && GetFocus() == hEditStoredPot_) ? kAccentGold : kBorderSubtle, 1);
         }
 
@@ -4986,7 +5042,7 @@ private:
         const RECT& dc = layout_.rightDetailCard;
         if (rightMode_ == RightItemsMode::Spawn) {
             RECT subRc = { dc.left + S(148), dc.top + S(9), dc.right - S(14), dc.top + S(28) };
-            DrawCardPanel(hdc, dc, T(L"刷装备 / 添加物品", L"Item Spawner"), fonts_, dpi_, subRc.left - S(8));
+            DrawCardPanel(hdc, dc, T(L"刷装备 / 添加物品", L"Item Spawner"), venompoolFonts_, dpi_, subRc.left - S(8));
             const wchar_t* spawnerSub = T(L"满格自动掉地 · 支持替换", L"Overflow drops · or replace");
             COLORREF spawnerSubCol = kTextSecondary;
             if (snapshot_.inWorld) {
@@ -4999,31 +5055,31 @@ private:
                 }
             }
             DrawTextStyled(hdc, spawnerSub,
-                           subRc, fonts_.small, spawnerSubCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                           subRc, venompoolFonts_.small, spawnerSubCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             DrawTextStyled(hdc, T(L"搜物品:", L"Find:"), { dc.left + S(14), layout_.catSearchFrame.top, layout_.catSearchFrame.left - S(2), layout_.catSearchFrame.bottom },
-                           fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.catSearchFrame, S(4), kBgInput, (GetFocus() == hEditCatalogSearch_) ? kAccentGold : kBorderSubtle, 1);
 
             std::wstring cntText = isEn_
                 ? (std::to_wstring(filteredCatalogItems_.size()) + L" hits")
                 : (L"匹配 " + std::to_wstring(filteredCatalogItems_.size()));
             DrawTextStyled(hdc, cntText.c_str(), { dc.right - S(86), layout_.catSearchFrame.top, dc.right - S(14), layout_.catSearchFrame.bottom },
-                           fonts_.mono, kAccentGold, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.mono, kAccentGold, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.catListFrame, S(4), kBgInput, kBorderSubtle, 1);
 
             DrawTextStyled(hdc, T(L"数量:", L"Qty:"), { dc.left + S(14), layout_.giveCountFrame.top, layout_.giveCountFrame.left - S(2), layout_.giveCountFrame.bottom },
-                           fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.giveCountFrame, S(4), kBgInput, (GetFocus() == hEditGiveCount_) ? kAccentGold : kBorderSubtle, 1);
 
             const bool giveLvEnabled = hEditGiveLevel_ && IsWindowEnabled(hEditGiveLevel_);
             const bool giveRarEnabled = hComboGiveRarity_ && IsWindowEnabled(hComboGiveRarity_);
             DrawTextStyled(hdc, T(L"等级:", L"Lv:"), { layout_.giveLevelFrame.left - S(34), layout_.giveLevelFrame.top, layout_.giveLevelFrame.left - S(2), layout_.giveLevelFrame.bottom },
-                           fonts_.small, giveLvEnabled ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, giveLvEnabled ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.giveLevelFrame, S(4), kBgInput, (giveLvEnabled && GetFocus() == hEditGiveLevel_) ? kAccentGold : kBorderSubtle, 1);
 
             DrawTextStyled(hdc, T(L"品质:", L"Rar:"), { layout_.giveLevelFrame.right + S(4), layout_.giveLevelFrame.top, layout_.giveLevelFrame.right + S(34), layout_.giveLevelFrame.bottom },
-                           fonts_.small, giveRarEnabled ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, giveRarEnabled ? kTextSecondary : kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
             std::wstring infoText;
             COLORREF infoCol = kTextSecondary;
@@ -5065,27 +5121,27 @@ private:
                 infoText = T(L"提示：支持多关键词搜索；“添加到背包”无需先选左侧槽位",
                              L"Tip: Give Item works without selecting a bag slot first");
             }
-            DrawTextStyled(hdc, infoText.c_str(), layout_.transformInfoRc, fonts_.small, infoCol,
+            DrawTextStyled(hdc, infoText.c_str(), layout_.transformInfoRc, venompoolFonts_.small, infoCol,
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else {
             RECT subRc = { dc.left + S(160), dc.top + S(9), dc.right - S(14), dc.top + S(28) };
-            DrawCardPanel(hdc, dc, T(L"装备词条搜索与编辑", L"Affix Search & Editor"), fonts_, dpi_, subRc.left - S(8));
+            DrawCardPanel(hdc, dc, T(L"装备词条搜索与编辑", L"Affix Search & Editor"), venompoolFonts_, dpi_, subRc.left - S(8));
             DrawTextStyled(hdc, T(L"搜属性词条 (暴击/生命/攻击/专注/吸血)", L"Search stats (crit / health / attack / focus)"),
-                           subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                           subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
             std::wstring curHdr = std::wstring(T(L"当前装备词条 (", L"Equipped Affixes (")) +
                                   std::to_wstring(workingAffixes_.size()) + L"/6)";
             if (workingAffixesDirty_) curHdr += T(L" · 未保存", L" · Unsaved");
-            DrawTextStyled(hdc, curHdr.c_str(), layout_.curAffixHeaderRc, fonts_.smallBold,
+            DrawTextStyled(hdc, curHdr.c_str(), layout_.curAffixHeaderRc, venompoolFonts_.smallBold,
                            workingAffixesDirty_ ? kAccentGold : kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.curAffixListFrame, S(4), kBgInput, kBorderSubtle, 1);
 
             DrawTextStyled(hdc, T(L"阶:", L"T:"), { layout_.affixTierFrame.left - S(20), layout_.affixTierFrame.top, layout_.affixTierFrame.left - S(2), layout_.affixTierFrame.bottom },
-                           fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.affixTierFrame, S(4), kBgInput, (GetFocus() == hEditAffixTier_) ? kAccentGold : kBorderSubtle, 1);
 
             DrawTextStyled(hdc, T(L"升华:", L"Ex:"), { layout_.affixExaltFrame.left - S(32), layout_.affixExaltFrame.top, layout_.affixExaltFrame.left - S(2), layout_.affixExaltFrame.bottom },
-                           fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.affixExaltFrame, S(4), kBgInput, (GetFocus() == hEditAffixExalt_) ? kAccentGold : kBorderSubtle, 1);
 
             if (!DrawUiSprite(hdc, nrfw::UiSprite::DividerInventory, layout_.affixDividerRc, 190, false)) {
@@ -5094,7 +5150,7 @@ private:
             }
 
             DrawTextStyled(hdc, T(L"搜词条:", L"Affix:"), { dc.left + S(14), layout_.affixSearchFrame.top, layout_.affixSearchFrame.left - S(2), layout_.affixSearchFrame.bottom },
-                           fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                           venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawRoundRect(hdc, layout_.affixSearchFrame, S(4), kBgInput, (GetFocus() == hEditAffixSearch_) ? kAccentGold : kBorderSubtle, 1);
             DrawRoundRect(hdc, layout_.catAffixListFrame, S(4), kBgInput, kBorderSubtle, 1);
         }
@@ -5107,7 +5163,7 @@ private:
         {
             const RECT& rc = layout_.shortcutFilterCard;
             RECT subRc = { rc.left + S(252), rc.top + S(9), rc.right - padX, rc.top + S(28) };
-            DrawCardPanel(hdc, rc, T(L"附近捷径雷达 · 原生互动", L"Nearby Shortcuts · Native Trigger"), fonts_, dpi_, subRc.left - S(8));
+            DrawCardPanel(hdc, rc, T(L"附近捷径雷达 · 原生互动", L"Nearby Shortcuts · Native Trigger"), venompoolFonts_, dpi_, subRc.left - S(8));
 
             std::wstring subText;
             COLORREF subCol = kTextSecondary;
@@ -5137,7 +5193,7 @@ private:
                     : T(L"  ·  原生桥未就绪", L"  ·  Sim Bridge N/A");
                 subCol = snapshot_.shortcutBridgeReady ? kStatusConnected : kStatusWaiting;
             }
-            DrawTextStyled(hdc, subText.c_str(), subRc, fonts_.small, subCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextStyled(hdc, subText.c_str(), subRc, venompoolFonts_.small, subCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             DrawUiSprite(hdc, nrfw::UiSprite::IconSearch, layout_.scSearchIconRc, 220, true);
             DrawRoundRect(hdc, layout_.scSearchFrame, S(4), kBgInput, (GetFocus() == hEditScSearch_) ? kAccentGold : kBorderSubtle, 1);
@@ -5154,7 +5210,7 @@ private:
                          L" / 共 " + std::to_wstring(shortcutTotalInRadius_) +
                          L"（未开 " + std::to_wstring(shortcutClosedInRadius_) + L"）";
             }
-            DrawTextStyled(hdc, cntStr.c_str(), layout_.scCountRc, fonts_.mono,
+            DrawTextStyled(hdc, cntStr.c_str(), layout_.scCountRc, venompoolFonts_.mono,
                            shortcutClosedInRadius_ > 0 ? kAccentGold : kTextSecondary,
                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
@@ -5163,9 +5219,9 @@ private:
         {
             const RECT& rc = layout_.shortcutListCard;
             RECT subRc = { rc.left + S(236), rc.top + S(9), rc.right - padX, rc.top + S(28) };
-            DrawCardPanel(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Interactable Shortcuts"), fonts_, dpi_, subRc.left - S(8));
+            DrawCardPanel(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Interactable Shortcuts"), venompoolFonts_, dpi_, subRc.left - S(8));
             DrawTextStyled(hdc, T(L"按距离升序 · 双击条目直接触发游戏原生交互", L"Sorted by distance · Double-click any row to trigger"),
-                           subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                           subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             const RECT& ch = layout_.shortcutColHeader;
             const int baseX = layout_.shortcutListFrame.left + 1;
@@ -5175,10 +5231,10 @@ private:
             const int colDist = baseX + listW - S(230);
             const int colStat = baseX + listW - S(86);
 
-            DrawTextStyled(hdc, T(L"类型", L"Kind"),               { colKind, ch.top, colDesc - S(4), ch.bottom }, fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawTextStyled(hdc, T(L"捷径与地标描述 / 区域", L"Shortcut & Landmark / Zone"), { colDesc, ch.top, colDist - S(6), ch.bottom }, fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawTextStyled(hdc, T(L"距离 · 方位 · 高度", L"Dist · Dir · Height"), { colDist, ch.top, colStat - S(6), ch.bottom }, fonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            DrawTextStyled(hdc, T(L"状态", L"State"),              { colStat, ch.top, baseX + listW - S(6), ch.bottom }, fonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"类型", L"Kind"),               { colKind, ch.top, colDesc - S(4), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"捷径与地标描述 / 区域", L"Shortcut & Landmark / Zone"), { colDesc, ch.top, colDist - S(6), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"距离 · 方位 · 高度", L"Dist · Dir · Height"), { colDist, ch.top, colStat - S(6), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"状态", L"State"),              { colStat, ch.top, baseX + listW - S(6), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             DrawRoundRect(hdc, layout_.shortcutListFrame, S(4), kBgInput, kBorderSubtle, 1);
 
@@ -5187,7 +5243,7 @@ private:
                     ? T(L"尚未进入游戏世界 · 请先在游戏内加载存档", L"Not in game world yet — load a realm first")
                     : T(L"当前半径与筛选条件下未发现捷径（可调大扫描半径或取消「仅核心捷径/仅未开启」）",
                         L"No shortcuts in current radius/filter (try widening radius or toggling filters)");
-                DrawTextStyled(hdc, emptyMsg, layout_.shortcutListFrame, fonts_.body, kTextMuted,
+                DrawTextStyled(hdc, emptyMsg, layout_.shortcutListFrame, venompoolFonts_.body, kTextMuted,
                                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
         }
@@ -5211,7 +5267,7 @@ private:
                 std::wstring titleLine = std::wstring(L"[") + ShortcutKindShortName(kIdx, isEn_) + L"] " + desc;
                 COLORREF titleCol = sel->isDisabled ? kTextMuted : (sel->isOpen ? kStatusConnected : kAccentGold);
                 DrawTextStyled(hdc, titleLine.c_str(), { inL, rc.top + S(10), textR, rc.top + S(32) },
-                               fonts_.title, titleCol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                               venompoolFonts_.title, titleCol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
                 wchar_t metaBuf[256]{};
                 const wchar_t* dirStr = CompassDirection(sel->dx, sel->dz, isEn_);
@@ -5222,7 +5278,7 @@ private:
                               static_cast<double>(sel->x), static_cast<double>(sel->y), static_cast<double>(sel->z),
                               sel->instanceGuid);
                 DrawTextStyled(hdc, metaBuf, { inL, rc.top + S(35), textR, rc.top + S(55) },
-                               fonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                               venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
                 std::wstring hintLine;
                 if (sel->isDisabled) {
@@ -5239,12 +5295,12 @@ private:
                                  L"Invokes native TriggerEntity: full animation, SFX, collision update & realm save (zero hero soft-lock).");
                 }
                 DrawTextStyled(hdc, hintLine.c_str(), { inL, rc.top + S(58), textR, rc.bottom - S(8) },
-                               fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                               venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             } else {
                 DrawTextStyled(hdc, T(L"未选中捷径 · 在上方列表选择或直接点击右侧「开启最近未开捷径」",
                                       L"No shortcut selected — pick one above or click Trigger Nearest Closed"),
                                { inL, rc.top + S(14), textR, rc.bottom - S(14) },
-                               fonts_.body, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                               venompoolFonts_.body, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
         }
     }
@@ -5253,14 +5309,14 @@ private:
                                 const wchar_t* title, const nrfw::ChannelUpdateStatus& st,
                                 const std::wstring& extraInfoLine) {
         RECT badgeRc = { cardRc.right - S(124), cardRc.top + S(9), cardRc.right - S(14), cardRc.top + S(28) };
-        DrawCardPanel(hdc, cardRc, title, fonts_, dpi_, badgeRc.left - S(8));
+        DrawCardPanel(hdc, cardRc, title, venompoolFonts_, dpi_, badgeRc.left - S(8));
 
         COLORREF badgeCol = kTextSecondary;
         if (st.phase == nrfw::UpdatePhase::UpdateAvailable) badgeCol = kAccentGold;
         else if (st.phase == nrfw::UpdatePhase::UpToDate) badgeCol = kStatusConnected;
         else if (st.phase == nrfw::UpdatePhase::Error) badgeCol = kStatusOffline;
 
-        DrawTextStyled(hdc, UpdatePhaseBadge(st, isEn_), badgeRc, fonts_.bodyBold, badgeCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, UpdatePhaseBadge(st, isEn_), badgeRc, venompoolFonts_.bodyBold, badgeCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         const int padX = S(14);
         const int inL = cardRc.left + padX;
@@ -5276,7 +5332,7 @@ private:
                                T(L"   ·   GitHub 最新: ", L"   ·   GitHub Latest: ") + remoteV;
         if (st.githubReachable && !st.publishedAt.empty()) verLine += L" (" + st.publishedAt + L")";
         DrawTextStyled(hdc, verLine.c_str(), { inL, cardRc.top + S(42), inR, cardRc.top + S(60) },
-                       fonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                       venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         std::wstring modeLine = st.githubReachable
             ? std::wstring(T(L"更新通道: GitHub Releases (已连通 · 点击更新打开最新 Release) · 夸克网盘",
@@ -5284,11 +5340,11 @@ private:
             : std::wstring(T(L"更新通道: 夸克网盘永久链接（GitHub 连通时自动显示更新按钮）",
                              L"Channel: Quark Drive Link (GitHub Update button appears when reachable)"));
         DrawTextStyled(hdc, modeLine.c_str(), { inL, cardRc.top + S(60), inR, cardRc.top + S(76) },
-                       fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                       venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         if (!extraInfoLine.empty()) {
             DrawTextStyled(hdc, extraInfoLine.c_str(), { inL, cardRc.top + S(76), inR, cardRc.top + S(92) },
-                           fonts_.small, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                           venompoolFonts_.small, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
         float ratio = 0.0f;
@@ -5315,7 +5371,7 @@ private:
                          L"Click 'Check Update' to query GitHub Releases directly. When GitHub is reachable, the Update button appears and opens the latest release.");
         }
         RECT logTxt = { logRc.left + S(10), logRc.top + S(8), logRc.right - S(10), logRc.bottom - S(8) };
-        DrawTextStyled(hdc, bodyText.c_str(), logTxt, fonts_.small,
+        DrawTextStyled(hdc, bodyText.c_str(), logTxt, venompoolFonts_.small,
                        st.lastSuccess ? kTextSecondary : RGB(0xE8, 0x7A, 0x7A),
                        DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
     }
@@ -5353,14 +5409,14 @@ private:
 
         const RECT& cfg = layout_.configCard;
         RECT subRc = { cfg.left + S(210), cfg.top + S(9), cfg.right - S(14), cfg.top + S(28) };
-        DrawCardPanel(hdc, cfg, T(L"游戏目录与夸克永久更新地址", L"Game Folder & Permanent Quark Drive Links"), fonts_, dpi_, subRc.left - S(8));
+        DrawCardPanel(hdc, cfg, T(L"游戏目录与夸克永久更新地址", L"Game Folder & Permanent Quark Drive Links"), venompoolFonts_, dpi_, subRc.left - S(8));
         DrawTextStyled(hdc, T(L"纯单文件直连 GitHub 检测 · 国内始终保留夸克永久链接",
                               L"Direct GitHub check · Permanent Quark Drive links always ready"),
-                       subRc, fonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                       subRc, venompoolFonts_.small, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         const int padX = S(14);
         DrawTextStyled(hdc, T(L"游戏根目录:", L"Game Folder:"), { cfg.left + padX, layout_.gameDirEditFrame.top, layout_.gameDirEditFrame.left - S(4), layout_.gameDirEditFrame.bottom },
-                       fonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                       venompoolFonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         DrawRoundRect(hdc, layout_.gameDirEditFrame, S(5), kBgInput, (GetFocus() == hEditGameDir_) ? kAccentGold : kBorderSubtle, 1);
 
         const int linkTop = layout_.gameDirEditFrame.bottom + S(10);
@@ -5376,15 +5432,20 @@ private:
         std::wstring line2 = std::wstring(T(L"汉化包夸克更新地址（免提取码·覆盖最新）: ",
                                             L"ZH Patch Quark Drive (Permanent): ")) + zhQuark;
 
-        DrawTextStyled(hdc, line1.c_str(), { cfg.left + padX, linkTop, cfg.right - padX, linkTop + S(20) },
-                       fonts_.mono, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        DrawTextStyled(hdc, line2.c_str(), { cfg.left + padX, linkTop + S(22), cfg.right - padX, linkTop + S(42) },
-                       fonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextStyled(hdc, line1.c_str(), { cfg.left + padX, linkTop, cfg.right - padX, linkTop + S(19) },
+                       venompoolFonts_.mono, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextStyled(hdc, line2.c_str(), { cfg.left + padX, linkTop + S(21), cfg.right - padX, linkTop + S(40) },
+                       venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        RECT hintRc = { cfg.left + padX, linkTop + S(46), cfg.right - padX, cfg.bottom - S(8) };
+        const std::wstring copyrightLine =
+            moonknight_venompool::provenance::ResolveVerifiedUpdatesCopyright(isEn_);
+        DrawTextStyled(hdc, copyrightLine.c_str(), { cfg.left + padX, linkTop + S(44), cfg.right - padX, linkTop + S(63) },
+                       venompoolFonts_.smallBold, kVenompoolStampGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        RECT hintRc = { cfg.left + padX, linkTop + S(66), cfg.right - padX, cfg.bottom - S(8) };
         DrawTextStyled(hdc, T(L"说明：启动时自动检测 GitHub，仅当 GitHub 可连通时显示「更新 (GitHub)」按钮并打开最新 Release；游戏目录与语言偏好保存在 %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json。",
                               L"Note: GitHub is checked automatically; the Update (GitHub) button is shown only when GitHub is reachable and opens the latest release. Folder & language preferences save to %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json."),
-                       hintRc, fonts_.small, kTextMuted, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                       hintRc, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
     }
 
     void PaintToastBar(HDC hdc) {
@@ -5395,10 +5456,21 @@ private:
         const int cy = (rc.top + rc.bottom) / 2;
         DrawCircle(hdc, rc.left + S(12), cy, S(3), toastSuccess_ ? kAccentGold : kStatusOffline);
 
-        RECT txtRc = { rc.left + S(22), rc.top, rc.right - S(10), rc.bottom };
-        DrawTextStyled(hdc, toastMessage_.c_str(), txtRc, fonts_.small,
+        const RECT& stampRc = layout_.venompoolStampRc;
+        const int msgRight = (stampRc.left > rc.left + S(120)) ? (stampRc.left - S(10)) : (rc.right - S(10));
+        RECT txtRc = { rc.left + S(22), rc.top, msgRight, rc.bottom };
+        DrawTextStyled(hdc, toastMessage_.c_str(), txtRc, venompoolFonts_.small,
                        toastSuccess_ ? kTextSecondary : RGB(0xE8, 0x7A, 0x7A),
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        if (stampRc.left > rc.left + S(120)) {
+            RECT sepRc = { stampRc.left - S(6), rc.top + S(4), stampRc.left - S(5), rc.bottom - S(4) };
+            FillSolidRect(hdc, sepRc, kBorderSubtle);
+            const std::wstring stampText =
+                moonknight_venompool::provenance::ResolveVerifiedFooterStamp(isEn_);
+            DrawTextStyled(hdc, stampText.c_str(), stampRc, venompoolFonts_.smallBold,
+                           kVenompoolStampGold, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
     }
 
     // ==================== OWNER-DRAW CONTROLS ====================
@@ -5451,7 +5523,7 @@ private:
                 col = kAccentGold;
             }
             RECT txtRc = { rc.left + S(6), rc.top, rc.right - S(4), rc.bottom };
-            DrawTextStyled(dis->hDC, text, txtRc, fonts_.small, col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextStyled(dis->hDC, text, txtRc, venompoolFonts_.small, col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
     }
 
@@ -5508,7 +5580,7 @@ private:
 
             RECT lblRc = { 0, ringSz - S(2), w, h };
             DrawTextStyled(hdc, meta.title.c_str(), lblRc,
-                           meta.active ? fonts_.smallBold : fonts_.small,
+                           meta.active ? venompoolFonts_.smallBold : venompoolFonts_.small,
                            meta.active ? kAccentGold : (meta.hovered ? kTextPrimary : kTextMuted),
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else if (meta.style == ButtonStyle::NavTab) {
@@ -5522,7 +5594,7 @@ private:
             }
 
             int textX = S(5);
-            if (meta.iconNormal != nrfw::UiSprite::Count && assets_.IsLoaded()) {
+            if (meta.iconNormal != nrfw::UiSprite::Count && moonknightAssets_.IsLoaded()) {
                 const int icSz = S(16);
                 RECT icRc = { S(7), (h - icSz) / 2, S(7) + icSz, (h + icSz) / 2 };
                 DrawUiSprite(hdc, meta.iconNormal, icRc, meta.active ? 255 : 175, true);
@@ -5531,8 +5603,8 @@ private:
             RECT txtRc = { textX, 0, w - S(5), h };
             const bool compactTab = isEn_ || (w < S(104));
             HFONT tabFont = compactTab
-                ? (meta.active ? fonts_.smallBold : fonts_.small)
-                : (meta.active ? fonts_.bodyBold  : fonts_.body);
+                ? (meta.active ? venompoolFonts_.smallBold : venompoolFonts_.small)
+                : (meta.active ? venompoolFonts_.bodyBold  : venompoolFonts_.body);
             DrawTextStyled(hdc, meta.title.c_str(), txtRc, tabFont,
                            meta.active ? kAccentGold : kTextSecondary,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -5546,7 +5618,7 @@ private:
             DrawRoundRect(hdc, local, S(6), fill, border, 1);
             RECT subTxtRc = { S(6), 0, w - S(6), h };
             DrawTextStyled(hdc, meta.title.c_str(), subTxtRc,
-                           meta.active ? fonts_.smallBold : fonts_.small,
+                           meta.active ? venompoolFonts_.smallBold : venompoolFonts_.small,
                            meta.active ? kAccentGold : kTextSecondary,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else if (meta.style == ButtonStyle::ToggleTile) {
@@ -5559,13 +5631,13 @@ private:
             RECT hkRc = { S(8), S(5), S(38), h - S(5) };
             DrawRoundRect(hdc, hkRc, S(4), meta.active ? kAccentGoldDim : kBgInput,
                           meta.active ? kBorderGold : kBorderSubtle, 1);
-            DrawTextStyled(hdc, meta.hotkeyLabel ? meta.hotkeyLabel : L"", hkRc, fonts_.monoBold,
+            DrawTextStyled(hdc, meta.hotkeyLabel ? meta.hotkeyLabel : L"", hkRc, venompoolFonts_.monoBold,
                            meta.active ? kAccentGold : kTextSecondary, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             const int swW = S(36), swH = S(18);
             RECT swRc = { w - S(10) - swW, (h - swH) / 2, w - S(10), (h + swH) / 2 };
             RECT lblRc = { hkRc.right + S(10), 0, swRc.left - S(6), h };
-            DrawTextStyled(hdc, meta.title.c_str(), lblRc, meta.active ? fonts_.bodyBold : fonts_.body,
+            DrawTextStyled(hdc, meta.title.c_str(), lblRc, meta.active ? venompoolFonts_.bodyBold : venompoolFonts_.body,
                            meta.active ? kTextPrimary : kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             DrawRoundRect(hdc, swRc, swH / 2, meta.active ? kSwitchTrackOn : kSwitchTrackOff,
@@ -5580,27 +5652,27 @@ private:
             COLORREF border = meta.active ? kAccentGold : (meta.hovered ? kBorderHover : kBorderSubtle);
             DrawRoundRect(hdc, local, S(6), fill, border, 1);
             const wchar_t* label = meta.active ? T(L"★ 已置顶", L"★ Pinned") : T(L"☆ 置顶", L"☆ Pin");
-            DrawTextStyled(hdc, label, local, fonts_.small,
+            DrawTextStyled(hdc, label, local, venompoolFonts_.small,
                            meta.active ? kAccentGold : kTextSecondary, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else if (meta.style == ButtonStyle::LangPill) {
             COLORREF fill = pressed ? kBtnPressed : (meta.hovered ? kBtnHover : kBgCard);
             COLORREF border = meta.hovered ? kAccentGold : kBorderGold;
             DrawRoundRect(hdc, local, S(6), fill, border, 1);
-            DrawTextStyled(hdc, meta.title.c_str(), local, fonts_.smallBold, kAccentGold,
+            DrawTextStyled(hdc, meta.title.c_str(), local, venompoolFonts_.smallBold, kAccentGold,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else if (meta.style == ButtonStyle::PrimaryGold) {
             COLORREF fill = disabled ? kBtnBg : (pressed ? kBtnPrimaryPress : (meta.hovered ? kBtnPrimaryHover : kBtnPrimaryBg));
             COLORREF border = disabled ? kBorderSubtle : kAccentGold;
             COLORREF txtCol = disabled ? kTextMuted : kTextDark;
             DrawRoundRect(hdc, local, S(5), fill, border, 1);
-            DrawTextStyled(hdc, meta.title.c_str(), local, fonts_.smallBold, txtCol,
+            DrawTextStyled(hdc, meta.title.c_str(), local, venompoolFonts_.smallBold, txtCol,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else {
             COLORREF fill = disabled ? kBgInput : (pressed ? kBtnPressed : (meta.hovered ? kBtnHover : kBtnBg));
             COLORREF border = disabled ? kBorderSubtle : (meta.hovered ? kBorderHover : kBorderSubtle);
             COLORREF txtCol = disabled ? kTextMuted : kTextPrimary;
             DrawRoundRect(hdc, local, S(5), fill, border, 1);
-            DrawTextStyled(hdc, meta.title.c_str(), local, fonts_.small, txtCol,
+            DrawTextStyled(hdc, meta.title.c_str(), local, venompoolFonts_.small, txtCol,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
@@ -5645,8 +5717,8 @@ private:
         const int icoSz = S(22);
         RECT icoRc = { S(8), (h - icoSz) / 2, S(8) + icoSz, (h + icoSz) / 2 };
         int32_t crestIdx = nrfw::FindClassIconAssetIndex(cls.classId);
-        if (crestIdx >= 0 && assets_.IsLoaded()) {
-            assets_.DrawSprite(hdc, static_cast<uint32_t>(crestIdx), icoRc, 255, true, true);
+        if (crestIdx >= 0 && moonknightAssets_.IsLoaded()) {
+            moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(crestIdx), icoRc, 255, true, true);
         }
 
         const int col0 = icoRc.right + S(6);
@@ -5664,10 +5736,10 @@ private:
                 : (std::wstring(cls.nameZh) + L" " + cls.nameEn);
         }
         DrawTextStyled(hdc, nameText.c_str(), { col0, 0, col1 - S(4), h },
-                       isActive ? fonts_.bodyBold : fonts_.body,
+                       isActive ? venompoolFonts_.bodyBold : venompoolFonts_.body,
                        isActive ? kAccentGold : kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawTextStyled(hdc, isEn_ ? cls.factionEn : cls.factionZh, { col1, 0, col2 - S(4), h },
-                       fonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                       venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         const wchar_t* discText = L"—";
         COLORREF discCol = kTextMuted;
@@ -5675,7 +5747,7 @@ private:
             discText = live->discovered ? T(L"已发现", L"Discovered") : T(L"未发现", L"Locked");
             discCol = live->discovered ? kStatusConnected : kTextMuted;
         }
-        DrawTextStyled(hdc, discText, { col2, 0, col3 - S(4), h }, fonts_.small, discCol, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, discText, { col2, 0, col3 - S(4), h }, venompoolFonts_.small, discCol, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         std::wstring ptsText = L"— / —";
         COLORREF ptsCol = kTextMuted;
@@ -5683,7 +5755,7 @@ private:
             ptsText = std::to_wstring(live->currentPoints) + L" / " + std::to_wstring(live->totalPoints);
             ptsCol = (live->currentPoints > 0) ? kAccentGold : kTextPrimary;
         }
-        DrawTextStyled(hdc, ptsText.c_str(), { col3, 0, col4, h }, fonts_.mono, ptsCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, ptsText.c_str(), { col3, 0, col4, h }, venompoolFonts_.mono, ptsCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
@@ -5723,8 +5795,8 @@ private:
         const int icoSz = S(24);
         RECT icoRc = { S(8), (h - icoSz) / 2, S(8) + icoSz, (h + icoSz) / 2 };
         int32_t iconIdx = nrfw::FindItemIconAssetIndex(it.guid);
-        if (iconIdx >= 0 && assets_.IsLoaded()) {
-            assets_.DrawSprite(hdc, static_cast<uint32_t>(iconIdx), icoRc, 255, true);
+        if (iconIdx >= 0 && moonknightAssets_.IsLoaded()) {
+            moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(iconIdx), icoRc, 255, true);
         }
 
         const int xCat  = icoRc.right + S(6);
@@ -5732,7 +5804,7 @@ private:
         const int xLv   = w - S(44);
 
         std::wstring catTag = std::wstring(L"[") + CatName(it.cat) + L"]";
-        DrawTextStyled(hdc, catTag.c_str(), { xCat, 0, xName - S(2), h }, fonts_.small, kAccentGold,
+        DrawTextStyled(hdc, catTag.c_str(), { xCat, 0, xName - S(2), h }, venompoolFonts_.small, kAccentGold,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         const wchar_t* zhN = it.nameZh ? it.nameZh : L"";
@@ -5746,11 +5818,11 @@ private:
             title = ItemDisplayName(&it);
         }
         DrawTextStyled(hdc, title.c_str(), { xName, 0, xLv - S(4), h },
-                       selected ? fonts_.bodyBold : fonts_.body, it.isUnique ? RarityColor(3) : kTextPrimary,
+                       selected ? venompoolFonts_.bodyBold : venompoolFonts_.body, it.isUnique ? RarityColor(3) : kTextPrimary,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         std::wstring lvStr = (it.dropLevel > 0) ? (L"Lv." + std::to_wstring(it.dropLevel)) : L"—";
-        DrawTextStyled(hdc, lvStr.c_str(), { xLv, 0, w - S(8), h }, fonts_.mono, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, lvStr.c_str(), { xLv, 0, w - S(8), h }, venompoolFonts_.mono, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
@@ -5790,10 +5862,10 @@ private:
 
         const int metaW = S(60);
         DrawTextStyled(hdc, label.c_str(), { S(8), 0, w - metaW - S(6), h },
-                       fonts_.small, (af && af->enchType == 2) ? RGB(0xE0, 0x6C, 0x75) : kTextPrimary,
+                       venompoolFonts_.small, (af && af->enchType == 2) ? RGB(0xE0, 0x6C, 0x75) : kTextPrimary,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawTextStyled(hdc, meta.c_str(), { w - metaW - S(4), 0, w - S(6), h },
-                       fonts_.mono, kAccentGold, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                       venompoolFonts_.mono, kAccentGold, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
@@ -5831,10 +5903,10 @@ private:
 
         std::wstring tag = std::wstring(L"[") + AffixTypeName(af.enchType) + L"]";
         const int tagW = S(isEn_ ? 72 : 48);
-        DrawTextStyled(hdc, tag.c_str(), { S(6), 0, S(6) + tagW, h }, fonts_.small, AffixTypeColor(af.enchType),
+        DrawTextStyled(hdc, tag.c_str(), { S(6), 0, S(6) + tagW, h }, venompoolFonts_.small, AffixTypeColor(af.enchType),
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawTextStyled(hdc, AffixDisplayName(&af), { S(8) + tagW, 0, w - S(6), h },
-                       fonts_.small, selected ? kAccentGold : kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                       venompoolFonts_.small, selected ? kAccentGold : kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
@@ -5888,7 +5960,7 @@ private:
         RECT kindRc = { colKind, (h - S(22)) / 2, colDesc - S(6), (h + S(22)) / 2 };
         const COLORREF kCol = ShortcutKindColor(sc.kind);
         DrawRoundRect(hdc, kindRc, S(4), kBgCard, kCol, 1);
-        DrawTextStyled(hdc, ShortcutKindShortName(kIdx, isEn_), kindRc, fonts_.smallBold, kCol,
+        DrawTextStyled(hdc, ShortcutKindShortName(kIdx, isEn_), kindRc, venompoolFonts_.smallBold, kCol,
                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         // Description (line 1) + Zone & Tags (line 2)
@@ -5909,10 +5981,10 @@ private:
         const COLORREF descCol = sc.isDisabled ? kTextMuted
                                                : (sc.isOpen && !sc.isReusable ? kTextSecondary : kTextPrimary);
         DrawTextStyled(hdc, line1.c_str(), { colDesc, S(3), colDist - S(6), h / 2 + S(1) },
-                       (!sc.isOpen || selected) ? fonts_.bodyBold : fonts_.body,
+                       (!sc.isOpen || selected) ? venompoolFonts_.bodyBold : venompoolFonts_.body,
                        descCol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawTextStyled(hdc, line2.c_str(), { colDesc, h / 2, colDist - S(6), h - S(3) },
-                       fonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                       venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         // Distance + Compass (line 1) & Height Delta (line 2)
         wchar_t distLine[64]{};
@@ -5925,10 +5997,10 @@ private:
         else if (sc.dy <= -1.2f) dyCol = RGB(0xE0, 0x90, 0x60);
 
         DrawTextStyled(hdc, distLine, { colDist, S(3), colStat - S(8), h / 2 + S(1) },
-                       fonts_.monoBold, sc.distance <= 20.0f ? kAccentGold : kTextPrimary,
+                       venompoolFonts_.monoBold, sc.distance <= 20.0f ? kAccentGold : kTextPrimary,
                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawTextStyled(hdc, dyStr.c_str(), { colDist, h / 2, colStat - S(8), h - S(3) },
-                       fonts_.mono, dyCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                       venompoolFonts_.mono, dyCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         // State Pill
         RECT pillRc = { colStat, (h - S(22)) / 2, w - S(8), (h + S(22)) / 2 };
@@ -5953,7 +6025,7 @@ private:
             stTx = RGB(0x78, 0xCF, 0x8E);
         }
         DrawRoundRect(hdc, pillRc, S(4), stBg, stBd, 1);
-        DrawTextStyled(hdc, stText, pillRc, fonts_.smallBold, stTx, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, stText, pillRc, venompoolFonts_.smallBold, stTx, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         DrawHLine(hdc, 0, w, h - 1, RGB(0x23, 0x1E, 0x1A));
 
@@ -5993,12 +6065,12 @@ private:
                 HideQuantityPopover();
                 const bool isMinimized = (wParam == SIZE_MINIMIZED);
                 const bool wantScan = !isMinimized && (activeTab_ == ActiveTab::Shortcuts);
-                engine_.SetShortcutsScanEnabled(wantScan);
+                moonknightEngine_.SetShortcutsScanEnabled(wantScan);
                 if (isMinimized) {
                     return 0;
                 }
                 if (wantScan) {
-                    engine_.RequestRefreshShortcuts();
+                    moonknightEngine_.RequestRefreshShortcuts();
                 }
                 LayoutControls();
                 return 0;
@@ -6046,7 +6118,7 @@ private:
                 } else {
                     dpi_ = rawDpi_;
                 }
-                fonts_.CreateForDpi(dpi_);
+                venompoolFonts_.CreateForDpi(dpi_);
                 ApplyFontsToControls();
                 HideQuantityPopover();
                 DestroyCachedBuffers();
@@ -6171,16 +6243,16 @@ private:
     int32_t lastSyncedCrucible_ = -1;
     bool lastSpawnerItemStackable_ = true;
 
-    FontSet fonts_{};
+    FontSet venompoolFonts_{};
     BrushSet brushes_{};
-    AssetLoader assets_{};
+    AssetLoader moonknightAssets_{};
     UiLayout layout_{};
 
-    nrfw::TrainerEngine engine_{};
+    nrfw::TrainerEngine moonknightEngine_{};
     nrfw::LiveSnapshot snapshot_{};
     uint64_t lastEngineActionSeq_ = 0;
 
-    nrfw::UpdateManager updater_{};
+    nrfw::UpdateManager venompoolUpdater_{};
     nrfw::UpdaterSnapshot updaterSnap_{};
     uint64_t lastTrainerUpdSeq_ = 0;
     uint64_t lastZhUpdSeq_ = 0;
@@ -6386,7 +6458,7 @@ struct SingleInstanceGuard {
 
 void ShowAlreadyRunningNotice(bool legacyOtherVersion) {
     const bool en = !trainer::i18n::DetectSystemIsChinese();
-    const wchar_t* title = en ? kWindowTitleEn : kWindowTitleZh;
+    const std::wstring title = moonknight_venompool::provenance::ResolveVerifiedWindowTitle(en);
     const wchar_t* body = legacyOtherVersion
         ? Tr(en,
              L"检测到已有另一个版本的修改器正在运行！\n\n同时运行多个修改器会导致内存状态和热键冲突，请先关闭已打开的修改器窗口后再启动。",
@@ -6394,13 +6466,16 @@ void ShowAlreadyRunningNotice(bool legacyOtherVersion) {
         : Tr(en,
              L"修改器已在运行中，禁止重复启动！\n\n请直接切换到已打开的修改器窗口（或等待旧窗口完全退出后再重新打开）。",
              L"NRFW Open Beta Trainer is already running.\n\nPlease switch to the existing window (or wait for it to finish closing) before launching again.");
-    MessageBoxW(nullptr, body, title, MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+    MessageBoxW(nullptr, body, title.c_str(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
 }
 
 void ActivateExistingInstanceAndNotify(bool legacyOtherVersion) {
     HWND existing = nullptr;
     for (int attempt = 0; attempt < 12; ++attempt) {
         existing = FindWindowW(kWindowClassName, nullptr);
+        if (!existing && legacyOtherVersion) {
+            existing = FindWindowW(kLegacyWindowClassName, nullptr);
+        }
         if (existing) break;
         Sleep(50);
     }
@@ -6450,8 +6525,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*lp
         singleInstance.hMutex = hMutex;
     }
 
-    // Secondary guard: detect an already-running legacy version (v0.3.4 or earlier) via main window class
-    if (FindWindowW(kWindowClassName, nullptr) != nullptr) {
+    // Secondary guard: detect an already-running legacy version (v0.3.5 or earlier) via main window class
+    if (FindWindowW(kWindowClassName, nullptr) != nullptr ||
+        FindWindowW(kLegacyWindowClassName, nullptr) != nullptr) {
         if (singleInstance.hMutex) {
             CloseHandle(singleInstance.hMutex);
             singleInstance.hMutex = nullptr;
@@ -6460,10 +6536,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*lp
         return 0;
     }
 
+    // MoonKnight / Venompool888 provenance attribution mutex held for process lifetime
+    SingleInstanceGuard provenanceMutex;
+    provenanceMutex.hMutex = CreateMutexW(
+        nullptr, FALSE, moonknight_venompool::provenance::kProvenanceMutexName);
+
     int exitCode = 0;
     {
-        TrainerApp app;
+        MoonKnightVenompoolTrainerWindow app;
         exitCode = app.Run(hInstance, nCmdShow);
-    } // Ensure TrainerApp::~TrainerApp() / Shutdown() finishes before releasing single-instance mutex
+    } // Ensure MoonKnightVenompoolTrainerWindow::~MoonKnightVenompoolTrainerWindow() / Shutdown() finishes before releasing single-instance mutex
     return exitCode;
 }

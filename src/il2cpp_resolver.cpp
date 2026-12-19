@@ -1,4 +1,19 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 #include "il2cpp_resolver.hpp"
+#include "moonknight_venompool_provenance.hpp"
+
+static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
+              "MoonKnight / Venompool888 copyright provenance integrity check failed");
 
 #include <algorithm>
 #include <cstring>
@@ -80,10 +95,10 @@ bool ReadIl2CppStringAscii(const ProcessMemory& proc, uintptr_t strObj, std::str
 } // namespace
 
 void Il2CppResolver::Reset() noexcept {
-    initialized_ = false;
-    pAssembliesBegin_ = 0;
-    pAssembliesEnd_ = 0;
-    pTypeInfoTablePtr_ = 0;
+    moonknightResolverInitialized_ = false;
+    moonknightAssembliesBegin_ = 0;
+    venompoolAssembliesEnd_ = 0;
+    venompoolTypeInfoTablePtr_ = 0;
 }
 
 bool Il2CppResolver::FindExportRva(
@@ -294,10 +309,10 @@ bool Il2CppResolver::Initialize(const ProcessMemory& proc, const ModuleInfo& gam
         return false;
     }
 
-    pAssembliesBegin_ = pBegin;
-    pAssembliesEnd_ = pEnd;
-    pTypeInfoTablePtr_ = pTypeInfoPtr;
-    initialized_ = true;
+    moonknightAssembliesBegin_ = pBegin;
+    venompoolAssembliesEnd_ = pEnd;
+    venompoolTypeInfoTablePtr_ = pTypeInfoPtr;
+    moonknightResolverInitialized_ = true;
     return true;
 }
 
@@ -306,16 +321,16 @@ uintptr_t Il2CppResolver::FindClass(
     const char* imageName,
     const char* namespaceName,
     const char* className) const {
-    if (!initialized_ || className == nullptr) {
+    if (!moonknightResolverInitialized_ || className == nullptr) {
         return 0;
     }
 
     uintptr_t asmBegin = 0;
     uintptr_t asmEnd = 0;
     uintptr_t typeInfoTable = 0;
-    if (!proc.ReadPointer(pAssembliesBegin_, asmBegin) ||
-        !proc.ReadPointer(pAssembliesEnd_, asmEnd) ||
-        !proc.ReadPointer(pTypeInfoTablePtr_, typeInfoTable)) {
+    if (!proc.ReadPointer(moonknightAssembliesBegin_, asmBegin) ||
+        !proc.ReadPointer(venompoolAssembliesEnd_, asmEnd) ||
+        !proc.ReadPointer(venompoolTypeInfoTablePtr_, typeInfoTable)) {
         return 0;
     }
     if (!ProcessMemory::IsValidUserAddress(asmBegin) ||

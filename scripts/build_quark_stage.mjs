@@ -1,4 +1,15 @@
 #!/usr/bin/env node
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
 // Builds the player-friendly Quark Drive distribution folder:
 //   mods/OpenBetaTrainer/dist/quark_stage_v<version>/
 // including:
@@ -24,6 +35,9 @@ const openBetaRoot = resolveOpenBetaRoot(trainerRoot, path.join('ui-kit', 'NRFW-
 const sharp = resolveSharp(trainerRoot);
 
 const uiKitRoot = path.join(openBetaRoot, 'ui-kit', 'NRFW-Open-Beta-UI');
+
+const MOONKNIGHT_VENOMPOOL_AUTHOR = 'MoonKnight (Venompool888)';
+const MOONKNIGHT_VENOMPOOL_FREEWARE_BANNER = `原创作者：${MOONKNIGHT_VENOMPOOL_AUTHOR} · 允许免费传播与非商用二开（须保留署名） · 严禁任何形式盈利/倒卖/收费打包 · 花钱买到的请立刻退款举报`;
 
 const LINKS = {
   trainerQuark: 'https://pan.quark.cn/s/1815c6081126',
@@ -609,6 +623,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
             <div class="ver-pill">v${opts.version} · 单文件独立版</div>
           </div>
           <div class="subtitle">
+            <b>${MOONKNIGHT_VENOMPOOL_FREEWARE_BANNER}</b><br/>
             <b>纯外部内存安全读写</b> · 免放游戏目录 · 零外部 DLL · 自动还原标记 · 完美兼容汉化优化补丁 (<b>nrfw_zh</b>)
           </div>
         </div>
@@ -762,7 +777,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
         </div>
 
         <div class="footer-note">
-          <span>海外 GitHub：github.com/Venompool888/nrfw-openbeta-trainer</span>
+          <span>© 2026 ${MOONKNIGHT_VENOMPOOL_AUTHOR} · 永久免费无偿·严禁倒卖</span>
           <span>仅限单人体验测试 · v${opts.version}</span>
         </div>
       </div>
@@ -817,6 +832,8 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256) {
 《恶意不息 (No Rest for the Wicked)》职业公测（Open Beta）外部修改器
 ====================================================================
 
+■ 原创作者：${MOONKNIGHT_VENOMPOOL_AUTHOR}
+■ ★ 版权与防倒卖严正声明：${MOONKNIGHT_VENOMPOOL_FREEWARE_BANNER}
 ■ 当前最新版本：v${version}
 ■ 适用客户端：Steam《恶意不息》职业公测版（Open Beta · Unity 6 / IL2CPP）
 ■ 工具特点：真正单文件 .exe · 免放游戏目录 · 零外部运行库 · 纯外部不注入 · 退出自动还原
@@ -874,6 +891,8 @@ function buildFaqTxt(version) {
   return `====================================================================
 《恶意不息》Open Beta 外部修改器 v${version} - 详细使用说明与常见问题 FAQ
 ====================================================================
+★ ${MOONKNIGHT_VENOMPOOL_FREEWARE_BANNER}
+★ © 2026 ${MOONKNIGHT_VENOMPOOL_AUTHOR}. All Rights Reserved (非商业署名许可：允许免费传播与非商用二开，须保留署名；严禁盈利倒卖或去署名).
 
 【一、单文件用法与运行机制】
 1. 真正单文件独立运行：
@@ -953,6 +972,8 @@ function buildChangelogTxt(version, exeSize, exeSha256) {
   return `====================================================================
 《恶意不息》Open Beta 外部修改器 - 更新日志 (v${version})
 ====================================================================
+★ ${MOONKNIGHT_VENOMPOOL_FREEWARE_BANNER}
+★ © 2026 ${MOONKNIGHT_VENOMPOOL_AUTHOR}. All Rights Reserved (非商业署名许可：允许免费传播与非商用二开，须保留署名；严禁盈利倒卖或去署名).
 
 【永久下载渠道】
 - 修改器 · 国内夸克网盘（永久免提取码）：${LINKS.trainerQuark}
