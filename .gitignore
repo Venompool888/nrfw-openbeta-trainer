@@ -1,4 +1,5 @@
-# Build intermediates & temporary files
+# Build outputs, intermediates & temporary files
+/dist/
 obj/
 *.o
 *.res
