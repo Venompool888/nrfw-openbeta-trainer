@@ -13,6 +13,7 @@
 #include "il2cpp_resolver.hpp"
 #include "item_catalog.hpp"
 #include "moonknight_venompool_provenance.hpp"
+#include "scribe_recipe_catalog.hpp"
 #include "shortcut_catalog.hpp"
 #include "trainer_api.hpp"
 
@@ -137,10 +138,25 @@ constexpr size_t kOffFrameSparseSets           = 0xC8; // ComponentDataSparseSet
 constexpr size_t kOffFrameSparseSetsLength     = 0xD0; // int32_t
 constexpr size_t kFrameEcsHeaderSize           = 0x40; // 0x94 .. 0xD3 inclusive
 constexpr size_t kOffFrameSharedPredictedData  = 0x1B0;
+constexpr size_t kOffFrameVerifiedData         = 0x198;
 constexpr size_t kOffFrameInstanceDataStorage  = 0x220; // InstanceDataStorageSystem*
 constexpr size_t kOffFrameArmamentSystem       = 0x238;
 constexpr size_t kOffFrameActivePlayers        = 0x354; // uint32_t
 constexpr size_t kOffFrameGlobals              = 0x368; // Quantum._globals_*
+constexpr size_t kOffFrameRuntimeConfig        = 0x378; // Quantum.RuntimeConfig*
+
+// RuntimeCharacterData / KnownItemsCollection (Build 27503322 verified)
+constexpr size_t kOffHeroCharacterRef          = 0xCAC; // int32_t inside HeroComponent
+constexpr size_t kOffVerifiedDataCharList      = 0x1F0; // ReadOnlySpan/List { items*, int32 count }
+constexpr size_t kOffCharEntryRef              = 0x38;  // int32_t charRef
+constexpr size_t kOffCharEntryContents         = 0x40;  // RuntimeCharacterDataContents*
+constexpr size_t kOffCharContentsKnownItems    = 0x68;  // KnownItemsCollection*
+constexpr size_t kOffKnownItemsList            = 0x10;  // List<SerializedKnownItemEntry>*
+constexpr size_t kOffListItems                 = 0x10;  // T[]
+constexpr size_t kOffListSize                  = 0x18;  // int32_t
+constexpr size_t kSerializedKnownItemStride    = 0x10;  // { int64_t guid; uint8_t flags; pad[7]; }
+constexpr uint8_t kKnownItemFlagRecipeLearned  = 0x01;
+constexpr size_t kOffRuntimeCfgDefaultRecipes  = 0xE8;  // starter recipes container -> +0x10 AssetRef[]
 
 constexpr size_t kOffGlobalsItemsPendingStats  = 0xB88; // QListPtr<ItemRef>
 
@@ -1208,13 +1224,15 @@ bool LoadRuntimeItemTables(
 // ============================================================================
 
 constexpr uint64_t kSimBridgeMagic   = 0x314E52545746524EULL; // "NRFWTRN1"
-constexpr uint32_t kSimBridgeVersion = 4u;
+constexpr uint32_t kSimBridgeVersion = 5u;
 constexpr size_t   kSimBridgePageSz  = 0x1000;
 constexpr size_t   kSimBridgeAllocSz = 0x2000;
+constexpr size_t   kSimBridgeMaxRecipeBatch = 64u;
 
 constexpr uint32_t kSimOpGiveItem        = 1;
 constexpr uint32_t kSimOpGold            = 2;
 constexpr uint32_t kSimOpTriggerShortcut = 3;
+constexpr uint32_t kSimOpLearnRecipe     = 4;
 
 constexpr int32_t  kSimResOk           = 1;
 constexpr int32_t  kSimResAssetMiss    = -1;
@@ -1423,7 +1441,17 @@ struct alignas(8) SimBridgeMailbox {
     int32_t  shortcutEntVersion;     // +0x104: target EntityRef.Version
     uint8_t  shortcutAllowTriggered; // +0x108: bool allowWhileTriggered (0 or 1)
     uint8_t  pad109[7];              // +0x109..0x10F
+
+    // Version 5 additions: Scribe Table recipe unlock via RuntimeCharacterDataAPI::MarkItemKnown
+    uint64_t fnMarkItemKnown;        // +0x110: Quantum.RuntimeCharacterDataAPI::MarkItemKnown(f, hero, item, flags)
+    uint32_t recipeFlags;            // +0x118: KnownItemFlags (1 = RecipeLearned)
+    uint32_t recipeLearnedCount;     // +0x11C: output count where MarkItemKnown returned true
+    uint32_t recipeProcessedCount;   // +0x120: output count of non-zero GUIDs passed to MarkItemKnown
+    uint32_t pad124;                 // +0x124
+    int64_t  recipeGuids[kSimBridgeMaxRecipeBatch]; // +0x128: batch of craftable HeroItemData AssetGuids
 };
+
+static_assert(sizeof(SimBridgeMailbox) <= kSimBridgePageSz, "SimBridgeMailbox must fit in RW page");
 
 static_assert(offsetof(SimBridgeMailbox, magic) == 0x00, "SimBridgeMailbox layout mismatch");
 static_assert(offsetof(SimBridgeMailbox, stubVersion) == 0x08, "SimBridgeMailbox layout mismatch");
@@ -1462,6 +1490,11 @@ static_assert(offsetof(SimBridgeMailbox, shortcutLinkedId) == 0xF8, "SimBridgeMa
 static_assert(offsetof(SimBridgeMailbox, shortcutEntIndex) == 0x100, "SimBridgeMailbox layout mismatch");
 static_assert(offsetof(SimBridgeMailbox, shortcutEntVersion) == 0x104, "SimBridgeMailbox layout mismatch");
 static_assert(offsetof(SimBridgeMailbox, shortcutAllowTriggered) == 0x108, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, fnMarkItemKnown) == 0x110, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, recipeFlags) == 0x118, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, recipeLearnedCount) == 0x11C, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, recipeProcessedCount) == 0x120, "SimBridgeMailbox layout mismatch");
+static_assert(offsetof(SimBridgeMailbox, recipeGuids) == 0x128, "SimBridgeMailbox layout mismatch");
 
 // Minimal x64 assembler with automatic rel32 label resolution (no manual jump arithmetic).
 struct X64Emit {
@@ -1519,10 +1552,10 @@ struct X64Emit {
 
 std::vector<uint8_t> BuildSimBridgeStub() {
     X64Emit e;
-    X64Emit::Label lTail, lSlow, lBail, lReleaseAndBail, lCheckGold, lCheckShortcut, lDoTrigger, lUnknownOp;
+    X64Emit::Label lTail, lSlow, lBail, lReleaseAndBail, lCheckGold, lCheckShortcut, lDoTrigger, lCheckRecipe, lUnknownOp;
     X64Emit::Label lErrCancelled, lErrInvalidEnt, lErrNotFound, lErrNotHeroItem, lErrGuid;
     X64Emit::Label lCountPos, lCountReady, lClampRarityMagic, lClampRarityWhite, lRarityOk;
-    X64Emit::Label lDoAddGold, lGoldOk, lDone;
+    X64Emit::Label lDoAddGold, lGoldOk, lRecipeCntOk, lRecipeLoop, lRecipeNext, lRecipeDone, lDone;
 
     // Entry: Hook_Update(rcx=this, rdx=frame, r8=methodInfo); RSP % 16 == 8.
     // lea rax, [rip + (0x1000 - 7)]  -> rax = remoteBase + 0x1000 = &mailbox
@@ -1549,8 +1582,8 @@ std::vector<uint8_t> BuildSimBridgeStub() {
 
     // lSlow:
     e.Bind(lSlow);
-    // push rbx ; push rsi ; push rdi ; push r12 ; push r13  (5 pushes = 40B -> RSP % 16 == 0)
-    e.EmitBytes({0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55});
+    // push rbx ; push rsi ; push rdi ; push r12 ; push r13 ; push r14 ; push r15 (7 pushes = 56B -> RSP % 16 == 0)
+    e.EmitBytes({0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57});
     // sub rsp, 0x80  (maintains RSP % 16 == 0; shadow + stack args [rsp+0x20..0x48])
     e.EmitBytes({0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00});
 
@@ -1580,6 +1613,9 @@ std::vector<uint8_t> BuildSimBridgeStub() {
         e.Emit32(off);
         e.Emit32(0);
     }
+    // Zero recipe output counters ([rbx + 0x11C], [rbx + 0x120])
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeLearnedCount))); e.Emit32(0);
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeProcessedCount))); e.Emit32(0);
 
     // Check cancelled flag ([rbx + 0xE0]) before executing any op
     // cmp dword ptr [rbx + 0xE0], 0 ; jne lErrCancelled
@@ -1794,7 +1830,7 @@ std::vector<uint8_t> BuildSimBridgeStub() {
     // lCheckShortcut:
     e.Bind(lCheckShortcut);
     e.EmitBytes({0x83, 0x7B, 0x48, 0x03}); // cmp dword ptr [rbx + 0x48], 3 (kSimOpTriggerShortcut)
-    e.Jne(lUnknownOp);
+    e.Jne(lCheckRecipe);
 
     // ---- OP_TRIGGER_SHORTCUT (3) ----
     // Require fnTriggerEntity ([rbx + 0xE8]) != 0
@@ -1838,7 +1874,65 @@ std::vector<uint8_t> BuildSimBridgeStub() {
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, miTriggerEntity)));
     e.EmitBytes({0xFF, 0x93});             // call qword ptr [rbx + 0xE8] (fnTriggerEntity)
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnTriggerEntity)));
+    e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResOk));
+    e.Jmp(lDone);
 
+    // lCheckRecipe:
+    e.Bind(lCheckRecipe);
+    e.EmitBytes({0x83, 0x7B, 0x48, 0x04}); // cmp dword ptr [rbx + 0x48], 4 (kSimOpLearnRecipe)
+    e.Jne(lUnknownOp);
+
+    // ---- OP_LEARN_RECIPE (4) ----
+    // Verify fnMarkItemKnown ([rbx + 0x110]) != 0
+    e.EmitBytes({0x48, 0x8B, 0x83});
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnMarkItemKnown)));
+    e.EmitBytes({0x48, 0x85, 0xC0});       // test rax, rax
+    e.Jz(lUnknownOp);
+
+    // Clamp batch count [rbx + 0x4C] to [0, kSimBridgeMaxRecipeBatch (64)]
+    e.EmitBytes({0x44, 0x8B, 0x73, 0x4C}); // mov r14d, dword ptr [rbx + 0x4C]
+    e.EmitBytes({0x45, 0x85, 0xF6});       // test r14d, r14d
+    e.Jle(lRecipeDone);
+    e.EmitBytes({0x41, 0x83, 0xFE, static_cast<uint8_t>(kSimBridgeMaxRecipeBatch)}); // cmp r14d, 64
+    e.Jle(lRecipeCntOk);
+    e.EmitBytes({0x41, 0xBE});
+    e.Emit32(static_cast<uint32_t>(kSimBridgeMaxRecipeBatch)); // mov r14d, 64
+    e.Bind(lRecipeCntOk);
+
+    e.EmitBytes({0x45, 0x31, 0xFF});       // xor r15d, r15d (i = 0)
+    e.Bind(lRecipeLoop);
+    e.EmitBytes({0x45, 0x39, 0xF7});       // cmp r15d, r14d
+    e.EmitBytes({0x0F, 0x8D}); e.EmitRel32Ref(lRecipeDone); // jge lRecipeDone
+
+    // Load recipeGuids[i]; skip zero GUIDs safely.
+    e.EmitBytes({0x4D, 0x63, 0xC7});       // movsxd r8, r15d
+    e.EmitBytes({0x4E, 0x8B, 0x84, 0xC3}); // mov r8, qword ptr [rbx + r8*8 + 0x128]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeGuids)));
+    e.EmitBytes({0x4D, 0x85, 0xC0});       // test r8, r8
+    e.Jz(lRecipeNext);
+
+    // Call RuntimeCharacterDataAPI::MarkItemKnown(rcx=frame, rdx=heroEntity, r8=itemGuid,
+    //                                             r9b=recipeFlags, [rsp+0x20]=nullptr)
+    e.EmitBytes({0x48, 0x89, 0xF9});       // mov rcx, rdi
+    e.EmitBytes({0x48, 0x8B, 0x53, 0x50}); // mov rdx, qword ptr [rbx + 0x50]
+    e.EmitBytes({0x44, 0x0F, 0xB6, 0x8B}); // movzx r9d, byte ptr [rbx + 0x118]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeFlags)));
+    e.EmitBytes({0x48, 0xC7, 0x44, 0x24, 0x20, 0x00, 0x00, 0x00, 0x00}); // mov qword ptr [rsp+0x20], 0
+    e.EmitBytes({0xFF, 0x93});             // call qword ptr [rbx + 0x110]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnMarkItemKnown)));
+
+    e.EmitBytes({0xFF, 0x83});             // inc dword ptr [rbx + 0x120] (recipeProcessedCount)
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeProcessedCount)));
+    e.EmitBytes({0x84, 0xC0});             // test al, al
+    e.Jz(lRecipeNext);
+    e.EmitBytes({0xFF, 0x83});             // inc dword ptr [rbx + 0x11C] (recipeLearnedCount)
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeLearnedCount)));
+
+    e.Bind(lRecipeNext);
+    e.EmitBytes({0x41, 0xFF, 0xC7});       // inc r15d
+    e.Jmp(lRecipeLoop);
+
+    e.Bind(lRecipeDone);
     e.EmitBytes({0xC7, 0x83}); e.Emit32(0xB0); e.Emit32(static_cast<uint32_t>(kSimResOk));
     e.Jmp(lDone);
 
@@ -1862,7 +1956,7 @@ std::vector<uint8_t> BuildSimBridgeStub() {
     e.EmitBytes({0x4D, 0x89, 0xE0});       // mov r8,  r12
     e.EmitBytes({0x48, 0x89, 0xD8});       // mov rax, rbx
     e.EmitBytes({0x48, 0x81, 0xC4, 0x80, 0x00, 0x00, 0x00}); // add rsp, 0x80
-    e.EmitBytes({0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5B}); // pop r13, r12, rdi, rsi, rbx
+    e.EmitBytes({0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5B}); // pop r15..r12, rdi, rsi, rbx
     e.EmitBytes({0xFF, 0x60, 0x10});       // jmp qword ptr [rax + 0x10]
 
     return e.code;
@@ -2225,6 +2319,7 @@ struct TrainerCommand {
         AddGold,
         SetCrucibleCurrency,
         TriggerShortcut,
+        UnlockAllScribeRecipes,
     };
 
     Type type = Type::SetLevel;
@@ -2305,11 +2400,13 @@ struct TrainerEngine::Impl {
         uintptr_t invApiClass = 0;
         uintptr_t assetOptClass = 0;
         uintptr_t heroItemDataClass = 0;
+        uintptr_t rcdaApiClass = 0;
         uintptr_t vtableSlotAddr = 0;
         uintptr_t origUpdate = 0;
         uintptr_t fnCreateInto = 0;
         uintptr_t fnAddGold = 0;
         uintptr_t fnRemoveGold = 0;
+        uintptr_t fnMarkItemKnown = 0;
         uintptr_t findAssetSlot = 0;
         uintptr_t fnFindAsset = 0;
         uintptr_t triggerApiClass = 0;
@@ -2330,6 +2427,10 @@ struct TrainerEngine::Impl {
     SharedBagList cachedBagItems{};
     int32_t cachedGold = 0;
     int32_t cachedCrucible = 0;
+    bool cachedHasRecipeProgress = false;
+    int32_t cachedLearnedRecipes = 0;
+    ULONGLONG lastRecipeReadMs = 0;
+    std::atomic<bool> forceRecipeRefresh{true};
     uint64_t lastBagHash = 0;
     uint64_t bagRevision = 0;
     uint32_t tickCounter = 0;
@@ -2456,6 +2557,10 @@ struct TrainerEngine::Impl {
         cachedBagItems = SharedBagList{};
         cachedGold = 0;
         cachedCrucible = 0;
+        cachedHasRecipeProgress = false;
+        cachedLearnedRecipes = 0;
+        lastRecipeReadMs = 0;
+        forceRecipeRefresh.store(true);
         lastBagHash = 0;
         durabilityScanBuf.clear();
         forceBagRefresh.store(true);
@@ -2643,8 +2748,15 @@ struct TrainerEngine::Impl {
                 simTargets.heroItemDataClass = il2cpp.FindClass(proc, "", "Quantum", "HeroItemData");
             }
         }
+        if (simTargets.rcdaApiClass == 0) {
+            simTargets.rcdaApiClass = il2cpp.FindClass(
+                proc, "moon.quantum.forsaken.dll", "Quantum", "RuntimeCharacterDataAPI");
+            if (simTargets.rcdaApiClass == 0) {
+                simTargets.rcdaApiClass = il2cpp.FindClass(proc, "", "Quantum", "RuntimeCharacterDataAPI");
+            }
+        }
 
-        Il2CppMethodDesc upd{}, createInto{}, addGold{}, removeGold{};
+        Il2CppMethodDesc upd{}, createInto{}, addGold{}, removeGold{}, markItemKnown{};
         uintptr_t slotAddr = 0, curSlotPtr = 0;
         if (simTargets.cmdSysClass != 0 &&
             simTargets.invApiClass != 0 &&
@@ -2662,6 +2774,10 @@ struct TrainerEngine::Impl {
             simTargets.fnCreateInto = createInto.methodPointer;
             simTargets.fnAddGold = addGold.methodPointer;
             simTargets.fnRemoveGold = removeGold.methodPointer;
+            if (simTargets.rcdaApiClass != 0 &&
+                il2cpp.FindMethod(proc, simTargets.rcdaApiClass, "MarkItemKnown", 4, markItemKnown)) {
+                simTargets.fnMarkItemKnown = markItemKnown.methodPointer;
+            }
             simTargets.targetsResolved = true;
             ResolveShortcutTriggerTarget();
             return true;
@@ -2743,6 +2859,7 @@ struct TrainerEngine::Impl {
                     proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, heroItemDataClass), simTargets.heroItemDataClass);
                     proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnTriggerEntity), simTargets.fnTriggerEntity);
                     proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miTriggerEntity), simTargets.miTriggerEntity);
+                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnMarkItemKnown), simTargets.fnMarkItemKnown);
                     const uint32_t zeroCancel = 0;
                     proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), zeroCancel);
                     simBridgeInstalled = true;
@@ -2781,6 +2898,7 @@ struct TrainerEngine::Impl {
         mb.fnAddGold = simTargets.fnAddGold;
         mb.fnRemoveGold = simTargets.fnRemoveGold;
         mb.heroItemDataClass = simTargets.heroItemDataClass;
+        mb.fnMarkItemKnown = simTargets.fnMarkItemKnown;
         mb.cancelled = 0;
         mb.fnTriggerEntity = simTargets.fnTriggerEntity;
         mb.miTriggerEntity = simTargets.miTriggerEntity;
@@ -2882,10 +3000,15 @@ struct TrainerEngine::Impl {
                 return SimInvokeStatus::NotReady;
             }
         }
+        if (curMb.fnMarkItemKnown != simTargets.fnMarkItemKnown) {
+            if (!proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnMarkItemKnown), simTargets.fnMarkItemKnown)) {
+                return SimInvokeStatus::NotReady;
+            }
+        }
 
         const uint32_t seq = (curMb.handledSeq + 1u == 0u) ? 1u : (curMb.handledSeq + 1u);
 
-        // Clear cancelled flag and write request payload fields (op..createParams + v4 shortcut payload) while idle,
+        // Clear cancelled flag and write request payload fields (op..createParams + v4 shortcut / v5 recipe payload) while idle,
         // then publish pendingSeq last.
         const uint32_t zeroCancel = 0;
         if (!proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, cancelled), zeroCancel)) {
@@ -2900,12 +3023,26 @@ struct TrainerEngine::Impl {
             return SimInvokeStatus::NotReady;
         }
         const size_t scPayloadOff = offsetof(SimBridgeMailbox, shortcutLinkedId);
-        const size_t scPayloadSize = sizeof(SimBridgeMailbox) - scPayloadOff;
+        const size_t scPayloadSize = offsetof(SimBridgeMailbox, fnMarkItemKnown) - scPayloadOff;
         if (!proc.WriteBytes(
                 mbAddr + scPayloadOff,
                 reinterpret_cast<const uint8_t*>(&prepared) + scPayloadOff,
                 scPayloadSize)) {
             return SimInvokeStatus::NotReady;
+        }
+        if (prepared.op == kSimOpLearnRecipe) {
+            const uint32_t safeCnt = static_cast<uint32_t>(
+                std::clamp<int32_t>(prepared.count, 0, static_cast<int32_t>(kSimBridgeMaxRecipeBatch)));
+            if (!proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, recipeFlags), prepared.recipeFlags)) {
+                return SimInvokeStatus::NotReady;
+            }
+            if (safeCnt > 0 &&
+                !proc.WriteBytes(
+                    mbAddr + offsetof(SimBridgeMailbox, recipeGuids),
+                    prepared.recipeGuids,
+                    static_cast<size_t>(safeCnt) * sizeof(int64_t))) {
+                return SimInvokeStatus::NotReady;
+            }
         }
         if (!proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, pendingSeq), seq)) {
             return SimInvokeStatus::NotReady;
@@ -3521,6 +3658,238 @@ struct TrainerEngine::Impl {
             }
         }
         forceBagRefresh.store(true);
+    }
+
+    bool EnsureMarkItemKnownResolved() {
+        if (simTargets.fnMarkItemKnown != 0) {
+            return true;
+        }
+        if (!il2cpp.IsInitialized()) {
+            return false;
+        }
+        if (simTargets.rcdaApiClass == 0) {
+            simTargets.rcdaApiClass = il2cpp.FindClass(
+                proc, "moon.quantum.forsaken.dll", "Quantum", "RuntimeCharacterDataAPI");
+            if (simTargets.rcdaApiClass == 0) {
+                simTargets.rcdaApiClass = il2cpp.FindClass(proc, "", "Quantum", "RuntimeCharacterDataAPI");
+            }
+        }
+        Il2CppMethodDesc markItemKnown{};
+        if (simTargets.rcdaApiClass != 0 &&
+            il2cpp.FindMethod(proc, simTargets.rcdaApiClass, "MarkItemKnown", 4, markItemKnown) &&
+            ProcessMemory::IsValidUserAddress(markItemKnown.methodPointer)) {
+            simTargets.fnMarkItemKnown = markItemKnown.methodPointer;
+            return true;
+        }
+        return false;
+    }
+
+    static bool IsScribeRecipeGuid(int64_t guid) noexcept {
+        return std::binary_search(
+            std::begin(kScribeRecipeGuids), std::end(kScribeRecipeGuids), guid);
+    }
+
+    bool ReadRecipeProgress(const ActiveWorldContext& world, int32_t& outLearned) const {
+        outLearned = 0;
+        if (compIds.hero <= 0) {
+            return false;
+        }
+        const ComponentLoc heroLoc = GetHeroComponentLoc(proc, world.verEcs, compIds.hero, kOffHeroCharacterRef + 4);
+        if (!heroLoc.Valid()) {
+            return false;
+        }
+        int32_t charRef = 0;
+        if (!proc.Read<int32_t>(heroLoc.addr + kOffHeroCharacterRef, charRef) || charRef == 0) {
+            return false;
+        }
+
+        // Collect learned recipe GUIDs (deduplicated against kScribeRecipeGuids).
+        std::vector<int64_t> matched;
+        matched.reserve(kScribeRecipeCount);
+
+        // 1. Starter / default known recipes from Frame.RuntimeConfig (+0x378 -> +0xE8 -> +0x10).
+        uintptr_t rtCfg = 0;
+        uintptr_t defCont = 0;
+        uintptr_t defArr = 0;
+        uint64_t defLen = 0;
+        if (proc.ReadPointer(world.verifiedFrame + kOffFrameRuntimeConfig, rtCfg) &&
+            ProcessMemory::IsValidUserAddress(rtCfg) &&
+            proc.ReadPointer(rtCfg + kOffRuntimeCfgDefaultRecipes, defCont) &&
+            ProcessMemory::IsValidUserAddress(defCont) &&
+            proc.ReadPointer(defCont + 0x10, defArr) &&
+            ProcessMemory::IsValidUserAddress(defArr) &&
+            proc.Read<uint64_t>(defArr + kOffIl2CppArrLength, defLen) &&
+            defLen > 0 && defLen <= 2048) {
+            std::vector<int64_t> defGuids(static_cast<size_t>(defLen));
+            if (proc.ReadBytes(defArr + kOffIl2CppArrData, defGuids.data(), defGuids.size() * sizeof(int64_t))) {
+                for (int64_t g : defGuids) {
+                    if (g != 0 && IsScribeRecipeGuid(g)) {
+                        matched.push_back(g);
+                    }
+                }
+            }
+        }
+
+        // 2. Character KnownItemsCollection via VerifiedData (+0x198 -> +0x1F0).
+        uintptr_t verData = 0;
+        uintptr_t listArr = 0;
+        int32_t listCount = 0;
+        if (!proc.ReadPointer(world.verifiedFrame + kOffFrameVerifiedData, verData) ||
+            !ProcessMemory::IsValidUserAddress(verData) ||
+            !proc.ReadPointer(verData + kOffVerifiedDataCharList, listArr) ||
+            !proc.Read<int32_t>(verData + kOffVerifiedDataCharList + 0x08, listCount) ||
+            !ProcessMemory::IsValidUserAddress(listArr) ||
+            listCount < 0 || listCount > 256) {
+            return false;
+        }
+
+        uintptr_t knownItems = 0;
+        if (listCount > 0) {
+            std::vector<uintptr_t> charEntries(static_cast<size_t>(listCount));
+            if (!proc.ReadBytes(listArr + kOffIl2CppArrData, charEntries.data(), charEntries.size() * sizeof(uintptr_t))) {
+                return false;
+            }
+            for (uintptr_t entryPtr : charEntries) {
+                if (!ProcessMemory::IsValidUserAddress(entryPtr)) {
+                    continue;
+                }
+                int32_t eRef = 0;
+                if (proc.Read<int32_t>(entryPtr + kOffCharEntryRef, eRef) && eRef == charRef) {
+                    uintptr_t contents = 0;
+                    if (proc.ReadPointer(entryPtr + kOffCharEntryContents, contents) &&
+                        ProcessMemory::IsValidUserAddress(contents)) {
+                        proc.ReadPointer(contents + kOffCharContentsKnownItems, knownItems);
+                    }
+                    break;
+                }
+            }
+        }
+
+        if (ProcessMemory::IsValidUserAddress(knownItems)) {
+            uintptr_t entriesList = 0;
+            uintptr_t itemsArr = 0;
+            int32_t size = 0;
+            if (proc.ReadPointer(knownItems + kOffKnownItemsList, entriesList) &&
+                ProcessMemory::IsValidUserAddress(entriesList) &&
+                proc.ReadPointer(entriesList + kOffListItems, itemsArr) &&
+                proc.Read<int32_t>(entriesList + kOffListSize, size) &&
+                size >= 0 && size <= 8192) {
+                if (size > 0 && ProcessMemory::IsValidUserAddress(itemsArr)) {
+                    std::vector<uint8_t> raw(static_cast<size_t>(size) * kSerializedKnownItemStride);
+                    if (proc.ReadBytes(itemsArr + kOffIl2CppArrData, raw.data(), raw.size())) {
+                        for (int32_t i = 0; i < size; ++i) {
+                            const uint8_t* p = raw.data() + static_cast<size_t>(i) * kSerializedKnownItemStride;
+                            int64_t g = 0;
+                            std::memcpy(&g, p, sizeof(g));
+                            const uint8_t flags = p[8];
+                            if ((flags & kKnownItemFlagRecipeLearned) != 0 && IsScribeRecipeGuid(g)) {
+                                matched.push_back(g);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        std::sort(matched.begin(), matched.end());
+        matched.erase(std::unique(matched.begin(), matched.end()), matched.end());
+        outLearned = static_cast<int32_t>(matched.size());
+        return true;
+    }
+
+    void ExecuteUnlockAllScribeRecipes(const ActiveWorldContext& world) {
+        if (!EnsureMarkItemKnownResolved()) {
+            PublishActionFeedback(
+                false,
+                Tr(L"解锁配方失败：未解析到 RuntimeCharacterDataAPI::MarkItemKnown",
+                   L"Unlock recipes failed: RuntimeCharacterDataAPI::MarkItemKnown not resolved"));
+            return;
+        }
+
+        uint32_t totalNewlyUnlocked = 0;
+        uint32_t totalProcessed = 0;
+        size_t offset = 0;
+
+        while (offset < kScribeRecipeCount) {
+            if (stopRequested.load()) {
+                return;
+            }
+            const size_t batchCount = std::min<size_t>(kSimBridgeMaxRecipeBatch, kScribeRecipeCount - offset);
+
+            SimBridgeMailbox req{};
+            req.op = kSimOpLearnRecipe;
+            req.count = static_cast<int32_t>(batchCount);
+            std::memcpy(&req.heroEntity, &world.hero, sizeof(EntityRef));
+            req.recipeFlags = kKnownItemFlagRecipeLearned;
+            for (size_t i = 0; i < batchCount; ++i) {
+                req.recipeGuids[i] = kScribeRecipeGuids[offset + i];
+            }
+
+            SimBridgeMailbox resp{};
+            const SimInvokeStatus simStatus = InvokeSimBridge(req, resp, 1500);
+            if (simStatus != SimInvokeStatus::Completed || resp.resultCode != kSimResOk) {
+                forceRecipeRefresh.store(true);
+                const std::wstring reason =
+                    (simStatus == SimInvokeStatus::TimedOut)
+                        ? Tr(L"游戏模拟帧未响应（已取消，请确认游戏未暂停）", L"simulation tick timed out (cancelled)")
+                    : (simStatus == SimInvokeStatus::Busy)
+                        ? Tr(L"上一条模拟指令仍在执行", L"previous simulation op still in flight")
+                    : (simStatus == SimInvokeStatus::Completed && resp.resultCode == kSimResInvalidEnt)
+                        ? Tr(L"角色实体已切换或切图", L"hero entity changed")
+                        : Tr(L"模拟桥未就绪", L"simulation bridge not ready");
+                if (totalNewlyUnlocked > 0) {
+                    PublishActionFeedback(
+                        false,
+                        IsEnglish()
+                            ? (L"Recipe unlock stopped (" + reason + L"): +" +
+                               std::to_wstring(totalNewlyUnlocked) + L" unlocked so far (" +
+                               std::to_wstring(offset) + L"/" + std::to_wstring(kScribeRecipeCount) + L" checked)")
+                            : (L"解锁配方中断（" + reason + L"）：已新解锁 " +
+                               std::to_wstring(totalNewlyUnlocked) + L" 项（已检查 " +
+                               std::to_wstring(offset) + L"/" + std::to_wstring(kScribeRecipeCount) + L"）"));
+                } else {
+                    PublishActionFeedback(
+                        false,
+                        IsEnglish()
+                            ? (L"Unlock recipes failed: " + reason)
+                            : (L"解锁配方失败：" + reason));
+                }
+                return;
+            }
+
+            totalNewlyUnlocked += resp.recipeLearnedCount;
+            totalProcessed += resp.recipeProcessedCount;
+            offset += batchCount;
+
+            if (offset < kScribeRecipeCount) {
+                Sleep(16);
+            }
+        }
+
+        int32_t learnedAfter = 0;
+        if (ReadRecipeProgress(world, learnedAfter)) {
+            cachedLearnedRecipes = learnedAfter;
+            cachedHasRecipeProgress = true;
+        }
+        forceRecipeRefresh.store(true);
+
+        const int32_t total = static_cast<int32_t>(kScribeRecipeCount);
+        const int32_t displayLearned = cachedHasRecipeProgress ? cachedLearnedRecipes : static_cast<int32_t>(totalProcessed);
+        if (totalNewlyUnlocked > 0) {
+            PublishActionFeedback(
+                true,
+                IsEnglish()
+                    ? (L"Scribe recipes unlocked: +" + std::to_wstring(totalNewlyUnlocked) +
+                       L" new (" + std::to_wstring(displayLearned) + L" / " + std::to_wstring(total) + L" learned)")
+                    : (L"抄写台配方已解锁：新解锁 " + std::to_wstring(totalNewlyUnlocked) +
+                       L" 项（共掌握 " + std::to_wstring(displayLearned) + L" / " + std::to_wstring(total) + L" 项）"));
+        } else {
+            PublishActionFeedback(
+                true,
+                IsEnglish()
+                    ? (L"All Scribe recipes already learned (" + std::to_wstring(displayLearned) + L" / " + std::to_wstring(total) + L")")
+                    : (L"所有抄写台配方均已解锁（" + std::to_wstring(displayLearned) + L" / " + std::to_wstring(total) + L" 项）"));
+        }
     }
 
     void ExecuteGoldChange(const ActiveWorldContext& world, bool isSet, int32_t value) {
@@ -5089,6 +5458,10 @@ struct TrainerEngine::Impl {
                 case TrainerCommand::Type::TriggerShortcut:
                     ExecuteTriggerShortcut(world, cmd);
                     break;
+
+                case TrainerCommand::Type::UnlockAllScribeRecipes:
+                    ExecuteUnlockAllScribeRecipes(world);
+                    break;
             }
         }
     }
@@ -5975,8 +6348,21 @@ struct TrainerEngine::Impl {
         if (forceBagRefresh.exchange(false) || (tickCounter % bagPeriod == 0)) {
             RefreshBagAndCurrency(world);
         }
+        // Scribe recipe progress (low-frequency ~0.5Hz or immediately after unlock)
+        const ULONGLONG recipeNow = GetTickCount64();
+        if (forceRecipeRefresh.exchange(false) || lastRecipeReadMs == 0 || recipeNow - lastRecipeReadMs >= 2000) {
+            lastRecipeReadMs = recipeNow;
+            int32_t learned = 0;
+            if (ReadRecipeProgress(world, learned)) {
+                cachedLearnedRecipes = learned;
+                cachedHasRecipeProgress = true;
+            }
+        }
         out.gold = cachedGold;
         out.crucibleCurrency = cachedCrucible;
+        out.hasRecipeProgress = cachedHasRecipeProgress;
+        out.learnedRecipeCount = cachedLearnedRecipes;
+        out.totalScribeRecipeCount = static_cast<int32_t>(kScribeRecipeCount);
         out.itemTablesReady = itemTables.ready;
         out.simBridgeReady = simBridgeInstalled;
         out.bagRevision = bagRevision;
@@ -6487,6 +6873,16 @@ void TrainerEngine::RequestTriggerShortcut(
     cmd.shortcutKind = kind;
     cmd.shortcutReusable = isReusable;
     impl_->EnqueueCommand(std::move(cmd));
+}
+
+bool TrainerEngine::RequestUnlockAllScribeRecipes() {
+    if (!impl_->running.load()) {
+        return false;
+    }
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::UnlockAllScribeRecipes;
+    impl_->EnqueueCommand(std::move(cmd));
+    return true;
 }
 
 } // namespace nrfw
