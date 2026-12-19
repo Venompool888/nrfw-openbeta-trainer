@@ -6,11 +6,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveOpenBetaRoot } from './resolve_paths.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const TRAINER_ROOT = path.resolve(__dirname, '..');
-const OPEN_BETA_ROOT = path.resolve(TRAINER_ROOT, '..', '..');
+const OPEN_BETA_ROOT = resolveOpenBetaRoot(TRAINER_ROOT, path.join('experimental', 'qdata', 'beta-objects.tsv'));
 
 const PATHS = {
   betaObjects: path.join(OPEN_BETA_ROOT, 'experimental', 'qdata', 'beta-objects.tsv'),

@@ -2,14 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveOpenBetaRoot } from './resolve_paths.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const trainerRoot = path.resolve(__dirname, '..');
-const parentTwoUp = path.resolve(trainerRoot, '..', '..');
-const openBetaRoot = fs.existsSync(path.join(parentTwoUp, 'diff', 'items.tsv'))
-  ? parentTwoUp
-  : path.join(parentTwoUp, 'open beta');
+const openBetaRoot = resolveOpenBetaRoot(trainerRoot, path.join('diff', 'items.tsv'));
 
 const itemsPath = path.join(openBetaRoot, 'diff', 'items.tsv');
 const enchPath = path.join(openBetaRoot, 'quantum', 'enchantments.tsv');

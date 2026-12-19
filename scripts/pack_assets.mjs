@@ -6,23 +6,16 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveOpenBetaRoot, resolveSharp } from './resolve_paths.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const trainerRoot = path.resolve(__dirname, '..');
-const parentTwoUp = path.resolve(trainerRoot, '..', '..');
-const openBetaRoot = fs.existsSync(path.join(parentTwoUp, 'diff', 'items.tsv'))
-  ? parentTwoUp
-  : path.join(parentTwoUp, 'open beta');
-const repoRoot = fs.existsSync(path.join(parentTwoUp, 'node_modules'))
-  ? parentTwoUp
-  : path.resolve(openBetaRoot, '..');
-
-const require = createRequire(import.meta.url);
-const sharp = require(path.join(repoRoot, 'node_modules', 'sharp'));
+const openBetaRoot = resolveOpenBetaRoot(trainerRoot, path.join('diff', 'items.tsv'));
+const repoRoot = path.resolve(openBetaRoot, '..');
+const sharp = resolveSharp(trainerRoot);
 
 const uiKitRoot = path.join(openBetaRoot, 'ui-kit', 'NRFW-Open-Beta-UI');
 const itemsTsvPath = path.join(openBetaRoot, 'diff', 'items.tsv');
