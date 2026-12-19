@@ -32,7 +32,7 @@ constexpr EntityRef peerHero{3, -2147483647};
 
 struct FrameFixture {
     Block frame, info, masks, sets, lookup, blocks, controllers, hero, health, level;
-    Block inventory, wallet, equipment, shared, inventories, entries, items, stamina, focus;
+    Block inventory, wallet, equipment, shared, inventories, entries, items, stamina, focus, classes, attribute, stats;
     FrameFixture(bool verified) {
         frame.put(kOffFrameVerified, uint8_t(verified));
         frame.put(kOffFrameNumber, 10);
@@ -40,11 +40,11 @@ struct FrameFixture {
         frame.link(kOffFrameInfo, info);
         frame.link(kOffFrameComponentMasks, masks);
         frame.link(kOffFrameSparseSets, sets);
-        frame.put(kOffFrameSparseSetsLength, 10);
+        frame.put(kOffFrameSparseSetsLength, 13);
         frame.put(kOffFrameActivePlayers, 1);
         for (auto ref : {localHero, peerHero}) {
             info.put(ref.index * kEntityInfoStride, ref);
-            masks.put(ref.index * 8, 0x3fe);
+            masks.put(ref.index * 8, 0x1ffe);
         }
         auto component = [&](int id, Block& storage, int stride) {
             SparseSetRaw ss{};
@@ -69,6 +69,9 @@ struct FrameFixture {
         component(7, equipment, 0x140);
         component(8, stamina, 0x80);
         component(9, focus, 0x80);
+        component(10, classes, kClassComponentSize);
+        component(11, attribute, 0x80);
+        component(12, stats, 0x500);
         frame.link(kOffFrameSharedPredictedData, shared);
         shared.link(0x18, inventories);
         inventories.link(0x10, entries);
@@ -88,6 +91,41 @@ struct FrameFixture {
         level.put(32 + kOffLevelValue, 11);
     }
     int currentLevel() { return level.number(32 + kOffLevelValue); }
+};
+
+struct RecipeFixture {
+    FrameFixture& verified;
+    Block defaults, defaultList, starter, verifiedData, entries, peer, local, contents, known, listData, items;
+    explicit RecipeFixture(FrameFixture& frame) : verified(frame) {
+        verified.frame.link(kOffFrameRuntimeConfig, defaults);
+        defaults.link(kOffRuntimeCfgDefaultRecipes, defaultList);
+        defaultList.link(0x10, starter);
+        starter.put(kOffIl2CppArrLength, uint64_t{1});
+        starter.put(kOffIl2CppArrData, kScribeRecipeGuids[0]);
+        verified.frame.link(kOffFrameVerifiedData, verifiedData);
+        verifiedData.link(kOffVerifiedDataCharList, entries);
+        verifiedData.put(kOffVerifiedDataCharList + 8, 1);
+        entries.put(kOffIl2CppArrLength, uint64_t{2});
+        entries.link(kOffIl2CppArrData, peer);
+        entries.link(kOffIl2CppArrData + 8, local);
+        peer.put(kOffCharEntryRef, 9);
+        local.put(kOffCharEntryRef, 7);
+        local.link(kOffCharEntryContents, contents);
+        contents.link(kOffCharContentsKnownItems, known);
+        known.link(kOffKnownItemsList, listData);
+        listData.link(kOffListItems, items);
+        listData.put(kOffListSize, 2);
+        items.put(kOffIl2CppArrLength, uint64_t{2});
+        for (int i = 0; i < 2; ++i) {
+            const auto off = kOffIl2CppArrData + i * kSerializedKnownItemStride;
+            items.put(off, kScribeRecipeGuids[i]);
+            items.put(off + 8, uint8_t{kKnownItemFlagRecipeLearned});
+        }
+    }
+    ~RecipeFixture() {
+        verified.frame.put(kOffFrameVerifiedData, uintptr_t{});
+        verified.frame.put(kOffFrameRuntimeConfig, uintptr_t{});
+    }
 };
 
 struct EngineFixture {
@@ -191,45 +229,317 @@ struct EngineFixture {
     }
 
     void recipeOwnership() {
-        Block defaults, defaultList, starter, verifiedData, entries, peer, local, contents, known, listData, items;
-        verified.frame.link(kOffFrameRuntimeConfig, defaults);
-        defaults.link(kOffRuntimeCfgDefaultRecipes, defaultList);
-        defaultList.link(0x10, starter);
-        starter.put(kOffIl2CppArrLength, uint64_t{1});
-        starter.put(kOffIl2CppArrData, kScribeRecipeGuids[0]);
-        verified.frame.link(kOffFrameVerifiedData, verifiedData);
-        verifiedData.link(kOffVerifiedDataCharList, entries);
-        verifiedData.put(kOffVerifiedDataCharList + 8, 1);
-        entries.put(kOffIl2CppArrLength, uint64_t{2});
-        entries.link(kOffIl2CppArrData, peer);
-        entries.link(kOffIl2CppArrData + 8, local);
-        peer.put(kOffCharEntryRef, 9);
-        local.put(kOffCharEntryRef, 7);
-        local.link(kOffCharEntryContents, contents);
-        contents.link(kOffCharContentsKnownItems, known);
-        known.link(kOffKnownItemsList, listData);
-        listData.link(kOffListItems, items);
-        listData.put(kOffListSize, 2);
-        items.put(kOffIl2CppArrLength, uint64_t{2});
-        for (int i = 0; i < 2; ++i) {
-            const auto off = kOffIl2CppArrData + i * kSerializedKnownItemStride;
-            items.put(off, kScribeRecipeGuids[i]);
-            items.put(off + 8, uint8_t{kKnownItemFlagRecipeLearned});
-        }
+        RecipeFixture data(verified);
         auto read = [&] { worker.forceRecipeRefresh = true; return tick(); };
         assert(!read().hasRecipeProgress); // peer only, no personal list yet
-        verifiedData.put(kOffVerifiedDataCharList + 8, 2);
+        data.verifiedData.put(kOffVerifiedDataCharList + 8, 2);
         auto ok = read();
         assert(ok.hasRecipeProgress && ok.learnedRecipeCount == 2);
-        peer.put(kOffCharEntryRef, 7);
+        data.peer.put(kOffCharEntryRef, 7);
         assert(!read().hasRecipeProgress); // duplicate
-        peer.put(kOffCharEntryRef, 9);
-        items.put(kOffIl2CppArrLength, uint64_t{1});
+        data.peer.put(kOffCharEntryRef, 9);
+        data.items.put(kOffIl2CppArrLength, uint64_t{1});
         auto bad = read();
         assert(!bad.hasRecipeProgress && bad.learnedRecipeCount == 0);
-        verified.frame.put(kOffFrameVerifiedData, uintptr_t{});
-        verified.frame.put(kOffFrameRuntimeConfig, uintptr_t{});
     }
+
+    void inventoryIsolation(uint64_t rev) {
+        EditItemStatsRequest change{};
+        change.itemRef = {5, 1};
+        change.setCount = true;
+        change.count = 12;
+        constexpr int64_t guid = 4447920109930538643LL;
+        change.expectedGuid = guid;
+        for (auto* f : {&verified, &predicted}) f->items.put(kOffItemHasDurability, uint8_t{0});
+        assert(engine.RequestEditBagItemStats(rev, change));
+        auto s = tick();
+        assert(s.lastActionSuccess && s.bagItems[0].count == 12);
+        assert(predicted.items.number(kOffItemCount) == 12);
+
+        // The second frame has traded the item. A stale slot in the first one
+        // is still readable and contains the exact old handle and GUID.
+        change.count = 17;
+        assert(engine.RequestEditBagItemStats(rev, change));
+        predicted.items.put(kOffItemRef, ItemRefHandle{7, 1});
+        s = tick();
+        assert(!s.lastActionSuccess && verified.items.number(kOffItemCount) == 12);
+        predicted.items.put(kOffItemRef, change.itemRef);
+        predicted.items.put(kOffItemDataGuid, guid + 1);
+        assert(engine.RequestEditBagItemStats(rev, change));
+        assert(!tick().lastActionSuccess && verified.items.number(kOffItemCount) == 12);
+        predicted.items.put(kOffItemDataGuid, guid);
+        // Both arrays contain an equally valid second stack of the same type.
+        // Matching by position or by asset GUID would hit the wrong stack.
+        constexpr size_t stride = kInventoryItemStride;
+        for (auto* f : {&verified, &predicted}) {
+            f->entries.put(kOffIl2CppArrData + 0x18, 2);
+            f->entries.put(kOffIl2CppArrData + 0x1c, 2);
+            std::memcpy(f->items.data + stride, f->items.data, stride);
+        }
+        assert(engine.RequestEditBagItemStats(rev, change));
+        assert(!tick().lastActionSuccess && verified.items.number(kOffItemCount) == 12); // duplicate handle
+        verified.items.put(stride + kOffItemRef, ItemRefHandle{9, 2});
+        predicted.items.put(kOffItemRef, ItemRefHandle{9, 2});
+        assert(engine.RequestEditBagItemStats(rev, change));
+        assert(tick().lastActionSuccess);
+        assert(verified.items.number(kOffItemCount) == 17 && predicted.items.number(stride + kOffItemCount) == 17);
+        assert(predicted.items.number(kOffItemCount) == 12 && verified.items.number(stride + kOffItemCount) == 12);
+        for (auto* f : {&verified, &predicted}) {
+            for (size_t off : {size_t{0}, stride}) {
+                f->items.put(off + kOffItemHasDurability, uint8_t{1});
+                f->items.put(off + kOffItemDurability, 4);
+                f->items.put(off + kOffItemMaxDurability,
+                    ReadSlot<ItemRefHandle>(f->items.data + off, kOffItemRef) == change.itemRef ? 98 : 72);
+            }
+        }
+        assert(engine.SetInfiniteDurability(rev, true));
+        predicted.items.put(kOffItemRef, change.itemRef);
+        assert(tick().pendingToggleMask & 32);
+        assert(verified.items.number(kOffItemDurability) == 4 && predicted.items.number(stride + kOffItemDurability) == 4);
+        predicted.items.put(kOffItemRef, ItemRefHandle{9, 2});
+        // A freshly reused inventory still contains identical item bytes.
+        predicted.inventory.put(32 + kOffInvCompInventoryRef, InventoryRef{0, 2});
+        predicted.entries.put(kOffIl2CppArrData, uint64_t{4});
+        assert(tick().pendingToggleMask & 32);
+        assert(verified.items.number(kOffItemDurability) == 4);
+        predicted.inventory.put(32 + kOffInvCompInventoryRef, InventoryRef{});
+        predicted.entries.put(kOffIl2CppArrData, uint64_t{0});
+        assert(!(tick().pendingToggleMask & 32));
+        assert(verified.items.number(kOffItemDurability) == 98 && predicted.items.number(stride + kOffItemDurability) == 98);
+        assert(verified.items.number(stride + kOffItemDurability) == 72 && predicted.items.number(kOffItemDurability) == 72);
+        assert(engine.SetInfiniteDurability(rev, false));
+        std::memcpy(predicted.items.data, predicted.items.data + stride, stride);
+        for (auto* f : {&verified, &predicted}) {
+            f->entries.put(kOffIl2CppArrData + 0x18, 1);
+            f->entries.put(kOffIl2CppArrData + 0x1c, 1);
+        }
+        for (auto* f : {&verified, &predicted}) {
+            f->items.put(kOffItemHasDurability, uint8_t{1});
+            f->items.put(kOffItemDurability, 7);
+        }
+        assert(engine.SetInfiniteDurability(rev, true));
+        predicted.items.put(kOffItemRef, ItemRefHandle{7, 1});
+        s = tick();
+        assert(verified.items.number(kOffItemDurability) == 7 && predicted.items.number(kOffItemDurability) == 7);
+        assert(s.pendingToggleMask & 32);
+        predicted.items.put(kOffItemRef, change.itemRef);
+        s = tick();
+        assert(!(s.pendingToggleMask & 32));
+        assert(verified.items.number(kOffItemDurability) == 98 && predicted.items.number(kOffItemDurability) == 98);
+        assert(engine.SetInfiniteDurability(rev, false));
+        for (auto* f : {&verified, &predicted}) {
+            f->items.put(kOffItemDurability, 11);
+            f->items.put(kOffItemCount, uint16_t{2});
+        }
+        std::puts("PASS co-op stack edits, traded items and F6 ownership across both frames");
+    }
+
+    void equipmentEdits(uint64_t rev) {
+        // Exercise the catalog and the actual item edit path. Only the
+        // runtime SmallRefIds and the two owner inventories are fixtures.
+        Block beforeV = verified.items, beforeP = predicted.items;
+        size_t count = 0;
+        constexpr int64_t weapon = 3531758029158791863LL;       // Weeping Earth
+        constexpr int64_t uniqueWeapon = 3950237475393754292LL; // Proud Lance
+        assert(!FindCatalogItemByGuid(weapon)->isUnique && FindCatalogItemByGuid(uniqueWeapon)->isUnique);
+        for (auto* f : {&verified, &predicted}) {
+            f->items.put(kOffItemDataGuid, weapon);
+            f->items.put(kOffItemCount, uint16_t{1});
+            f->items.put(kOffItemHasStats, uint8_t{1});
+            f->items.put(kOffItemHasEnchantment, uint8_t{1});
+            f->items.put(kOffItemPotentialGemSlots, uint8_t{1});
+            f->items.put(kOffItemLevel, uint8_t{6});
+            f->items.put(kOffItemHasInventory, uint8_t{1});
+            f->items.put(kOffItemInventoryOwner, localHero);
+            f->items.put(kOffItemLastTransfer, int64_t{85});
+        }
+        auto& tables = worker.itemTables;
+        verified.frame.link(kOffFrameArmamentSystem, game);
+        tables.cachedGame = game.addr();
+        tables.cachedArmamentSys = game.addr();
+        tables.weaponGuidToArmamentIdx[uniqueWeapon] = 18;
+        tables.ready = true;
+        const auto affixes = GetCatalogAffixes(count);
+        auto mapAffix = [&](int type, uint16_t id) -> int64_t {
+            for (size_t i = 0; i < count; ++i) {
+                if (affixes[i].enchType != type) continue;
+                const auto guid = affixes[i].guid;
+                tables.enchGuidToId[guid] = id;
+                tables.enchIdToGuid[id] = guid;
+                return guid;
+            }
+            assert(false);
+            return 0;
+        };
+        EditItemStatsRequest edit{};
+        edit.itemRef = {5, 1};
+        edit.expectedGuid = weapon;
+        edit.setLevel = edit.repairDurability = true;
+        edit.level = 28;
+        edit.setPotentialGemSlots = edit.setFusionLinks = edit.setStoredPotential = true;
+        edit.potentialGemSlots = 4;
+        edit.fusionLinks = 2;
+        edit.storedPotential = 321;
+
+        auto reject = [&] {
+            assert(engine.RequestEditBagItemStats(rev, edit));
+            assert(!tick().lastActionSuccess);
+            assert(verified.items.data[kOffItemLevel] == 6 && verified.items.number(kOffItemDurability) == 11);
+        };
+        predicted.items.put(kOffItemLastTransfer, int64_t{86});
+        reject();
+        predicted.items.put(kOffItemLastTransfer, int64_t{85});
+        predicted.items.put(kOffItemInventoryOwner, peerHero);
+        reject();
+        predicted.items.put(kOffItemInventoryOwner, localHero);
+        predicted.items.put(kOffItemPotentialGemSlots, uint8_t{2});
+        reject();
+        predicted.items.put(kOffItemPotentialGemSlots, uint8_t{1});
+        predicted.items.put(kOffItemMaxDurability, 57);
+        reject();
+        predicted.items.put(kOffItemMaxDurability, 98);
+        predicted.equipment.put(32 + kOffEquipCompItems + 26 * 8, ItemRefHandle{});
+        reject();
+        predicted.equipment.put(32 + kOffEquipCompItems + 26 * 8, edit.itemRef);
+        assert(engine.RequestEditBagItemStats(rev, edit));
+        assert(tick().lastActionSuccess);
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->items.data[kOffItemLevel] == 28 && f->items.number(kOffItemDurability) == 98);
+            assert(f->items.data[kOffItemPotentialGemSlots] == 4 && f->items.data[kOffItemPotentialFusionLinks] == 2);
+            assert(f->items.number(kOffItemPotentialStoredPoints) == 321);
+        }
+
+        EditItemAffixesRequest ench{};
+        ench.itemRef = edit.itemRef;
+        ench.expectedGuid = weapon;
+        ench.affixes.push_back({mapAffix(0, 91), 3, 10});
+        ench.setFacet = true;
+        ench.facet = {mapAffix(3, 94), 1, 8};
+        assert(engine.RequestSetBagItemAffixes(rev, ench));
+        assert(tick().lastActionSuccess);
+        for (auto* f : {&verified, &predicted}) {
+            const auto* slot = f->items.data;
+            const auto affix = ReadSlot<RawEnchantment>(slot, kOffItemEnchantments);
+            const auto facet = ReadSlot<RawEnchantment>(slot, kOffItemFacet);
+            assert(affix.smallRefId == 91 && affix.level == 10 && affix.exaltStacks == 3);
+            assert(facet.smallRefId == 94 && facet.level == 8 && facet.exaltStacks == 1);
+            assert(slot[kOffItemRarity] == 1 && slot[kOffItemEnchantCount] == 1);
+            assert(slot[kOffItemPotentialGemSlots] == 3 && slot[kOffItemPotentialFusionLinks] == 0);
+        }
+        ench.affixes.clear();
+        ench.facet = {};
+        assert(engine.RequestSetBagItemAffixes(rev, ench));
+        assert(tick().lastActionSuccess);
+        assert(!predicted.items.data[kOffItemEnchantCount] && !verified.items.number(kOffItemFacet));
+
+        TransformItemRequest swap{};
+        swap.itemRef = edit.itemRef;
+        swap.expectedGuid = weapon;
+        swap.targetGuid = uniqueWeapon;
+        swap.level = 35;
+        swap.resetAffixes = true;
+        assert(engine.RequestTransformBagItem(rev, swap));
+        assert(tick().lastActionSuccess);
+        for (auto* f : {&verified, &predicted}) {
+            assert(ReadSlot<int64_t>(f->items.data, kOffItemDataGuid) == uniqueWeapon);
+            assert(f->items.data[kOffItemRarity] == 3 && f->items.data[kOffItemLevel] == 35);
+            assert(ItemIdentity::From(f->items.data).owner == localHero);
+            assert(f->items.number(kOffItemWeaponArmamentIdx) == 18);
+        }
+        // A previous editor holds the same handle and world revision.
+        assert(engine.RequestEditBagItemStats(rev, edit));
+        assert(!tick().lastActionSuccess && verified.items.data[kOffItemLevel] == 35);
+        EditItemStatsRequest extra{};
+        extra.itemRef = edit.itemRef;
+        extra.expectedGuid = uniqueWeapon;
+        extra.setExtraGemSlots = true;
+        extra.extraGemSlots = 3;
+        assert(engine.RequestEditBagItemStats(rev, extra));
+        assert(tick().lastActionSuccess);
+        assert(predicted.items.data[kOffItemExtraGemSlots] == 3 && verified.items.data[kOffItemExtraGemSlots] == 3);
+        verified.items = beforeV;
+        predicted.items = beforeP;
+        verified.frame.put(kOffFrameArmamentSystem, uintptr_t{});
+        worker.itemTables = {};
+        worker.forceBagRefresh = true;
+        std::puts("PASS co-op gear repair, level, potential, sockets, links, affixes, facet, transform and stale edits");
+    }
+
+    void progression(uint64_t rev) {
+        worker.compIds.classComp = 10;
+        worker.compIds.attribute = 11;
+        worker.compIds.stats = 12;
+        worker.offAttrCerimCoreCurrency = 0x28;
+        worker.minAttrCompStride = 0x2C;
+        worker.attrFieldResolved = true;
+        const auto off = 32 + kClassSlotStride;
+        for (auto* f : {&verified, &predicted}) {
+            // Preserve each frame's unrelated bits. P1 has its own balance and points.
+            f->classes.put(off, f == &verified ? uint64_t{13} : uint64_t{47});
+            f->classes.put(off + kClassComponentSize + kOffClassCurrentPoints, uint16_t{488});
+            f->wallet.put(32 + 0x30 + kOffHeroInvGold, 819);
+            f->wallet.put(32 + 0x30 + kOffHeroInvCrucible, 301);
+            f->attribute.put(32 + 0x80 + 0x28, 45);
+            f->level.put(32 + kOffLevelExperience, int64_t{88 * kFpOne});
+        }
+        assert(engine.RequestSetLevel(rev, 24));
+        assert(engine.RequestSetCerimCoreCurrency(rev, 12));
+        assert(engine.RequestAddCerimCoreCurrency(rev, -3));
+        assert(engine.RequestSetGold(rev, 800));
+        assert(engine.RequestAddGold(rev, 104));
+        assert(engine.RequestSetCrucibleCurrency(rev, 88));
+        auto s = tick();
+        assert(s.level == 24 && s.experience == 0 && s.hasCerimCore && s.cerimCoreCurrency == 9);
+        assert(s.gold == 904 && s.crucibleCurrency == 88);
+        assert(engine.RequestSetClassInsight(rev, 1, 400, false));
+        s = tick();
+        assert(s.classInsights[1].currentPoints == 400 && !s.classInsights[1].discovered);
+        assert(engine.RequestAddClassInsight(rev, 1, 200));
+        assert(engine.RequestAddClassInsight(rev, 1, -50));
+        assert(engine.RequestUnlockAllClasses(rev));
+        s = tick();
+        for (const auto i : kPlayableOpenBetaClassIds) assert(s.classInsights[i].discovered);
+        assert(s.classInsights[1].currentPoints == 550 && s.classInsights[1].totalPoints == 600);
+        assert(engine.RequestAddAllClassesInsight(rev, 10000));
+        s = tick();
+        for (const auto i : kPlayableOpenBetaClassIds)
+            assert(s.classInsights[i].currentPoints == (i == 1 ? 10550 : 10000));
+        assert(!s.classInsights[5].discovered && !s.classInsights[5].currentPoints);
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->classes.data[off] == (f == &verified ? 13 : 47));
+            assert(f->classes.data[32 + kOffClassRefresh] == 1);
+            assert(f->classes.number(off + kClassComponentSize + kOffClassCurrentPoints) == 488);
+            assert(f->stats.data[32 + kOffStatsUpdateRequested] == 1);
+            assert(f->wallet.number(32 + kOffHeroInvGold) == 904);
+            assert(f->wallet.number(32 + kOffHeroInvCrucible) == 88);
+            assert(f->wallet.number(32 + 0x30 + kOffHeroInvGold) == 819);
+            assert(f->wallet.number(32 + 0x30 + kOffHeroInvCrucible) == 301);
+            assert(f->attribute.number(32 + 0x28) == 9 && f->attribute.number(32 + 0x80 + 0x28) == 45);
+        }
+        // A missing predicted component cannot turn a one-frame write into a success.
+        predicted.level.put(0, peerHero);
+        assert(engine.RequestSetLevel(rev, 55));
+        s = tick();
+        assert(s.level == 24 && !s.lastActionSuccess);
+        predicted.level.put(0, localHero);
+        predicted.classes.put(0, peerHero);
+        assert(engine.RequestAddAllClassesInsight(rev, 20));
+        s = tick();
+        assert(s.classInsights[1].currentPoints == 10550 && !s.lastActionSuccess);
+        predicted.classes.put(0, localHero);
+        predicted.wallet.put(0, peerHero);
+        assert(engine.RequestSetCrucibleCurrency(rev, 55));
+        s = tick();
+        assert(verified.wallet.number(32 + kOffHeroInvCrucible) == 88 && !s.lastActionSuccess);
+        predicted.wallet.put(0, localHero);
+        assert(engine.RequestAddClassInsight(rev, 1, INT32_MAX));
+        assert(tick().classInsights[1].currentPoints == kMaxInsightPoints);
+        assert(engine.RequestAddCerimCoreCurrency(rev, INT32_MAX));
+        assert(tick().cerimCoreCurrency == kMaxCerimCoreCurrency);
+        std::puts("PASS co-op level/XP, cores, wallet, Gloamseed, discovery and all 24 classes");
+    }
+
+    void personalCommands(uint64_t rev);
 
     // Two independent player slots and two separate frame images. P1 is
     // first in both dense controller lists. Only P2 belongs to this trainer.
@@ -252,7 +562,8 @@ struct EngineFixture {
             f->controllers.put(32 + 0x258 + kOffPlayerCtrlPlayerRef, 2);
             f->controllers.put(32 + 0x258 + kOffPlayerCtrlHero, localHero);
             // Simulate a separate peer component following each owned slot.
-            for (auto pair : {std::pair{3, &f->health}, {4, &f->level}, {8, &f->stamina}, {9, &f->focus}}) {
+            for (auto pair : {std::pair{3, &f->health}, {4, &f->level}, {8, &f->stamina}, {9, &f->focus},
+                              {6, &f->wallet}, {10, &f->classes}, {11, &f->attribute}, {12, &f->stats}}) {
                 f->sets.put(pair.first * kSparseSetStride + offsetof(SparseSetRaw, count), 2);
                 pair.second->put(8, peerHero);
             }
@@ -275,6 +586,10 @@ struct EngineFixture {
         auto snap = tick();
         assert(snap.coopAvailable && snap.writeAllowed && snap.localPlayer == 2);
         const auto rev = snap.worldRevision;
+        progression(rev);
+        inventoryIsolation(rev);
+        equipmentEdits(rev);
+        personalCommands(rev);
         assert(!engine.SetFreeUpgrades(rev, true));
         assert(!engine.RequestTriggerShortcut(rev, 1, 1, -2, ShortcutKind::PushCog, false));
         TogglePatch mixed{};
@@ -318,6 +633,30 @@ struct EngineFixture {
                 assert(f->items.number(kOffItemCount) == 2);
             }
         }
+        // A prediction can carry a different cap or lose a component during
+        // rollback. The other personal controls must remain independent.
+        predicted.health.put(32 + kOffHealthCap, int64_t{kFpOne / 2});
+        verified.stamina.put(32, int64_t{21 * kFpOne});
+        predicted.stamina.put(0, peerHero);
+        predicted.focus.put(32, int64_t{2 * kFpOne});
+        snap = tick();
+        assert(snap.pendingToggleMask == 2);
+        assert(verified.health.number(32) == 75 * kFpOne && predicted.health.number(32) == 50 * kFpOne);
+        assert(verified.stamina.number(32) == 21 * kFpOne && predicted.stamina.number(32) == 123 * kFpOne);
+        assert(predicted.focus.number(32) == 90 * kFpOne);
+        predicted.stamina.put(0, localHero);
+        predicted.health.put(32 + kOffHealthCap, int64_t{3 * kFpOne / 4});
+        assert(!tick().pendingToggleMask);
+        assert(verified.stamina.number(32) == 123 * kFpOne && predicted.health.number(32) == 75 * kFpOne);
+
+        // Force actual slot recycling between resolution and a stale write.
+        ActiveWorldContext resolved{};
+        assert(worker.RefreshWritableWorld(resolved));
+        predicted.health.put(0, peerHero);
+        assert(!WriteComponentField(worker.proc, resolved.predHealthLoc, 0, int64_t{77 * kFpOne}));
+        assert(predicted.health.number(32) == 75 * kFpOne);
+        predicted.health.put(0, localHero);
+        assert(!ComputeEffectiveMax(INT64_MAX, INT64_MAX));
         assert(engine.SetLockHp(rev, false));
         predicted.health.put(32, int64_t{23 * kFpOne});
         tick();
@@ -337,6 +676,59 @@ struct EngineFixture {
         std::puts("PASS co-op P2 F1/F2/F3/F6 repeated costs, two frames, peer isolation and stale edits");
     }
 
+    void fourPlayers() {
+        session.put(kOffSessionDefinitionType, 2);
+        quantum.put(kOffQuantumMode, 0);
+        net.link(0, view);
+        refs.put(0x20, 4);
+        players.link(kOffPlayersLocalPlayerState, localView);
+        localView.put(kOffPlayerViewPlayerRef, 4);
+        localView.put(kOffPlayerViewHeroEnt, localHero);
+        auto order = [&](FrameFixture& f, std::initializer_list<int> players) {
+            f.sets.put(kSparseSetStride + offsetof(SparseSetRaw, count), int(players.size()));
+            int mask = 0, i = 0;
+            for (int id : players) {
+                mask |= 1 << (id - 1);
+                size_t offset = 32 + i++ * 0x258;
+                f.controllers.put(offset + kOffPlayerCtrlPlayerRef, id);
+                f.controllers.put(offset + kOffPlayerCtrlHero, id == 4 ? localHero : EntityRef{id + 2, peerHero.version});
+            }
+            f.frame.put(kOffFrameActivePlayers, mask);
+        };
+        order(verified, {2, 1, 3, 4});
+        order(predicted, {3, 4, 1, 2});
+        auto s = tick();
+        assert(s.coopAvailable && s.playerCount == 4 && s.localPlayer == 4);
+        const auto rev = s.worldRevision;
+        assert(engine.SetLockHp(rev, true));
+        order(predicted, {4, 1, 3});
+        s = tick();
+        assert(s.worldRevision == rev && s.lockHp && s.hp == 100 && s.playerCount == 3);
+        for (auto* f : {&verified, &predicted}) {
+            order(*f, {4});
+            f->health.put(32, int64_t{20 * kFpOne});
+        }
+        s = tick();
+        assert(s.worldRevision == rev && s.coopAvailable && s.playerCount == 1 && !s.realmWriteAllowed && s.hp == 100);
+        assert(engine.RequestSetLevel(rev, 44));
+        // The remote player table has changed, but the local view has not.
+        refs.put(0x20, 1);
+        order(verified, {4, 1});
+        order(predicted, {4, 1});
+        assert(!tick().writeAllowed && verified.currentLevel() == 11);
+        refs.put(0x20, 4);
+        s = tick();
+        assert(s.worldRevision != rev && !s.lockHp && !engine.SetLockHp(rev, true));
+        assert(engine.SetLockHp(s.worldRevision, true));
+        Block anotherTransport;
+        anotherTransport.link(0, view);
+        quantum.link(kOffQuantumNetwork, anotherTransport);
+        verified.health.put(32, int64_t{12 * kFpOne});
+        auto rebound = tick();
+        assert(rebound.worldRevision != s.worldRevision && !rebound.lockHp && rebound.hp == 12);
+        std::puts("PASS co-op P4 controller reorder, peer departures, one remaining player, rebind and stale queue");
+    }
+
     void cooperativeControls() {
         session.put(0x2b4, 2);
         quantum.put(0x90, 0);
@@ -345,12 +737,18 @@ struct EngineFixture {
         worker.compIds.heroInventory = 6;
         worker.compIds.equipment = 7;
         verified.health.put(32 + kOffHealthAmount, int64_t{90 * kFpOne});
+        worker.localNetworkClass = 0;
+        worker.lastNetworkLookupMs = GetTickCount64();
+        assert(!tick().writeAllowed); // network class not resolved yet
+        worker.localNetworkClass = localClass.addr();
         auto online = tick();
         assert(online.coopAvailable && online.writeAllowed && !online.realmWriteAllowed && online.inWorld);
         assert(online.localPlayer == 1 && online.playerCount == 1);
         assert(!online.simBridgeReady && !online.shortcutBridgeReady);
         auto rev = online.worldRevision;
         CheckHttp(engine);
+        assert(tick().lastActionSuccess && verified.items.number(kOffItemCount) == 4);
+        assert(predicted.items.number(kOffItemCount) == 4);
         assert(online.bagItems.size() == 1 && online.bagItems[0].equipped);
         verified.wallet.put(32 + kOffHeroInvGold, 447);
         verified.entries.put(kOffIl2CppArrData + 0x18, 2); // temporary count > capacity
@@ -527,7 +925,10 @@ struct EngineFixture {
 };
 }
 
+#include "session_commands.hpp"
+
 int main() {
+    std::make_unique<nrfw::EngineFixture>()->fourPlayers();
     std::make_unique<nrfw::EngineFixture>()->sharedHero();
     nrfw::EngineFixture fixture;
     fixture.run();

@@ -86,6 +86,37 @@ api._handleVitals({ worldRevision: 241, pendingToggleMask: 8, toggles: { invinci
 assert.equal(button(tiles[3]).getAttribute('aria-busy'), 'true');
 api._handleVitals({ worldRevision: 241, pendingToggleMask: 0, toggles: { invincible: true } });
 assert.equal(button(tiles[3]).getAttribute('aria-busy'), 'false');
+// Use real click handlers with a GUID well above the safe JS integer limit.
+// Another item then reuses the same slot while a draft is open.
+const stack = { itemGuid: '4447920109930538643', refIndex: 5, refVersion: 1,
+  rarity: 0, count: 2, equipped: false, level: 1, affixes: [], gems: [] };
+const nextStack = { ...stack, itemGuid: '4258654291351662231', count: 37 };
+for (const bi of [stack, nextStack]) api.itemsByGuid.set(bi.itemGuid, {
+  guid: bi.itemGuid, cat: 9, icon: -1, nameZh: '测试物品', nameEn: 'Item',
+});
+api._handleSnapshot({ ...coop, bagRevision: 5, bagItems: [stack] });
+const pick = () => document.querySelector(mobile ? '#inv-grid .inv-tile' : '#invGrid .inv-slot').click();
+pick();
+const quantity = document.getElementById(mobile ? 'input-insp-count' : 'inputItemCount');
+const save = document.getElementById(mobile ? 'btn-insp-save-stats' : 'btnItemStatsApply');
+quantity.value = '17';
+save.click();
+assert.deepEqual(sent.at(-1), ['/api/inventory/edit-stats', { worldRevision: 241,
+  refIndex: 5, refVersion: 1, expectedGuid: stack.itemGuid, setCount: true, count: 17 }]);
+if (!mobile) {
+  pick();
+  assert.equal(document.getElementById('qtyPopover').hidden, false);
+}
+quantity.value = '99';
+quantity.dispatchEvent(new w.Event('input', { bubbles: true }));
+api._handleSnapshot({ ...coop, bagRevision: 6, bagItems: [nextStack] });
+if (!mobile) assert.equal(document.getElementById('qtyPopover').hidden, true);
+assert.equal(quantity.value, '37');
+api._handleSnapshot({ ...coop, bagRevision: 7, bagItems: [] });
+if (mobile) assert.equal(document.getElementById('sheet-item').open, false);
+const before = sent.length;
+save.click();
+assert.equal(sent.length, before);
 api.disconnect();
 assert.ok(tiles.every(el => button(el).disabled));
 api._stopped = false;

@@ -19,6 +19,11 @@ const NON_GAME_ACTIONS = new Set([
   '/api/updater/check', '/api/zh-patch/hot-reload', '/api/lang',
 ]);
 
+export function itemTarget(item) {
+  return { refIndex: item.refIndex, refVersion: item.refVersion, expectedGuid: String(item.itemGuid),
+    worldRevision: item.worldRevision };
+}
+
 function stripTrailingSlash(url) {
   return String(url || '').replace(/\/+$/, '');
 }
@@ -338,6 +343,7 @@ export class TrainerApiClient {
     if (!data || typeof data !== 'object') return;
     if (Array.isArray(data.bagItems)) {
       for (const bi of data.bagItems) {
+        bi.worldRevision = data.worldRevision;
         if (bi.itemGuid !== undefined) bi.itemGuid = String(bi.itemGuid);
         if (Array.isArray(bi.affixes)) {
           for (const af of bi.affixes) {

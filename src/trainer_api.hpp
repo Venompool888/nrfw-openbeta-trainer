@@ -214,6 +214,7 @@ using SharedShortcutList = std::shared_ptr<const std::vector<ShortcutSnapshot>>;
 
 struct TransformItemRequest {
     ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0; // Pin the item selected before a trade/transform
     int64_t targetGuid = 0;
     ItemCat currentCategory = ItemCat::Other;
     ItemCat targetCategory = ItemCat::Other;
@@ -241,6 +242,7 @@ struct EditAffixSpec {
 
 struct EditItemStatsRequest {
     ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0; // Pin the item selected before a trade/transform
     bool setLevel = false;
     uint8_t level = 1;             // 1..40
     bool setRarity = false;
@@ -260,6 +262,7 @@ struct EditItemStatsRequest {
 
 struct EditItemAffixesRequest {
     ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0; // Pin the item selected before a trade/transform
     std::vector<EditAffixSpec> affixes; // 0..kMaxItemAffixes (6)
     bool autoUpgradeRarity = true;      // if !affixes.empty() && rarity == 0 -> Magic (1)
     bool setFacet = false;

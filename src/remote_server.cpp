@@ -2617,6 +2617,20 @@ struct RemoteServer::Impl {
             return;
         }
 
+        // A transform can retain the original reference. Bind the request
+        // to the selected item GUID as well as its handle and world.
+        auto pinItem = [&](ItemRefHandle ref, int64_t& expected) {
+            const auto current = engine->GetSnapshot();
+            const auto* item = current.FindBagItem(ref);
+            if (current.worldRevision != revision || !item ||
+                !TryGetInt64(root, "expectedGuid", expected) || !expected || expected != item->itemGuid) {
+                SendJsonError(s, 409, "Conflict", englishUi.load()
+                    ? "Item changed. Reopen the inventory." : "物品已变化，请重新打开背包");
+                return false;
+            }
+            return true;
+        };
+
         if (path == "/api/inventory/transform") {
             TransformItemRequest tr{};
             if (!TryGetInt32(root, "refIndex", tr.itemRef.index) ||
@@ -2626,6 +2640,7 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "missing_transform_params");
                 return;
             }
+            if (!pinItem(tr.itemRef, tr.expectedGuid)) return;
             int32_t curCat = static_cast<int32_t>(ItemCat::Other);
             int32_t tgtCat = static_cast<int32_t>(ItemCat::Other);
             TryGetInt32(root, "currentCategory", curCat);
@@ -2662,6 +2677,7 @@ struct RemoteServer::Impl {
                 return;
             }
 
+            if (!pinItem(es.itemRef, es.expectedGuid)) return;
             int32_t tmp = 0;
             bool flag = false;
 
@@ -2716,41 +2732,40 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "missing_item_ref");
                 return;
             }
+            if (!pinItem(ea.itemRef, ea.expectedGuid)) return;
             TryGetBool(root, "autoUpgradeRarity", ea.autoUpgradeRarity);
 
             auto parseAffixSpec = [](const JsonValue& v, EditAffixSpec& out) {
-                TryGetInt64(v, "guid", out.guid);
                 int32_t ex = 0, lv = 10;
-                TryGetInt32(v, "exaltStacks", ex);
-                if (TryGetInt32(v, "level", lv)) {
-                    out.level = static_cast<int16_t>(std::clamp(lv, kMinAffixTier, kMaxAffixTier));
-                }
+                if (v.type != JsonValue::Type::Object || !TryGetInt64(v, "guid", out.guid) ||
+                    (v.Find("exaltStacks") && !TryGetInt32(v, "exaltStacks", ex)) ||
+                    (v.Find("level") && !TryGetInt32(v, "level", lv))) return false;
+                out.level = static_cast<int16_t>(std::clamp(lv, kMinAffixTier, kMaxAffixTier));
                 out.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
+                return true;
             };
 
-            const JsonValue* facetVal = root.Find("facet");
-            bool setFacetFlag = false;
-            const bool hasSetFacet = TryGetBool(root, "setFacet", setFacetFlag);
-            if (hasSetFacet) {
-                ea.setFacet = setFacetFlag;
-            } else if (facetVal && facetVal->type == JsonValue::Type::Object) {
-                ea.setFacet = true;
-            }
-            if (ea.setFacet && facetVal && facetVal->type == JsonValue::Type::Object) {
-                parseAffixSpec(*facetVal, ea.facet);
+            const JsonValue* facet = root.Find("facet");
+            ea.setFacet = facet != nullptr;
+            if ((root.Find("setFacet") && !TryGetBool(root, "setFacet", ea.setFacet)) ||
+                (ea.setFacet && (!facet || !parseAffixSpec(*facet, ea.facet)))) {
+                SendJsonError(s, 400, "Bad Request", "invalid_facet");
+                return;
             }
 
+            // Only an explicit empty list means "remove all".
             const JsonValue* arr = root.Find("affixes");
-            if (arr && arr->type == JsonValue::Type::Array) {
-                for (const auto& elem : arr->arrVal) {
-                    if (ea.affixes.size() >= kMaxItemAffixes) break;
-                    if (elem.type != JsonValue::Type::Object) continue;
-                    EditAffixSpec spec{};
-                    parseAffixSpec(elem, spec);
-                    if (spec.guid != 0) {
-                        ea.affixes.push_back(spec);
-                    }
+            if (!arr || arr->type != JsonValue::Type::Array || arr->arrVal.size() > kMaxItemAffixes) {
+                SendJsonError(s, 400, "Bad Request", "invalid_affixes");
+                return;
+            }
+            for (const auto& elem : arr->arrVal) {
+                EditAffixSpec spec{};
+                if (!parseAffixSpec(elem, spec) || !spec.guid) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_affix");
+                    return;
                 }
+                ea.affixes.push_back(spec);
             }
 
             if (engine->RequestSetBagItemAffixes(revision, ea)) SendJsonOk(s);

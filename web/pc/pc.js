@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-import { TrainerApiClient } from '../shared/api.js';
+import { TrainerApiClient, itemTarget } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
   affixTypeName,
@@ -924,7 +924,7 @@ function renderBagGrid() {
         renderActiveAffixes();
         if (wasSelected && stackable) {
           openQtyPopover(bi, meta);
-        } else if (!stackable) {
+        } else {
           closeQtyPopover();
         }
       },
@@ -960,7 +960,7 @@ function renderBagGrid() {
 function openQtyPopover(bi, meta) {
   if (!state.snapshot?.writeAllowed) return;
   const wasHidden = $('qtyPopover').hidden;
-  state.popoverRef = { refIndex: bi.refIndex, refVersion: bi.refVersion };
+  state.popoverRef = itemTarget(bi);
   $('qtyPopoverTitle').textContent = meta ? itemDisplayName(meta) : t('修改数量', 'Edit Quantity');
   $('qtyPopoverInput').value = String(bi.count || 1);
   $('qtyPopover').hidden = false;
@@ -978,8 +978,14 @@ function closeQtyPopover() {
 
 function syncDraftFromSelectedBagItem(force = false) {
   const bi = getSelectedBagItem();
-  if (!bi) return;
-  const key = bagRefKey(bi);
+  if (!bi) {
+    closeQtyPopover();
+    state.draftForBagRef = state.draftFacet = null;
+    state.draftAffixes = [];
+    return;
+  }
+  const key = bagRefKey(bi) + ':' + bi.itemGuid;
+  if (state.draftForBagRef !== key) closeQtyPopover();
   if (!force && state.draftForBagRef === key) return;
   state.draftForBagRef = key;
 
@@ -1815,15 +1821,15 @@ function bindEvents() {
   $('qtyPopoverClose').addEventListener('click', closeQtyPopover);
   $('qtyPopoverApply').addEventListener('click', async () => {
     if (!state.popoverRef) return;
+    const target = state.popoverRef;
     const count = clamp($('qtyPopoverInput').value, 1, 9999);
     try {
       await api.editItemStats({
-        refIndex: state.popoverRef.refIndex,
-        refVersion: state.popoverRef.refVersion,
+        ...target,
         setCount: true,
         count,
       });
-      closeQtyPopover();
+      if (state.popoverRef === target) closeQtyPopover();
     } catch {
       // handled
     }
@@ -1841,8 +1847,7 @@ function bindEvents() {
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
     const stackable = isStackableCat(meta ? meta.cat : 15);
     const req = {
-      refIndex: bi.refIndex,
-      refVersion: bi.refVersion,
+      ...itemTarget(bi),
     };
     if (stackable) {
       req.setCount = true;
@@ -1860,14 +1865,14 @@ function bindEvents() {
   $('btnItemRepair').addEventListener('click', () => {
     const bi = getSelectedBagItem();
     if (!bi) return;
-    api.editItemStats({ refIndex: bi.refIndex, refVersion: bi.refVersion, repairDurability: true }).catch(() => {});
+    api.editItemStats({ ...itemTarget(bi), repairDurability: true }).catch(() => {});
   });
   $('btnPotentialApply').addEventListener('click', () => {
     const bi = getSelectedBagItem();
     if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
     const cap = meta?.cap || {};
-    const req = { refIndex: bi.refIndex, refVersion: bi.refVersion };
+    const req = { ...itemTarget(bi) };
     if (cap.sockets && cap.potential && !$('selectPotSockets').disabled) {
       req.setPotentialGemSlots = true;
       req.potentialGemSlots = clamp($('selectPotSockets').value, 0, 4);
@@ -1940,8 +1945,7 @@ function bindEvents() {
     const curMeta = api.itemsByGuid.get(String(bi.itemGuid));
     const tgtMeta = api.itemsByGuid.get(state.selectedCatalogGuid);
     api.transformItem({
-      refIndex: bi.refIndex,
-      refVersion: bi.refVersion,
+      ...itemTarget(bi),
       targetGuid: state.selectedCatalogGuid,
       currentCategory: curMeta ? Number(curMeta.cat) : 15,
       targetCategory: tgtMeta ? Number(tgtMeta.cat) : 15,
@@ -2015,8 +2019,7 @@ function bindEvents() {
       return;
     }
     api.editItemAffixes({
-      refIndex: bi.refIndex,
-      refVersion: bi.refVersion,
+      ...itemTarget(bi),
       autoUpgradeRarity: $('chkAutoUpgradeRarity').checked,
       setFacet: true,
       facet: state.draftFacet || { guid: '0', exaltStacks: 0, level: 1 },

@@ -2448,6 +2448,7 @@ private:
 
         nrfw::EditItemStatsRequest req{};
         req.itemRef = bagItem->itemRef;
+        req.expectedGuid = bagItem->itemGuid;
         req.setCount = true;
         req.count = static_cast<uint16_t>(qty);
         if (!moonknightEngine_.RequestEditBagItemStats(snapshot_.worldRevision, req)) return;
@@ -4220,6 +4221,17 @@ private:
             }
         }
 
+        if (!worldChanged && next.bagRevision != snapshot_.bagRevision && selectedBagRef_.Valid()) {
+            const auto* oldItem = snapshot_.FindBagItem(selectedBagRef_);
+            const auto* item = next.FindBagItem(selectedBagRef_);
+            if (!item || !oldItem || item->itemGuid != oldItem->itemGuid) {
+                HideQuantityPopover();
+                workingAffixes_.clear();
+                workingAffixesDirty_ = awaitingAffixApplyResult_ = false;
+                lastWorkingAffixSel_ = -1;
+            }
+        }
+
         if (next.lastActionSeq != lastEngineActionSeq_ && !next.lastActionMessage.empty()) {
             lastEngineActionSeq_ = next.lastActionSeq;
             SetToast(next.lastActionMessage, next.lastActionSuccess);
@@ -4978,6 +4990,7 @@ private:
 
                 nrfw::EditItemStatsRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 bool anyChange = false;
 
                 if (canLevel) {
@@ -5033,6 +5046,7 @@ private:
                 if (!bagItem->hasDurability) { SetToast(T(L"该物品没有耐久度", L"This item has no durability"), false); return; }
                 nrfw::EditItemStatsRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 req.repairDurability = true;
                 if (!moonknightEngine_.RequestEditBagItemStats(snapshot_.worldRevision, req)) return;
                 SetToast(T(L"已请求修复选中装备耐久至满值", L"Requested full durability repair"), true);
@@ -5052,6 +5066,7 @@ private:
                 }
                 nrfw::EditItemStatsRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 LRESULT sockSel = SendMessageW(hComboPotSockets_, CB_GETCURSEL, 0, 0);
                 if (sockSel < 0) sockSel = 0;
 
@@ -5121,6 +5136,7 @@ private:
                 }
                 nrfw::EditItemStatsRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 if (caps.usesPotential) {
                     req.setPotentialGemSlots = true;
                     req.potentialGemSlots = (bagItem->rarity == 0)
@@ -5209,6 +5225,7 @@ private:
                 }
                 nrfw::TransformItemRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 req.targetGuid = targetItem->guid;
                 req.currentCategory = curCat;
                 req.targetCategory = targetItem->cat;
@@ -5343,6 +5360,7 @@ private:
                 }
                 nrfw::EditItemAffixesRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 req.affixes = workingAffixes_;
                 req.autoUpgradeRarity = true;
                 if (!moonknightEngine_.RequestSetBagItemAffixes(snapshot_.worldRevision, req)) return;

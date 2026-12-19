@@ -485,6 +485,27 @@ void SharedFlagIsolation() {
     CHECK(e.ResolveActiveWorld(w, v, p) && w.access == WorldAccess::Coop && w.playerRef == 2);
     e.TransitionTo(w, w.access);
     CHECK(e.EnsureSimBridgeInstalled());
+    // Reduced hit model for the two relevant reasons only. It is not the
+    // game's combat solver. A direct health cost can skip damage immunity.
+    auto modelHit = [](const Frame& f, bool directCost) {
+        constexpr int health = 37, cost = 100;
+        if (!directCost && (f.blocks[4].bytes[kOffSpecialStateFlags] & kSpecialStateInvincible)) return health;
+        const int floor = (f.blocks[1].bytes[kOffHealthPreventDeath] & kPreventDeathDebugFlag) ? 1 : 0;
+        return std::max(floor, health - cost);
+    };
+    // F1 restores the current amount without enabling either F4 reason.
+    e.lockHp = true;
+    e.ApplyRealTimeToggles(w);
+    g.tick();
+    for (auto* f : {&g.verified, &g.predicted}) {
+        CHECK(ReadSlot<int64_t>(f->blocks[1].bytes, 0) == 100 * kFpOne);
+        CHECK(f->blocks[1].bytes[kOffHealthInfiniteEnabled] == 1);
+        CHECK(!(f->blocks[1].bytes[kOffHealthPreventDeath] & kPreventDeathDebugFlag));
+        CHECK(!(f->blocks[4].bytes[kOffSpecialStateFlags] & kSpecialStateInvincible));
+        const int64_t injured = 37 * kFpOne;
+        std::memcpy(f->blocks[1].bytes, &injured, sizeof(injured));
+    }
+    e.lockHp = false;
     // F4 needs both conditions. A resource refill alone cannot pass this test.
     e.invincible = true;
     e.ApplyRealTimeToggles(w);
@@ -496,8 +517,23 @@ void SharedFlagIsolation() {
         CHECK(f->blocks[1].bytes[kOffHealthPreventDeath] == 0x0A);
         CHECK(f->blocks[4].bytes[kOffSpecialStateFlags] == 0x11);
         CHECK(!f->blocks[1].bytes[kOffHealthInfiniteEnabled]);
+        CHECK(ReadSlot<int64_t>(f->blocks[1].bytes, 0) == 37 * kFpOne);
+        CHECK(modelHit(*f, false) == 37 && modelHit(*f, true) == 1);
         CHECK(f->blocks[5].bytes[kOffAiTargetableReasons] == 0x40);
     }
+    CHECK(!modelHit(peer.predicted, false) && !modelHit(remote.predicted, false));
+    // A one-sided rollback must make F4 pending immediately, even when
+    // either of the two reasons remains active in both frame images.
+    g.predicted.blocks[4].bytes[kOffSpecialStateFlags] &= ~kSpecialStateInvincible;
+    e.ApplyRealTimeToggles(w);
+    CHECK(!e.confirmedControls);
+    g.tick();
+    g.verified.blocks[1].bytes[kOffHealthPreventDeath] &= ~kPreventDeathDebugFlag;
+    e.ApplyRealTimeToggles(w);
+    CHECK(!e.confirmedControls);
+    g.tick();
+    e.ApplyRealTimeToggles(w);
+    CHECK(e.confirmedControls == 8);
     // Restore a predicted snapshot from the independent unmodified copy.
     // A subsequent simulation update must reassert the requested reasons.
     g.predicted.blocks[1].bytes[0x40] = remote.predicted.blocks[1].bytes[0x40];
@@ -514,6 +550,7 @@ void SharedFlagIsolation() {
     for (auto* f : {&g.verified, &g.predicted}) {
         CHECK(f->blocks[1].bytes[0x40] == 2 && f->blocks[4].bytes[0] == 1);
         CHECK(f->blocks[5].bytes[kOffAiTargetableReasons] == 0x48);
+        CHECK(!modelHit(*f, false) && !modelHit(*f, true));
     }
     e.lockHp = e.lockStamina = e.infiniteFocus = e.invincible = true;
     e.ApplyRealTimeToggles(w);

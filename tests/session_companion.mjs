@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { TrainerApiClient } from '../web/shared/api.js';
+import { TrainerApiClient, itemTarget } from '../web/shared/api.js';
 
 const api = new TrainerApiClient({ pin: '' });
 const sent = [];
@@ -27,15 +27,26 @@ for (const route of ['inventory/refresh', 'shortcuts/scan', 'shortcuts/refresh',
 assert.equal(sent.length, 6);
 api._handleSnapshot({ worldRevision: 8, writeAllowed: true, bagItems: [{}], shortcuts: [{}] });
 await assert.rejects(api.editItemStats({ worldRevision: 7, refIndex: 22 }), { status: 409 });
-await api.editItemStats({ refIndex: 22 });
-assert.equal(sent.at(-1).body.worldRevision, 8);
+const selected = itemTarget({ refIndex: 22, refVersion: 4, itemGuid: '4447920109930538643', worldRevision: 8 });
+for (const [method, route, fields] of [
+  ['editItemStats', 'edit-stats', { count: 12 }],
+  ['editItemAffixes', 'edit-affixes', { affixes: [] }],
+  ['transformItem', 'transform', { targetGuid: '3950237475393754292' }],
+]) {
+  await api[method]({ ...selected, ...fields });
+  assert.deepEqual(sent.at(-1), { path: '/api/inventory/' + route, body: {
+    refIndex: 22, refVersion: 4, expectedGuid: '4447920109930538643', worldRevision: 8, ...fields,
+  } });
+}
+const afterEdits = sent.length;
 api._handleVitals({ worldRevision: 8, hp: 100 });
 assert.equal(api.lastSnapshot.bagItems.length, 1);
 api._handleVitals({ worldRevision: 9, writeAllowed: false, hp: 5 });
 assert.deepEqual(api.lastSnapshot.bagItems, []);
 assert.deepEqual(api.lastSnapshot.shortcuts, []);
 await assert.rejects(api.setToggles({ lockHp: true }), { status: 409 });
-assert.equal(sent.length, 7);
+assert.equal(sent.length, afterEdits);
+await assert.rejects(api.editItemStats(selected), { status: 409 });
 
 // Check the files actually shipped to desktop and Android.
 const read = (name) => fs.readFileSync(new URL('../' + name, import.meta.url));

@@ -46,7 +46,7 @@ import {
   soundToggleLabel,
   soundToggleToast,
 } from '../shared/i18n.js';
-import { TrainerApiClient } from '../shared/api.js';
+import { TrainerApiClient, itemTarget } from '../shared/api.js';
 
 // ==================== CONSTANTS & HELPERS ====================
 const HOST_STORAGE_KEY = 'nrfw_host_override';
@@ -2078,7 +2078,7 @@ function bindEvents() {
     if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid || '0'));
     const cap = readCap(meta);
-    const req = { refIndex: bi.refIndex, refVersion: bi.refVersion };
+    const req = { ...itemTarget(bi) };
     if (cap.stackable) {
       req.setCount = true;
       req.count = clampInt($('input-insp-count').value, 1, 9999, 1);
@@ -2100,7 +2100,7 @@ function bindEvents() {
     if (!bi) return;
     playSfx('primary');
     haptic('success');
-    api.editItemStats({ refIndex: bi.refIndex, refVersion: bi.refVersion, repairDurability: true }).catch(() => {});
+    api.editItemStats({ ...itemTarget(bi), repairDurability: true }).catch(() => {});
   });
   $('btn-insp-transform').addEventListener('click', () => {
     if (!state.inspItem) return;
@@ -2112,7 +2112,7 @@ function bindEvents() {
     if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid || '0'));
     const cap = readCap(meta);
-    const req = { refIndex: bi.refIndex, refVersion: bi.refVersion };
+    const req = { ...itemTarget(bi) };
     if (cap.potential) {
       req.setPotentialGemSlots = true;
       req.potentialGemSlots = clampInt($('input-pot-sockets').value, 0, 4, 0);
@@ -2152,8 +2152,7 @@ function bindEvents() {
     playSfx('primary');
     haptic('success');
     api.editItemAffixes({
-      refIndex: bi.refIndex,
-      refVersion: bi.refVersion,
+      ...itemTarget(bi),
       autoUpgradeRarity: true,
       setFacet: true,
       facet: state.inspFacetDraft,
@@ -2198,8 +2197,7 @@ function bindEvents() {
     playSfx('primary');
     haptic('success');
     api.transformItem({
-      refIndex: bi.refIndex,
-      refVersion: bi.refVersion,
+      ...itemTarget(bi),
       targetGuid: String(meta.guid),
       currentCategory: curMeta ? Number(curMeta.cat) : 15,
       targetCategory: Number(meta.cat),
@@ -2293,7 +2291,11 @@ function bindEvents() {
       const updated = snap.bagItems.find(
         (b) => b.refIndex === state.inspItem.refIndex && b.refVersion === state.inspItem.refVersion
       );
-      if (updated && !snap.writeAllowed && updated !== state.inspItem) openItemInspector(updated);
+      if (updated && updated.itemGuid !== state.inspItem.itemGuid) {
+        for (const id of ['sheet-affix', 'sheet-spawner']) closeSheet(id);
+        state.affixTarget = null;
+        openItemInspector(updated);
+      } else if (updated && !snap.writeAllowed && updated !== state.inspItem) openItemInspector(updated);
       else if (updated) state.inspItem = updated;
       else {
         state.inspItem = null;

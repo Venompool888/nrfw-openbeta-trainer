@@ -61,6 +61,16 @@ void CheckHttp(TrainerEngine& engine) {
         auto request = [&](const std::string& fields, int code) {
             post("/api/toggles", "{\"worldRevision\":" + rev + fields + "}", code);
         };
+        const std::string target = "{\"worldRevision\":" + rev +
+            R"(,"refIndex":5,"refVersion":1,"expectedGuid":"4447920109930538643")";
+        post("/api/inventory/edit-stats", "{\"worldRevision\":" + rev +
+            R"(,"refIndex":5,"refVersion":1,"expectedGuid":"100","count":4})", 409);
+        for (const auto* invalid : {"}", R"(,"affixes":null})", R"(,"affixes":[{"guid":"bad"}]})",
+                 R"(,"affixes":[],"setFacet":true})", R"(,"affixes":[{},{},{},{},{},{},{}]})"})
+            post("/api/inventory/edit-affixes", target + invalid, 400);
+        post("/api/inventory/edit-stats", "{\"worldRevision\":" + rev +
+            R"(,"refIndex":5,"refVersion":1,"count":4})", 409);
+        post("/api/inventory/edit-stats", target + R"(,"count":4})", 200);
         request("", 400);
         request(R"(,"lockHp":true,"bogus":false)", 400);
         request(R"(,"lockHp":true,"invincible":"on")", 400);
