@@ -10,3 +10,9 @@ obj/
 cloudflare-worker/node_modules/
 cloudflare-worker/.wrangler/
 cloudflare-worker/.dev.vars
+
+# Android Companion build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

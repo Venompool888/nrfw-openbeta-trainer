@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ============================================================================
+  Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+  NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+  See LICENSE and NOTICE in the repository root.
+  ============================================================================
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_bg" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>

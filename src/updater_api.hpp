@@ -63,6 +63,9 @@ struct ChannelUpdateStatus {
 struct UpdaterConfig {
     std::wstring gameDirOverride; // Optional manual override for Open Beta game root
     std::wstring language;        // L"" = auto-detect, L"zh" = Chinese, L"en" = English
+    bool remoteEnabled = false;   // LAN Web / Android Companion HTTP+UDP server enabled
+    int remotePort = 27588;       // TCP port (1024..65535)
+    std::string remotePin;        // 4-8 char PIN (empty = no PIN required)
 };
 
 struct UpdaterSnapshot {
@@ -98,6 +101,7 @@ public:
     // Config helpers (persisted to updater_config.json)
     bool SetGameDirOverride(const std::wstring& gameDir);
     bool SetLanguagePreference(const std::wstring& lang);
+    bool SetRemoteConfig(bool enabled, int port, const std::string& pin);
     void SetEnglishUi(bool english);
     bool ReloadConfig();
     std::wstring GetConfigFilePath() const;

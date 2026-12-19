@@ -12,6 +12,7 @@
 // Win32 Application Resource Script (UTF-8 / ASCII safe for llvm-rc & windres)
 1 24 "app.manifest"
 201 RCDATA "nrfw_assets.pak"
+202 RCDATA "web_assets.pak"
 
 1 VERSIONINFO
 FILEVERSION     0,3,6,0

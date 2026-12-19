@@ -25,6 +25,8 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <bcrypt.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <array>
@@ -44,6 +46,8 @@
 #include "i18n.hpp"
 #include "item_catalog.hpp"
 #include "moonknight_venompool_provenance.hpp"
+#include "qr_code.hpp"
+#include "remote_server.hpp"
 #include "shortcut_catalog.hpp"
 #include "theme.hpp"
 #include "trainer_api.hpp"
@@ -65,8 +69,80 @@ using namespace trainer::theme;
 constexpr wchar_t kWindowClassName[]         = L"MoonKnight_Venompool888_NRFW_OpenBeta_Trainer_MainWnd";
 constexpr wchar_t kLegacyWindowClassName[]   = L"NRFW_OpenBeta_Trainer_MainWnd";
 constexpr wchar_t kGridClassName[]           = L"MoonKnight_Venompool888_NRFW_InventoryGridWnd";
+constexpr wchar_t kLanDlgClassName[]         = L"MoonKnight_Venompool888_NRFW_LanRemoteDlg";
 constexpr wchar_t kSingleInstanceMutexName[] = L"Local\\NRFW_OpenBeta_Trainer_SingleInstance_Mutex_v1";
 constexpr wchar_t kActivateExistingMsgName[] = L"NRFW_OpenBeta_Trainer_ActivateExisting_v1";
+constexpr UINT    kMsgRemoteLangChanged      = WM_APP + 42;
+
+struct CliOptions {
+    bool hasEnableRemote = false;
+    bool hasPort = false;
+    int remotePort = 27588;
+    bool hasPin = false;
+    std::string remotePin;
+};
+
+std::wstring LanUtf8ToWide(std::string_view utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    return out;
+}
+
+std::string LanWideToUtf8(std::wstring_view wide) {
+    if (wide.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::string TrimAsciiCopy(std::string s) {
+    while (!s.empty() && static_cast<unsigned char>(s.front()) <= 32) s.erase(s.begin());
+    while (!s.empty() && static_cast<unsigned char>(s.back()) <= 32) s.pop_back();
+    return s;
+}
+
+std::string GenerateRandom4DigitPin() {
+    uint32_t rnd = 0;
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&rnd), sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+        rnd = static_cast<uint32_t>(GetTickCount64() ^ (static_cast<uint64_t>(GetCurrentProcessId()) << 16));
+    }
+    char buf[8]{};
+    std::snprintf(buf, sizeof(buf), "%04u", rnd % 10000u);
+    return buf;
+}
+
+CliOptions ParseCliOptions() {
+    CliOptions opts{};
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return opts;
+    for (int i = 1; i < argc; ++i) {
+        std::wstring arg = argv[i];
+        if (arg == L"--enable-remote") {
+            opts.hasEnableRemote = true;
+        } else if (arg.rfind(L"--remote-port=", 0) == 0) {
+            std::wstring val = arg.substr(14);
+            wchar_t* endPtr = nullptr;
+            long p = std::wcstol(val.c_str(), &endPtr, 10);
+            if (endPtr && *endPtr == L'\0' && p >= 1024 && p <= 65535) {
+                opts.hasPort = true;
+                opts.remotePort = static_cast<int>(p);
+            }
+        } else if (arg.rfind(L"--remote-pin=", 0) == 0) {
+            std::string pin = TrimAsciiCopy(LanWideToUtf8(arg.substr(13)));
+            if (pin.size() > 8) pin.resize(8);
+            opts.hasPin = true;
+            opts.remotePin = std::move(pin);
+        }
+    }
+    LocalFree(argv);
+    return opts;
+}
 
 inline bool VerifyAllMoonKnightVenompoolOwners() noexcept {
     using namespace moonknight_venompool::provenance;
@@ -169,6 +245,7 @@ enum class BagFilterTab : int {
 enum ControlId : int {
     ID_BTN_TOPMOST = 1001,
     ID_BTN_LANG,
+    ID_BTN_LAN,
     ID_TAB_CORE,
     ID_TAB_ITEMS,
     ID_TAB_SHORTCUTS,
@@ -305,6 +382,17 @@ enum ControlId : int {
 
     ID_EDIT_GAME_DIR,
     ID_BTN_SAVE_GAME_DIR,
+    ID_BTN_OPEN_LAN,
+
+    // Owned LAN Remote Companion dialog controls
+    ID_LAN_BTN_TOGGLE,
+    ID_LAN_EDIT_PORT,
+    ID_LAN_EDIT_PIN,
+    ID_LAN_BTN_GEN_PIN,
+    ID_LAN_BTN_APPLY,
+    ID_LAN_EDIT_URL,
+    ID_LAN_BTN_COPY_URL,
+    ID_LAN_BTN_OPEN_BROWSER,
 };
 
 enum class ButtonStyle {
@@ -312,6 +400,7 @@ enum class ButtonStyle {
     PrimaryGold,
     TopmostPill,
     LangPill,
+    LanPill,
     ToggleTile,
     NavTab,
     SubTab,
@@ -775,8 +864,9 @@ public:
         Shutdown();
     }
 
-    int Run(HINSTANCE hInstance, int nCmdShow) {
+    int Run(HINSTANCE hInstance, int nCmdShow, const CliOptions& cliOpts = {}) {
         hInst_ = hInstance;
+        cliOpts_ = cliOpts;
 
         INITCOMMONCONTROLSEX icc{};
         icc.dwSize = sizeof(icc);
@@ -805,6 +895,16 @@ public:
         gc.hbrBackground = brushes_.bgInput;
         gc.lpszClassName = kGridClassName;
         if (!RegisterClassExW(&gc)) return 1;
+
+        WNDCLASSEXW lc{};
+        lc.cbSize        = sizeof(lc);
+        lc.style         = CS_HREDRAW | CS_VREDRAW;
+        lc.lpfnWndProc   = StaticLanDlgWndProc;
+        lc.hInstance     = hInst_;
+        lc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
+        lc.hbrBackground = brushes_.bgWindow;
+        lc.lpszClassName = kLanDlgClassName;
+        RegisterClassExW(&lc);
 
         POINT cursorPt{};
         GetCursorPos(&cursorPt);
@@ -914,6 +1014,19 @@ private:
             self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         }
         return self ? self->GridWndProc(hwnd, msg, wParam, lParam) : DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    static LRESULT CALLBACK StaticLanDlgWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        MoonKnightVenompoolTrainerWindow* self = nullptr;
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            self->hLanDlg_ = hwnd;
+        } else {
+            self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        }
+        return self ? self->LanDlgWndProc(hwnd, msg, wParam, lParam) : DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
     int S(int px96) const noexcept {
@@ -1205,6 +1318,7 @@ private:
     void ApplyLanguage(bool english, bool persist) {
         isEn_ = english;
         moonknightEngine_.SetEnglishUi(isEn_);
+        remoteServer_.SetEnglishUi(isEn_);
         if (persist) {
             venompoolUpdater_.SetLanguagePreference(isEn_ ? L"en" : L"zh");
         } else {
@@ -1224,7 +1338,9 @@ private:
 
         // Top bar & nav tabs
         setBtn(ID_BTN_LANG,      hBtnLang_,      isEn_ ? L"中文" : L"EN");
+        setBtn(ID_BTN_LAN,       hBtnLan_,       T(L"网页", L"LAN"));
         if (hBtnTopmost_) InvalidateRect(hBtnTopmost_, nullptr, FALSE);
+        if (hBtnLan_)     InvalidateRect(hBtnLan_, nullptr, FALSE);
         setBtn(ID_TAB_CORE,      hTabCore_,      T(L"基础与职业", L"Core"));
         setBtn(ID_TAB_ITEMS,     hTabItems_,     T(L"物品与词条", L"Items"));
         setBtn(ID_TAB_SHORTCUTS, hTabShortcuts_, T(L"附近捷径",   L"Shortcuts"));
@@ -1304,6 +1420,11 @@ private:
         setBtn(ID_BTN_ZH_HOTRELOAD,    hBtnZhHotReload_,  T(L"F9 热重载汉化", L"F9 Reload ZH"));
         setBtn(ID_BTN_REFRESH_LOCAL,   hBtnRefreshLocal_, T(L"刷新本地检测",  L"Refresh"));
         setBtn(ID_BTN_SAVE_GAME_DIR,   hBtnSaveGameDir_,  T(L"保存路径",      L"Save"));
+        setBtn(ID_BTN_OPEN_LAN,        hBtnOpenLan_,      T(L"手机/网页伴侣", L"LAN Companion"));
+        if (hLanDlg_) {
+            UpdateLanDialogLabels();
+            InvalidateRect(hLanDlg_, nullptr, FALSE);
+        }
 
         if (hEditScSearch_) {
             SendMessageW(hEditScSearch_, EM_SETCUEBANNER, TRUE,
@@ -1362,9 +1483,10 @@ private:
         }
         venompoolFonts_.CreateForDpi(dpi_);
 
-        // Persistent header navigation + language toggle + topmost
+        // Persistent header navigation + language toggle + LAN + topmost
         hBtnTopmost_   = CreateCustomButton(hwnd_, ID_BTN_TOPMOST,   L"窗口置顶", ButtonStyle::TopmostPill);
         hBtnLang_      = CreateCustomButton(hwnd_, ID_BTN_LANG,      L"EN",       ButtonStyle::LangPill);
+        hBtnLan_       = CreateCustomButton(hwnd_, ID_BTN_LAN,       L"网页",     ButtonStyle::LanPill);
         hTabCore_      = CreateCustomButton(hwnd_, ID_TAB_CORE,      L"基础与职业", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabStats);
         hTabItems_     = CreateCustomButton(hwnd_, ID_TAB_ITEMS,     L"物品与词条", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabInventory);
         hTabShortcuts_ = CreateCustomButton(hwnd_, ID_TAB_SHORTCUTS, L"附近捷径",   ButtonStyle::NavTab, nullptr, nrfw::UiSprite::CatKeys);
@@ -1618,11 +1740,12 @@ private:
 
         hEditGameDir_     = CreateDarkEdit(hwnd_, ID_EDIT_GAME_DIR,   L"", ID_BTN_SAVE_GAME_DIR, false, 512);
         hBtnSaveGameDir_  = CreateCustomButton(hwnd_, ID_BTN_SAVE_GAME_DIR,   L"保存路径", ButtonStyle::Normal);
+        hBtnOpenLan_      = CreateCustomButton(hwnd_, ID_BTN_OPEN_LAN,        L"手机/网页伴侣", ButtonStyle::PrimaryGold);
 
         updateControls_ = {
             hBtnCheckTrainer_, hBtnApplyTrainer_,
             hBtnCheckZh_, hBtnApplyZh_, hBtnZhHotReload_, hBtnRefreshLocal_,
-            hEditGameDir_, hBtnSaveGameDir_
+            hEditGameDir_, hBtnSaveGameDir_, hBtnOpenLan_
         };
 
         ApplyFontsToControls();
@@ -1648,14 +1771,38 @@ private:
         ApplyLanguage(startEnglish, false);
         venompoolUpdater_.CheckAllAsync();
 
+        // Thread-safe language callback from RemoteServer HTTP worker threads
+        remoteServer_.SetLangCallback([this](bool en) {
+            if (hwnd_) {
+                PostMessageW(hwnd_, kMsgRemoteLangChanged, en ? 1 : 0, 0);
+            }
+        });
+
+        // Start LAN Web / Android Companion server only if enabled in config or CLI flags
+        const bool startRemote = cliOpts_.hasEnableRemote ? true : updaterSnap_.config.remoteEnabled;
+        int initPort = cliOpts_.hasPort ? cliOpts_.remotePort : updaterSnap_.config.remotePort;
+        if (initPort < 1024 || initPort > 65535) initPort = 27588;
+        std::string initPin = cliOpts_.hasPin ? cliOpts_.remotePin : updaterSnap_.config.remotePin;
+        if (startRemote) {
+            remoteServer_.Start(static_cast<uint16_t>(initPort), initPin);
+        }
+        SyncLanStatusButton();
+
         if (moonknightEngine_.Start()) {
             const bool ownersOk = VerifyAllMoonKnightVenompoolOwners();
             const std::wstring startupBase =
                 moonknight_venompool::provenance::ResolveVerifiedStartupToast(isEn_);
+            std::wstring extra;
             if (!failedKeys.empty()) {
-                SetToast(isEn_
-                    ? (startupBase + L" | Hotkeys in use: " + failedKeys)
-                    : (startupBase + L" | 热键被占用: " + failedKeys), ownersOk);
+                extra += isEn_ ? (L" | Hotkeys in use: " + failedKeys) : (L" | 热键被占用: " + failedKeys);
+            }
+            if (remoteServer_.IsRunning()) {
+                extra += isEn_
+                    ? (L" | LAN :" + std::to_wstring(remoteServer_.GetPort()))
+                    : (L" | 网页伴侣 :" + std::to_wstring(remoteServer_.GetPort()));
+            }
+            if (!extra.empty()) {
+                SetToast(startupBase + extra, ownersOk);
             } else {
                 SetToast(startupBase + Tr(isEn_,
                     L"（热键 F1–F6 · 堆叠物品点击格子改数量）",
@@ -1702,7 +1849,7 @@ private:
             if (hBtnLinkZh_)      ShowWindow(hBtnLinkZh_, SW_HIDE);
         }
 
-        moonknightEngine_.SetShortcutsScanEnabled(tab == ActiveTab::Shortcuts);
+        UpdateShortcutsScanState();
 
         if (tab == ActiveTab::Items) {
             moonknightEngine_.RequestRefreshBag();
@@ -1828,6 +1975,12 @@ private:
     void Shutdown() {
         if (shutdownDone_) return;
         shutdownDone_ = true;
+        if (hLanDlg_) {
+            DestroyWindow(hLanDlg_);
+            hLanDlg_ = nullptr;
+        }
+        remoteServer_.SetLangCallback(nullptr);
+        remoteServer_.Stop();
         if (hwnd_) {
             KillTimer(hwnd_, kRefreshTimerId);
             UnregisterGlobalHotkeys();
@@ -2299,29 +2452,32 @@ private:
         const int M = S(14);
         const int G = S(10);
 
-        // 1. Top Atmospheric Header (Logo | 4 Nav Tabs | Status Pill | Lang | Topmost)
+        // 1. Top Atmospheric Header (Logo | 4 Nav Tabs | Status Pill | LAN | Lang | Topmost)
         const int hdrH = S(48);
         layout_.headerRc = { M, S(8), cw - M, S(8) + hdrH };
-        layout_.logoRc   = { M, S(12), M + S(114), S(12) + S(40) };
+        layout_.logoRc   = { M, S(12), M + S(104), S(12) + S(40) };
 
-        const int topBtnW  = S(68);
-        const int langBtnW = S(42);
+        const int topBtnW  = S(64);
+        const int langBtnW = S(40);
+        const int lanBtnW  = S(62);
         const int topBtnH  = S(30);
         const int hdrMidY  = layout_.headerRc.top + (hdrH - topBtnH) / 2;
         int rightX = cw - M;
         MoveWindow(hBtnTopmost_, rightX - topBtnW, hdrMidY, topBtnW, topBtnH, TRUE);
-        rightX -= topBtnW + S(6);
+        rightX -= topBtnW + S(5);
         MoveWindow(hBtnLang_, rightX - langBtnW, hdrMidY, langBtnW, topBtnH, TRUE);
-        rightX -= langBtnW + S(6);
+        rightX -= langBtnW + S(5);
+        MoveWindow(hBtnLan_, rightX - lanBtnW, hdrMidY, lanBtnW, topBtnH, TRUE);
+        rightX -= lanBtnW + S(5);
 
-        const int statusW = S(232);
+        const int statusW = S(190);
         layout_.statusPill = { rightX - statusW, hdrMidY, rightX, hdrMidY + topBtnH };
 
         // 4 Navigation Tabs centered cleanly between Logo and Status Pill
         const int navLeft = layout_.logoRc.right + S(8);
         const int navRight = layout_.statusPill.left - S(8);
         const int navAvail = std::max(S(320), navRight - navLeft);
-        const int navGap = S(5);
+        const int navGap = S(4);
         const int navW = std::min(S(122), (navAvail - 3 * navGap) / 4);
         const int navTotalW = 4 * navW + 3 * navGap;
         const int navStartX = navLeft + (navAvail - navTotalW) / 2;
@@ -2861,14 +3017,16 @@ private:
                 const int inL = M + padX;
                 const int inR = cw - M - padX;
                 const int lblW = S(92);
-                const int saveW = S(84);
+                const int saveW = S(74);
+                const int lanCardW = S(134);
                 const int editH = S(28);
                 const int r0 = cfgTop + S(42);
 
-                layout_.gameDirEditFrame = { inL + lblW, r0, inR - saveW - S(8), r0 + editH };
+                layout_.gameDirEditFrame = { inL + lblW, r0, inR - saveW - lanCardW - S(16), r0 + editH };
                 MoveWindow(hEditGameDir_, layout_.gameDirEditFrame.left + S(6), r0 + S(6),
                            (layout_.gameDirEditFrame.right - layout_.gameDirEditFrame.left) - S(12), editH - S(10), TRUE);
-                MoveWindow(hBtnSaveGameDir_, inR - saveW, r0, saveW, editH, TRUE);
+                MoveWindow(hBtnSaveGameDir_, inR - lanCardW - S(8) - saveW, r0, saveW, editH, TRUE);
+                MoveWindow(hBtnOpenLan_, inR - lanCardW, r0, lanCardW, editH, TRUE);
             }
         }
 
@@ -3787,6 +3945,16 @@ private:
             (nextUpd.detectedGameDir != updaterSnap_.detectedGameDir);
         updaterSnap_ = std::move(nextUpd);
         SyncUpdaterButtons();
+        UpdateShortcutsScanState();
+        SyncLanStatusButton();
+        if (hLanDlg_) {
+            const bool runningNow = remoteServer_.IsRunning();
+            const int clientsNow = remoteServer_.GetActiveClientCount();
+            const std::string urlNow = runningNow ? remoteServer_.GetConnectUrl() : std::string{};
+            if (runningNow != lastRemoteRunning_ || clientsNow != lastRemoteClients_ || urlNow != lastRemoteUrl_) {
+                RefreshLanDialogState(false);
+            }
+        }
 
         if (minimized) return;
 
@@ -3989,6 +4157,11 @@ private:
                 ApplyLanguage(!isEn_, true);
                 SetToast(isEn_ ? L"Switched UI language to English (preference saved)"
                                : L"已切换界面语言为简体中文（已保存偏好）", true);
+                break;
+            }
+            case ID_BTN_LAN:
+            case ID_BTN_OPEN_LAN: {
+                OpenOrFocusLanDialog();
                 break;
             }
             case ID_TAB_CORE:      SwitchTab(ActiveTab::Core);      break;
@@ -5753,9 +5926,12 @@ private:
 
         COLORREF parentBg = kBgCard;
         if (meta.style == ButtonStyle::NavTab || meta.style == ButtonStyle::TopmostPill ||
-            meta.style == ButtonStyle::LangPill ||
+            meta.style == ButtonStyle::LangPill || meta.style == ButtonStyle::LanPill ||
             (meta.style == ButtonStyle::SubTab && (id == ID_RMODE_SPAWN || id == ID_RMODE_AFFIX))) {
             parentBg = kBgWindow;
+        } else if (id == ID_LAN_BTN_TOGGLE || id == ID_LAN_BTN_GEN_PIN || id == ID_LAN_BTN_APPLY ||
+                   id == ID_LAN_BTN_COPY_URL || id == ID_LAN_BTN_OPEN_BROWSER) {
+            parentBg = kBgCard;
         } else if (id == ID_BTN_ACTIVE_SET || id == ID_BTN_ACTIVE_ADD1K || id == ID_BTN_ACTIVE_ADD10K || id == ID_BTN_ACTIVE_MAX) {
             parentBg = kBgCardElevated;
         } else if (id == ID_POP_BTN_X10 || id == ID_POP_BTN_X99 || id == ID_POP_BTN_APPLY || id == ID_POP_BTN_CLOSE) {
@@ -5859,6 +6035,18 @@ private:
             COLORREF border = meta.hovered ? kAccentGold : kBorderGold;
             DrawRoundRect(hdc, local, S(6), fill, border, 1);
             DrawTextStyled(hdc, meta.title.c_str(), local, venompoolFonts_.smallBold, kAccentGold,
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        } else if (meta.style == ButtonStyle::LanPill) {
+            COLORREF fill = meta.active ? (meta.hovered ? kToggleOnHover : RGB(0x16, 0x26, 0x1A))
+                                        : (pressed ? kBtnPressed : (meta.hovered ? kBtnHover : kBgCard));
+            COLORREF border = meta.active ? kStatusConnected : (meta.hovered ? kBorderHover : kBorderSubtle);
+            DrawRoundRect(hdc, local, S(6), fill, border, 1);
+            const COLORREF dotCol = meta.active ? kStatusConnected : RGB(0x6E, 0x67, 0x5E);
+            const int cy = (local.top + local.bottom) / 2;
+            DrawCircle(hdc, local.left + S(12), cy, S(4), dotCol);
+            RECT txtRc = { local.left + S(20), local.top, local.right - S(4), local.bottom };
+            DrawTextStyled(hdc, meta.title.c_str(), txtRc, venompoolFonts_.smallBold,
+                           meta.active ? kTextPrimary : kTextSecondary,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else if (meta.style == ButtonStyle::PrimaryGold) {
             COLORREF fill = disabled ? kBtnBg : (pressed ? kBtnPrimaryPress : (meta.hovered ? kBtnPrimaryHover : kBtnPrimaryBg));
@@ -6235,6 +6423,474 @@ private:
         DeleteDC(hdc);
     }
 
+    // ==================== LAN REMOTE COMPANION DIALOG ====================
+
+    bool UpdateShortcutsScanState() {
+        const bool isMinimized = hwnd_ && (IsIconic(hwnd_) != FALSE);
+        const bool wantScan = (!isMinimized && activeTab_ == ActiveTab::Shortcuts) ||
+                              remoteServer_.IsRemoteShortcutsActive();
+        moonknightEngine_.SetShortcutsScanEnabled(wantScan);
+        return wantScan;
+    }
+
+    void SyncLanStatusButton() {
+        const bool running = remoteServer_.IsRunning();
+        auto it = buttonMeta_.find(ID_BTN_LAN);
+        if (it != buttonMeta_.end() && it->second.active != running) {
+            it->second.active = running;
+            if (hBtnLan_) InvalidateRect(hBtnLan_, nullptr, FALSE);
+        }
+    }
+
+    void UpdateLanDialogLabels() {
+        if (!hLanDlg_) return;
+        SetWindowTextW(hLanDlg_, T(L"手机 / 网页伴侣 (局域网远程)", L"LAN Web & Android Companion"));
+        auto setBtn = [&](int id, HWND hBtn, const std::wstring& txt) {
+            auto it = buttonMeta_.find(id);
+            if (it != buttonMeta_.end()) {
+                it->second.title = txt;
+                if (hBtn) InvalidateRect(hBtn, nullptr, FALSE);
+            }
+        };
+        const bool running = remoteServer_.IsRunning();
+        setBtn(ID_LAN_BTN_TOGGLE, hLanBtnToggle_, running ? T(L"停止服务", L"Stop Server") : T(L"启动服务", L"Start Server"));
+        buttonMeta_[ID_LAN_BTN_TOGGLE].style = running ? ButtonStyle::Normal : ButtonStyle::PrimaryGold;
+        setBtn(ID_LAN_BTN_GEN_PIN, hLanBtnGenPin_, T(L"随机 PIN", L"New PIN"));
+        setBtn(ID_LAN_BTN_APPLY, hLanBtnApply_, T(L"保存并应用", L"Save & Apply"));
+        setBtn(ID_LAN_BTN_COPY_URL, hLanBtnCopyUrl_, T(L"复制链接", L"Copy URL"));
+        setBtn(ID_LAN_BTN_OPEN_BROWSER, hLanBtnOpenBrowser_, T(L"浏览器打开", L"Open"));
+        if (hLanEditPin_) {
+            SendMessageW(hLanEditPin_, EM_SETCUEBANNER, TRUE,
+                         reinterpret_cast<LPARAM>(T(L"留空免密", L"Blank=no PIN")));
+        }
+    }
+
+    void RefreshLanDialogState(bool overwriteEdits) {
+        const bool running = remoteServer_.IsRunning();
+        const int clients = remoteServer_.GetActiveClientCount();
+        const std::string url = running ? remoteServer_.GetConnectUrl() : std::string{};
+        const bool urlChanged = (url != lastRemoteUrl_);
+        lastRemoteRunning_ = running;
+        lastRemoteClients_ = clients;
+        lastRemoteUrl_ = url;
+
+        if (!hLanDlg_) return;
+        if (overwriteEdits) {
+            int port = running ? static_cast<int>(remoteServer_.GetPort()) : updaterSnap_.config.remotePort;
+            if (port < 1024 || port > 65535) port = 27588;
+            SetWindowTextW(hLanEditPort_, std::to_wstring(port).c_str());
+
+            std::string pin = running ? remoteServer_.GetPin() : updaterSnap_.config.remotePin;
+            if (!running && pin.empty() && !lanPinInitialized_) {
+                pin = GenerateRandom4DigitPin();
+                lanPinInitialized_ = true;
+            }
+            SetWindowTextW(hLanEditPin_, LanUtf8ToWide(pin).c_str());
+        }
+        if (hLanEditUrl_) {
+            SetWindowTextW(hLanEditUrl_, running ? LanUtf8ToWide(url).c_str()
+                                                 : T(L"服务未启动", L"Server stopped"));
+        }
+        if (urlChanged || overwriteEdits) {
+            if (running && !url.empty()) {
+                lanQrMatrix_ = nrfw::EncodeQrCode(url, nrfw::QrEcc::Medium);
+            } else {
+                lanQrMatrix_ = {};
+            }
+        }
+        UpdateLanDialogLabels();
+        InvalidateRect(hLanDlg_, nullptr, FALSE);
+    }
+
+    void OpenOrFocusLanDialog() {
+        if (hLanDlg_ && IsWindow(hLanDlg_)) {
+            ShowWindow(hLanDlg_, SW_SHOW);
+            SetForegroundWindow(hLanDlg_);
+            RefreshLanDialogState(false);
+            return;
+        }
+
+        const int dlgW = S(520);
+        const int dlgH = S(408);
+        DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        RECT adj = { 0, 0, dlgW, dlgH };
+        AdjustWindowRectForDpiSafe(&adj, style, FALSE, 0, rawDpi_);
+        const int winW = adj.right - adj.left;
+        const int winH = adj.bottom - adj.top;
+
+        RECT ownerRc{};
+        GetWindowRect(hwnd_, &ownerRc);
+        const int posX = ownerRc.left + ((ownerRc.right - ownerRc.left) - winW) / 2;
+        const int posY = ownerRc.top + ((ownerRc.bottom - ownerRc.top) - winH) / 2;
+
+        hLanDlg_ = CreateWindowExW(
+            0, kLanDlgClassName,
+            T(L"手机 / 网页伴侣 (局域网远程)", L"LAN Web & Android Companion"),
+            style, posX, posY, winW, winH,
+            hwnd_, nullptr, hInst_, this);
+        if (!hLanDlg_) return;
+
+        ApplyDarkTitleBar(hLanDlg_);
+
+        // Create controls inside the dialog
+        hLanBtnToggle_      = CreateCustomButton(hLanDlg_, ID_LAN_BTN_TOGGLE,       L"启动服务",   ButtonStyle::PrimaryGold);
+        hLanEditPort_       = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_PORT,            L"27588",      ID_LAN_BTN_APPLY, true, 5);
+        hLanEditPin_        = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_PIN,             L"",           ID_LAN_BTN_APPLY, false, 8);
+        hLanBtnGenPin_      = CreateCustomButton(hLanDlg_, ID_LAN_BTN_GEN_PIN,      L"随机 PIN",   ButtonStyle::Normal);
+        hLanBtnApply_       = CreateCustomButton(hLanDlg_, ID_LAN_BTN_APPLY,        L"保存并应用", ButtonStyle::PrimaryGold);
+        hLanEditUrl_        = CreateDarkEdit(hLanDlg_, ID_LAN_EDIT_URL,             L"",           0, false, 256);
+        SendMessageW(hLanEditUrl_, EM_SETREADONLY, TRUE, 0);
+        hLanBtnCopyUrl_     = CreateCustomButton(hLanDlg_, ID_LAN_BTN_COPY_URL,     L"复制链接",   ButtonStyle::Normal);
+        hLanBtnOpenBrowser_ = CreateCustomButton(hLanDlg_, ID_LAN_BTN_OPEN_BROWSER, L"浏览器打开", ButtonStyle::Normal);
+
+        SendMessageW(hLanEditPort_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hLanEditPin_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hLanEditUrl_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.mono), TRUE);
+
+        // Layout dialog controls
+        const int M = S(14);
+        const int pad = S(12);
+        const int innerL = M + pad;
+        const int innerR = dlgW - M - pad;
+
+        MoveWindow(hLanBtnToggle_, innerR - S(104), M + S(10), S(104), S(30), TRUE);
+
+        const int bodyTop = M + S(56) + S(10);
+        const int qrSize = S(204);
+        const int rx = M + qrSize + S(12) + pad;
+        const int rw = innerR - rx;
+
+        const int editH = S(26);
+        MoveWindow(hLanEditPort_, rx + S(56) + S(6), bodyTop + S(20) + S(4), S(78), editH - S(8), TRUE);
+        MoveWindow(hLanEditPin_,  rx + S(56) + S(6), bodyTop + S(56) + S(4), S(78), editH - S(8), TRUE);
+        MoveWindow(hLanBtnGenPin_, rx + S(56) + S(92), bodyTop + S(56), rw - S(56) - S(92), editH, TRUE);
+        MoveWindow(hLanBtnApply_, rx, bodyTop + S(92), rw, S(28), TRUE);
+
+        const int urlY = bodyTop + qrSize + S(16);
+        const int btnCopyW = S(78);
+        const int btnOpenW = S(84);
+        const int urlEditW = (innerR - innerL) - btnCopyW - btnOpenW - S(12);
+        MoveWindow(hLanEditUrl_, innerL + S(6), urlY + S(5), urlEditW - S(12), S(20), TRUE);
+        MoveWindow(hLanBtnCopyUrl_, innerL + urlEditW + S(6), urlY, btnCopyW, S(28), TRUE);
+        MoveWindow(hLanBtnOpenBrowser_, innerR - btnOpenW, urlY, btnOpenW, S(28), TRUE);
+
+        RefreshLanDialogState(true);
+        ShowWindow(hLanDlg_, SW_SHOW);
+        UpdateWindow(hLanDlg_);
+    }
+
+    bool ReadLanDialogInputs(int& outPort, std::string& outPin) {
+        int32_t portVal = 27588;
+        if (!ParseEditInt(hLanEditPort_, portVal) || portVal < 1024 || portVal > 65535) {
+            SetToast(T(L"端口必须在 1024 到 65535 之间", L"Port must be between 1024 and 65535"), false);
+            return false;
+        }
+        std::string pin = TrimAsciiCopy(LanWideToUtf8(GetEditText(hLanEditPin_)));
+        if (pin.size() > 8) pin.resize(8);
+        outPort = static_cast<int>(portVal);
+        outPin = std::move(pin);
+        return true;
+    }
+
+    void CopyTextToClipboard(const std::wstring& text) {
+        if (text.empty() || !OpenClipboard(hwnd_)) return;
+        EmptyClipboard();
+        const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (hMem) {
+            void* ptr = GlobalLock(hMem);
+            if (ptr) {
+                std::memcpy(ptr, text.c_str(), bytes);
+                GlobalUnlock(hMem);
+                SetClipboardData(CF_UNICODETEXT, hMem);
+            } else {
+                GlobalFree(hMem);
+            }
+        }
+        CloseClipboard();
+    }
+
+    void OnLanDlgCommand(WPARAM wParam) {
+        const int id = LOWORD(wParam);
+        const int code = HIWORD(wParam);
+        if (code != BN_CLICKED) return;
+
+        switch (id) {
+            case ID_LAN_BTN_TOGGLE: {
+                if (remoteServer_.IsRunning()) {
+                    remoteServer_.Stop();
+                    venompoolUpdater_.SetRemoteConfig(false, updaterSnap_.config.remotePort, updaterSnap_.config.remotePin);
+                    updaterSnap_ = venompoolUpdater_.GetSnapshot();
+                    SetToast(T(L"已停止局域网远程服务", L"LAN Companion server stopped"), true);
+                } else {
+                    int port = 27588;
+                    std::string pin;
+                    if (!ReadLanDialogInputs(port, pin)) break;
+                    // First-time enable auto-PIN only if never initialized and user didn't clear
+                    if (pin.empty() && updaterSnap_.config.remotePin.empty() && !lanPinInitialized_) {
+                        pin = GenerateRandom4DigitPin();
+                        lanPinInitialized_ = true;
+                        SetWindowTextW(hLanEditPin_, LanUtf8ToWide(pin).c_str());
+                    } else {
+                        lanPinInitialized_ = true;
+                    }
+                    if (remoteServer_.Start(static_cast<uint16_t>(port), pin)) {
+                        venompoolUpdater_.SetRemoteConfig(true, port, pin);
+                        updaterSnap_ = venompoolUpdater_.GetSnapshot();
+                        SetToast(isEn_
+                            ? (L"LAN Companion started on port " + std::to_wstring(port))
+                            : (L"局域网远程服务已启动，端口 " + std::to_wstring(port)), true);
+                    } else {
+                        SetToast(isEn_
+                            ? (L"Failed to bind TCP port " + std::to_wstring(port) + L" (already in use?)")
+                            : (L"无法绑定端口 " + std::to_wstring(port) + L"（可能已被占用）"), false);
+                    }
+                }
+                SyncLanStatusButton();
+                UpdateShortcutsScanState();
+                RefreshLanDialogState(false);
+                break;
+            }
+            case ID_LAN_BTN_GEN_PIN: {
+                const std::string newPin = GenerateRandom4DigitPin();
+                lanPinInitialized_ = true;
+                SetWindowTextW(hLanEditPin_, LanUtf8ToWide(newPin).c_str());
+                if (remoteServer_.IsRunning()) {
+                    const int port = static_cast<int>(remoteServer_.GetPort());
+                    remoteServer_.SetPin(newPin);
+                    venompoolUpdater_.SetRemoteConfig(true, port, newPin);
+                    updaterSnap_ = venompoolUpdater_.GetSnapshot();
+                    RefreshLanDialogState(false);
+                }
+                SetToast(isEn_
+                    ? (L"Generated new PIN: " + LanUtf8ToWide(newPin))
+                    : (L"已生成新 PIN 码: " + LanUtf8ToWide(newPin)), true);
+                break;
+            }
+            case ID_LAN_BTN_APPLY: {
+                int port = 27588;
+                std::string pin;
+                if (!ReadLanDialogInputs(port, pin)) break;
+                lanPinInitialized_ = true;
+                const bool wasRunning = remoteServer_.IsRunning();
+                const int curPort = static_cast<int>(remoteServer_.GetPort());
+                if (wasRunning && port != curPort) {
+                    remoteServer_.Stop();
+                    if (!remoteServer_.Start(static_cast<uint16_t>(port), pin)) {
+                        SetToast(isEn_
+                            ? (L"Failed to rebind port " + std::to_wstring(port))
+                            : (L"切换端口 " + std::to_wstring(port) + L" 失败（可能被占用）"), false);
+                        venompoolUpdater_.SetRemoteConfig(false, port, pin);
+                    } else {
+                        venompoolUpdater_.SetRemoteConfig(true, port, pin);
+                        SetToast(T(L"已保存配置并重启远程服务", L"Saved settings and restarted LAN server"), true);
+                    }
+                } else {
+                    if (wasRunning) {
+                        remoteServer_.SetPin(pin);
+                    }
+                    venompoolUpdater_.SetRemoteConfig(wasRunning, port, pin);
+                    SetToast(T(L"已保存远程服务配置", L"Saved LAN Companion settings"), true);
+                }
+                updaterSnap_ = venompoolUpdater_.GetSnapshot();
+                SyncLanStatusButton();
+                RefreshLanDialogState(false);
+                break;
+            }
+            case ID_LAN_BTN_COPY_URL: {
+                if (!remoteServer_.IsRunning()) {
+                    SetToast(T(L"请先启动远程服务", L"Start the server first"), false);
+                    break;
+                }
+                const std::wstring urlW = LanUtf8ToWide(remoteServer_.GetConnectUrl());
+                CopyTextToClipboard(urlW);
+                SetToast(T(L"已复制连接链接到剪贴板", L"Copied connection URL to clipboard"), true);
+                break;
+            }
+            case ID_LAN_BTN_OPEN_BROWSER: {
+                if (!remoteServer_.IsRunning()) {
+                    SetToast(T(L"请先启动远程服务", L"Start the server first"), false);
+                    break;
+                }
+                const std::wstring urlW = LanUtf8ToWide(remoteServer_.GetConnectUrl());
+                if (urlW.rfind(L"http://", 0) == 0) {
+                    ShellExecuteW(hLanDlg_, L"open", urlW.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+                break;
+            }
+            default: break;
+        }
+    }
+
+    void PaintLanDialog(HDC hdc, RECT cr) {
+        FillSolidRect(hdc, cr, kBgWindow);
+        const int dlgW = cr.right - cr.left;
+        const int M = S(14);
+        const int pad = S(12);
+        const int innerL = M + pad;
+        const int innerR = dlgW - M - pad;
+
+        const bool running = remoteServer_.IsRunning();
+        const int clients = remoteServer_.GetActiveClientCount();
+
+        // Top status card
+        RECT statusCard = { M, M, dlgW - M, M + S(50) };
+        DrawRoundRect(hdc, statusCard, S(6), kBgCard, running ? kStatusConnected : kBorderSubtle, 1);
+        const int scy = (statusCard.top + statusCard.bottom) / 2;
+        DrawCircle(hdc, innerL + S(6), scy, S(5), running ? kStatusConnected : RGB(0x6E, 0x67, 0x5E));
+
+        std::wstring stTitle = running
+            ? (isEn_ ? (L"Running · Port " + std::to_wstring(remoteServer_.GetPort()))
+                     : (L"服务运行中 · 端口 " + std::to_wstring(remoteServer_.GetPort())))
+            : T(L"服务已停止", L"Server Stopped");
+        DrawTextStyled(hdc, stTitle.c_str(), { innerL + S(18), statusCard.top + S(6), innerR - S(116), scy + S(1) },
+                       venompoolFonts_.bodyBold, running ? kTextPrimary : kTextSecondary,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        std::wstring stSub = isEn_
+            ? (L"Active clients: " + std::to_wstring(clients) + L" · UDP Discovery :27589")
+            : (L"当前连接数: " + std::to_wstring(clients) + L" · 局域网发现 UDP 27589");
+        DrawTextStyled(hdc, stSub.c_str(), { innerL + S(18), scy + S(1), innerR - S(116), statusCard.bottom - S(6) },
+                       venompoolFonts_.small, kTextMuted,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        // Left QR Card
+        const int bodyTop = M + S(56) + S(10);
+        const int qrSize = S(204);
+        RECT qrCard = { M, bodyTop, M + qrSize, bodyTop + qrSize };
+        DrawRoundRect(hdc, qrCard, S(6), RGB(0xFF, 0xFF, 0xFF), running ? kBorderGold : kBorderSubtle, 1);
+        if (running && !lanQrMatrix_.empty()) {
+            const int quiet = 4;
+            const int totalMods = lanQrMatrix_.size + quiet * 2;
+            const int innerBox = qrSize - S(12);
+            const int modPx = std::max(1, innerBox / totalMods);
+            const int drawnSize = totalMods * modPx;
+            const int ox = qrCard.left + (qrSize - drawnSize) / 2;
+            const int oy = qrCard.top + (qrSize - drawnSize) / 2;
+            for (int y = 0; y < lanQrMatrix_.size; ++y) {
+                for (int x = 0; x < lanQrMatrix_.size; ++x) {
+                    if (lanQrMatrix_.get(x, y)) {
+                        RECT mr = {
+                            ox + (x + quiet) * modPx,
+                            oy + (y + quiet) * modPx,
+                            ox + (x + quiet + 1) * modPx,
+                            oy + (y + quiet + 1) * modPx
+                        };
+                        FillSolidRect(hdc, mr, RGB(0x00, 0x00, 0x00));
+                    }
+                }
+            }
+        } else {
+            DrawRoundRect(hdc, qrCard, S(6), kBgCard, kBorderSubtle, 1);
+            DrawTextStyled(hdc, T(L"启动服务后\n生成扫码二维码", L"Start server\nto generate QR"),
+                           qrCard, venompoolFonts_.small, kTextMuted,
+                           DT_CENTER | DT_VCENTER | DT_WORDBREAK);
+        }
+
+        // Right settings & LAN IPs card
+        const int rightCardX = qrCard.right + S(12);
+        RECT cfgCard = { rightCardX, bodyTop, dlgW - M, bodyTop + qrSize };
+        DrawRoundRect(hdc, cfgCard, S(6), kBgCard, kBorderSubtle, 1);
+
+        const int rx = rightCardX + pad;
+        const int rw = innerR - rx;
+        DrawTextStyled(hdc, T(L"连接设置", L"Settings"), { rx, bodyTop + S(2), rx + rw, bodyTop + S(20) },
+                       venompoolFonts_.smallBold, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        DrawTextStyled(hdc, T(L"端口:", L"Port:"), { rx, bodyTop + S(20), rx + S(52), bodyTop + S(46) },
+                       venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawRoundRect(hdc, { rx + S(56), bodyTop + S(20), rx + S(140), bodyTop + S(46) }, S(4), kBgInput, kBorderSubtle, 1);
+
+        DrawTextStyled(hdc, T(L"PIN 码:", L"PIN:"), { rx, bodyTop + S(56), rx + S(52), bodyTop + S(82) },
+                       venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawRoundRect(hdc, { rx + S(56), bodyTop + S(56), rx + S(140), bodyTop + S(82) }, S(4), kBgInput, kBorderSubtle, 1);
+
+        // LAN IPs
+        DrawHLine(hdc, rx, rx + rw, bodyTop + S(128), kBorderSubtle);
+        DrawTextStyled(hdc, T(L"本机局域网 IP:", L"Detected LAN IPs:"),
+                       { rx, bodyTop + S(132), rx + rw, bodyTop + S(148) },
+                       venompoolFonts_.smallBold, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        std::wstring ipList;
+        const auto ips = remoteServer_.GetLanIps();
+        for (size_t i = 0; i < ips.size() && i < 3; ++i) {
+            if (!ipList.empty()) ipList += L", ";
+            ipList += LanUtf8ToWide(ips[i]);
+        }
+        if (ipList.empty()) ipList = T(L"未检测到局域网网卡", L"No LAN adapter detected");
+        DrawTextStyled(hdc, ipList.c_str(), { rx, bodyTop + S(148), rx + rw, bodyTop + S(168) },
+                       venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        const int dispPort = running ? static_cast<int>(remoteServer_.GetPort()) : updaterSnap_.config.remotePort;
+        std::wstring fwTip = isEn_
+            ? (L"Firewall: Allow TCP " + std::to_wstring(dispPort) + L" / UDP 27589")
+            : (L"防火墙提示: 放行 TCP " + std::to_wstring(dispPort) + L" / UDP 27589");
+        DrawTextStyled(hdc, fwTip.c_str(), { rx, bodyTop + S(172), rx + rw, bodyTop + qrSize - S(6) },
+                       venompoolFonts_.small, kTextMuted, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+
+        // URL box frame
+        const int urlY = bodyTop + qrSize + S(16);
+        const int btnCopyW = S(78);
+        const int btnOpenW = S(84);
+        const int urlEditW = (innerR - innerL) - btnCopyW - btnOpenW - S(12);
+        DrawRoundRect(hdc, { innerL, urlY, innerL + urlEditW, urlY + S(28) }, S(4), kBgInput, kBorderSubtle, 1);
+
+        // Tip + Attribution footer
+        DrawTextStyled(hdc,
+                       T(L"手机与电脑需在同一 Wi-Fi / 局域网；支持桌面浏览器、手机浏览器及 Android 伴侣 App。",
+                         L"Keep phone and PC on the same Wi-Fi/LAN. Works with desktop/mobile browsers & Android APK."),
+                       { innerL, urlY + S(36), innerR, urlY + S(66) },
+                       venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_WORDBREAK);
+
+        DrawTextStyled(hdc,
+                       T(L"MoonKnight (Venompool888) · 免费开源工具，严禁倒卖",
+                         L"MoonKnight (Venompool888) · 100% Freeware / Not For Sale"),
+                       { innerL, cr.bottom - S(26), innerR, cr.bottom - S(8) },
+                       venompoolFonts_.smallBold, kVenompoolStampGold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    LRESULT LanDlgWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        switch (msg) {
+            case WM_COMMAND:
+                OnLanDlgCommand(wParam);
+                return 0;
+            case WM_DRAWITEM:
+                OnDrawItem(reinterpret_cast<const DRAWITEMSTRUCT*>(lParam));
+                return TRUE;
+            case WM_CTLCOLORSTATIC:
+            case WM_CTLCOLOREDIT: {
+                HDC hdc = reinterpret_cast<HDC>(wParam);
+                SetTextColor(hdc, kTextPrimary);
+                SetBkColor(hdc, kBgInput);
+                return reinterpret_cast<LRESULT>(brushes_.bgInput);
+            }
+            case WM_PAINT: {
+                PAINTSTRUCT ps{};
+                HDC hdc = BeginPaint(hwnd, &ps);
+                RECT cr{};
+                GetClientRect(hwnd, &cr);
+                PaintLanDialog(hdc, cr);
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            case WM_CLOSE:
+                DestroyWindow(hwnd);
+                return 0;
+            case WM_DESTROY:
+                hLanDlg_ = nullptr;
+                hLanBtnToggle_ = nullptr;
+                hLanEditPort_ = nullptr;
+                hLanEditPin_ = nullptr;
+                hLanBtnGenPin_ = nullptr;
+                hLanBtnApply_ = nullptr;
+                hLanEditUrl_ = nullptr;
+                hLanBtnCopyUrl_ = nullptr;
+                hLanBtnOpenBrowser_ = nullptr;
+                return 0;
+            default:
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+    }
+
     LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         const UINT actMsg = GetActivateExistingMsg();
         if (actMsg != 0 && msg == actMsg) {
@@ -6264,8 +6920,7 @@ private:
             case WM_SIZE: {
                 HideQuantityPopover();
                 const bool isMinimized = (wParam == SIZE_MINIMIZED);
-                const bool wantScan = !isMinimized && (activeTab_ == ActiveTab::Shortcuts);
-                moonknightEngine_.SetShortcutsScanEnabled(wantScan);
+                const bool wantScan = UpdateShortcutsScanState();
                 if (isMinimized) {
                     return 0;
                 }
@@ -6273,6 +6928,16 @@ private:
                     moonknightEngine_.RequestRefreshShortcuts();
                 }
                 LayoutControls();
+                return 0;
+            }
+
+            case kMsgRemoteLangChanged: {
+                const bool reqEn = (wParam != 0);
+                if (reqEn != isEn_) {
+                    ApplyLanguage(reqEn, true);
+                    SetToast(isEn_ ? L"Switched UI language to English (from LAN Companion)"
+                                   : L"已从手机/网页伴侣切换为简体中文", true);
+                }
                 return 0;
             }
 
@@ -6458,6 +7123,14 @@ private:
     uint64_t lastTrainerUpdSeq_ = 0;
     uint64_t lastZhUpdSeq_ = 0;
 
+    nrfw::RemoteServer remoteServer_{&moonknightEngine_, &venompoolUpdater_};
+    CliOptions cliOpts_{};
+    bool lanPinInitialized_ = false;
+    bool lastRemoteRunning_ = false;
+    int lastRemoteClients_ = -1;
+    std::string lastRemoteUrl_;
+    nrfw::QrMatrix lanQrMatrix_{};
+
     // Tab 1 state
     std::vector<size_t> filteredBagIndices_;
     std::vector<size_t> filteredCatalogItems_;
@@ -6524,6 +7197,7 @@ private:
     // Persistent header controls
     HWND hBtnTopmost_   = nullptr;
     HWND hBtnLang_      = nullptr;
+    HWND hBtnLan_       = nullptr;
     HWND hTabCore_      = nullptr;
     HWND hTabItems_     = nullptr;
     HWND hTabShortcuts_ = nullptr;
@@ -6650,6 +7324,18 @@ private:
 
     HWND hEditGameDir_    = nullptr;
     HWND hBtnSaveGameDir_ = nullptr;
+    HWND hBtnOpenLan_     = nullptr;
+
+    // Owned LAN Remote Companion dialog controls
+    HWND hLanDlg_            = nullptr;
+    HWND hLanBtnToggle_      = nullptr;
+    HWND hLanEditPort_       = nullptr;
+    HWND hLanEditPin_        = nullptr;
+    HWND hLanBtnGenPin_      = nullptr;
+    HWND hLanBtnApply_       = nullptr;
+    HWND hLanEditUrl_        = nullptr;
+    HWND hLanBtnCopyUrl_     = nullptr;
+    HWND hLanBtnOpenBrowser_ = nullptr;
 };
 
 struct SingleInstanceGuard {
@@ -6750,10 +7436,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*lp
     provenanceMutex.hMutex = CreateMutexW(
         nullptr, FALSE, moonknight_venompool::provenance::kProvenanceMutexName);
 
+    const CliOptions cliOpts = ParseCliOptions();
     int exitCode = 0;
     {
         MoonKnightVenompoolTrainerWindow app;
-        exitCode = app.Run(hInstance, nCmdShow);
+        exitCode = app.Run(hInstance, nCmdShow, cliOpts);
     } // Ensure MoonKnightVenompoolTrainerWindow::~MoonKnightVenompoolTrainerWindow() / Shutdown() finishes before releasing single-instance mutex
     return exitCode;
 }

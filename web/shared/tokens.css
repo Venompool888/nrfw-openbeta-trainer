@@ -1,0 +1,233 @@
+/* ============================================================================
+ * Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+ * NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+ * Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+ *                    https://pan.quark.cn/s/1815c6081126
+ * Free non-commercial sharing & derivative works are permitted ONLY if 100%
+ * free with full MoonKnight / Venompool888 attribution preserved. Commercial
+ * use, monetization, resale, paid bundling, or removing author attribution
+ * (manually or via automated/AI tools) is strictly prohibited.
+ * See LICENSE and NOTICE in the repository root.
+ * ============================================================================ */
+
+:root {
+  color-scheme: dark;
+
+  /* Torchlit Dark Painterly Palette — exact match to src/theme.hpp */
+  --bg-window: #12100e;
+  --bg-card: #1a1714;
+  --bg-card-elevated: #231f1a;
+  --bg-input: #100e0c;
+  --bg-row-alt: #161311;
+  --bg-row-selected: #2e261a;
+  --bg-popover: #201b16;
+
+  --border-subtle: #362f27;
+  --border-hover: #574b3b;
+  --border-gold: #967a48;
+
+  --accent-gold: #debe78;
+  --accent-gold-hover: #eed292;
+  --accent-gold-dim: #3b301e;
+
+  --text-primary: #f0ece2;
+  --text-secondary: #a99f90;
+  --text-muted: #736a5e;
+  --text-dark: #14110e;
+
+  /* Vitals Colors */
+  --bar-track: #0e0c0a;
+  --hp-color: #ba3a3a;
+  --hp-highlight: #d85652;
+  --stamina-color: #539e5c;
+  --stamina-highlight: #72ba7a;
+  --focus-color: #d29a3f;
+  --focus-highlight: #eab860;
+
+  /* Status Indicators */
+  --status-connected: #58b06e;
+  --status-waiting: #deac50;
+  --status-offline: #c04d4d;
+
+  /* MoonKnight / Venompool888 Freeware Banner Palette */
+  --freeware-bg: #281f12;
+  --freeware-border: #b88f42;
+  --freeware-text: #f8df9c;
+  --freeware-stamp: #dfbc70;
+
+  /* Toggles & Switches */
+  --toggle-off-bg: #211d19;
+  --toggle-off-hover: #2b2620;
+  --toggle-on-bg: #302619;
+  --toggle-on-hover: #3c301f;
+  --switch-track-off: #3a332b;
+  --switch-track-on: #d8b46c;
+  --switch-knob: #f5f1e6;
+
+  /* Buttons */
+  --btn-bg: #24201b;
+  --btn-hover: #312b24;
+  --btn-pressed: #181512;
+  --btn-primary-bg: #bd9750;
+  --btn-primary-hover: #debe78;
+  --btn-primary-press: #9a793d;
+
+  /* Item Rarity Colors */
+  --rarity-common: #c8c1b4;
+  --rarity-common-bg: #24201c;
+  --rarity-magic: #6daeff;
+  --rarity-magic-bg: #172438;
+  --rarity-plagued: #c47cff;
+  --rarity-plagued-bg: #2a1833;
+  --rarity-unique: #f2b74c;
+  --rarity-unique-bg: #332510;
+
+  /* Material 3 Tonal Obsidian-Gold Tokens */
+  --md-sys-color-primary: #debe78;
+  --md-sys-color-on-primary: #14110e;
+  --md-sys-color-primary-container: #3b301e;
+  --md-sys-color-on-primary-container: #f8df9c;
+  --md-sys-color-secondary: #c9b796;
+  --md-sys-color-on-secondary: #1e1913;
+  --md-sys-color-secondary-container: #2e261a;
+  --md-sys-color-on-secondary-container: #f0ece2;
+  --md-sys-color-tertiary: #d29a3f;
+  --md-sys-color-error: #c04d4d;
+  --md-sys-color-on-error: #fff5f5;
+  --md-sys-color-error-container: #451c1c;
+  --md-sys-color-background: #12100e;
+  --md-sys-color-on-background: #f0ece2;
+  --md-sys-color-surface: #12100e;
+  --md-sys-color-on-surface: #f0ece2;
+  --md-sys-color-surface-variant: #231f1a;
+  --md-sys-color-on-surface-variant: #a99f90;
+  --md-sys-color-surface-container-lowest: #0e0c0a;
+  --md-sys-color-surface-container-low: #171411;
+  --md-sys-color-surface-container: #1d1915;
+  --md-sys-color-surface-container-high: #26211b;
+  --md-sys-color-surface-container-highest: #302921;
+  --md-sys-color-outline: #574b3b;
+  --md-sys-color-outline-variant: #362f27;
+
+  /* Typography */
+  --font-ui: 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Consolas', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Radii & Elevation */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.48);
+  --shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.65);
+}
+
+/* Shared Base Reset */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-window);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+a {
+  color: var(--accent-gold);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-gold);
+  outline-offset: 2px;
+}
+
+/* Dark Painterly Scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-hover) var(--bg-input);
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--bg-input);
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--border-hover);
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--bg-input);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--border-gold);
+}
+
+/* Mandatory top-layer scroll containment for modal dialogs */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(8, 6, 5, 0.72);
+  backdrop-filter: blur(3px);
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

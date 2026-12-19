@@ -1,0 +1,642 @@
+<!--
+  ============================================================================
+  Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+  NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+  Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+                     https://pan.quark.cn/s/1815c6081126
+  Free non-commercial sharing & derivative works are permitted ONLY if 100%
+  free with full MoonKnight / Venompool888 attribution preserved. Commercial
+  use, monetization, resale, paid bundling, or removing author attribution
+  (manually or via automated/AI tools) is strictly prohibited.
+  See LICENSE and NOTICE in the repository root.
+  ============================================================================
+-->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#12100E">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>NRFW Open Beta Trainer — Mobile Companion</title>
+  <link rel="manifest" href="../manifest.json">
+  <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="./mobile.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- M3 Top App Bar -->
+    <header class="top-app-bar" id="top-app-bar">
+      <div class="top-bar-left">
+        <img class="brand-logo" id="brand-logo" alt="No Rest for the Wicked" width="128" height="36">
+        <button type="button" class="status-pill" id="btn-status-pill" aria-label="Connection status">
+          <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+          <span class="status-text" id="status-text">离线</span>
+        </button>
+      </div>
+      <div class="top-bar-actions">
+        <button type="button" class="icon-chip-btn" id="btn-lang-toggle" aria-label="Switch language">EN</button>
+        <a class="icon-chip-btn link-btn" id="btn-pc-link" href="/pc" aria-label="Desktop view">
+          <span aria-hidden="true">🖥</span>
+          <span class="btn-label-sm" id="label-pc-link">PC</span>
+        </a>
+        <button type="button" class="icon-chip-btn android-only" id="btn-android-hub" hidden aria-label="Connection Hub">
+          <span aria-hidden="true">📡</span>
+        </button>
+        <button type="button" class="icon-chip-btn android-only" id="btn-android-wake" hidden aria-pressed="false" aria-label="Keep screen on">
+          <span aria-hidden="true">☀</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Prominent MoonKnight (Venompool888) Freeware Ribbon -->
+    <div class="freeware-ribbon" id="freeware-ribbon" role="note">
+      <span class="freeware-ribbon-text" id="freeware-ribbon-text">★ 永久免费无偿发布 · 严禁倒卖 · 原作者: MoonKnight (Venompool888)</span>
+    </div>
+
+    <!-- Main Scrollable Viewport -->
+    <main class="main-content" id="main-content">
+      <!-- ==================== TAB 1: CORE & CLASSES ==================== -->
+      <section class="tab-panel is-active" id="panel-core" aria-label="Core and Classes">
+        <!-- Painterly Vitals Card -->
+        <article class="m3-card vitals-card">
+          <div class="card-head">
+            <h2 class="card-title" id="title-vitals">角色状态</h2>
+            <div class="meta-badges" id="vitals-meta-badges">
+              <span class="meta-badge" id="badge-pid">PID --</span>
+              <span class="meta-badge" id="badge-frame">--</span>
+            </div>
+          </div>
+          <p class="status-subline" id="live-status-msg">未检测到游戏</p>
+
+          <div class="vital-bars">
+            <div class="vital-row">
+              <div class="vital-label-row">
+                <span class="vital-name hp-text" id="lbl-hp">生命 HP</span>
+                <span class="vital-val" id="val-hp">0 / 0</span>
+              </div>
+              <div class="painterly-bar bar-hp" id="bar-hp">
+                <img class="bar-back" id="img-bar-hp-back" alt="" aria-hidden="true">
+                <div class="bar-fill-clip" id="fill-hp-clip">
+                  <img class="bar-fill" id="img-bar-hp-fill" alt="" aria-hidden="true">
+                </div>
+                <div class="bar-fallback-fill bar-hp-fallback" id="fallback-hp"></div>
+              </div>
+            </div>
+
+            <div class="vital-row">
+              <div class="vital-label-row">
+                <span class="vital-name stamina-text" id="lbl-stamina">耐力 STAM</span>
+                <span class="vital-val" id="val-stamina">0 / 0</span>
+              </div>
+              <div class="painterly-bar bar-thin" id="bar-stamina">
+                <img class="bar-back" id="img-bar-stam-back" alt="" aria-hidden="true">
+                <div class="bar-fill-clip" id="fill-stam-clip">
+                  <img class="bar-fill" id="img-bar-stam-fill" alt="" aria-hidden="true">
+                </div>
+                <div class="bar-fallback-fill bar-stam-fallback" id="fallback-stam"></div>
+              </div>
+            </div>
+
+            <div class="vital-row">
+              <div class="vital-label-row">
+                <span class="vital-name focus-text" id="lbl-focus">专注 FOCUS</span>
+                <span class="vital-val" id="val-focus">0 / 0</span>
+              </div>
+              <div class="painterly-bar bar-thin" id="bar-focus">
+                <img class="bar-back" id="img-bar-focus-back" alt="" aria-hidden="true">
+                <div class="bar-fill-clip" id="fill-focus-clip">
+                  <img class="bar-fill" id="img-bar-focus-fill" alt="" aria-hidden="true">
+                </div>
+                <div class="bar-fallback-fill bar-focus-fallback" id="fallback-focus"></div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- 2x3 M3 Protection Toggles -->
+        <article class="m3-card">
+          <div class="card-head">
+            <h2 class="card-title" id="title-toggles">实时保护</h2>
+            <span class="card-hint" id="hint-toggles">F1–F6</span>
+          </div>
+          <div class="toggle-grid-2x3" id="toggle-grid">
+            <label class="m3-toggle-tile" data-toggle="lockHp">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-tgl-hp">锁血</span>
+                <span class="toggle-key">F1</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="tgl-lockHp">
+            </label>
+            <label class="m3-toggle-tile" data-toggle="lockStamina">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-tgl-stam">无限耐力</span>
+                <span class="toggle-key">F2</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="tgl-lockStamina">
+            </label>
+            <label class="m3-toggle-tile" data-toggle="infiniteFocus">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-tgl-focus">无限专注</span>
+                <span class="toggle-key">F3</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="tgl-infiniteFocus">
+            </label>
+            <label class="m3-toggle-tile" data-toggle="invincible">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-tgl-invinc">无敌</span>
+                <span class="toggle-key">F4</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="tgl-invincible">
+            </label>
+            <label class="m3-toggle-tile" data-toggle="invisible">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-tgl-invis">隐身</span>
+                <span class="toggle-key">F5</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="tgl-invisible">
+            </label>
+            <label class="m3-toggle-tile" data-toggle="infiniteDurability">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-tgl-dura">无限耐久</span>
+                <span class="toggle-key">F6</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="tgl-infiniteDurability">
+            </label>
+          </div>
+        </article>
+
+        <!-- Level & Cerim Core Steppers -->
+        <div class="split-card-stack">
+          <article class="m3-card">
+            <div class="card-head">
+              <h2 class="card-title" id="title-level">角色等级</h2>
+              <span class="card-stat" id="val-level-badge">Lv. --</span>
+            </div>
+            <div class="stepper-row">
+              <button type="button" class="m3-stepper-btn" id="btn-lvl-minus" aria-label="Decrease level">−</button>
+              <input type="number" class="m3-num-input" id="input-level" min="1" max="60" inputmode="numeric" value="1" aria-label="Level">
+              <button type="button" class="m3-stepper-btn" id="btn-lvl-plus" aria-label="Increase level">+</button>
+              <button type="button" class="m3-btn-tonal-gold" id="btn-lvl-apply">应用</button>
+            </div>
+            <div class="quick-pills-row">
+              <button type="button" class="m3-quick-pill" data-lvl-set="1">1</button>
+              <button type="button" class="m3-quick-pill" data-lvl-set="15">15</button>
+              <button type="button" class="m3-quick-pill" data-lvl-set="30">30</button>
+              <button type="button" class="m3-quick-pill" data-lvl-set="45">45</button>
+              <button type="button" class="m3-quick-pill" data-lvl-add="5">+5</button>
+              <button type="button" class="m3-quick-pill pill-gold" data-lvl-set="60">MAX 60</button>
+            </div>
+          </article>
+
+          <article class="m3-card">
+            <div class="card-head">
+              <h2 class="card-title" id="title-cerim">圣灵核心</h2>
+              <span class="card-stat" id="val-cerim-badge">--</span>
+            </div>
+            <div class="stepper-row">
+              <button type="button" class="m3-stepper-btn" id="btn-cerim-minus" aria-label="Decrease Cerim Core">−</button>
+              <input type="number" class="m3-num-input" id="input-cerim" min="0" max="99999" inputmode="numeric" value="0" aria-label="Cerim Core">
+              <button type="button" class="m3-stepper-btn" id="btn-cerim-plus" aria-label="Increase Cerim Core">+</button>
+              <button type="button" class="m3-btn-tonal-gold" id="btn-cerim-apply">应用</button>
+            </div>
+            <div class="quick-pills-row">
+              <button type="button" class="m3-quick-pill" data-cerim-add="1">+1</button>
+              <button type="button" class="m3-quick-pill" data-cerim-add="5">+5</button>
+              <button type="button" class="m3-quick-pill" data-cerim-add="10">+10</button>
+              <button type="button" class="m3-quick-pill" data-cerim-add="50">+50</button>
+              <button type="button" class="m3-quick-pill pill-gold" data-cerim-set="999">999</button>
+            </div>
+          </article>
+        </div>
+
+        <!-- Active Class & 24-Class Insight List -->
+        <article class="m3-card">
+          <div class="card-head">
+            <h2 class="card-title" id="title-classes">职业领悟 (24)</h2>
+            <div class="inline-actions">
+              <button type="button" class="m3-mini-btn" id="btn-classes-add-all">+10k</button>
+              <button type="button" class="m3-mini-btn mini-gold" id="btn-classes-unlock-all">全部解锁</button>
+            </div>
+          </div>
+          <div class="active-class-banner" id="active-class-banner">
+            <img class="class-crest-lg" id="active-class-icon" alt="" aria-hidden="true">
+            <div class="active-class-info">
+              <span class="active-class-kicker" id="lbl-active-class">当前职业</span>
+              <span class="active-class-name" id="active-class-name">--</span>
+            </div>
+            <span class="active-class-pts" id="active-class-pts">--</span>
+          </div>
+          <div class="class-list" id="class-list"></div>
+        </article>
+      </section>
+
+      <!-- ==================== TAB 2: INVENTORY & AFFIXES ==================== -->
+      <section class="tab-panel" id="panel-inventory" aria-label="Inventory and Affixes">
+        <!-- Compact Currency Card -->
+        <article class="m3-card currency-card">
+          <div class="currency-grid">
+            <div class="currency-cell">
+              <img class="currency-icon" id="img-cur-gold" alt="" aria-hidden="true">
+              <span class="currency-val" id="val-cur-gold">0</span>
+            </div>
+            <div class="currency-cell">
+              <img class="currency-icon" id="img-cur-silver" alt="" aria-hidden="true">
+              <span class="currency-val" id="val-cur-silver">0</span>
+            </div>
+            <div class="currency-cell">
+              <img class="currency-icon" id="img-cur-copper" alt="" aria-hidden="true">
+              <span class="currency-val" id="val-cur-copper">0</span>
+            </div>
+            <div class="currency-cell crucible-cell">
+              <img class="currency-icon" id="img-cur-crucible" alt="" aria-hidden="true">
+              <span class="currency-val" id="val-cur-crucible">0</span>
+            </div>
+          </div>
+          <div class="currency-actions">
+            <button type="button" class="m3-quick-pill pill-gold" id="btn-gold-10g">+10G</button>
+            <button type="button" class="m3-quick-pill pill-gold" id="btn-gold-100g">+100G</button>
+            <button type="button" class="m3-quick-pill" id="btn-crucible-1k">+1k 辉种</button>
+            <button type="button" class="m3-quick-pill" id="btn-toggle-currency-edit">精确编辑</button>
+          </div>
+          <div class="currency-editor" id="currency-editor" hidden>
+            <div class="cur-edit-row">
+              <label class="field-compact">
+                <span id="lbl-edit-g">金</span>
+                <input type="number" class="m3-num-input sm" id="input-cur-g" min="0" max="99999" inputmode="numeric" value="0">
+              </label>
+              <label class="field-compact">
+                <span id="lbl-edit-s">银</span>
+                <input type="number" class="m3-num-input sm" id="input-cur-s" min="0" max="99" inputmode="numeric" value="0">
+              </label>
+              <label class="field-compact">
+                <span id="lbl-edit-c">铜</span>
+                <input type="number" class="m3-num-input sm" id="input-cur-c" min="0" max="99" inputmode="numeric" value="0">
+              </label>
+              <button type="button" class="m3-btn-tonal-gold sm" id="btn-cur-gold-set">设</button>
+            </div>
+            <div class="cur-edit-row">
+              <label class="field-compact grow">
+                <span id="lbl-edit-crucible">幽光辉种</span>
+                <input type="number" class="m3-num-input sm" id="input-cur-crucible" min="0" max="999999999" inputmode="numeric" value="0">
+              </label>
+              <button type="button" class="m3-btn-tonal-gold sm" id="btn-cur-crucible-set">设</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Horizontal Scrollable Category Filter Chips -->
+        <div class="chip-scroller" id="bag-cat-scroller" role="region" tabindex="0" aria-label="Inventory categories">
+          <div class="chip-row" id="bag-cat-chips"></div>
+        </div>
+
+        <!-- Search + Refresh + Scribe Recipe Pill -->
+        <div class="bag-toolbar">
+          <div class="search-field">
+            <img class="search-icon" id="img-bag-search" alt="" aria-hidden="true">
+            <input type="search" class="search-input" id="input-bag-search" placeholder="搜索背包物品…" aria-label="Search bag items">
+          </div>
+          <button type="button" class="m3-icon-btn" id="btn-bag-refresh" aria-label="Refresh bag">↻</button>
+        </div>
+
+        <div class="scribe-bar">
+          <span class="scribe-label" id="scribe-progress-text">抄写台配方: -- / 943</span>
+          <button type="button" class="m3-mini-btn mini-gold" id="btn-unlock-recipes">一键全解锁</button>
+        </div>
+
+        <!-- 4-Column Painterly Inventory Grid -->
+        <div class="inv-grid-wrap">
+          <div class="inv-grid" id="inv-grid"></div>
+          <p class="empty-state" id="inv-empty" hidden>暂无匹配的背包物品</p>
+        </div>
+
+        <!-- Golden M3 Extended FAB -->
+        <button type="button" class="m3-fab" id="btn-fab-spawn" aria-label="Spawn Item">
+          <span class="fab-plus" aria-hidden="true">+</span>
+          <span id="lbl-fab-spawn">刷装备</span>
+        </button>
+      </section>
+
+      <!-- ==================== TAB 3: SHORTCUTS RADAR ==================== -->
+      <section class="tab-panel" id="panel-shortcuts" aria-label="Shortcuts Radar">
+        <article class="m3-card radar-hero-card">
+          <div class="card-head">
+            <h2 class="card-title" id="title-radar">捷径雷达</h2>
+            <span class="meta-badge" id="badge-shortcut-bridge">未就绪</span>
+          </div>
+          <div class="hero-pos-row">
+            <div class="hero-pos-main">
+              <div class="hero-zone" id="radar-hero-zone">--</div>
+              <div class="hero-coords" id="radar-hero-coords">X: -- · Y: -- · Z: --</div>
+            </div>
+            <button type="button" class="m3-btn-tonal-gold" id="btn-trigger-nearest">触发最近未开</button>
+          </div>
+        </article>
+
+        <!-- Filter Chips -->
+        <div class="chip-scroller" role="region" tabindex="0" aria-label="Shortcut filters">
+          <div class="chip-row" id="shortcut-filter-chips"></div>
+        </div>
+
+        <div class="bag-toolbar">
+          <div class="search-field">
+            <img class="search-icon" id="img-sc-search" alt="" aria-hidden="true">
+            <input type="search" class="search-input" id="input-sc-search" placeholder="搜索区域或机关…" aria-label="Search shortcuts">
+          </div>
+          <button type="button" class="m3-icon-btn" id="btn-sc-refresh" aria-label="Refresh shortcuts">↻</button>
+        </div>
+
+        <div class="shortcut-list" id="shortcut-list"></div>
+        <p class="empty-state" id="sc-empty" hidden>附近没有符合条件的捷径</p>
+      </section>
+
+      <!-- ==================== TAB 4: UPDATES & CONNECTION ==================== -->
+      <section class="tab-panel" id="panel-updates" aria-label="Updates and Connection">
+        <article class="m3-card">
+          <div class="card-head">
+            <h2 class="card-title" id="title-conn">连接设置</h2>
+            <button type="button" class="m3-mini-btn mini-gold" id="btn-open-conn-sheet">配置 / PIN</button>
+          </div>
+          <div class="kv-list">
+            <div class="kv-row">
+              <span class="kv-k" id="lbl-conn-api">API 地址</span>
+              <code class="kv-v" id="val-conn-api">--</code>
+            </div>
+            <div class="kv-row">
+              <span class="kv-k" id="lbl-conn-host">电脑主机</span>
+              <span class="kv-v" id="val-conn-host">--</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-k" id="lbl-conn-pin">PIN 验证</span>
+              <span class="kv-v" id="val-conn-pin">--</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-k" id="lbl-conn-ver">服务端版本</span>
+              <span class="kv-v" id="val-conn-ver">--</span>
+            </div>
+          </div>
+          <div class="android-only android-settings-block" id="android-settings-block" hidden>
+            <label class="m3-switch-row">
+              <span id="lbl-keep-screen">保持屏幕常亮</span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="tgl-keep-screen">
+            </label>
+            <button type="button" class="m3-btn-outlined full-w" id="btn-updates-open-hub">打开原生局域网发现页</button>
+          </div>
+        </article>
+
+        <article class="m3-card">
+          <div class="card-head">
+            <h2 class="card-title" id="title-updater">版本与汉化补丁</h2>
+            <button type="button" class="m3-mini-btn mini-gold" id="btn-check-updates">检查更新</button>
+          </div>
+          <div class="kv-list">
+            <div class="kv-row">
+              <span class="kv-k" id="lbl-upd-trainer">修改器版本</span>
+              <span class="kv-v" id="val-upd-trainer">--</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-k" id="lbl-upd-zh">汉化补丁</span>
+              <span class="kv-v" id="val-upd-zh">--</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-k" id="lbl-upd-msg">状态</span>
+              <span class="kv-v" id="val-upd-msg">--</span>
+            </div>
+          </div>
+          <div class="action-stack">
+            <button type="button" class="m3-btn-tonal-gold full-w" id="btn-hot-reload-zh">热重载汉化补丁 (F9)</button>
+            <div class="link-grid">
+              <a class="m3-btn-outlined" id="link-github" target="_blank" rel="noopener noreferrer">GitHub</a>
+              <a class="m3-btn-outlined" id="link-quark-trainer" target="_blank" rel="noopener noreferrer">夸克修改器</a>
+              <a class="m3-btn-outlined" id="link-quark-zh" target="_blank" rel="noopener noreferrer">夸克汉化</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="m3-card attribution-card">
+          <div class="card-head">
+            <h2 class="card-title" id="title-attr">作者与免费声明</h2>
+            <img class="attr-emblem" id="img-attr-emblem" alt="" aria-hidden="true">
+          </div>
+          <p class="attr-author" id="attr-author">MoonKnight (Venompool888)</p>
+          <p class="attr-banner" id="attr-banner"></p>
+          <p class="attr-copy" id="attr-copy"></p>
+          <p class="attr-stamp" id="attr-stamp"></p>
+        </article>
+      </section>
+    </main>
+
+    <!-- M3 4-Destination Bottom Navigation Bar -->
+    <nav class="bottom-nav" id="bottom-nav" aria-label="Primary navigation">
+      <button type="button" class="nav-dest is-active" data-tab="core" aria-current="page">
+        <span class="nav-indicator">
+          <img class="nav-icon" id="nav-icon-core" alt="" aria-hidden="true">
+        </span>
+        <span class="nav-label" id="nav-lbl-core">核心</span>
+      </button>
+      <button type="button" class="nav-dest" data-tab="inventory">
+        <span class="nav-indicator">
+          <img class="nav-icon" id="nav-icon-inventory" alt="" aria-hidden="true">
+        </span>
+        <span class="nav-label" id="nav-lbl-inventory">背包</span>
+      </button>
+      <button type="button" class="nav-dest" data-tab="shortcuts">
+        <span class="nav-indicator">
+          <img class="nav-icon" id="nav-icon-shortcuts" alt="" aria-hidden="true">
+        </span>
+        <span class="nav-label" id="nav-lbl-shortcuts">捷径</span>
+      </button>
+      <button type="button" class="nav-dest" data-tab="updates">
+        <span class="nav-indicator">
+          <img class="nav-icon" id="nav-icon-updates" alt="" aria-hidden="true">
+        </span>
+        <span class="nav-label" id="nav-lbl-updates">连接</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Toast Banner -->
+  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- ==================== BOTTOM SHEET 1: ITEM INSPECTOR ==================== -->
+  <dialog class="bottom-sheet" id="sheet-item" closedby="any" aria-labelledby="sheet-item-title">
+    <div class="sheet-drag-handle" aria-hidden="true"></div>
+    <header class="sheet-header">
+      <h1 class="sheet-title" id="sheet-item-title">物品详情</h1>
+      <button type="button" class="sheet-close-btn" id="btn-close-sheet-item" aria-label="Close">✕</button>
+    </header>
+    <div class="sheet-body" id="sheet-item-body">
+      <div class="insp-hero">
+        <div class="insp-icon-tile" id="insp-icon-tile">
+          <img class="tile-bg" id="insp-slot-bg" alt="" aria-hidden="true">
+          <img class="tile-icon" id="insp-item-icon" alt="" aria-hidden="true">
+          <img class="tile-equipped" id="insp-eq-badge" alt="" hidden aria-hidden="true">
+        </div>
+        <div class="insp-hero-meta">
+          <div class="insp-name" id="insp-item-name">--</div>
+          <div class="insp-sub" id="insp-item-sub">--</div>
+          <div class="insp-chips" id="insp-item-chips"></div>
+        </div>
+      </div>
+
+      <!-- Stats Card -->
+      <section class="sheet-section">
+        <h2 class="sheet-sec-title" id="lbl-insp-stats">基础属性</h2>
+        <div class="insp-stats-grid" id="insp-stats-grid">
+          <label class="field-box" id="wrap-insp-count">
+            <span id="lbl-insp-count">数量</span>
+            <div class="mini-stepper">
+              <button type="button" class="mini-step-btn" id="btn-insp-cnt-minus">−</button>
+              <input type="number" class="m3-num-input sm" id="input-insp-count" min="1" max="9999" inputmode="numeric" value="1">
+              <button type="button" class="mini-step-btn" id="btn-insp-cnt-plus">+</button>
+            </div>
+          </label>
+          <label class="field-box" id="wrap-insp-level">
+            <span id="lbl-insp-level">等级 (1–40)</span>
+            <input type="number" class="m3-num-input sm" id="input-insp-level" min="1" max="40" inputmode="numeric" value="1">
+          </label>
+          <label class="field-box" id="wrap-insp-rarity">
+            <span id="lbl-insp-rarity">品质</span>
+            <select class="m3-select" id="select-insp-rarity"></select>
+          </label>
+        </div>
+        <p class="cap-note" id="insp-cap-note" hidden></p>
+        <div class="insp-btn-row">
+          <button type="button" class="m3-btn-tonal-gold grow" id="btn-insp-save-stats">保存属性</button>
+          <button type="button" class="m3-btn-outlined" id="btn-insp-repair" hidden>满耐久</button>
+          <button type="button" class="m3-btn-outlined" id="btn-insp-transform">幻化/替换</button>
+        </div>
+      </section>
+
+      <!-- Potential / Gem Sockets Card -->
+      <section class="sheet-section" id="sec-insp-potential" hidden>
+        <h2 class="sheet-sec-title" id="lbl-insp-potential">潜能与镶孔</h2>
+        <div class="insp-stats-grid">
+          <label class="field-box" id="wrap-pot-sockets">
+            <span id="lbl-pot-sockets">潜能孔</span>
+            <input type="number" class="m3-num-input sm" id="input-pot-sockets" min="0" max="4" inputmode="numeric" value="0">
+          </label>
+          <label class="field-box" id="wrap-pot-extra">
+            <span id="lbl-pot-extra">额外孔</span>
+            <input type="number" class="m3-num-input sm" id="input-pot-extra" min="0" max="3" inputmode="numeric" value="0">
+          </label>
+          <label class="field-box" id="wrap-pot-links">
+            <span id="lbl-pot-links">融合链 (0–2)</span>
+            <input type="number" class="m3-num-input sm" id="input-pot-links" min="0" max="2" inputmode="numeric" value="0">
+          </label>
+          <label class="field-box" id="wrap-pot-stored">
+            <span id="lbl-pot-stored">存储潜能</span>
+            <input type="number" class="m3-num-input sm" id="input-pot-stored" min="0" max="999" inputmode="numeric" value="0">
+          </label>
+        </div>
+        <p class="cap-note" id="insp-pot-note" hidden></p>
+        <button type="button" class="m3-btn-tonal-gold full-w" id="btn-insp-save-pot">应用潜能与孔位</button>
+      </section>
+
+      <!-- Affixes & Facet Card -->
+      <section class="sheet-section" id="sec-insp-affixes" hidden>
+        <div class="sheet-sec-head">
+          <h2 class="sheet-sec-title" id="lbl-insp-affixes">词缀编辑 (0/6)</h2>
+          <div class="inline-actions">
+            <button type="button" class="m3-mini-btn" id="btn-affix-max-all">全部拉满</button>
+            <button type="button" class="m3-mini-btn mini-gold" id="btn-affix-add">+ 词缀</button>
+          </div>
+        </div>
+        <div class="facet-box" id="insp-facet-box"></div>
+        <div class="affix-slot-list" id="insp-affix-list"></div>
+        <button type="button" class="m3-btn-tonal-gold full-w" id="btn-insp-save-affixes">保存词缀改动</button>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- ==================== BOTTOM SHEET 2: ITEM SPAWNER ==================== -->
+  <dialog class="bottom-sheet sheet-tall" id="sheet-spawner" closedby="any" aria-labelledby="sheet-spawner-title">
+    <div class="sheet-drag-handle" aria-hidden="true"></div>
+    <header class="sheet-header">
+      <h1 class="sheet-title" id="sheet-spawner-title">物品刷取 (2,246)</h1>
+      <button type="button" class="sheet-close-btn" id="btn-close-sheet-spawner" aria-label="Close">✕</button>
+    </header>
+    <div class="sheet-sticky-controls">
+      <div class="transform-banner" id="spawner-transform-banner" hidden></div>
+      <div class="search-field">
+        <img class="search-icon" id="img-spawner-search" alt="" aria-hidden="true">
+        <input type="search" class="search-input" id="input-spawner-search" placeholder="搜索物品名/GUID…" aria-label="Search catalog items" autofocus>
+      </div>
+      <div class="chip-scroller" role="region" tabindex="0" aria-label="Item catalog categories">
+        <div class="chip-row" id="spawner-cat-chips"></div>
+      </div>
+    </div>
+    <div class="sheet-body sheet-scroll-list" id="spawner-results"></div>
+    <footer class="sheet-footer">
+      <div class="spawn-opts-row">
+        <label class="opt-mini">
+          <span id="lbl-spawn-qty">数量</span>
+          <input type="number" class="m3-num-input xs" id="input-spawn-qty" min="1" max="9999" inputmode="numeric" value="1">
+        </label>
+        <label class="opt-mini">
+          <span id="lbl-spawn-lvl">等级</span>
+          <input type="number" class="m3-num-input xs" id="input-spawn-lvl" min="0" max="40" inputmode="numeric" value="0">
+        </label>
+        <label class="opt-mini">
+          <span id="lbl-spawn-rar">品质</span>
+          <select class="m3-select xs" id="select-spawn-rar"></select>
+        </label>
+      </div>
+      <div class="spawn-action-row">
+        <button type="button" class="m3-btn-tonal-gold grow" id="btn-spawn-give" disabled>发放到背包</button>
+        <button type="button" class="m3-btn-outlined grow" id="btn-spawn-transform" hidden disabled>幻化当前物品</button>
+      </div>
+    </footer>
+  </dialog>
+
+  <!-- ==================== BOTTOM SHEET 3: AFFIX PICKER ==================== -->
+  <dialog class="bottom-sheet sheet-tall" id="sheet-affix" closedby="any" aria-labelledby="sheet-affix-title">
+    <div class="sheet-drag-handle" aria-hidden="true"></div>
+    <header class="sheet-header">
+      <h1 class="sheet-title" id="sheet-affix-title">词缀库 (1,010)</h1>
+      <button type="button" class="sheet-close-btn" id="btn-close-sheet-affix" aria-label="Close">✕</button>
+    </header>
+    <div class="sheet-sticky-controls">
+      <div class="search-field">
+        <img class="search-icon" id="img-affix-search" alt="" aria-hidden="true">
+        <input type="search" class="search-input" id="input-affix-search" placeholder="搜索词缀名称…" aria-label="Search affixes" autofocus>
+      </div>
+      <div class="chip-scroller" role="region" tabindex="0" aria-label="Affix types">
+        <div class="chip-row" id="affix-type-chips"></div>
+      </div>
+    </div>
+    <div class="sheet-body sheet-scroll-list" id="affix-results"></div>
+  </dialog>
+
+  <!-- ==================== BOTTOM SHEET 4: CONNECTION / PIN ==================== -->
+  <dialog class="bottom-sheet" id="sheet-connection" closedby="any" aria-labelledby="sheet-conn-title">
+    <div class="sheet-drag-handle" aria-hidden="true"></div>
+    <header class="sheet-header">
+      <h1 class="sheet-title" id="sheet-conn-title">连接与 PIN 验证</h1>
+      <button type="button" class="sheet-close-btn" id="btn-close-sheet-conn" aria-label="Close">✕</button>
+    </header>
+    <div class="sheet-body">
+      <p class="sheet-desc" id="conn-sheet-desc">请输入电脑端修改器显示的局域网连接 PIN 码。</p>
+      <label class="field-box full-w">
+        <span id="lbl-sheet-pin">访问 PIN (留空清除)</span>
+        <input type="text" class="m3-num-input pin-input" id="input-sheet-pin" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="例如 4321" autofocus>
+      </label>
+      <label class="field-box full-w" id="wrap-sheet-host">
+        <span id="lbl-sheet-host">服务器地址 (仅浏览器模式)</span>
+        <input type="url" class="m3-text-input" id="input-sheet-host" placeholder="http://192.168.1.100:27588">
+      </label>
+      <div class="action-stack">
+        <button type="button" class="m3-btn-tonal-gold full-w" id="btn-sheet-conn-save">保存并重新连接</button>
+        <div class="insp-btn-row">
+          <button type="button" class="m3-btn-outlined grow" id="btn-sheet-conn-clear-pin">清除 PIN</button>
+          <button type="button" class="m3-btn-outlined grow android-only" id="btn-sheet-open-hub" hidden>原生发现页</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="./mobile.js"></script>
+</body>
+</html>

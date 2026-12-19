@@ -1,0 +1,25 @@
+{
+  "name": "NRFW Open Beta Trainer — MoonKnight (Venompool888)",
+  "short_name": "NRFW Trainer",
+  "description": "100% Freeware LAN Web & Mobile Companion for No Rest for the Wicked Open Beta Trainer by MoonKnight (Venompool888). Not for sale.",
+  "start_url": "/?mode=mobile",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#12100e",
+  "theme_color": "#12100e",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/api/assets/42.png",
+      "sizes": "360x101",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/api/assets/59.png",
+      "sizes": "40x48",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
