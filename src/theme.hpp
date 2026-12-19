@@ -175,7 +175,7 @@ inline UINT GetWindowDpiSafe(HWND hwnd) noexcept {
 
 inline void ApplyDarkTitleBar(HWND hwnd) noexcept {
     using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
-    static HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    static HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     static DwmSetWindowAttributeFn setAttr = dwm
         ? reinterpret_cast<DwmSetWindowAttributeFn>(GetProcAddress(dwm, "DwmSetWindowAttribute"))
         : nullptr;
@@ -196,7 +196,7 @@ inline void ApplyDarkTitleBar(HWND hwnd) noexcept {
 
 inline void ApplyDarkControlTheme(HWND hwnd) noexcept {
     using SetWindowThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
-    static HMODULE uxt = LoadLibraryW(L"uxtheme.dll");
+    static HMODULE uxt = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     static SetWindowThemeFn setTheme = uxt
         ? reinterpret_cast<SetWindowThemeFn>(GetProcAddress(uxt, "SetWindowTheme"))
         : nullptr;
@@ -282,7 +282,7 @@ inline void DrawTextShadowed(HDC hdc, const wchar_t* text, RECT rc, HFONT font, 
     DrawTextStyled(hdc, text, rc, font, color, flags);
 }
 
-inline void DrawCardPanel(HDC hdc, const RECT& rc, const wchar_t* title, const FontSet& fonts, UINT dpi) noexcept {
+inline void DrawCardPanel(HDC hdc, const RECT& rc, const wchar_t* title, const FontSet& fonts, UINT dpi, int titleRightBound = 0) noexcept {
     const int rad = Scale(8, dpi);
     DrawRoundRect(hdc, rc, rad, kBgCard, kBorderSubtle, 1);
 
@@ -297,13 +297,18 @@ inline void DrawCardPanel(HDC hdc, const RECT& rc, const wchar_t* title, const F
     };
     FillSolidRect(hdc, accentRc, kAccentGold);
 
+    const int defaultRight = rc.right - padX;
+    const int titleRight = (titleRightBound > accentRc.right + Scale(12, dpi) && titleRightBound < defaultRight)
+        ? titleRightBound
+        : defaultRight;
     RECT titleRc = {
         accentRc.right + Scale(8, dpi),
         rc.top + padY,
-        rc.right - padX,
+        titleRight,
         rc.top + padY + Scale(19, dpi)
     };
-    DrawTextStyled(hdc, title, titleRc, fonts.section, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextStyled(hdc, title, titleRc, fonts.section, kAccentGold,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     DrawHLine(hdc, rc.left + padX, rc.right - padX, rc.top + Scale(33, dpi), kBorderSubtle);
 }
@@ -324,7 +329,7 @@ inline void DrawVitalBar(
     const int innerH = (trackRc.bottom - trackRc.top) - 2;
     if (innerW <= 0 || innerH <= 0 || ratio <= 0.001f) return;
 
-    int fillW = static_cast<int>(innerW * ratio + 0.5f);
+    int fillW = static_cast<int>(static_cast<float>(innerW) * ratio + 0.5f);
     if (fillW < Scale(4, dpi) && ratio > 0.0f) {
         fillW = std::min(innerW, Scale(4, dpi));
     }

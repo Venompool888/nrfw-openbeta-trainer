@@ -51,25 +51,30 @@ bool AssetLoader::Initialize(HINSTANCE hInst, uint32_t resourceId, size_t maxUnp
 
     HRSRC hRes = FindResourceW(hInst, MAKEINTRESOURCEW(resourceId), RT_RCDATA);
     if (!hRes) {
+        Shutdown();
         return false;
     }
     DWORD resSize = SizeofResource(hInst, hRes);
     HGLOBAL hMem = LoadResource(hInst, hRes);
     if (!hMem || resSize < sizeof(PakHeader)) {
+        Shutdown();
         return false;
     }
     const auto* base = static_cast<const uint8_t*>(LockResource(hMem));
     if (!base) {
+        Shutdown();
         return false;
     }
 
     PakHeader hdr{};
     std::memcpy(&hdr, base, sizeof(PakHeader));
     if (std::memcmp(hdr.magic, "NPAK", 4) != 0 || hdr.version != 1) {
+        Shutdown();
         return false;
     }
     const uint64_t dirBytes = static_cast<uint64_t>(hdr.entryCount) * sizeof(PakDirEntry);
     if (sizeof(PakHeader) + dirBytes > resSize) {
+        Shutdown();
         return false;
     }
 
@@ -222,6 +227,10 @@ const DecodedSprite* AssetLoader::GetSprite(uint32_t assetIndex, bool pin) {
         static_cast<uint64_t>(entry.offset) + static_cast<uint64_t>(entry.size) <= pakSize_) {
         DecodePngToBitmap(pakData_ + entry.offset, entry.size, decoded);
     }
+    if (!decoded.hBitmap) {
+        // Do not pollute LRU cache or pin failed/corrupt entries forever.
+        return nullptr;
+    }
 
     CacheNode node{};
     node.sprite = decoded;
@@ -321,8 +330,8 @@ bool AssetLoader::DrawSpriteBarFill(HDC hdc, uint32_t assetIndex, const RECT& ds
     const DecodedSprite* sp = GetSprite(assetIndex, pin);
     if (!sp || !sp->hBitmap || sp->width <= 0 || sp->height <= 0) return false;
 
-    const int drawW = std::max(1, static_cast<int>(dstW * ratio + 0.5f));
-    const int srcW  = std::max(1, static_cast<int>(sp->width * ratio + 0.5f));
+    const int drawW = std::max(1, static_cast<int>(static_cast<float>(dstW) * ratio + 0.5f));
+    const int srcW  = std::max(1, static_cast<int>(static_cast<float>(sp->width) * ratio + 0.5f));
 
     HGDIOBJ oldBmp = SelectObject(memDc_, sp->hBitmap);
     BLENDFUNCTION bf{};

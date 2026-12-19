@@ -23,6 +23,10 @@ inline constexpr int32_t kMaxAffixExalt = 3;
 inline constexpr int32_t kMinAffixTier = 1;
 inline constexpr int32_t kMaxAffixTier = 10;
 inline constexpr int32_t kMaxExtraGemSlots = 3;
+inline constexpr int32_t kMaxPotentialGemSlots = 4; // WhiteGemSlotsMax=4, EnchantedGemSlotsMax=3
+inline constexpr int32_t kMaxFusionLinks = 2;       // RarityConfigData.Potential.FusionLinksMax=2
+inline constexpr int32_t kMaxStoredPotential = 999; // Safe trainer clamp for PotentialData.StoredPoints
+inline constexpr int32_t kMaxNonPurplePotentialAffixes = 4; // RarityConfigData.Potential.EnchantmentsMax=4
 inline constexpr int32_t kMaxCurrency = 999999999;
 inline constexpr int64_t kHeroGoldDataGuid = 1842939164968590819LL; // heroGoldData (Copper / 铜币)
 
@@ -62,6 +66,19 @@ inline constexpr bool IsEnchantableCategory(ItemCat cat) noexcept {
 inline constexpr bool IsStackableCategory(ItemCat cat) noexcept {
     return !IsEnchantableCategory(cat) && cat != ItemCat::Tool;
 }
+
+// Authoritative per-item capability query (implemented in memory_engine.cpp).
+// Mirrors Build 27503322 (36823) GameAssembly.dll rules so UI and engine never drift.
+struct ItemCapabilities {
+    bool isStackable = false;
+    bool isEnchantable = false;
+    bool hasStatsAndDurability = false; // true for gear + Tools (IsEquipmentPiece @ 0x180A0E27C)
+    bool usesPotential = false;         // false for Unique, Ring, lights, orbs, hooks, plagueWhip
+    bool canAddFusionLinks = false;     // true for non-Unique Potential non-offhand (excludes Shields, Quivers, Tomes, Pipes)
+    bool canHaveSockets = false;        // false for Ring & non-enchantable
+    int8_t maxSafeForcedRarity = -1;    // -1=don't force, 0=White only (Pipes), 1=Magic max (Rings/Quivers), 2=Plagued max
+};
+ItemCapabilities QueryItemCapabilities(int64_t itemGuid, ItemCat fallbackCat) noexcept;
 
 struct ClassInsightEntry {
     int32_t classId = 0;
@@ -122,6 +139,9 @@ struct BagItemSnapshot {
     std::array<ItemAffixEntry, kMaxItemAffixes> affixes{};
     uint8_t gemCount = 0;
     uint8_t extraGemSlots = 0;
+    uint8_t potentialGemSlots = 0; // m_potential.GemSlotCount (+0x121), authoritative for non-Unique Open Beta gear
+    uint8_t fusionLinks = 0;       // m_potential.FusionLinkCount (+0x120)
+    int32_t storedPotential = 0;   // m_potential.StoredPoints (+0x11C)
     std::array<ItemGemEntry, kMaxItemGems> gems{};
     ItemAffixEntry facet{};
 
@@ -190,9 +210,15 @@ struct EditItemStatsRequest {
     uint8_t rarity = 0;            // 0..3
     bool setCount = false;
     uint16_t count = 1;            // 1..9999
-    bool repairDurability = false; // sets durability = maxDurability
+    bool repairDurability = false;     // sets durability = maxDurability
     bool setExtraGemSlots = false;
-    uint8_t extraGemSlots = 0;     // 0..3
+    uint8_t extraGemSlots = 0;         // 0..3, strictly for non-Potential / Unique m_extraGemSlots (+0x170)
+    bool setPotentialGemSlots = false;
+    uint8_t potentialGemSlots = 1;     // 1..4 White / 0..3 Blue or Purple (clamped <= 4 - nonPurpleAffixCount)
+    bool setFusionLinks = false;
+    uint8_t fusionLinks = 0;           // 0..2 (White non-offhand Potential gear only; gemSlots >= links*2)
+    bool setStoredPotential = false;
+    int32_t storedPotential = 0;       // 0..kMaxStoredPotential (999)
 };
 
 struct EditItemAffixesRequest {

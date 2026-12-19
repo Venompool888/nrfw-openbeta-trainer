@@ -111,10 +111,17 @@ const UI_SPRITES = [
   { name: 'IconPlagueSkull',        rel: '01-ui-frames-panels/通知与提示/uiPlagueToastSkull.png',                w: 48, h: 48, mode: 'iconPad', pad: 2, rgba: true, desc: 'Plague skull emblem' },
 ];
 
-// Fallback icon files for items whose icon column in items.tsv is blank but a real texture exists.
+// Fallback icon files for items whose icon column in items.tsv is blank (or added in Build 27503322) but a real texture exists.
 const FALLBACK_ITEM_ICONS = new Map([
   ['3998023958571820679', path.join(openBetaRoot, 'public', 'game-assets', 'icons', 'plagueFrenzy_Icon_-5751878154652447922.png')],
   ['1600292959367603929', path.join(repoRoot, 'public', 'game-assets', 'icons', 'reinforcedBowgun_25181.png')],
+  // Build 27503322 (36823) newly added pipes & tomes
+  ['2383501956015816125', path.join(openBetaRoot, 'public', 'game-assets', 'icons', 'churchwardenPipe_ItemIcon_-6943104182503945546.png')],
+  ['2585632949480177790', path.join(openBetaRoot, 'public', 'game-assets', 'icons', 'goldenEmber_ItemIcon_8207076181505456157.png')],
+  ['3489150081731390921', path.join(openBetaRoot, 'public', 'game-assets', 'icons', 'stolenWisdom_ItemIcon_-7533098346003837376.png')],
+  ['4088597028604908732', path.join(openBetaRoot, 'public', 'game-assets', 'icons', 'slopedViridPipe_ItemIcon_5150396742252016985.png')],
+  ['3937520191132810478', path.join(openBetaRoot, 'public', 'game-assets', 'icons', 'infernalTome_ItemIcon_-2333801953967408064.png')],
+  ['4155523027755074818', path.join(openBetaRoot, 'public', 'game-assets', 'icons', 'aethericTome_ItemIcon_3743394309627380414.png')],
 ]);
 
 function parseTsv(filePath) {
@@ -297,7 +304,7 @@ async function main() {
   const uniqueSourceByHash = new Map(); // hash -> { hash, srcPath, assetSlot }
   const uniqueSources = [];
   const itemGuidToHash = []; // { guid, hash }
-  let missingItemIcons = 0;
+  const missingItemIconGuids = [];
 
   for (const guid of catalogGuids) {
     let resolvedPath = null;
@@ -313,7 +320,7 @@ async function main() {
       if (fs.existsSync(fb)) resolvedPath = fb;
     }
     if (!resolvedPath) {
-      missingItemIcons++;
+      missingItemIconGuids.push(guid);
       continue;
     }
 
@@ -327,8 +334,18 @@ async function main() {
   }
 
   console.log(
-    `[pack_assets] Encoding ${uniqueSources.length} unique item icons (covering ${itemGuidToHash.length}/${catalogGuids.length} items, ${missingItemIcons} without icon)...`
+    `[pack_assets] Encoding ${uniqueSources.length} unique item icons (covering ${itemGuidToHash.length}/${catalogGuids.length} items, ${missingItemIconGuids.length} without icon)...`
   );
+  if (missingItemIconGuids.length > 0) {
+    console.log(
+      `[pack_assets] Items without icon (${missingItemIconGuids.length}): ${missingItemIconGuids
+        .map((g) => {
+          const r = itemTsvByGuid.get(g);
+          return r && r.name ? `${g}(${r.name})` : g;
+        })
+        .join(', ')}`
+    );
+  }
   const itemEncoded = await runPool(uniqueSources, 12, async (rec) => {
     const res = await encodeItemIcon(rec.srcPath);
     return { ...rec, ...res };

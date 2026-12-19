@@ -1,4 +1,4 @@
-# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.1`)
+# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.2`)
 
 A standalone, zero-dependency, pure-external Windows desktop trainer for **No Rest for the Wicked — Open Beta** (Unity 6 / IL2CPP / Photon Quantum), with automatic **Chinese / English** OS language detection and instant 1-click live UI switching.
 
@@ -8,7 +8,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ## Quick Overview (English)
 
-- **True Single-File `.exe` (Zero Dependencies)**: All 2,232 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge cleanly restored on exit; zero DLL injection, zero remote threads, and zero game-folder modifications).
+- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge cleanly restored on exit; zero DLL injection, zero remote threads, and zero game-folder modifications).
 - **Bilingual Auto-Detect & Live Switch (`中文 / EN`)**: Automatically opens in Chinese on Chinese Windows and **English** on non-Chinese Windows, with a 1-click **`EN` / `中文`** toggle button in the top bar (preference persisted to `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`).
 - **Tab 1 — Core & Classes**:
   - Real-time 20Hz painterly **HP / Stamina / Focus** bars.
@@ -16,7 +16,9 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - **Level Editor (1–60)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
 - **Tab 2 — Visual Inventory & Affixes**:
   - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
-  - **2,244-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and **automatically drops overflow onto the ground at your feet** when the bag is full), or transform an existing slot in place + **1,010-Affix Search & Editor** (up to 6 affixes, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
+  - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and **automatically drops overflow onto the ground at your feet** when the bag is full), or transform an existing slot in place + **1,010-Affix Search & Editor** (`834` Chinese-localized; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
+  - **Open Beta Potential System Editor**: Dedicated controls for **Gem Sockets** (`1–4` White / `0–3` Enchanted / `+0–3` Unique Extra), **Fusion Links** (`0–2`, White non-offhand Potential gear requiring `sockets >= links * 2`), and **Stored Potential** (`0–999`), with capability-aware guardrails (Pipes forced White-only for Build `27503322` safety; Rings/Quivers capped at Magic).
+  - **Keyboard Shortcuts**: `Ctrl+F` focuses the catalog/affix search box (`Shift+Ctrl+F` focuses bag search), `Esc` clears search text or closes the quantity popover, and `Up`/`Down` navigate search results directly from the search box.
 - **Tab 3 — Updates**:
   - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
   - Always displays & provides 1-click access to the permanent **Quark Drive** links (`https://pan.quark.cn/s/1815c6081126` & `https://pan.quark.cn/s/41f4b68413eb`) plus **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
@@ -39,7 +41,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 - **自动识别系统语言 + 一键切换中/英文 (`中文 / EN`)**：中文系统默认中文，非中文系统自动显示全英文界面；点击顶栏 `EN` / `中文` 按钮可零重启实时切换并自动记住偏好。
 - **纯外部进程内存安全架构（W^X 模拟桥）**：基于标准 Windows API（`OpenProcess` / `ReadProcessMemory` / `WriteProcessMemory`，以及为原生刷装备与金钱调用分配的 W^X 远程模拟桥 `VirtualAllocEx` / `VirtualProtectEx`，严格分离 `PAGE_EXECUTE_READ` 代码页与 `PAGE_READWRITE` 通信页并在退出时自动卸载还原），**不注入 DLL、不创建远程线程（无 `CreateRemoteThread`）、不篡改游戏安装目录**。
 - **零外部运行库依赖**：Zig C++20 静态编译，仅依赖 Windows 系统 DLL，无 `libstdc++` / `libgcc` / `winpthread` / `vcruntime` 外部依赖。
-- **游戏原版暗黑手绘视觉风格**：内置官方 Open Beta UI 套件、**2,232 个物品实景图标**与 **25 个职业徽章**（通过 Windows 原生 WIC + `AlphaBlend` + 256 项有界 LRU 缓存渲染），高 DPI 自适应（支持 100%–250% 缩放），闲置 CPU 占用 `< 1%`。
+- **游戏原版暗黑手绘视觉风格**：内置官方 Open Beta UI 套件、**2,234 个物品实景图标**与 **25 个职业徽章**（通过 Windows 原生 WIC + `AlphaBlend` + 256 项有界 LRU 缓存渲染），高 DPI 自适应（支持 100%–250% 缩放），闲置 CPU 占用 `< 1%`。
 - **双帧同步与安全还原**：后台自适应内存引擎同时同步 Quantum **Verified + Predicted** 帧；关闭保护开关或退出修改器时自动恢复游戏原始标记。
 - **完全兼容汉化补丁（`nrfw_zh`）**：全局热键使用 `F1–F5` 避让 `F8/F9`，并支持一键 **F9 零重启热重载汉化** 与游戏运行中词库 JSON 实时热更新。
 
@@ -59,9 +61,9 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 | --- | --- | --- |
 | 原版风格可视化物品栏 | 6 大手绘分类标签 + 5 列实景图标网格 | 顶部手绘分类图标配金色光环选中效果；每格显示真实物品图标、稀有度手绘底纹、已装备角标与数量；支持按名称或词条搜索背包，并通过原生游戏逻辑修改 **金/银/铜金钱（含 `+10金` / `+100金` 快捷按钮）与坩埚货币** |
 | | **点击格子快捷改数量浮层** | 点击任意可堆叠物品格子即弹出内联浮动数量条，输入数字回车（或点 `×10` / `×99`）即时生效；装备/工具类自动防误堆叠 |
-| 物品详情与快捷属性 | 大图预览 + 一键属性编辑 | 右上角显示选中物品大图预览与详情，支持一键修改等级（1–40）、稀有度（白/蓝/紫/金）、数量、满耐久、解锁 3 个额外宝石槽 |
-| 刷装备 · 凭空添加 / 原地替换 | 内置 **2,244** 项 Open Beta 全量物品库 | 支持**直接凭空添加到背包**（调用游戏原生 `InventoryAPI::CreateInto` 逻辑，自动堆叠/开新格/触发拾取提示，**背包装不下超出部分自动掉落在脚下地面**）；亦支持原地安全替换选中槽位并触发即时属性重算 |
-| 装备词条搜索与编辑 | 内置 **1,010** 条词条库 + 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（中英文均已去重标注版本/来源），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并立即写入重算 |
+| 物品详情与潜能编辑 | 大图预览 + 双行属性/潜能编辑 | 上行一键修改等级（1–40）、稀有度（白/蓝/紫/金）、数量与满耐久；下行直接编辑 **潜能宝石槽（白装 1–4 孔 / 附魔 0–3 孔 / 独特外孔 0–3）、融合链（0–2，白装非副手且 `孔位≥链×2`）与已存潜能（0–999）**，并按游戏规则自动拦截不合法组合 |
+| 刷装备 · 凭空添加 / 原地替换 | 内置 **2,246** 项 Open Beta 全量物品库（**2,234** 个内嵌图标） | 支持**直接凭空添加到背包**（调用游戏原生 `InventoryAPI::CreateInto` 逻辑，自动堆叠/开新格/触发拾取提示，**背包装不下超出部分自动掉落在脚下地面**；烟斗自动锁定普通白品质防止断言崩溃，戒指/箭袋最高魔法蓝品质）；亦支持原地安全替换选中槽位并触发即时属性重算 |
+| 装备词条搜索与编辑 | 内置 **1,010** 条词条库（**834** 条中文汉化）+ 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（支持 `Ctrl+F` 快捷搜索、`Esc` 清空、上下方向键选结果），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并遵循潜能孔数校验（非紫词条+孔位≤4，允许 4 常规+2 紫顶配）立即写入重算 |
 
 #### 3. 检测升级页签 (`Updates`)
 - **直连 GitHub Releases 检测 + 条件显示更新按钮**：启动时自动探测 GitHub Releases API，**仅当 GitHub 可连通时显示「更新 (GitHub)」按钮**，点击直接在浏览器打开最新 Release 页面；无多余中转服务器依赖。

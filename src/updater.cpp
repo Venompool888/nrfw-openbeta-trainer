@@ -29,7 +29,7 @@ constexpr const wchar_t* kZhDllFileName        = L"version.dll";
 constexpr const wchar_t* kZhJsonFileName       = L"runtime_patch_delta.json";
 constexpr const wchar_t* kZhLogFileName        = L"nrfw_zh_patch.log";
 constexpr const wchar_t* kAppDataSubDir        = L"NRFWOpenBetaTrainer";
-constexpr const wchar_t* kHttpUserAgent            = L"NRFW-OpenBeta-Trainer-Updater/0.3.1";
+constexpr const wchar_t* kHttpUserAgent            = L"NRFW-OpenBeta-Trainer-Updater/0.3.2";
 constexpr const wchar_t* kDefaultTrainerQuarkUrl   = L"https://pan.quark.cn/s/1815c6081126";
 constexpr const wchar_t* kDefaultZhPatchQuarkUrl   = L"https://pan.quark.cn/s/41f4b68413eb";
 constexpr const wchar_t* kDefaultTrainerGitHubUrl  = L"https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest";
@@ -219,8 +219,12 @@ bool StartsWithIgnoreCase(std::wstring_view text, std::wstring_view prefix) noex
     return true;
 }
 
-bool IsHttpOrHttpsUrl(std::wstring_view url) noexcept {
-    return StartsWithIgnoreCase(url, L"https://") || StartsWithIgnoreCase(url, L"http://");
+bool IsHttpsUrl(std::wstring_view url) noexcept {
+    return StartsWithIgnoreCase(url, L"https://");
+}
+
+bool IsAllowedGitHubReleaseUrl(std::wstring_view url) noexcept {
+    return StartsWithIgnoreCase(url, L"https://github.com/");
 }
 
 std::wstring StripTrailingSlashes(std::wstring s) {
@@ -297,12 +301,17 @@ std::wstring GetCurrentExePath() {
 }
 
 std::wstring GetAppDataDir() {
-    wchar_t buf[MAX_PATH] = {};
-    const DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
-    if (len == 0 || len >= MAX_PATH) {
+    DWORD needed = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+    if (needed == 0) {
         return {};
     }
-    return JoinPath(std::wstring(buf, len), kAppDataSubDir);
+    std::wstring buf(needed, L'\0');
+    DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", buf.data(), needed);
+    if (len == 0 || len >= needed) {
+        return {};
+    }
+    buf.resize(len);
+    return JoinPath(buf, kAppDataSubDir);
 }
 
 bool ReadFileToUtf8String(const std::wstring& path, size_t maxBytes, std::string& out) {
@@ -345,7 +354,9 @@ bool WriteUtf8FileAtomic(const std::wstring& path, std::string_view content) {
     if (!parent.empty()) {
         EnsureDirectoryExists(parent);
     }
-    const std::wstring tmpPath = path + L".tmp";
+    const std::wstring tmpPath = path + L"." +
+        std::to_wstring(GetCurrentProcessId()) + L"." +
+        std::to_wstring(GetCurrentThreadId()) + L".tmp";
     {
         ScopedHandle file(CreateFileW(
             tmpPath.c_str(), GENERIC_WRITE, 0, nullptr,
@@ -530,7 +541,15 @@ private:
                                     return false;
                                 }
                                 cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                            } else {
+                                // Replace unpaired high surrogate rather than emitting invalid UTF-8
+                                cp = 0xFFFDu;
                             }
+                        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                            cp = 0xFFFDu;
+                        } else if (cp == 0u) {
+                            // Disallow embedded NULs that would truncate Win32 C-string APIs
+                            return false;
                         }
                         AppendUtf8Codepoint(out, cp);
                         break;
@@ -708,7 +727,8 @@ private:
 std::string JsonEscapeUtf8(std::string_view input) {
     std::string out;
     out.reserve(input.size() + 8);
-    for (unsigned char c : input) {
+    for (char ch : input) {
+        const unsigned char c = static_cast<unsigned char>(ch);
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
@@ -921,7 +941,9 @@ std::wstring ReadPeFileVersion(const std::wstring& filePath) {
             LPVOID strPtr = nullptr;
             UINT strChars = 0;
             if (pVerQuery(buffer.data(), subBlock, &strPtr, &strChars) && strPtr && strChars > 0) {
-                std::wstring val(static_cast<const wchar_t*>(strPtr));
+                const auto* wptr = static_cast<const wchar_t*>(strPtr);
+                const size_t boundedLen = wcsnlen(wptr, static_cast<size_t>(strChars));
+                std::wstring val(wptr, boundedLen);
                 std::wstring norm = NormalizePeVersionString(std::move(val));
                 if (!norm.empty()) {
                     return norm;
@@ -1005,29 +1027,36 @@ bool ParseHttpUrl(const std::wstring& url, ParsedUrl& out) {
     return true;
 }
 
-// Thread-safe cancellable HINTERNET request tracker.
-// Ensures Shutdown() immediately aborts any blocking WinHTTP call without double-close races.
+// Thread-safe cancellable HINTERNET tracker covering session, connect, and request handles.
+// Ensures Shutdown() immediately aborts blocking WinHTTP calls without double-close races.
 class CancellableHttpSlot {
 public:
-    bool Attach(HINTERNET h) noexcept {
+    static constexpr size_t kMaxHandles = 3; // 0=session, 1=connect, 2=request
+
+    bool Attach(size_t idx, HINTERNET h) noexcept {
+        if (idx >= kMaxHandles) {
+            if (h != nullptr) WinHttpCloseHandle(h);
+            return false;
+        }
         SrwExclusiveLock guard(lock_);
         if (aborted_) {
             if (h != nullptr) {
                 WinHttpCloseHandle(h);
             }
-            handle_ = nullptr;
+            handles_[idx] = nullptr;
             return false;
         }
-        handle_ = h;
+        handles_[idx] = h;
         return h != nullptr;
     }
 
-    void DetachAndClose() noexcept {
+    void DetachAndClose(size_t idx) noexcept {
+        if (idx >= kMaxHandles) return;
         HINTERNET toClose = nullptr;
         {
             SrwExclusiveLock guard(lock_);
-            toClose = handle_;
-            handle_ = nullptr;
+            toClose = handles_[idx];
+            handles_[idx] = nullptr;
         }
         if (toClose != nullptr) {
             WinHttpCloseHandle(toClose);
@@ -1035,22 +1064,29 @@ public:
     }
 
     void Abort() noexcept {
-        HINTERNET toClose = nullptr;
+        HINTERNET toClose[kMaxHandles] = {};
         {
             SrwExclusiveLock guard(lock_);
             aborted_ = true;
-            toClose = handle_;
-            handle_ = nullptr;
+            for (size_t i = 0; i < kMaxHandles; ++i) {
+                toClose[i] = handles_[i];
+                handles_[i] = nullptr;
+            }
         }
-        if (toClose != nullptr) {
-            WinHttpCloseHandle(toClose);
+        // Close deepest child handle first (request -> connect -> session)
+        for (size_t i = kMaxHandles; i-- > 0;) {
+            if (toClose[i] != nullptr) {
+                WinHttpCloseHandle(toClose[i]);
+            }
         }
     }
 
     void Reset() noexcept {
         SrwExclusiveLock guard(lock_);
         aborted_ = false;
-        handle_ = nullptr;
+        for (size_t i = 0; i < kMaxHandles; ++i) {
+            handles_[i] = nullptr;
+        }
     }
 
     bool IsAborted() const noexcept {
@@ -1060,30 +1096,32 @@ public:
 
 private:
     mutable SRWLOCK lock_ = SRWLOCK_INIT;
-    HINTERNET handle_ = nullptr;
+    HINTERNET handles_[kMaxHandles] = {};
     bool aborted_ = false;
 };
 
-struct ScopedTrackedRequest {
+struct ScopedTrackedHandle {
     CancellableHttpSlot* slot = nullptr;
+    size_t idx = 0;
     HINTERNET h = nullptr;
 
-    ScopedTrackedRequest(CancellableHttpSlot& s, HINTERNET handle) noexcept : slot(&s) {
-        if (s.Attach(handle)) {
+    ScopedTrackedHandle(CancellableHttpSlot& s, size_t slotIdx, HINTERNET handle) noexcept
+        : slot(&s), idx(slotIdx) {
+        if (s.Attach(slotIdx, handle)) {
             h = handle;
         }
     }
-    ~ScopedTrackedRequest() {
+    ~ScopedTrackedHandle() {
         if (slot != nullptr) {
-            slot->DetachAndClose();
+            slot->DetachAndClose(idx);
         }
     }
-    ScopedTrackedRequest(const ScopedTrackedRequest&) = delete;
-    ScopedTrackedRequest& operator=(const ScopedTrackedRequest&) = delete;
+    ScopedTrackedHandle(const ScopedTrackedHandle&) = delete;
+    ScopedTrackedHandle& operator=(const ScopedTrackedHandle&) = delete;
     bool Valid() const noexcept { return h != nullptr; }
 };
 
-ScopedHInternet OpenWinHttpSession() {
+HINTERNET CreateWinHttpSessionRaw() {
     HINTERNET h = WinHttpOpen(
         kHttpUserAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -1093,7 +1131,7 @@ ScopedHInternet OpenWinHttpSession() {
             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     }
     if (h) {
-        // Crisp timeouts: resolve 4s, connect 5s, send 5s, receive 7s (fail fast if GitHub is unreachable)
+        // Crisp timeouts: resolve 4s, connect 5s, send 5s, receive 7s
         WinHttpSetTimeouts(h, 4000, 5000, 5000, 7000);
         // Enable TLS 1.2 + TLS 1.3 where supported; fall back to TLS 1.2 only
         DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | 0x00002000u;
@@ -1102,66 +1140,75 @@ ScopedHInternet OpenWinHttpSession() {
             WinHttpSetOption(h, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
         }
     }
-    return ScopedHInternet(h);
+    return h;
 }
 
-std::wstring FormatWinHttpError(DWORD err) {
+std::wstring FormatWinHttpError(DWORD err, bool en) {
     switch (err) {
         case ERROR_WINHTTP_NAME_NOT_RESOLVED:
-            return L"无法解析 GitHub 域名（请检查网络或代理设置）";
+            return LText(en, L"无法解析 GitHub 域名（请检查网络或代理）", L"DNS resolution failed for GitHub");
         case ERROR_WINHTTP_CANNOT_CONNECT:
-            return L"无法连接到 GitHub（请检查网络或代理设置）";
+            return LText(en, L"无法连接到 GitHub（请检查网络或代理）", L"Cannot connect to GitHub");
         case ERROR_WINHTTP_TIMEOUT:
-            return L"连接 GitHub 超时";
+            return LText(en, L"连接 GitHub 超时", L"GitHub request timed out");
         case ERROR_WINHTTP_SECURE_FAILURE:
-            return L"HTTPS/TLS 安全证书校验失败";
+            return LText(en, L"HTTPS/TLS 安全证书校验失败", L"HTTPS/TLS certificate validation failed");
         case ERROR_WINHTTP_OPERATION_CANCELLED:
-            return L"网络请求已取消";
+            return LText(en, L"网络请求已取消", L"Request canceled");
         default:
-            return L"网络请求失败（错误码 " + std::to_wstring(err) + L"）";
+            return en ? (L"HTTP request error (" + std::to_wstring(err) + L")")
+                      : (L"网络请求失败（错误码 " + std::to_wstring(err) + L"）");
     }
 }
 
 bool HttpGetToString(const std::wstring& url, size_t maxBytes,
                      const std::atomic<bool>& cancelFlag,
                      CancellableHttpSlot& cancelSlot,
+                     bool en,
                      std::string& outBody, std::wstring& outError,
                      const wchar_t* extraHeaders = L"Accept: application/json\r\nCache-Control: no-cache\r\n") {
     outBody.clear();
     if (cancelFlag.load(std::memory_order_acquire) || cancelSlot.IsAborted()) {
-        outError = L"网络请求已取消";
+        outError = LText(en, L"网络请求已取消", L"Request canceled");
         return false;
     }
 
     ParsedUrl parsed{};
-    if (!ParseHttpUrl(url, parsed)) {
-        outError = L"更新地址格式无效（请以 https:// 开头）：" + url;
+    if (!ParseHttpUrl(url, parsed) || !parsed.isHttps) {
+        outError = LText(en, L"更新地址必须使用 https:// 协议", L"Update URL must use HTTPS");
         return false;
     }
 
-    ScopedHInternet session = OpenWinHttpSession();
+    ScopedTrackedHandle session(cancelSlot, 0, CreateWinHttpSessionRaw());
     if (!session.Valid()) {
-        outError = L"初始化 WinHTTP 网络引擎失败";
+        outError = cancelSlot.IsAborted()
+                       ? LText(en, L"网络请求已取消", L"Request canceled")
+                       : LText(en, L"初始化 WinHTTP 网络引擎失败", L"Failed to initialize WinHTTP");
         return false;
     }
 
-    ScopedHInternet connect(WinHttpConnect(session.h, parsed.host.c_str(), parsed.port, 0));
+    ScopedTrackedHandle connect(
+        cancelSlot, 1, WinHttpConnect(session.h, parsed.host.c_str(), parsed.port, 0));
     if (!connect.Valid()) {
-        outError = FormatWinHttpError(GetLastError());
+        outError = cancelSlot.IsAborted()
+                       ? LText(en, L"网络请求已取消", L"Request canceled")
+                       : FormatWinHttpError(GetLastError(), en);
         return false;
     }
 
-    const DWORD flags = parsed.isHttps ? WINHTTP_FLAG_SECURE : 0u;
-    ScopedTrackedRequest request(
-        cancelSlot,
+    const DWORD flags = WINHTTP_FLAG_SECURE;
+    ScopedTrackedHandle request(
+        cancelSlot, 2,
         WinHttpOpenRequest(connect.h, L"GET", parsed.pathAndQuery.c_str(), nullptr,
                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!request.Valid()) {
-        outError = cancelSlot.IsAborted() ? L"网络请求已取消" : FormatWinHttpError(GetLastError());
+        outError = cancelSlot.IsAborted()
+                       ? LText(en, L"网络请求已取消", L"Request canceled")
+                       : FormatWinHttpError(GetLastError(), en);
         return false;
     }
 
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
     const wchar_t* headers = extraHeaders ? extraHeaders : L"Cache-Control: no-cache\r\n";
@@ -1169,8 +1216,8 @@ bool HttpGetToString(const std::wstring& url, size_t maxBytes,
                             WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(request.h, nullptr)) {
         outError = (cancelFlag.load(std::memory_order_acquire) || cancelSlot.IsAborted())
-                       ? L"网络请求已取消"
-                       : FormatWinHttpError(GetLastError());
+                       ? LText(en, L"网络请求已取消", L"Request canceled")
+                       : FormatWinHttpError(GetLastError(), en);
         return false;
     }
 
@@ -1179,23 +1226,30 @@ bool HttpGetToString(const std::wstring& url, size_t maxBytes,
     if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                              WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize,
                              WINHTTP_NO_HEADER_INDEX)) {
-        outError = L"无法读取服务器 HTTP 状态码";
+        outError = LText(en, L"无法读取服务器 HTTP 状态码", L"Failed to read HTTP status code");
+        return false;
+    }
+    if (statusCode == 403) {
+        outError = LText(en, L"GitHub API 触发频率限制 (HTTP 403)", L"GitHub API rate limit reached (HTTP 403)");
         return false;
     }
     if (statusCode != 200) {
-        outError = L"更新服务器返回 HTTP " + std::to_wstring(statusCode);
+        outError = en ? (L"GitHub API returned HTTP " + std::to_wstring(statusCode))
+                      : (L"更新服务器返回 HTTP " + std::to_wstring(statusCode));
         return false;
     }
 
     std::vector<char> chunk(16384);
     for (;;) {
         if (cancelFlag.load(std::memory_order_acquire) || cancelSlot.IsAborted()) {
-            outError = L"网络请求已取消";
+            outError = LText(en, L"网络请求已取消", L"Request canceled");
             return false;
         }
         DWORD avail = 0;
         if (!WinHttpQueryDataAvailable(request.h, &avail)) {
-            outError = cancelSlot.IsAborted() ? L"网络请求已取消" : FormatWinHttpError(GetLastError());
+            outError = cancelSlot.IsAborted()
+                           ? LText(en, L"网络请求已取消", L"Request canceled")
+                           : FormatWinHttpError(GetLastError(), en);
             return false;
         }
         if (avail == 0) {
@@ -1207,14 +1261,16 @@ bool HttpGetToString(const std::wstring& url, size_t maxBytes,
         DWORD readNow = 0;
         if (!WinHttpReadData(request.h, chunk.data(),
                              static_cast<DWORD>(std::min<size_t>(avail, chunk.size())), &readNow)) {
-            outError = cancelSlot.IsAborted() ? L"网络请求已取消" : FormatWinHttpError(GetLastError());
+            outError = cancelSlot.IsAborted()
+                           ? LText(en, L"网络请求已取消", L"Request canceled")
+                           : FormatWinHttpError(GetLastError(), en);
             return false;
         }
         if (readNow == 0) {
             break;
         }
         if (outBody.size() + readNow > maxBytes) {
-            outError = L"更新清单体积超过安全上限";
+            outError = LText(en, L"更新清单体积超过安全上限", L"Release response exceeded size limit");
             return false;
         }
         outBody.append(chunk.data(), readNow);
@@ -1331,10 +1387,11 @@ bool ReadFileTailUtf8(const std::wstring& path, uint64_t fromOffset, std::string
         return false;
     }
     const uint64_t totalSize = static_cast<uint64_t>(sizeLi.QuadPart);
-    if (totalSize <= fromOffset) {
+    const uint64_t readFrom = (totalSize < fromOffset) ? 0ull : fromOffset;
+    if (totalSize == readFrom) {
         return false;
     }
-    const uint64_t toRead64 = std::min<uint64_t>(totalSize - fromOffset, 65536ull);
+    const uint64_t toRead64 = std::min<uint64_t>(totalSize - readFrom, 65536ull);
     LARGE_INTEGER seekPos{};
     seekPos.QuadPart = static_cast<LONGLONG>(totalSize - toRead64);
     if (!SetFilePointerEx(file.h, seekPos, nullptr, FILE_BEGIN)) {
@@ -1442,6 +1499,7 @@ struct ParsedChannelManifest {
 bool FetchGitHubRelease(UpdateChannel ch,
                         const std::atomic<bool>& cancelFlag,
                         CancellableHttpSlot& cancelSlot,
+                        bool en,
                         ParsedChannelManifest& out,
                         std::wstring& outError) {
     out = {};
@@ -1452,14 +1510,14 @@ bool FetchGitHubRelease(UpdateChannel ch,
         L"Cache-Control: no-cache\r\n";
 
     std::string body;
-    if (!HttpGetToString(apiUrl, kMaxManifestBytes, cancelFlag, cancelSlot, body, outError, ghHeaders)) {
+    if (!HttpGetToString(apiUrl, kMaxManifestBytes, cancelFlag, cancelSlot, en, body, outError, ghHeaders)) {
         return false;
     }
 
     JsonValue root;
     JsonParser parser(body);
     if (!parser.Parse(root) || root.type != JsonValue::Type::Object) {
-        outError = L"GitHub Releases API 返回 JSON 无效";
+        outError = LText(en, L"GitHub Releases API 返回 JSON 无效", L"Invalid JSON from GitHub Releases API");
         return false;
     }
 
@@ -1468,7 +1526,7 @@ bool FetchGitHubRelease(UpdateChannel ch,
         tag.erase(tag.begin());
     }
     if (tag.empty()) {
-        outError = L"GitHub Releases API 缺少 tag_name";
+        outError = LText(en, L"GitHub Releases API 缺少 tag_name", L"Missing tag_name in GitHub Releases API");
         return false;
     }
 
@@ -1479,12 +1537,16 @@ bool FetchGitHubRelease(UpdateChannel ch,
 
     std::wstring notes = TrimWide(root.GetWString("body"));
     if (notes.size() > 600) {
-        notes.resize(600);
+        size_t cut = 600;
+        if (notes[cut - 1] >= 0xD800u && notes[cut - 1] <= 0xDBFFu) {
+            --cut; // Do not split a UTF-16 surrogate pair
+        }
+        notes.resize(cut);
         notes += L"...";
     }
 
     std::wstring htmlUrl = TrimWide(root.GetWString("html_url"));
-    if (!IsHttpOrHttpsUrl(htmlUrl)) {
+    if (!IsAllowedGitHubReleaseUrl(htmlUrl)) {
         htmlUrl = DefaultGitHubUrlFor(ch);
     }
 
@@ -1492,7 +1554,7 @@ bool FetchGitHubRelease(UpdateChannel ch,
     out.publishedAt = std::move(pub);
     out.changelog = std::move(notes);
     out.externalUrl = DefaultQuarkUrlFor(ch);
-    out.externalLabel = kDefaultDomesticLabelZh;
+    out.externalLabel = en ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
     out.githubUrl = std::move(htmlUrl);
     return true;
 }
@@ -1533,34 +1595,50 @@ std::wstring ReadLocalZhMetaVersion(const std::wstring& gameDir) {
 // UpdateManager::Impl
 // ============================================================================
 
-struct UpdateManager::Impl {
+enum class ZhLocalState : uint8_t {
+    NotFound = 0,
+    NotInstalled = 1,
+    Incomplete = 2,
+    InstalledUnknown = 3,
+    InstalledKnown = 4,
+};
+
+std::wstring FormatZhLocalVersion(ZhLocalState st, const std::wstring& knownVer, bool en) {
+    switch (st) {
+        case ZhLocalState::NotFound:         return LText(en, L"未检测到游戏目录", L"Game Folder Not Found");
+        case ZhLocalState::NotInstalled:     return LText(en, L"未安装", L"Not Installed");
+        case ZhLocalState::Incomplete:       return LText(en, L"文件不完整", L"Incomplete");
+        case ZhLocalState::InstalledUnknown: return LText(en, L"已安装(版本未知)", L"Installed (Unknown)");
+        case ZhLocalState::InstalledKnown:   return knownVer;
+    }
+    return LText(en, L"未安装", L"Not Installed");
+}
+
+struct SharedState {
     mutable SRWLOCK lock = SRWLOCK_INIT;
     UpdaterSnapshot snapshot{};
     std::wstring configFilePath;
+
+    // Cached local nrfw_zh state so SetEnglishUi never runs SHA-256 on the UI thread
+    ZhLocalState zhLocalState = ZhLocalState::NotFound;
+    std::wstring zhCachedVersion;
 
     std::atomic<bool> cancelRequested{false};
     std::atomic<bool> englishUi{false};
     std::atomic<bool> trainerBusy{false};
     std::atomic<bool> zhPatchBusy{false};
+    std::atomic<bool> f9Busy{false};
     CancellableHttpSlot trainerHttpSlot;
     CancellableHttpSlot zhPatchHttpSlot;
     HANDLE trainerThread = nullptr;
     HANDLE zhPatchThread = nullptr;
-
-    struct ThreadTask {
-        Impl* self = nullptr;
-        UpdateChannel channel = UpdateChannel::Trainer;
-    };
+    HANDLE f9Thread = nullptr;
 
     CancellableHttpSlot& HttpSlotRef(UpdateChannel ch) noexcept {
         return (ch == UpdateChannel::Trainer) ? trainerHttpSlot : zhPatchHttpSlot;
     }
 
     ChannelUpdateStatus& ChannelRefLocked(UpdateChannel ch) noexcept {
-        return (ch == UpdateChannel::Trainer) ? snapshot.trainer : snapshot.zhPatch;
-    }
-
-    const ChannelUpdateStatus& ChannelRefLocked(UpdateChannel ch) const noexcept {
         return (ch == UpdateChannel::Trainer) ? snapshot.trainer : snapshot.zhPatch;
     }
 
@@ -1578,10 +1656,6 @@ struct UpdateManager::Impl {
         const std::wstring appDir = GetAppDataDir();
         const std::wstring appCfg = appDir.empty() ? std::wstring{} : JoinPath(appDir, kDefaultConfigFileName);
 
-        // Priority:
-        //  (a) <exeDir>\updater_config.json (if user manually placed one beside the .exe)
-        //  (b) %LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json (if saved via UI)
-        //  (c) Built-in default config JSON embedded directly inside the .exe
         std::wstring chosenPath;
         std::string raw;
         if (FileExists(exeCfg) && ReadFileToUtf8String(exeCfg, 128 * 1024, raw)) {
@@ -1617,13 +1691,15 @@ struct UpdateManager::Impl {
         json += "  \"language\": " + JsonQuoteWide(snapshot.config.language) + "\n";
         json += "}\n";
 
-        // Keep the .exe directory 100% single-file clean: only write beside .exe if a user
-        // already manually placed updater_config.json there; otherwise always save to %LOCALAPPDATA%.
         const std::wstring exeDir = DirectoryOfPath(GetCurrentExePath());
         const std::wstring exeCfg = JoinPath(exeDir, kDefaultConfigFileName);
-        if (FileExists(exeCfg) && WriteUtf8FileAtomic(exeCfg, json)) {
-            configFilePath = exeCfg;
-            return true;
+        if (FileExists(exeCfg)) {
+            if (WriteUtf8FileAtomic(exeCfg, json)) {
+                configFilePath = exeCfg;
+                return true;
+            }
+            // Do NOT silently fall back to %LOCALAPPDATA%, because LoadConfigLocked prefers exeCfg on next start.
+            return false;
         }
         const std::wstring appDir = GetAppDataDir();
         if (!appDir.empty()) {
@@ -1657,7 +1733,9 @@ struct UpdateManager::Impl {
 
         const bool en = englishUi.load(std::memory_order_acquire);
         bool zhDetected = false;
-        std::wstring zhLocalVer = LText(en, L"未安装", L"Not Installed");
+        ZhLocalState st = ZhLocalState::NotFound;
+        std::wstring knownVer;
+
         if (!gameDir.empty()) {
             const std::wstring dllPath = JoinPath(gameDir, kZhDllFileName);
             const std::wstring jsonPath = JoinPath(gameDir, kZhJsonFileName);
@@ -1665,44 +1743,47 @@ struct UpdateManager::Impl {
             const bool hasJson = FileExists(jsonPath);
             if (hasDll && hasJson) {
                 zhDetected = true;
-                // Priority 1: PE VS_VERSION_INFO embedded in <gameDir>\version.dll
                 std::wstring peVer = ReadPeFileVersion(dllPath);
                 if (!peVer.empty()) {
-                    zhLocalVer = std::move(peVer);
+                    st = ZhLocalState::InstalledKnown;
+                    knownVer = std::move(peVer);
                 } else {
-                    // Priority 2: local nrfw_zh_version.json metadata marker
                     std::wstring metaVer = ReadLocalZhMetaVersion(gameDir);
                     if (!metaVer.empty()) {
-                        zhLocalVer = std::move(metaVer);
+                        st = ZhLocalState::InstalledKnown;
+                        knownVer = std::move(metaVer);
                     } else {
-                        // Priority 3: known standalone SHA-256 fingerprint table (v0.2.5)
                         std::wstring dllHash, jsonHash, dummyErr;
                         if (ComputeFileSha256(dllPath, dllHash, dummyErr) &&
                             ComputeFileSha256(jsonPath, jsonHash, dummyErr) &&
                             dllHash == kKnownV025VersionDllSha256 &&
                             jsonHash == kKnownV025DeltaJsonSha256) {
-                            zhLocalVer = L"0.2.5";
+                            st = ZhLocalState::InstalledKnown;
+                            knownVer = L"0.2.5";
                         } else {
-                            zhLocalVer = LText(en, L"已安装(版本未知)", L"Installed (Unknown)");
+                            st = ZhLocalState::InstalledUnknown;
                         }
                     }
                 }
             } else if (hasDll || hasJson) {
                 zhDetected = false;
-                zhLocalVer = LText(en, L"文件不完整", L"Incomplete");
+                st = ZhLocalState::Incomplete;
+            } else {
+                zhDetected = false;
+                st = ZhLocalState::NotInstalled;
             }
-        } else {
-            zhLocalVer = LText(en, L"未检测到游戏目录", L"Game Folder Not Found");
         }
 
         SrwExclusiveLock guard(lock);
+        zhLocalState = st;
+        zhCachedVersion = knownVer;
         snapshot.detectedGameDir = std::move(gameDir);
         snapshot.gameRunning = running;
         snapshot.trainer.channel = UpdateChannel::Trainer;
         snapshot.trainer.localVersion = kTrainerVersion;
         snapshot.zhPatch.channel = UpdateChannel::ZhPatch;
         snapshot.zhPatch.zhPatchDetected = zhDetected;
-        snapshot.zhPatch.localVersion = std::move(zhLocalVer);
+        snapshot.zhPatch.localVersion = FormatZhLocalVersion(st, knownVer, en);
     }
 
     void SetChannelError(UpdateChannel ch, const std::wstring& msg) {
@@ -1720,11 +1801,13 @@ struct UpdateManager::Impl {
 
         std::wstring localVer;
         bool zhDetected = false;
+        ZhLocalState zhState = ZhLocalState::NotFound;
         {
             SrwExclusiveLock guard(lock);
             auto& st = ChannelRefLocked(ch);
             localVer = st.localVersion;
             zhDetected = st.zhPatchDetected;
+            zhState = zhLocalState;
             st.phase = UpdatePhase::Checking;
             st.lastSuccess = true;
             st.statusMessage = (ch == UpdateChannel::Trainer)
@@ -1735,7 +1818,7 @@ struct UpdateManager::Impl {
 
         ParsedChannelManifest parsed{};
         std::wstring ghErr;
-        if (!FetchGitHubRelease(ch, cancelRequested, HttpSlotRef(ch), parsed, ghErr)) {
+        if (!FetchGitHubRelease(ch, cancelRequested, HttpSlotRef(ch), en, parsed, ghErr)) {
             const bool enNow = englishUi.load(std::memory_order_acquire);
             SrwExclusiveLock guard(lock);
             auto& st = ChannelRefLocked(ch);
@@ -1745,6 +1828,10 @@ struct UpdateManager::Impl {
             st.lastSuccess = false;
             if (cancelRequested.load(std::memory_order_acquire)) {
                 st.statusMessage = LText(enNow, L"检测更新已取消", L"Update check canceled");
+            } else if (!ghErr.empty()) {
+                st.statusMessage = LStr(enNow,
+                                        ghErr + L"（可直接使用夸克网盘链接获取最新版本）",
+                                        ghErr + L" — use Quark Drive link or check your network");
             } else {
                 st.statusMessage = LStr(enNow,
                                         L"GitHub 暂不可达，请直接使用夸克网盘链接获取最新版本",
@@ -1758,9 +1845,7 @@ struct UpdateManager::Impl {
         if (ch == UpdateChannel::Trainer) {
             hasUpdate = (UpdateManager::CompareSemVer(kTrainerVersion, parsed.version) < 0);
         } else {
-            if (!zhDetected ||
-                localVer == L"已安装(版本未知)" || localVer == L"Installed (Unknown)" ||
-                localVer == L"文件不完整" || localVer == L"Incomplete") {
+            if (!zhDetected || zhState != ZhLocalState::InstalledKnown) {
                 hasUpdate = true;
             } else {
                 hasUpdate = (UpdateManager::CompareSemVer(localVer, parsed.version) < 0);
@@ -1770,7 +1855,9 @@ struct UpdateManager::Impl {
         const bool enNow = englishUi.load(std::memory_order_acquire);
         SrwExclusiveLock guard(lock);
         auto& st = ChannelRefLocked(ch);
-        st.localVersion = localVer;
+        st.localVersion = (ch == UpdateChannel::Trainer)
+                              ? std::wstring(kTrainerVersion)
+                              : FormatZhLocalVersion(zhLocalState, zhCachedVersion, enNow);
         st.remoteVersion = parsed.version;
         st.publishedAt = parsed.publishedAt;
         st.changelog = parsed.changelog;
@@ -1808,49 +1895,116 @@ struct UpdateManager::Impl {
         }
         st.statusSeq++;
     }
+};
 
-    static DWORD WINAPI WorkerThreadProc(LPVOID param) {
-        std::unique_ptr<ThreadTask> task(static_cast<ThreadTask*>(param));
-        Impl* self = task->self;
-        const UpdateChannel ch = task->channel;
-        self->RunCheck(ch);
-        self->BusyFlag(ch).store(false, std::memory_order_release);
-        return 0;
+struct CheckThreadTask {
+    std::shared_ptr<SharedState> state;
+    UpdateChannel channel = UpdateChannel::Trainer;
+};
+
+struct F9ThreadTask {
+    std::shared_ptr<SharedState> state;
+    std::wstring gameDirHint;
+};
+
+DWORD WINAPI CheckWorkerThreadProc(LPVOID param) {
+    std::unique_ptr<CheckThreadTask> task(static_cast<CheckThreadTask*>(param));
+    auto st = std::move(task->state);
+    const UpdateChannel ch = task->channel;
+    st->RunCheck(ch);
+    st->BusyFlag(ch).store(false, std::memory_order_release);
+    return 0;
+}
+
+DWORD WINAPI F9WorkerThreadProc(LPVOID param) {
+    std::unique_ptr<F9ThreadTask> task(static_cast<F9ThreadTask*>(param));
+    auto st = std::move(task->state);
+    if (!st->cancelRequested.load(std::memory_order_acquire)) {
+        const bool en = st->englishUi.load(std::memory_order_acquire);
+        std::wstring msg;
+        const bool ok = UpdateManager::SendF9HotReloadToGame(&msg, task->gameDirHint, en);
+        SrwExclusiveLock guard(st->lock);
+        auto& ch = st->snapshot.zhPatch;
+        ch.lastSuccess = ok;
+        ch.statusMessage = std::move(msg);
+        ch.statusSeq++;
     }
+    st->f9Busy.store(false, std::memory_order_release);
+    return 0;
+}
+
+struct UpdateManager::Impl {
+    std::shared_ptr<SharedState> state = std::make_shared<SharedState>();
 
     bool LaunchChannelTask(UpdateChannel ch) {
+        auto st = state;
         bool expected = false;
-        if (!BusyFlag(ch).compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        if (!st->BusyFlag(ch).compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
             return false;
         }
 
-        HANDLE& hRef = ThreadHandleRef(ch);
-        if (hRef != nullptr) {
-            CloseHandle(hRef);
-            hRef = nullptr;
-        }
-
-        const bool en = englishUi.load(std::memory_order_acquire);
+        const bool en = st->englishUi.load(std::memory_order_acquire);
         {
-            SrwExclusiveLock guard(lock);
-            auto& st = ChannelRefLocked(ch);
-            st.phase = UpdatePhase::Checking;
-            st.lastSuccess = true;
-            st.statusMessage = (ch == UpdateChannel::Trainer)
-                                   ? LText(en, L"正在连接 GitHub 检测修改器版本...", L"Checking GitHub Releases for trainer...")
-                                   : LText(en, L"正在连接 GitHub 检测汉化包版本...", L"Checking GitHub Releases for ZH patch...");
-            st.statusSeq++;
+            SrwExclusiveLock guard(st->lock);
+            HANDLE& hRef = st->ThreadHandleRef(ch);
+            if (hRef != nullptr) {
+                CloseHandle(hRef);
+                hRef = nullptr;
+            }
+            st->HttpSlotRef(ch).Reset();
+            auto& chSt = st->ChannelRefLocked(ch);
+            chSt.phase = UpdatePhase::Checking;
+            chSt.lastSuccess = true;
+            chSt.statusMessage = (ch == UpdateChannel::Trainer)
+                                     ? LText(en, L"正在连接 GitHub 检测修改器版本...", L"Checking GitHub Releases for trainer...")
+                                     : LText(en, L"正在连接 GitHub 检测汉化包版本...", L"Checking GitHub Releases for ZH patch...");
+            chSt.statusSeq++;
         }
 
-        auto* task = new ThreadTask{this, ch};
-        HANDLE h = CreateThread(nullptr, 0, &Impl::WorkerThreadProc, task, 0, nullptr);
+        auto* task = new CheckThreadTask{st, ch};
+        HANDLE h = CreateThread(nullptr, 0, &CheckWorkerThreadProc, task, 0, nullptr);
         if (!h) {
             delete task;
-            BusyFlag(ch).store(false, std::memory_order_release);
-            SetChannelError(ch, LText(en, L"启动后台检测线程失败", L"Failed to start background check thread"));
+            st->BusyFlag(ch).store(false, std::memory_order_release);
+            st->SetChannelError(ch, LText(en, L"启动后台检测线程失败", L"Failed to start background check thread"));
             return false;
         }
-        hRef = h;
+        {
+            SrwExclusiveLock guard(st->lock);
+            HANDLE& hRef = st->ThreadHandleRef(ch);
+            if (hRef != nullptr) CloseHandle(hRef);
+            hRef = h;
+        }
+        return true;
+    }
+
+    bool LaunchF9Task() {
+        auto st = state;
+        bool expected = false;
+        if (!st->f9Busy.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+            return false;
+        }
+        std::wstring gameDir;
+        {
+            SrwExclusiveLock guard(st->lock);
+            if (st->f9Thread != nullptr) {
+                CloseHandle(st->f9Thread);
+                st->f9Thread = nullptr;
+            }
+            gameDir = st->snapshot.detectedGameDir;
+        }
+        auto* task = new F9ThreadTask{st, std::move(gameDir)};
+        HANDLE h = CreateThread(nullptr, 0, &F9WorkerThreadProc, task, 0, nullptr);
+        if (!h) {
+            delete task;
+            st->f9Busy.store(false, std::memory_order_release);
+            return false;
+        }
+        {
+            SrwExclusiveLock guard(st->lock);
+            if (st->f9Thread != nullptr) CloseHandle(st->f9Thread);
+            st->f9Thread = h;
+        }
         return true;
     }
 };
@@ -1866,87 +2020,97 @@ UpdateManager::~UpdateManager() {
 }
 
 bool UpdateManager::Initialize() {
+    auto st = impl_->state;
     {
-        SrwExclusiveLock guard(impl_->lock);
-        const bool en = impl_->englishUi.load(std::memory_order_acquire);
-        impl_->cancelRequested.store(false, std::memory_order_release);
-        impl_->trainerHttpSlot.Reset();
-        impl_->zhPatchHttpSlot.Reset();
-        impl_->snapshot = {};
-        impl_->snapshot.trainer.channel = UpdateChannel::Trainer;
-        impl_->snapshot.trainer.localVersion = kTrainerVersion;
-        impl_->snapshot.trainer.externalUrl = kDefaultTrainerQuarkUrl;
-        impl_->snapshot.trainer.externalLabel = en ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
-        impl_->snapshot.trainer.githubUrl = kDefaultTrainerGitHubUrl;
-        impl_->snapshot.trainer.githubReachable = false;
-        impl_->snapshot.trainer.statusMessage = LText(
+        SrwExclusiveLock guard(st->lock);
+        const bool en = st->englishUi.load(std::memory_order_acquire);
+        st->cancelRequested.store(false, std::memory_order_release);
+        st->trainerHttpSlot.Reset();
+        st->zhPatchHttpSlot.Reset();
+        st->snapshot = {};
+        st->snapshot.trainer.channel = UpdateChannel::Trainer;
+        st->snapshot.trainer.localVersion = kTrainerVersion;
+        st->snapshot.trainer.externalUrl = kDefaultTrainerQuarkUrl;
+        st->snapshot.trainer.externalLabel = en ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
+        st->snapshot.trainer.githubUrl = kDefaultTrainerGitHubUrl;
+        st->snapshot.trainer.githubReachable = false;
+        st->snapshot.trainer.statusMessage = LText(
             en, L"正在检测 GitHub 最新版本（下方可直接前往夸克网盘下载）",
             L"Checking GitHub Releases (Quark Drive link always available below)");
-        impl_->snapshot.zhPatch.channel = UpdateChannel::ZhPatch;
-        impl_->snapshot.zhPatch.externalUrl = kDefaultZhPatchQuarkUrl;
-        impl_->snapshot.zhPatch.externalLabel = en ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
-        impl_->snapshot.zhPatch.githubUrl = kDefaultZhPatchGitHubUrl;
-        impl_->snapshot.zhPatch.githubReachable = false;
-        impl_->snapshot.zhPatch.statusMessage = LText(
+        st->snapshot.zhPatch.channel = UpdateChannel::ZhPatch;
+        st->snapshot.zhPatch.externalUrl = kDefaultZhPatchQuarkUrl;
+        st->snapshot.zhPatch.externalLabel = en ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
+        st->snapshot.zhPatch.githubUrl = kDefaultZhPatchGitHubUrl;
+        st->snapshot.zhPatch.githubReachable = false;
+        st->snapshot.zhPatch.statusMessage = LText(
             en, L"正在检测 GitHub 最新版本（下方可直接前往夸克网盘下载）",
             L"Checking GitHub Releases (Quark Drive link always available below)");
-        impl_->LoadConfigLocked();
+        st->LoadConfigLocked();
     }
-    impl_->RefreshLocalStateInternal();
+    st->RefreshLocalStateInternal();
     return true;
 }
 
 void UpdateManager::Shutdown() {
-    if (!impl_) {
+    if (!impl_ || !impl_->state) {
         return;
     }
-    impl_->cancelRequested.store(true, std::memory_order_release);
-    // Immediately abort any blocking WinHTTP calls so worker threads unwind in milliseconds
-    impl_->trainerHttpSlot.Abort();
-    impl_->zhPatchHttpSlot.Abort();
+    auto st = impl_->state;
+    st->cancelRequested.store(true, std::memory_order_release);
+    // Abort all tracked WinHTTP handles (session/connect/request) so workers unwind fast.
+    st->trainerHttpSlot.Abort();
+    st->zhPatchHttpSlot.Abort();
 
-    HANDLE handles[2] = {};
+    HANDLE handles[3] = {};
     DWORD count = 0;
-    if (impl_->trainerThread != nullptr) {
-        handles[count++] = impl_->trainerThread;
-    }
-    if (impl_->zhPatchThread != nullptr) {
-        handles[count++] = impl_->zhPatchThread;
+    {
+        SrwExclusiveLock guard(st->lock);
+        if (st->trainerThread != nullptr) {
+            handles[count++] = st->trainerThread;
+            st->trainerThread = nullptr;
+        }
+        if (st->zhPatchThread != nullptr) {
+            handles[count++] = st->zhPatchThread;
+            st->zhPatchThread = nullptr;
+        }
+        if (st->f9Thread != nullptr) {
+            handles[count++] = st->f9Thread;
+            st->f9Thread = nullptr;
+        }
     }
     if (count > 0) {
-        WaitForMultipleObjects(count, handles, TRUE, 5000);
-    }
-    if (impl_->trainerThread != nullptr) {
-        CloseHandle(impl_->trainerThread);
-        impl_->trainerThread = nullptr;
-    }
-    if (impl_->zhPatchThread != nullptr) {
-        CloseHandle(impl_->zhPatchThread);
-        impl_->zhPatchThread = nullptr;
+        // On timeout, detach cleanly: workers hold their own shared_ptr<SharedState>, so zero UAF.
+        WaitForMultipleObjects(count, handles, TRUE, 3000);
+        for (DWORD i = 0; i < count; ++i) {
+            CloseHandle(handles[i]);
+        }
     }
 }
 
 UpdaterSnapshot UpdateManager::GetSnapshot() const {
-    SrwSharedLock guard(impl_->lock);
-    return impl_->snapshot;
+    auto st = impl_->state;
+    SrwSharedLock guard(st->lock);
+    return st->snapshot;
 }
 
 void UpdateManager::RefreshLocalState() {
-    impl_->RefreshLocalStateInternal();
+    impl_->state->RefreshLocalStateInternal();
 }
 
 bool UpdateManager::SetGameDirOverride(const std::wstring& gameDir) {
+    auto st = impl_->state;
     bool saved = false;
     {
-        SrwExclusiveLock guard(impl_->lock);
-        impl_->snapshot.config.gameDirOverride = StripTrailingSlashes(TrimWide(gameDir));
-        saved = impl_->SaveConfigLocked();
+        SrwExclusiveLock guard(st->lock);
+        st->snapshot.config.gameDirOverride = StripTrailingSlashes(TrimWide(gameDir));
+        saved = st->SaveConfigLocked();
     }
-    impl_->RefreshLocalStateInternal();
+    st->RefreshLocalStateInternal();
     return saved;
 }
 
 bool UpdateManager::SetLanguagePreference(const std::wstring& lang) {
+    auto st = impl_->state;
     const std::wstring norm = ToLowerWide(TrimWide(lang));
     std::wstring validLang;
     if (norm == L"zh" || norm == L"en") {
@@ -1954,9 +2118,9 @@ bool UpdateManager::SetLanguagePreference(const std::wstring& lang) {
     }
     bool saved = false;
     {
-        SrwExclusiveLock guard(impl_->lock);
-        impl_->snapshot.config.language = validLang;
-        saved = impl_->SaveConfigLocked();
+        SrwExclusiveLock guard(st->lock);
+        st->snapshot.config.language = validLang;
+        saved = st->SaveConfigLocked();
     }
     if (validLang == L"en") {
         SetEnglishUi(true);
@@ -1967,51 +2131,52 @@ bool UpdateManager::SetLanguagePreference(const std::wstring& lang) {
 }
 
 void UpdateManager::SetEnglishUi(bool english) {
-    impl_->englishUi.store(english, std::memory_order_release);
-    {
-        SrwExclusiveLock guard(impl_->lock);
-        auto refreshChannelText = [&](ChannelUpdateStatus& st, bool isTrainer) {
-            st.externalLabel = english ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
-            if (st.phase == UpdatePhase::Idle) {
-                st.statusMessage = isTrainer
-                    ? LText(english, L"点击“检测更新”连接 GitHub 检查最新版本", L"Click \"Check Update\" to check GitHub Releases")
-                    : LText(english, L"点击“检测更新”连接 GitHub 检查汉化包版本", L"Click \"Check Update\" to check GitHub Releases");
-                st.statusSeq++;
-            } else if (st.phase == UpdatePhase::UpToDate && !st.localVersion.empty()) {
-                st.statusMessage = isTrainer
-                    ? LStr(english, L"修改器已是最新版本 (v" + st.localVersion + L")", L"Trainer is up to date (v" + st.localVersion + L")")
-                    : LStr(english, L"汉化包已是最新版本 (v" + st.localVersion + L")", L"ZH patch is up to date (v" + st.localVersion + L")");
-                st.statusSeq++;
-            } else if (st.phase == UpdatePhase::UpdateAvailable && !st.remoteVersion.empty()) {
-                st.statusMessage = isTrainer
-                    ? LStr(english, L"发现修改器新版本 v" + st.remoteVersion, L"Trainer v" + st.remoteVersion + L" available")
-                    : LStr(english, L"发现汉化包新版本 v" + st.remoteVersion, L"ZH patch v" + st.remoteVersion + L" available");
-                st.statusSeq++;
-            } else if (st.phase == UpdatePhase::Error && !st.githubReachable) {
-                st.statusMessage = LText(english,
-                                         L"GitHub 暂不可达，请直接使用夸克网盘链接获取最新版本",
-                                         L"GitHub unreachable — use the Quark Drive link or check your network");
-                st.statusSeq++;
-            }
-        };
-        refreshChannelText(impl_->snapshot.trainer, true);
-        refreshChannelText(impl_->snapshot.zhPatch, false);
-    }
-    impl_->RefreshLocalStateInternal();
+    auto st = impl_->state;
+    st->englishUi.store(english, std::memory_order_release);
+    SrwExclusiveLock guard(st->lock);
+    st->snapshot.zhPatch.localVersion = FormatZhLocalVersion(st->zhLocalState, st->zhCachedVersion, english);
+    auto refreshChannelText = [&](ChannelUpdateStatus& ch, bool isTrainer) {
+        ch.externalLabel = english ? kDefaultDomesticLabelEn : kDefaultDomesticLabelZh;
+        if (ch.phase == UpdatePhase::Idle) {
+            ch.statusMessage = isTrainer
+                ? LText(english, L"点击“检测更新”连接 GitHub 检查最新版本", L"Click \"Check Update\" to check GitHub Releases")
+                : LText(english, L"点击“检测更新”连接 GitHub 检查汉化包版本", L"Click \"Check Update\" to check GitHub Releases");
+            ch.statusSeq++;
+        } else if (ch.phase == UpdatePhase::UpToDate && !ch.localVersion.empty()) {
+            ch.statusMessage = isTrainer
+                ? LStr(english, L"修改器已是最新版本 (v" + ch.localVersion + L")", L"Trainer is up to date (v" + ch.localVersion + L")")
+                : LStr(english, L"汉化包已是最新版本 (v" + ch.localVersion + L")", L"ZH patch is up to date (v" + ch.localVersion + L")");
+            ch.statusSeq++;
+        } else if (ch.phase == UpdatePhase::UpdateAvailable && !ch.remoteVersion.empty()) {
+            ch.statusMessage = isTrainer
+                ? LStr(english, L"发现修改器新版本 v" + ch.remoteVersion, L"Trainer v" + ch.remoteVersion + L" available")
+                : LStr(english, L"发现汉化包新版本 v" + ch.remoteVersion, L"ZH patch v" + ch.remoteVersion + L" available");
+            ch.statusSeq++;
+        } else if (ch.phase == UpdatePhase::Error && !ch.githubReachable) {
+            ch.statusMessage = LText(english,
+                                     L"GitHub 暂不可达，请直接使用夸克网盘链接获取最新版本",
+                                     L"GitHub unreachable — use the Quark Drive link or check your network");
+            ch.statusSeq++;
+        }
+    };
+    refreshChannelText(st->snapshot.trainer, true);
+    refreshChannelText(st->snapshot.zhPatch, false);
 }
 
 bool UpdateManager::ReloadConfig() {
+    auto st = impl_->state;
     {
-        SrwExclusiveLock guard(impl_->lock);
-        impl_->LoadConfigLocked();
+        SrwExclusiveLock guard(st->lock);
+        st->LoadConfigLocked();
     }
-    impl_->RefreshLocalStateInternal();
+    st->RefreshLocalStateInternal();
     return true;
 }
 
 std::wstring UpdateManager::GetConfigFilePath() const {
-    SrwSharedLock guard(impl_->lock);
-    return impl_->configFilePath;
+    auto st = impl_->state;
+    SrwSharedLock guard(st->lock);
+    return st->configFilePath;
 }
 
 bool UpdateManager::CheckForUpdateAsync(UpdateChannel channel) {
@@ -2025,64 +2190,67 @@ bool UpdateManager::CheckAllAsync() {
 }
 
 bool UpdateManager::OpenExternalDownloadLink(UpdateChannel channel) {
-    const bool en = impl_->englishUi.load(std::memory_order_acquire);
+    auto st = impl_->state;
+    const bool en = st->englishUi.load(std::memory_order_acquire);
     std::wstring url;
     {
-        SrwSharedLock guard(impl_->lock);
-        url = impl_->ChannelRefLocked(channel).externalUrl;
+        SrwSharedLock guard(st->lock);
+        url = st->ChannelRefLocked(channel).externalUrl;
     }
-    if (!IsHttpOrHttpsUrl(url)) {
+    if (!IsHttpsUrl(url)) {
         url = DefaultQuarkUrlFor(channel);
     }
     const HINSTANCE res = ShellExecuteW(
         nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(res) <= 32) {
-        impl_->SetChannelError(channel, LText(en, L"打开默认浏览器失败", L"Failed to open default browser"));
+        st->SetChannelError(channel, LText(en, L"打开默认浏览器失败", L"Failed to open default browser"));
         return false;
     }
-    SrwExclusiveLock guard(impl_->lock);
-    auto& st = impl_->ChannelRefLocked(channel);
-    st.lastSuccess = true;
-    st.statusMessage = LText(en, L"已在默认浏览器打开夸克网盘下载页", L"Opened Quark Drive download page in browser");
-    st.statusSeq++;
+    SrwExclusiveLock guard(st->lock);
+    auto& ch = st->ChannelRefLocked(channel);
+    ch.lastSuccess = true;
+    ch.statusMessage = LText(en, L"已在默认浏览器打开夸克网盘下载页", L"Opened Quark Drive download page in browser");
+    ch.statusSeq++;
     return true;
 }
 
 bool UpdateManager::OpenGitHubReleaseLink(UpdateChannel channel) {
-    const bool en = impl_->englishUi.load(std::memory_order_acquire);
+    auto st = impl_->state;
+    const bool en = st->englishUi.load(std::memory_order_acquire);
     std::wstring url;
     {
-        SrwSharedLock guard(impl_->lock);
-        url = impl_->ChannelRefLocked(channel).githubUrl;
+        SrwSharedLock guard(st->lock);
+        url = st->ChannelRefLocked(channel).githubUrl;
     }
-    if (!IsHttpOrHttpsUrl(url)) {
+    if (!IsAllowedGitHubReleaseUrl(url)) {
         url = DefaultGitHubUrlFor(channel);
     }
     const HINSTANCE res = ShellExecuteW(
         nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(res) <= 32) {
-        impl_->SetChannelError(channel, LText(en, L"打开 GitHub Release 页面失败", L"Failed to open GitHub Release page"));
+        st->SetChannelError(channel, LText(en, L"打开 GitHub Release 页面失败", L"Failed to open GitHub Release page"));
         return false;
     }
-    SrwExclusiveLock guard(impl_->lock);
-    auto& st = impl_->ChannelRefLocked(channel);
-    st.lastSuccess = true;
-    st.statusMessage = LText(en, L"已在默认浏览器打开 GitHub Release 下载页", L"Opened GitHub Releases page in browser");
-    st.statusSeq++;
+    SrwExclusiveLock guard(st->lock);
+    auto& ch = st->ChannelRefLocked(channel);
+    ch.lastSuccess = true;
+    ch.statusMessage = LText(en, L"已在默认浏览器打开 GitHub Release 下载页", L"Opened GitHub Releases page in browser");
+    ch.statusSeq++;
     return true;
 }
 
 bool UpdateManager::TriggerZhPatchHotReload(std::wstring* outMessage) {
-    const bool en = impl_->englishUi.load(std::memory_order_acquire);
+    auto st = impl_->state;
+    const bool en = st->englishUi.load(std::memory_order_acquire);
     std::wstring gameDir;
     {
-        SrwSharedLock guard(impl_->lock);
-        gameDir = impl_->snapshot.detectedGameDir;
+        SrwSharedLock guard(st->lock);
+        gameDir = st->snapshot.detectedGameDir;
     }
     if (gameDir.empty()) {
-        impl_->RefreshLocalStateInternal();
-        SrwSharedLock guard(impl_->lock);
-        gameDir = impl_->snapshot.detectedGameDir;
+        st->RefreshLocalStateInternal();
+        SrwSharedLock guard(st->lock);
+        gameDir = st->snapshot.detectedGameDir;
     }
 
     std::wstring msg;
@@ -2090,12 +2258,16 @@ bool UpdateManager::TriggerZhPatchHotReload(std::wstring* outMessage) {
     if (outMessage) {
         *outMessage = msg;
     }
-    SrwExclusiveLock guard(impl_->lock);
-    auto& st = impl_->snapshot.zhPatch;
-    st.lastSuccess = ok;
-    st.statusMessage = msg;
-    st.statusSeq++;
+    SrwExclusiveLock guard(st->lock);
+    auto& ch = st->snapshot.zhPatch;
+    ch.lastSuccess = ok;
+    ch.statusMessage = msg;
+    ch.statusSeq++;
     return ok;
+}
+
+bool UpdateManager::TriggerZhPatchHotReloadAsync() {
+    return impl_->LaunchF9Task();
 }
 
 bool UpdateManager::SendF9HotReloadToGame(std::wstring* outMessage,
@@ -2149,14 +2321,13 @@ bool UpdateManager::SendF9HotReloadToGame(std::wstring* outMessage,
     PostMessageW(gameHwnd, WM_KEYUP, VK_F9, kF9UpLParam);
 
     bool confirmedInLog = false;
-    for (int attempt = 0; attempt < 7; ++attempt) {
+    for (int attempt = 0; attempt < 16; ++attempt) {
         Sleep(50);
         std::string tail;
         if (ReadFileTailUtf8(logPath, logSizeBefore, tail) && !tail.empty()) {
             if (tail.find("[Hotkey F9]") != std::string::npos ||
                 tail.find("[Refresh]") != std::string::npos ||
-                tail.find("runtime_patch_delta.json") != std::string::npos ||
-                tail.find("Loaded") != std::string::npos) {
+                tail.find("runtime_patch_delta.json") != std::string::npos) {
                 confirmedInLog = true;
                 break;
             }

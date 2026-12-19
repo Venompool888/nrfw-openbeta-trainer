@@ -157,9 +157,20 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "[3/3] Auditing PE import table..."
 $bytes = [System.IO.File]::ReadAllBytes($StageExe)
 $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+$peSig = [BitConverter]::ToUInt32($bytes, $peOff)
+if ($peSig -ne 0x00004550) {
+    throw "Invalid PE signature: 0x$($peSig.ToString('X8'))"
+}
 $numSec = [BitConverter]::ToUInt16($bytes, $peOff + 6)
 $optSize = [BitConverter]::ToUInt16($bytes, $peOff + 20)
+$peMagic = [BitConverter]::ToUInt16($bytes, $peOff + 24)
+if ($peMagic -ne 0x020B) {
+    throw "Expected PE32+ (0x020B) binary, got 0x$($peMagic.ToString('X4'))"
+}
 $subsystem = [BitConverter]::ToUInt16($bytes, $peOff + 24 + 68)
+if ($subsystem -ne 2) {
+    throw "Expected GUI subsystem (2), got Subsystem=$subsystem"
+}
 $impRva = [BitConverter]::ToUInt32($bytes, $peOff + 24 + 120)
 
 $secOff = $peOff + 24 + $optSize

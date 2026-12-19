@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +15,16 @@ const itemsPath = path.join(openBetaRoot, 'diff', 'items.tsv');
 const enchPath = path.join(openBetaRoot, 'quantum', 'enchantments.tsv');
 const keysPath = path.join(openBetaRoot, 'localization', 'keys.tsv');
 const betaAllJsonlPath = path.join(openBetaRoot, 'experimental', 'quantum', 'beta-all.jsonl');
+const patch27503322Dir = path.join(openBetaRoot, 'experimental', 'hunt', 'patch', '27503322');
+const patchDbTsvPath = path.join(openBetaRoot, 'experimental', 'hunt', 'proof', 'patch-db.tsv');
+const quantumParserPath = path.join(openBetaRoot, 'experimental', 'quantum', 'parser.mjs');
+const defaultRuntimePatchDeltaPath = 'D:\\SteamLibrary\\steamapps\\common\\NoRestForTheWicked\\runtime_patch_delta.json';
+const cliPatchDeltaIdx = process.argv.indexOf('--patch-delta');
+const cliPatchDeltaPath = (cliPatchDeltaIdx >= 0 && process.argv[cliPatchDeltaIdx + 1])
+  ? process.argv[cliPatchDeltaIdx + 1]
+  : null;
+const envGameDir = process.env.NRFW_GAME_DIR ? path.join(process.env.NRFW_GAME_DIR, 'runtime_patch_delta.json') : null;
+const runtimePatchDeltaPath = cliPatchDeltaPath || process.env.NRFW_PATCH_DELTA || envGameDir || defaultRuntimePatchDeltaPath;
 
 const outHppPath = path.join(trainerRoot, 'src', 'item_catalog.hpp');
 const outCppPath = path.join(trainerRoot, 'src', 'item_catalog.cpp');
@@ -48,6 +58,22 @@ function stripRichText(str) {
     .replace(/\{[^}]+\}/g, 'X')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function stripRichTextKeepPlaceholders(str) {
+  if (!str) return '';
+  return str
+    .replace(/<[^>]+>/g, '')
+    .replace(/\[[^\]]+\]/g, '')
+    .replace(/\\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function compareSignedInt64Str(a, b) {
+  const ba = BigInt(a);
+  const bb = BigInt(b);
+  return ba < bb ? -1 : ba > bb ? 1 : 0;
 }
 
 function humanizeCamel(name) {
@@ -105,10 +131,11 @@ const WEAPON_GROUP_ZH = {
   trinkets: '饰品',
   lights: '火把照明',
   quivers: '箭袋',
-  tomes: '法典',
+  tomes: '宝典 法典 魔典',
   orbs: '法球',
   bowguns: '弩',
   hooks: '钩爪',
+  whips: '鞭 鞭子',
 };
 
 function mapItemCat(cls, weaponGroup) {
@@ -289,15 +316,113 @@ for (const r of keyRows) {
   }
 }
 
-// 2. Build Open Beta Items catalog (excluding internal un-equippable 'unarmed')
+// Optional runtime_patch_delta.json (Chinese localization fallback for blank / placeholder names & affixes)
+let patchDeltaById = null;
+if (fs.existsSync(runtimePatchDeltaPath)) {
+  try {
+    const rawDelta = JSON.parse(fs.readFileSync(runtimePatchDeltaPath, 'utf8'));
+    patchDeltaById = rawDelta && typeof rawDelta.by_id === 'object' ? rawDelta.by_id : null;
+  } catch (err) {
+    console.warn(`[generate_catalog] WARN: failed to read ${runtimePatchDeltaPath}: ${err.message}`);
+  }
+} else {
+  console.warn(`[generate_catalog] WARN: runtime_patch_delta.json not found at ${runtimePatchDeltaPath}`);
+  console.warn('[generate_catalog] WARN: set NRFW_PATCH_DELTA, NRFW_GAME_DIR, or --patch-delta <path> to preserve delta-only Chinese localizations.');
+}
+
+const hasCjk = (s) => /[\u4e00-\u9fff]/.test(s || '');
+
+// Build typo-tolerant enchantment description map & class-trait statusEffect maps from keys.tsv + optional runtime_patch_delta.json
+const enchDescTypoMap = new Map();
+const traitNameBySeg = new Map();
+const traitDescBySeg = new Map();
+function indexLocKey(id, rawZh, rawEn) {
+  const zhClean = stripRichText(rawZh);
+  const enClean = stripRichText(rawEn);
+  const kl = id.toLowerCase();
+  if (kl.startsWith('enchantments.')) {
+    const parts = kl.split('.');
+    if (parts.length === 3 && /^desc/.test(parts[2])) {
+      if (hasCjk(zhClean) && !enchDescTypoMap.has(parts[1])) {
+        enchDescTypoMap.set(parts[1], { zh: zhClean, en: enClean });
+      }
+    }
+  } else if (kl.startsWith('statuseffects.classes.')) {
+    const parts = kl.split('.');
+    if (parts.length >= 4) {
+      const last = parts[parts.length - 1];
+      const seg = parts[parts.length - 2];
+      if (last === 'name' && hasCjk(zhClean) && !traitNameBySeg.has(seg)) {
+        traitNameBySeg.set(seg, { zh: zhClean, en: enClean });
+      } else if (last === 'description' && hasCjk(rawZh)) {
+        const rawKeep = stripRichTextKeepPlaceholders(rawZh);
+        if (!traitDescBySeg.has(seg)) {
+          traitDescBySeg.set(seg, { zhRaw: rawKeep, enRaw: stripRichTextKeepPlaceholders(rawEn) });
+        }
+      }
+    }
+  }
+}
+
+for (const r of keyRows) {
+  if (!r.id) continue;
+  indexLocKey(r.id, r.zh_cn, r.en);
+}
+if (patchDeltaById) {
+  for (const [id, rawZh] of Object.entries(patchDeltaById)) {
+    if (!id || typeof rawZh !== 'string') continue;
+    const kl = id.toLowerCase();
+    const clean = stripRichText(rawZh);
+    if (!clean) continue;
+    if (!locMap.has(id) || !hasCjk(locMap.get(id).zh)) {
+      const prevEn = locLowerMap.get(kl)?.en || '';
+      const entry = { zh: clean, en: prevEn };
+      if (!locMap.has(id)) locMap.set(id, entry);
+      if (!locLowerMap.has(kl) || !hasCjk(locLowerMap.get(kl).zh)) {
+        locLowerMap.set(kl, entry);
+      }
+    }
+    indexLocKey(id, rawZh, '');
+  }
+}
+
+// Optional Build 27503322 patch-db.tsv removals & changed field updates
+const removedPatchGuids = new Set();
+const changedPatchGuids = new Set();
+if (fs.existsSync(patchDbTsvPath)) {
+  const patchRows = parseTsv(patchDbTsvPath);
+  for (const pr of patchRows) {
+    if (!pr.id || !/^-?\d+$/.test(pr.id)) continue;
+    if (pr.change === 'removed') {
+      removedPatchGuids.add(pr.id);
+    } else if (pr.change === 'changed' && /(?:^|\|)(DropLevel|MaxItemsInStack|UniqueItemConfig|ItemType)(?:\||$)/.test(pr.keys || '')) {
+      changedPatchGuids.add(pr.id);
+    }
+  }
+}
+
+function isPlaceholderZh(s) {
+  return !s || s === '暂无描述' || s === '暂无名称';
+}
+
+// 2. Build Open Beta Items catalog (excluding internal un-equippable 'unarmed' & 27503322 removed items)
 const itemRows = parseTsv(itemsPath);
 const items = [];
 const seenItemGuids = new Set();
+let removedPatchCount = 0;
+let deltaLocalizedCount = 0;
 
 for (const r of itemRows) {
   if (r.state === '剔除' || r.inDB !== 'true') continue;
-  if (r.cls === 'WeaponStaticDataAsset' && r.weaponGroup === 'unarmed') continue;
+  if (r.cls === 'WeaponStaticDataAsset' && r.weaponGroup === 'unarmed') {
+    if (r.guid) removedPatchGuids.add(r.guid);
+    continue;
+  }
   if (!r.guid || !/^-?\d+$/.test(r.guid)) continue;
+  if (removedPatchGuids.has(r.guid)) {
+    removedPatchCount++;
+    continue;
+  }
   if (seenItemGuids.has(r.guid)) continue;
   seenItemGuids.add(r.guid);
 
@@ -306,25 +431,43 @@ for (const r of itemRows) {
 
   let zh = stripRichText(r.zh);
   let en = stripRichText(r.en);
-  if (!zh && r.key && locMap.has(r.key)) {
-    zh = locMap.get(r.key).zh;
+  if (isPlaceholderZh(zh) && r.key && locMap.has(r.key)) {
+    const locZh = locMap.get(r.key).zh;
+    if (!isPlaceholderZh(locZh)) zh = locZh;
     if (!en) en = locMap.get(r.key).en;
   }
+  if (isPlaceholderZh(zh) && patchDeltaById && r.key && patchDeltaById[r.key]) {
+    const dZh = stripRichText(patchDeltaById[r.key]);
+    if (!isPlaceholderZh(dZh)) {
+      zh = dZh;
+      deltaLocalizedCount++;
+    }
+  }
+  if (zh === '暂无描述' || zh === '暂无名称') zh = '';
   const readableInternal = humanizeCamel(r.name);
   if (!en) en = readableInternal || r.name;
   if (!zh) zh = en;
 
   const tagParts = [];
-  if (r.weaponGroup) {
-    if (WEAPON_GROUP_ZH[r.weaponGroup]) tagParts.push(WEAPON_GROUP_ZH[r.weaponGroup]);
-    tagParts.push(r.weaponGroup);
+  let normWeaponGroup = r.weaponGroup || '';
+  if (normWeaponGroup === 'old' && String(r.path || '').toLowerCase().includes('/whips/')) {
+    normWeaponGroup = 'whips';
+  }
+  if (normWeaponGroup) {
+    if (WEAPON_GROUP_ZH[normWeaponGroup]) tagParts.push(WEAPON_GROUP_ZH[normWeaponGroup]);
+    tagParts.push(normWeaponGroup);
   }
   if (r.classZh) tagParts.push(r.classZh);
   if (r.itemSet) tagParts.push(r.itemSet);
   if (r.name) tagParts.push(r.name);
+  if (/OBSOLETE|已废弃/i.test(`${zh} ${en}`)) {
+    if (!tagParts.includes('已废弃')) tagParts.push('已废弃');
+    if (!tagParts.includes('obsolete')) tagParts.push('obsolete');
+  }
   const descZh = stripRichText(r.descZh);
-  if (descZh && descZh.length <= 64) tagParts.push(descZh);
-  else if (descZh) tagParts.push(descZh.slice(0, 64));
+  if (descZh && !isPlaceholderZh(descZh)) {
+    tagParts.push(descZh.length <= 64 ? descZh : descZh.slice(0, 64));
+  }
 
   items.push({
     guid: r.guid,
@@ -382,11 +525,188 @@ for (const it of items) {
   if (!isGearOrTool && it.maxStack <= 1) nonStackableInStackCat++;
 }
 
+// 2c. Merge Build 27503322 added & changed items directly from patch/27503322 (beta.raw + raw/qdb.jsonl)
+const EXTRA_ALIASES_BY_NAME = {
+  aethericTome: ['以太宝典'],
+  infernalTome: ['地狱宝典'],
+};
+let patchAddedCount = 0;
+let patchChangedAppliedCount = 0;
+const hiddenAffixGuids = new Set();
+const patchBetaRawPath = path.join(patch27503322Dir, 'beta.raw');
+const patchQdbPath = path.join(patch27503322Dir, 'raw', 'qdb.jsonl');
+if (fs.existsSync(patchBetaRawPath) && fs.existsSync(patchQdbPath) && fs.existsSync(quantumParserPath)) {
+  const { Stream, readHeader } = await import(pathToFileURL(quantumParserPath).href);
+  const patchQdbEntries = new Map();
+  const patchMsgPids = new Set();
+  const patchItemAssetRows = [];
+
+  // Stream 60MB qdb.jsonl (pass 1: collect added items + Hidden=1 affixes + message PIDs)
+  {
+    const rlQdb1 = readline.createInterface({
+      input: fs.createReadStream(patchQdbPath, { encoding: 'utf8', highWaterMark: 1024 * 1024 }),
+      crlfDelay: Infinity,
+    });
+    for await (const line of rlQdb1) {
+      if (!line) continue;
+      if (line.includes('"Hidden":1')) {
+        const gm = /"guid":"(-?\d+)"/.exec(line);
+        if (gm && gm[1] !== '0') hiddenAffixGuids.add(gm[1]);
+      }
+      if (!line.includes('"ItemIcon"') && !line.includes('"ItemNameMsg"')) continue;
+      const o = JSON.parse(line);
+      const g = String(o.guid || '');
+      if (g && g !== '0' && !seenItemGuids.has(g) && !removedPatchGuids.has(g) &&
+          o.fields && ('ItemIcon' in o.fields || 'ItemNameMsg' in o.fields)) {
+        const f = o.fields;
+        const namePid = String(f.ItemNameMsg?.m_PathID || '');
+        const descPid = String(f.DescriptionData?.Description?.m_PathID || '');
+        if (namePid && namePid !== '0') patchMsgPids.add(namePid);
+        if (descPid && descPid !== '0') patchMsgPids.add(descPid);
+        patchQdbEntries.set(g, o);
+        patchItemAssetRows.push({ guid: g, namePid, descPid, obj: o });
+      }
+    }
+  }
+
+  // Stream qdb.jsonl (pass 2: resolve localized message objects for added items)
+  const patchMsgByPid = new Map();
+  if (patchMsgPids.size > 0) {
+    const rlQdb2 = readline.createInterface({
+      input: fs.createReadStream(patchQdbPath, { encoding: 'utf8', highWaterMark: 1024 * 1024 }),
+      crlfDelay: Infinity,
+    });
+    const pidRe = /"pid":"(-?\d+)"/;
+    for await (const line of rlQdb2) {
+      if (!line) continue;
+      const pm = pidRe.exec(line.slice(0, 128));
+      if (!pm || !patchMsgPids.has(pm[1])) continue;
+      const o = JSON.parse(line);
+      patchMsgByPid.set(String(o.pid), o.fields || {});
+    }
+  }
+
+  const wantPatchGuids = new Set(patchQdbEntries.keys());
+  for (const g of changedPatchGuids) {
+    if (seenItemGuids.has(g)) wantPatchGuids.add(g);
+  }
+
+  if (wantPatchGuids.size > 0) {
+    const rawBuf = fs.readFileSync(patchBetaRawPath);
+    const s = new Stream(rawBuf);
+    const n = s.arr();
+    const quantumByGuid = new Map();
+    for (let i = 0; i < n; i++) {
+      const r = readHeader(s);
+      if (!r || !wantPatchGuids.has(r.id)) continue;
+      const st = new Stream(rawBuf.subarray(r.start, r.end));
+      const [, fields] = st.get();
+      quantumByGuid.set(r.id, fields || {});
+    }
+
+    // Apply Build 27503322 changed field updates to existing catalog items (e.g. warlordCrimsonArc/ragingSpiral DropLevel)
+    for (const it of items) {
+      if (!changedPatchGuids.has(it.guid)) continue;
+      const f = quantumByGuid.get(it.guid);
+      if (!f) continue;
+      const newLv = Math.max(0, Math.min(255, Number(f.DropLevel) || it.dropLevel));
+      const rawStack = Number(f.MaxItemsInStack);
+      const newStack = Number.isFinite(rawStack) ? Math.max(1, Math.min(65535, Math.trunc(rawStack))) : it.maxStack;
+      const newUnique = Boolean(f.UniqueItemConfig && f.UniqueItemConfig.IsUnique);
+      if (newLv !== it.dropLevel || newStack !== it.maxStack || newUnique !== it.isUnique) {
+        console.log(`[generate_catalog] Patch 27503322 updated ${it.guid} (${it.nameEn}): lv ${it.dropLevel}->${newLv}, stack ${it.maxStack}->${newStack}, unique ${it.isUnique}->${newUnique}`);
+        it.dropLevel = newLv;
+        it.maxStack = newStack;
+        if (newUnique && !it.isUnique) uniqueItemCount++;
+        else if (!newUnique && it.isUnique) uniqueItemCount--;
+        it.isUnique = newUnique;
+        patchChangedAppliedCount++;
+      }
+    }
+
+    for (const row of patchItemAssetRows) {
+      const o = row.obj;
+      const f = quantumByGuid.get(row.guid);
+      if (!f) {
+        throw new Error(`Patch 27503322 item GUID ${row.guid} (${o.name}) not found in ${patchBetaRawPath}`);
+      }
+      const nameFields = patchMsgByPid.get(row.namePid) || {};
+      const descFields = patchMsgByPid.get(row.descPid) || {};
+      const pLower = String(o.path || '').toLowerCase();
+      let weaponGroup = '';
+      if (pLower.includes('/pipes/') || f.ItemType?.WeaponType === 39) weaponGroup = 'pipes';
+      else if (pLower.includes('/tomes/') || f.ItemType?.WeaponType === 38) weaponGroup = 'tomes';
+      else {
+        const gm = String(o.path || '').match(/\/(?:offHanded|1Handed|2Handed|weapons)\/([^/]+)\//i);
+        if (gm) weaponGroup = gm[1];
+      }
+
+      const cat = mapItemCat(o.cls, weaponGroup);
+      const dropLevelNum = Math.max(0, Math.min(255, Number(f.DropLevel) || 1));
+      const rawStack = Number(f.MaxItemsInStack);
+      const maxStack = Number.isFinite(rawStack) ? Math.max(1, Math.min(65535, Math.trunc(rawStack))) : 1;
+      const isUnique = Boolean(f.UniqueItemConfig && f.UniqueItemConfig.IsUnique);
+
+      let zh = stripRichText(nameFields.SimplifiedChinese || '');
+      let en = stripRichText(nameFields.English || '');
+      const nameKey = nameFields.Id || '';
+      if (isPlaceholderZh(zh) && nameKey && patchDeltaById && patchDeltaById[nameKey]) {
+        const dZh = stripRichText(patchDeltaById[nameKey]);
+        if (!isPlaceholderZh(dZh)) {
+          zh = dZh;
+          deltaLocalizedCount++;
+        }
+      }
+      if (zh === '暂无描述' || zh === '暂无名称') zh = '';
+      if (!en) en = humanizeCamel(o.name) || o.name;
+      if (!zh) zh = en;
+
+      const tagParts = [];
+      if (weaponGroup) {
+        if (WEAPON_GROUP_ZH[weaponGroup]) tagParts.push(WEAPON_GROUP_ZH[weaponGroup]);
+        tagParts.push(weaponGroup);
+      }
+      if (o.name) tagParts.push(o.name);
+      if (EXTRA_ALIASES_BY_NAME[o.name]) {
+        for (const al of EXTRA_ALIASES_BY_NAME[o.name]) tagParts.push(al);
+      }
+      let descZh = stripRichText(descFields.SimplifiedChinese || '');
+      if (isPlaceholderZh(descZh) && descFields.Id && patchDeltaById && patchDeltaById[descFields.Id]) {
+        descZh = stripRichText(patchDeltaById[descFields.Id]);
+      }
+      if (descZh && !isPlaceholderZh(descZh)) {
+        tagParts.push(descZh.length <= 64 ? descZh : descZh.slice(0, 64));
+      }
+
+      seenItemGuids.add(row.guid);
+      items.push({
+        guid: row.guid,
+        cat,
+        dropLevel: dropLevelNum,
+        nameZh: zh,
+        nameEn: en,
+        subTag: tagParts.join(' '),
+        maxStack,
+        isUnique,
+      });
+      if (isUnique) uniqueItemCount++;
+      patchAddedCount++;
+    }
+  }
+}
+
 items.sort((a, b) => {
   const co = CAT_SORT_ORDER[a.cat] - CAT_SORT_ORDER[b.cat];
   if (co !== 0) return co;
-  return a.nameZh.localeCompare(b.nameZh, 'zh-CN');
+  const cmp = a.nameZh.localeCompare(b.nameZh, 'zh-CN');
+  if (cmp !== 0) return cmp;
+  return compareSignedInt64Str(a.guid, b.guid);
 });
+
+const itemsWithoutCjkCount = items.filter((it) => !hasCjk(it.nameZh)).length;
+if (!patchDeltaById) {
+  console.warn(`[generate_catalog] WARN: ${itemsWithoutCjkCount} items lack CJK names without runtime_patch_delta.json (normally 586 with delta; ~49 extra regress without it).`);
+}
 
 // 3. Build Open Beta Active Enchantments / Affixes catalog (1,010 active)
 const enchRows = parseTsv(enchPath);
@@ -417,14 +737,18 @@ for (const r of enchRows) {
   let zh = '';
   let en = '';
 
-  // 1) Exact key: enchantments.<internalName>.Description
+  // 1) Exact key: enchantments.<internalName>.Description (plus typo-tolerant ^desc match for Moon Studios typos)
   const k1 = `enchantments.${internalName}.Description`;
-  if (locMap.has(k1)) {
+  if (locMap.has(k1) && hasCjk(locMap.get(k1).zh)) {
     zh = locMap.get(k1).zh;
     en = locMap.get(k1).en;
-  } else if (locLowerMap.has(k1.toLowerCase())) {
+  } else if (locLowerMap.has(k1.toLowerCase()) && hasCjk(locLowerMap.get(k1.toLowerCase()).zh)) {
     zh = locLowerMap.get(k1.toLowerCase()).zh;
     en = locLowerMap.get(k1.toLowerCase()).en;
+  } else if (internalName && enchDescTypoMap.has(internalName.toLowerCase())) {
+    const th = enchDescTypoMap.get(internalName.toLowerCase());
+    zh = th.zh;
+    en = th.en;
   }
 
   // 2) Facet key: keywords.facets.<internalName>.Name / Description
@@ -445,6 +769,28 @@ for (const r of enchRows) {
     en = humanizeCamel(internalName);
   }
 
+  // 3b) statusEffects.classes.*.<internalName>.(Name|Description) (recovers 34 class traits; Name-only if desc has {0}/{1}/{2})
+  if (!zh && internalName) {
+    const il = internalName.toLowerCase();
+    const tn = traitNameBySeg.get(il);
+    const td = traitDescBySeg.get(il);
+    if (tn || td) {
+      const hasPlaceholder = td ? /\{[0-9]+\}/.test(td.zhRaw) : false;
+      if (tn && td && !hasPlaceholder) {
+        zh = `${tn.zh}：${td.zhRaw}`;
+      } else if (tn) {
+        zh = tn.zh;
+      } else if (td && !hasPlaceholder) {
+        zh = td.zhRaw;
+      }
+      if (!en) {
+        const enHasPlaceholder = td ? /\{[0-9]+\}/.test(td.enRaw) : false;
+        if (tn?.en && td?.enRaw && !enHasPlaceholder) en = `${tn.en}: ${td.enRaw}`;
+        else en = tn?.en || humanizeCamel(internalName);
+      }
+    }
+  }
+
   // 4) Stem / numbered variant / alias fallback
   if (!zh && internalName) {
     const stem = internalName.replace(/\d+$/, '').toLowerCase();
@@ -457,13 +803,17 @@ for (const r of enchRows) {
     ];
     let hit = null;
     for (const c of candidates) {
-      if (locLowerMap.has(c)) {
+      if (locLowerMap.has(c) && hasCjk(locLowerMap.get(c).zh)) {
         hit = locLowerMap.get(c);
         break;
       }
     }
     if (!hit) {
-      hit = locSegmentMap.get(internalName.toLowerCase()) || locSegmentMap.get(stem);
+      const segHit = locSegmentMap.get(internalName.toLowerCase()) || locSegmentMap.get(stem);
+      if (segHit && hasCjk(segHit.zh)) hit = segHit;
+    }
+    if (!hit) {
+      hit = enchDescTypoMap.get(stem) || null;
     }
     if (hit) {
       zh = hit.zh;
@@ -491,8 +841,14 @@ for (const r of enchRows) {
   if (!en) en = humanizeCamel(internalName);
   if (!zh) {
     zh = en;
-  } else {
+  } else if (hasCjk(zh)) {
     localizedZhCount++;
+  }
+
+  // Tag Hidden=1 affixes cleanly without removing them (so testers know they are hidden/legacy)
+  if (hiddenAffixGuids.has(guid)) {
+    zh = `${zh} [隐藏]`;
+    en = `${en} [Hidden]`;
   }
 
   const sourceTag = deriveAffixSourceTag(rawPath, dropLevel, internalName, sameClassZh);
@@ -554,6 +910,7 @@ function disambiguateAffixField(listAll, field, tagField) {
         });
         continue;
       }
+      sub.sort((a, b) => compareSignedInt64Str(a.guid, b.guid));
       sub.forEach((af, i) => {
         af[field] = `${af[field]} (#${i + 1} Lv${af.dropLevel})`;
       });
@@ -568,11 +925,13 @@ disambiguateAffixField(affixes, 'nameEn', 'sourceTagEn');
 const remainingDupesZh = affixes.length - new Set(affixes.map((a) => `${a.enchType}|${a.nameZh}`)).size;
 const remainingDupesEn = affixes.length - new Set(affixes.map((a) => `${a.enchType}|${a.nameEn}`)).size;
 
-// Sort affixes: enchType, then active v2 ('new/') ahead of legacy, then Chinese name
+// Sort affixes: enchType, then active v2 ('new/') ahead of legacy, then Chinese name, then GUID
 affixes.sort((a, b) => {
   if (a.enchType !== b.enchType) return a.enchType - b.enchType;
   if (a.versionRank !== b.versionRank) return a.versionRank - b.versionRank;
-  return a.nameZh.localeCompare(b.nameZh, 'zh-CN');
+  const cmp = a.nameZh.localeCompare(b.nameZh, 'zh-CN');
+  if (cmp !== 0) return cmp;
+  return compareSignedInt64Str(a.guid, b.guid);
 });
 
 // Build GUID-sorted index tables for O(log N) binary search
@@ -787,4 +1146,4 @@ fs.writeFileSync(outHppPath, hpp, 'utf8');
 fs.writeFileSync(outCppPath, cppLines.join('\n'), 'utf8');
 
 console.log(`Generated ${outHppPath} and ${outCppPath}`);
-console.log(`Items: ${items.length} (JSONL matched: ${itemMetaByGuid.size}, unique: ${uniqueItemCount}, non-stackable in stackable cats: ${nonStackableInStackCat}), Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);
+console.log(`Items: ${items.length} (JSONL matched: ${itemMetaByGuid.size}, patch 27503322 added: ${patchAddedCount}, changed: ${patchChangedAppliedCount}, removed: ${removedPatchCount}, delta zh filled: ${deltaLocalizedCount}, no-CJK: ${itemsWithoutCjkCount}, unique: ${uniqueItemCount}, non-stackable in stackable cats: ${nonStackableInStackCat}), Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, hidden tagged: ${hiddenAffixGuids.size}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);
