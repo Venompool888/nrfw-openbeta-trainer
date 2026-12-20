@@ -54,6 +54,7 @@ static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompile
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -627,10 +628,11 @@ private:
                 ++pos_;
                 return true;
             }
+            std::unordered_set<std::string> keys;
             while (true) {
                 SkipWs();
                 std::string key;
-                if (!ParseString(key)) {
+                if (!ParseString(key) || !keys.insert(key).second) {
                     return false;
                 }
                 SkipWs();
@@ -1520,8 +1522,6 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.whispersCanUnlockAll);
     out += ",\"whispersCanTeleport\":";
     AppendJsonBool(out, snap.whispersCanTeleport);
-    out += ",\"worldRevision\":";
-    AppendJsonU64(out, snap.worldRevision);
     out += ",\"danosCanInstantFinish\":";
     AppendJsonBool(out, snap.danosCanInstantFinish);
     out += ",\"vendorsCanRestock\":";
@@ -2816,15 +2816,12 @@ struct RemoteServer::Impl {
         }
     }
 
-    void CloseAllClientSockets() {
+    void ShutdownClientSockets() {
+        // Each worker owns the close. Closing here too could close a reused handle.
         std::lock_guard<std::mutex> lock(clientsMu);
         for (SOCKET s : activeSockets) {
-            if (s != INVALID_SOCKET) {
-                ::shutdown(s, SD_BOTH);
-                ::closesocket(s);
-            }
+            ::shutdown(s, SD_BOTH);
         }
-        activeSockets.clear();
     }
 
     bool ReadHttpRequest(SOCKET s, HttpRequest& req, int& outErrStatus, const char*& outErrReason) const {
@@ -3122,9 +3119,12 @@ struct RemoteServer::Impl {
             return;
         }
 
-        const bool isHtml = (std::strstr(view.contentType, "text/html") != nullptr);
+        // The same host:port can be reused for a new build. Keep HTML, scripts
+        // and styles in sync even when the browser still has the old UI cached.
+        const bool isUi = lookup.ends_with(".html") || lookup.ends_with(".css") ||
+                          lookup.ends_with(".js") || lookup.ends_with(".mjs");
         const bool isAudio = (std::strstr(view.contentType, "audio/") != nullptr);
-        const char* cacheHdr = isHtml ? "Cache-Control: no-cache\r\n"
+        const char* cacheHdr = isUi ? "Cache-Control: no-cache\r\n"
                                       : (isAudio ? "Cache-Control: public, max-age=86400\r\n"
                                                  : "Cache-Control: public, max-age=300\r\n");
         SendHttpResponse(s, 200, "OK", view.contentType,
@@ -3287,91 +3287,11 @@ struct RemoteServer::Impl {
         SendJson(s, 200, "OK", out);
     }
 
-    bool ValidateAndApplyQolToggles(const JsonValue& root, SOCKET s, bool sendOk) {
-        struct QolEntry {
-            const char* key;
-            bool QolToggles::* avail;
-            void (TrainerEngine::* setter)(bool);
-            bool hasVal = false;
-            bool val = false;
-        };
-        QolEntry entries[] = {
-            { "infinitePoise",    &QolToggles::infinitePoiseAvailable,    &TrainerEngine::SetInfinitePoise },
-            { "ignoreItemReqs",   &QolToggles::ignoreItemReqsAvailable,   &TrainerEngine::SetIgnoreItemReqs },
-            { "ignoreTraitReqs",  &QolToggles::ignoreTraitReqsAvailable,  &TrainerEngine::SetIgnoreTraitReqs },
-            { "keepItemsOnDeath", &QolToggles::keepItemsOnDeathAvailable, &TrainerEngine::SetKeepItemsOnDeath },
-            { "forceTornDrops",   &QolToggles::forceTornDropsAvailable,   &TrainerEngine::SetForceTornDrops },
-            { "losslessFishing",  &QolToggles::losslessFishingAvailable,  &TrainerEngine::SetLosslessFishing },
-            { "rareOnlyFishing",  &QolToggles::rareOnlyFishingAvailable,  &TrainerEngine::SetRareOnlyFishing },
-            { "instagib",         &QolToggles::instagibAvailable,         &TrainerEngine::SetInstagib },
-            { "weightless",       &QolToggles::weightlessAvailable,       &TrainerEngine::SetWeightless },
-            { "noFallDamage",     &QolToggles::noFallDamageAvailable,     &TrainerEngine::SetNoFallDamage },
-        };
-
-        const LiveSnapshot snap = engine->GetSnapshot();
-        for (auto& e : entries) {
-            if (root.Find(e.key)) {
-                if (!TryGetBool(root, e.key, e.val)) {
-                    SendJsonError(s, 400, "Bad Request", "invalid_qol_toggle");
-                    return false;
-                }
-                if (e.val && !(snap.qol.*(e.avail))) {
-                    SendJsonError(s, 409, "Conflict", "qol_toggle_unavailable");
-                    return false;
-                }
-                e.hasVal = true;
-            }
-        }
-
-        bool hasSpeedEn = false;
-        bool speedEn = snap.qol.speedMultEnabled;
-        if (root.Find("speedMultEnabled")) {
-            if (!TryGetBool(root, "speedMultEnabled", speedEn)) {
-                SendJsonError(s, 400, "Bad Request", "invalid_speed_mult_enabled");
-                return false;
-            }
-            if (speedEn && !snap.qol.speedMultAvailable) {
-                SendJsonError(s, 409, "Conflict", "qol_toggle_unavailable");
-                return false;
-            }
-            hasSpeedEn = true;
-        }
-        bool hasSpeedVal = false;
-        float speedVal = snap.qol.speedMultiplier;
-        if (root.Find("speedMultiplier")) {
-            if (!TryGetFloat(root, "speedMultiplier", speedVal)) {
-                SendJsonError(s, 400, "Bad Request", "invalid_speed_multiplier");
-                return false;
-            }
-            if (!snap.qol.speedMultAvailable) {
-                SendJsonError(s, 409, "Conflict", "qol_toggle_unavailable");
-                return false;
-            }
-            speedVal = std::clamp(speedVal, 1.0f, 2.5f);
-            hasSpeedVal = true;
-        }
-
-        for (const auto& e : entries) {
-            if (e.hasVal) {
-                (engine->*(e.setter))(e.val);
-            }
-        }
-        if (hasSpeedEn || hasSpeedVal) {
-            engine->SetSpeedMultiplier(speedEn, speedVal);
-        }
-        if (sendOk) {
-            SendJsonOk(s);
-        }
-        return true;
-    }
-
     void HandleApiPost(SOCKET s, const HttpRequest& req) {
-        if (!engine &&
-            req.path != "/api/updater/check" &&
-            req.path != "/api/zh-patch/hot-reload" &&
-            req.path != "/api/lang" &&
-            req.path != "/api/presets/save" &&
-            req.path != "/api/presets/delete") {
+        const std::string_view path = req.path;
+        const bool needsEngine = path != "/api/updater/check" && path != "/api/zh-patch/hot-reload" &&
+            path != "/api/lang" && path != "/api/presets/save" && path != "/api/presets/delete";
+        if (!engine && needsEngine) {
             SendJsonError(s, 503, "Service Unavailable", "engine_unavailable");
             return;
         }
@@ -3384,19 +3304,17 @@ struct RemoteServer::Impl {
             return;
         }
 
-        const std::string_view path = req.path;
-
         uint64_t revision = 0;
-        const bool editsGame = path != "/api/inventory/refresh" && path != "/api/shortcuts/scan" &&
-            path != "/api/shortcuts/refresh" && path != "/api/updater/check" &&
-            path != "/api/zh-patch/hot-reload" && path != "/api/lang";
+        const bool editsGame = needsEngine && path != "/api/inventory/refresh" && path != "/api/shortcuts/scan" &&
+            path != "/api/shortcuts/refresh" && path != "/api/whispers/refresh";
         if (editsGame) {
             const LiveSnapshot snap = engine->GetSnapshot();
             if (!snap.writeAllowed) {
                 SendJsonError(s, 409, "Conflict", WideToUtf8(snap.statusMessage));
                 return;
             }
-            if (!snap.realmWriteAllowed && (path == "/api/shortcuts/trigger" || path == "/api/shortcuts/close" ||
+            if (!snap.realmWriteAllowed && (path.starts_with("/api/world/") || path.starts_with("/api/finley/") ||
+                path.starts_with("/api/whispers/") || path == "/api/qol" || path == "/api/shortcuts/trigger" || path == "/api/shortcuts/close" ||
                 (path == "/api/toggles" && root.Find("freeUpgrades")))) {
                 SendJsonError(s, 409, "Conflict", englishUi.load() ? "Solo realm only" : "此操作会影响王国，仅限单人");
                 return;
@@ -3413,55 +3331,60 @@ struct RemoteServer::Impl {
             }
         }
 
-        if (path == "/api/toggles") {
-            auto isQolKey = [](const std::string& key) {
-                return key == "infinitePoise" || key == "ignoreItemReqs" || key == "ignoreTraitReqs" ||
-                       key == "keepItemsOnDeath" || key == "forceTornDrops" || key == "losslessFishing" ||
-                       key == "rareOnlyFishing" || key == "instagib" ||
-                       key == "weightless" || key == "speedMultEnabled" || key == "speedMultiplier" ||
-                       key == "noFallDamage";
-            };
-            // A mixed or malformed request must never turn on a subset.
+        if (path == "/api/toggles" || path == "/api/qol") {
+            // Parse every field first. Commit exactly one validated patch under the engine lock.
             TogglePatch patch{};
-            size_t fields = 0;
-            bool hasQol = false;
+            bool any = false;
             for (const auto& [key, val] : root.objVal) {
                 if (key == "worldRevision") continue;
-                if (isQolKey(key)) { hasQol = true; continue; }
+                any = true;
+                if (key == "speedMultiplier") {
+                    float speed = 0;
+                    if (patch.speedMultiplier || !TryGetFloat(root, key, speed)) {
+                        SendJsonError(s, 400, "Bad Request", "invalid_speed_multiplier");
+                        return;
+                    }
+                    patch.speedMultiplier = std::clamp(speed, 1.0f, 2.5f);
+                    continue;
+                }
                 std::optional<bool>* field = nullptr;
-                if (key == "lockHp") field = &patch.lockHp;
-                else if (key == "lockStamina") field = &patch.lockStamina;
-                else if (key == "infiniteFocus") field = &patch.infiniteFocus;
-                else if (key == "invincible") field = &patch.invincible;
-                else if (key == "invisible") field = &patch.invisible;
-                else if (key == "infiniteDurability") field = &patch.infiniteDurability;
-                else if (key == "freeUpgrades") field = &patch.freeUpgrades;
+                if (key == "infinitePoise") field = &patch.infinitePoise;
+                else if (key == "ignoreItemReqs") field = &patch.ignoreItemReqs;
+                else if (key == "ignoreTraitReqs") field = &patch.ignoreTraitReqs;
+                else if (key == "keepItemsOnDeath") field = &patch.keepItemsOnDeath;
+                else if (key == "forceTornDrops") field = &patch.forceTornDrops;
+                else if (key == "losslessFishing") field = &patch.losslessFishing;
+                else if (key == "rareOnlyFishing") field = &patch.rareOnlyFishing;
+                else if (key == "instagib") field = &patch.instagib;
+                else if (key == "weightless") field = &patch.weightless;
+                else if (key == "noFallDamage") field = &patch.noFallDamage;
+                else if (key == "speedMultEnabled") field = &patch.speedMultEnabled;
+                else if (path == "/api/toggles") {
+                    if (key == "lockHp") field = &patch.lockHp;
+                    else if (key == "lockStamina") field = &patch.lockStamina;
+                    else if (key == "infiniteFocus") field = &patch.infiniteFocus;
+                    else if (key == "invincible") field = &patch.invincible;
+                    else if (key == "invisible") field = &patch.invisible;
+                    else if (key == "infiniteDurability") field = &patch.infiniteDurability;
+                    else if (key == "freeUpgrades") field = &patch.freeUpgrades;
+                }
                 if (!field || field->has_value() || val.type != JsonValue::Type::Bool) {
                     SendJsonError(s, 400, "Bad Request", "invalid_toggle");
                     return;
                 }
                 *field = val.boolVal;
-                ++fields;
             }
-            if (!fields && !hasQol) {
+            if (!any) {
                 SendJsonError(s, 400, "Bad Request", "missing_toggle");
             } else if (patch.freeUpgrades.value_or(false) && !engine->GetSnapshot().freeUpgradesAvailable) {
                 SendJsonError(s, 409, "Conflict", "free_upgrades_unavailable");
-            } else if (fields && !engine->SetToggles(revision, patch)) {
+            } else if (!engine->SetToggles(revision, patch)) {
                 SendJsonError(s, 409, "Conflict", "request_rejected");
-            } else if (hasQol && !ValidateAndApplyQolToggles(root, s, !fields)) {
-                return;
-            } else if (fields) {
-                // Acknowledge the UI request, never the gameplay effect. The
-                // client can distinguish older queued vitals from this post.
+            } else {
+                // Acknowledge the UI request, never the gameplay effect.
                 SendJson(s, 200, "OK", "{\"ok\":true,\"toggleRevision\":" +
                          std::to_string(engine->GetSnapshot().toggleRevision) + "}");
             }
-            return;
-        }
-
-        if (path == "/api/qol") {
-            ValidateAndApplyQolToggles(root, s, true);
             return;
         }
 
@@ -3520,7 +3443,10 @@ struct RemoteServer::Impl {
                     return;
                 }
                 TryGetBool(root, "discovered", discovered);
-                classId = std::clamp(classId, 1, kMaxClassId);
+                if (classId < 1 || classId > kMaxClassId) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_class_id");
+                    return;
+                }
                 points = std::clamp(points, 0, kMaxInsightPoints);
                 ok = engine->RequestSetClassInsight(revision, classId, points, discovered);
             } else if (mode == "add") {
@@ -3529,7 +3455,10 @@ struct RemoteServer::Impl {
                     SendJsonError(s, 400, "Bad Request", "missing_classId_or_delta");
                     return;
                 }
-                classId = std::clamp(classId, 1, kMaxClassId);
+                if (classId < 1 || classId > kMaxClassId) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_class_id");
+                    return;
+                }
                 delta = std::clamp(delta, -kMaxInsightPoints, kMaxInsightPoints);
                 ok = engine->RequestAddClassInsight(revision, classId, delta);
             } else if (mode == "addAll") {
@@ -3559,10 +3488,13 @@ struct RemoteServer::Impl {
                 ok = engine->RequestAddGold(revision, static_cast<int32_t>(val));
             } else if (root.Find("gold") || root.Find("silver")) {
                 int64_t g = 0, sv = 0, c = 0;
-                TryGetInt64(root, "gold", g);
-                TryGetInt64(root, "silver", sv);
-                TryGetInt64(root, "copper", c);
-                g = std::max<int64_t>(0, g);
+                if ((root.Find("gold") && !TryGetInt64(root, "gold", g)) ||
+                    (root.Find("silver") && !TryGetInt64(root, "silver", sv)) ||
+                    (root.Find("copper") && !TryGetInt64(root, "copper", c))) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_currency");
+                    return;
+                }
+                g = std::clamp<int64_t>(g, 0, kMaxCurrency);
                 sv = std::clamp<int64_t>(sv, 0, 99999);
                 c = std::clamp<int64_t>(c, 0, 99999);
                 const int64_t total = std::clamp<int64_t>(
@@ -3696,52 +3628,71 @@ struct RemoteServer::Impl {
             }
 
             if (!pinItem(es.itemRef, es.expectedGuid)) return;
-            int32_t tmp = 0;
-            bool flag = false;
-
-            if (TryGetInt32(root, "level", tmp)) {
-                es.level = static_cast<uint8_t>(std::clamp(tmp, kMinItemLevel, kMaxItemLevel));
-                es.setLevel = TryGetBool(root, "setLevel", flag) ? flag : true;
-            } else if (TryGetBool(root, "setLevel", flag)) {
-                es.setLevel = flag;
-            }
-
-            if (TryGetInt32(root, "rarity", tmp)) {
-                es.rarity = static_cast<uint8_t>(std::clamp(tmp, 0, 3));
-                es.setRarity = TryGetBool(root, "setRarity", flag) ? flag : true;
-            }
-
-            if (TryGetInt32(root, "count", tmp)) {
-                es.count = static_cast<uint16_t>(std::clamp(tmp, 1, 9999));
-                es.setCount = TryGetBool(root, "setCount", flag) ? flag : true;
-            }
-
-            TryGetBool(root, "repairDurability", es.repairDurability);
-
-            if (TryGetInt32(root, "extraGemSlots", tmp)) {
-                es.extraGemSlots = static_cast<uint8_t>(std::clamp(tmp, 0, kMaxExtraGemSlots));
-                es.setExtraGemSlots = TryGetBool(root, "setExtraGemSlots", flag) ? flag : true;
-            }
-
-            if (TryGetInt32(root, "potentialGemSlots", tmp)) {
-                es.potentialGemSlots = static_cast<uint8_t>(std::clamp(tmp, 0, kMaxPotentialGemSlots));
-                es.setPotentialGemSlots = TryGetBool(root, "setPotentialGemSlots", flag) ? flag : true;
-            }
-
-            if (TryGetInt32(root, "fusionLinks", tmp)) {
-                es.fusionLinks = static_cast<uint8_t>(std::clamp(tmp, 0, kMaxFusionLinks));
-                es.setFusionLinks = TryGetBool(root, "setFusionLinks", flag) ? flag : true;
-            }
-
-            if (TryGetInt32(root, "storedPotential", tmp)) {
-                es.storedPotential = std::clamp(tmp, 0, kMaxStoredPotential);
-                es.setStoredPotential = TryGetBool(root, "setStoredPotential", flag) ? flag : true;
+            // A checked field needs its own valid value. Never substitute a
+            // default level or apply just the valid half of a malformed edit.
+            auto readField = [&](const char* key, const char* flag, bool& enabled, auto& dest, int lo, int hi) {
+                const bool present = root.Find(key) != nullptr;
+                enabled = present;
+                if (root.Find(flag) && !TryGetBool(root, flag, enabled)) return false;
+                if (!present) return !enabled;
+                int32_t value = 0;
+                if (!TryGetInt32(root, key, value)) return false;
+                dest = std::clamp(value, lo, hi);
+                return true;
+            };
+            if (!readField("level", "setLevel", es.setLevel, es.level, kMinItemLevel, kMaxItemLevel) ||
+                !readField("rarity", "setRarity", es.setRarity, es.rarity, 0, 3) ||
+                !readField("count", "setCount", es.setCount, es.count, 1, 9999) ||
+                !readField("extraGemSlots", "setExtraGemSlots", es.setExtraGemSlots, es.extraGemSlots, 0, kMaxExtraGemSlots) ||
+                !readField("potentialGemSlots", "setPotentialGemSlots", es.setPotentialGemSlots, es.potentialGemSlots, 0, kMaxPotentialGemSlots) ||
+                !readField("fusionLinks", "setFusionLinks", es.setFusionLinks, es.fusionLinks, 0, kMaxFusionLinks) ||
+                !readField("storedPotential", "setStoredPotential", es.setStoredPotential, es.storedPotential, 0, kMaxStoredPotential) ||
+                (root.Find("repairDurability") && !TryGetBool(root, "repairDurability", es.repairDurability)) ||
+                !(es.setLevel || es.setRarity || es.setCount || es.setExtraGemSlots || es.setPotentialGemSlots ||
+                  es.setFusionLinks || es.setStoredPotential || es.repairDurability)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_item_stats");
+                return;
             }
 
             if (engine->RequestEditBagItemStats(revision, es)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
+
+        auto parseAffixSpec = [&](const JsonValue& v, EditAffixSpec& out) {
+            int32_t ex = 0, legacy = 0, lv = kMaxAffixTier;
+            if (v.type != JsonValue::Type::Object || !TryGetInt64(v, "guid", out.guid) ||
+                (v.Find("exaltStacks") && !TryGetInt32(v, "exaltStacks", ex)) ||
+                (v.Find("exalt") && !TryGetInt32(v, "exalt", legacy)) ||
+                (v.Find("level") && !TryGetInt32(v, "level", lv))) return false;
+            if (v.Find("exalt")) {
+                if (v.Find("exaltStacks") && ex != legacy) return false;
+                ex = legacy;
+            }
+            if (path == "/api/presets/save" &&
+                (lv < kMinAffixTier || lv > kMaxAffixTier || ex < 0 || ex > kMaxAffixExalt)) return false;
+            out.level = static_cast<int16_t>(std::clamp(lv, kMinAffixTier, kMaxAffixTier));
+            out.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
+            return true;
+        };
+
+        // A missing or broken list must never be silently interpreted as "clear all".
+        auto parseAffixes = [&](std::vector<EditAffixSpec>& dest) {
+            const JsonValue* arr = root.Find("affixes");
+            if (!arr || arr->type != JsonValue::Type::Array || arr->arrVal.size() > kMaxItemAffixes) {
+                SendJsonError(s, 400, "Bad Request", "invalid_affixes");
+                return false;
+            }
+            for (const auto& elem : arr->arrVal) {
+                EditAffixSpec spec{};
+                if (!parseAffixSpec(elem, spec) || !spec.guid) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_affix");
+                    return false;
+                }
+                dest.push_back(spec);
+            }
+            return true;
+        };
 
         if (path == "/api/inventory/edit-affixes") {
             EditItemAffixesRequest ea{};
@@ -3753,16 +3704,6 @@ struct RemoteServer::Impl {
             if (!pinItem(ea.itemRef, ea.expectedGuid)) return;
             TryGetBool(root, "autoUpgradeRarity", ea.autoUpgradeRarity);
 
-            auto parseAffixSpec = [](const JsonValue& v, EditAffixSpec& out) {
-                int32_t ex = 0, lv = 10;
-                if (v.type != JsonValue::Type::Object || !TryGetInt64(v, "guid", out.guid) ||
-                    (v.Find("exaltStacks") && !TryGetInt32(v, "exaltStacks", ex)) ||
-                    (v.Find("level") && !TryGetInt32(v, "level", lv))) return false;
-                out.level = static_cast<int16_t>(std::clamp(lv, kMinAffixTier, kMaxAffixTier));
-                out.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
-                return true;
-            };
-
             const JsonValue* facet = root.Find("facet");
             ea.setFacet = facet != nullptr;
             if ((root.Find("setFacet") && !TryGetBool(root, "setFacet", ea.setFacet)) ||
@@ -3771,21 +3712,7 @@ struct RemoteServer::Impl {
                 return;
             }
 
-            // Only an explicit empty list means "remove all".
-            const JsonValue* arr = root.Find("affixes");
-            if (!arr || arr->type != JsonValue::Type::Array || arr->arrVal.size() > kMaxItemAffixes) {
-                SendJsonError(s, 400, "Bad Request", "invalid_affixes");
-                return;
-            }
-            for (const auto& elem : arr->arrVal) {
-                EditAffixSpec spec{};
-                if (!parseAffixSpec(elem, spec) || !spec.guid) {
-                    SendJsonError(s, 400, "Bad Request", "invalid_affix");
-                    return;
-                }
-                ea.affixes.push_back(spec);
-            }
-
+            if (!parseAffixes(ea.affixes)) return;
             if (engine->RequestSetBagItemAffixes(revision, ea)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
@@ -3912,7 +3839,7 @@ struct RemoteServer::Impl {
         if (path == "/api/finley/restock" ||
             path == "/api/world/restock-vendors" ||
             path == "/api/world/vendors-restock") {
-            if (engine->RequestRestockAllVendors()) SendJsonOk(s);
+            if (engine->RequestRestockAllVendors(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -3923,13 +3850,13 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "invalid_spot_index");
                 return;
             }
-            if (engine->RequestRelocateFinley(spotIndex)) SendJsonOk(s);
+            if (engine->RequestRelocateFinley(revision, spotIndex)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
 
         if (path == "/api/finley/teleport") {
-            if (engine->RequestTeleportToFinley()) SendJsonOk(s);
+            if (engine->RequestTeleportToFinley(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -3942,7 +3869,7 @@ struct RemoteServer::Impl {
         }
 
         if (path == "/api/whispers/unlock-all") {
-            if (engine->RequestUnlockAllWhispers()) SendJsonOk(s);
+            if (engine->RequestUnlockAllWhispers(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -3953,14 +3880,14 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "invalid_whisper_index");
                 return;
             }
-            if (engine->RequestTeleportToWhisper(idx)) SendJsonOk(s);
+            if (engine->RequestTeleportToWhisper(revision, idx)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
 
         // ---- Wave 2: World Systems (Danos, Time-of-Day, Dynamic Weather) ----
         if (path == "/api/world/danos-finish") {
-            if (engine->RequestFinishDanosProjects()) SendJsonOk(s);
+            if (engine->RequestFinishDanosProjects(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -4019,14 +3946,14 @@ struct RemoteServer::Impl {
             }
             if (hasHour) {
                 any = true;
-                ok = engine->RequestSetTimeOfDayHour(hour) && ok;
+                ok = engine->RequestSetTimeOfDayHour(revision, hour) && ok;
             } else if (hasNorm) {
                 any = true;
-                ok = engine->RequestSetTimeOfDay(norm) && ok;
+                ok = engine->RequestSetTimeOfDay(revision, norm) && ok;
             }
             if (hasPaused) {
                 any = true;
-                ok = engine->RequestSetClockPaused(paused) && ok;
+                ok = engine->RequestSetClockPaused(revision, paused) && ok;
             }
             if (any && ok) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
@@ -4127,13 +4054,13 @@ struct RemoteServer::Impl {
             bool ok = true;
             if (hasEnabled) {
                 target.dynamicEnabled = enabled;
-                ok = engine->RequestSetWeatherEnabled(enabled) && ok;
+                ok = engine->RequestSetWeatherEnabled(revision, enabled) && ok;
             }
             if (hasPreset) {
-                ok = engine->RequestSetWeatherPreset(presetId) && ok;
+                ok = engine->RequestSetWeatherPreset(revision, presetId) && ok;
             }
             if (hasChannels) {
-                ok = engine->RequestSetWeather(target) && ok;
+                ok = engine->RequestSetWeather(revision, target) && ok;
             }
             if (ok) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
@@ -4148,39 +4075,27 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "missing_item_ref");
                 return;
             }
+            int64_t expectedGuid = 0;
+            if (!pinItem(ref, expectedGuid)) return;
             int32_t lvl = kMaxItemLevel;
             int32_t rar = 2;
             int32_t slots = 2;
             int32_t links = 0;
-            TryGetInt32(root, "level", lvl);
-            TryGetInt32(root, "rarity", rar);
-            TryGetInt32(root, "potentialGemSlots", slots);
-            TryGetInt32(root, "fusionLinks", links);
+            if ((root.Find("level") && !TryGetInt32(root, "level", lvl)) ||
+                (root.Find("rarity") && !TryGetInt32(root, "rarity", rar)) ||
+                (root.Find("potentialGemSlots") && !TryGetInt32(root, "potentialGemSlots", slots)) ||
+                (root.Find("fusionLinks") && !TryGetInt32(root, "fusionLinks", links))) {
+                SendJsonError(s, 400, "Bad Request", "invalid_forge_params");
+                return;
+            }
             lvl = std::clamp(lvl, kMinItemLevel, kMaxItemLevel);
             rar = std::clamp(rar, 0, 3);
             slots = std::clamp(slots, 0, kMaxPotentialGemSlots);
             links = std::clamp(links, 0, kMaxFusionLinks);
 
             std::vector<EditAffixSpec> affixes;
-            if (const JsonValue* arr = root.Find("affixes")) {
-                if (arr->type == JsonValue::Type::Array) {
-                    for (const auto& elem : arr->arrVal) {
-                        if (affixes.size() >= kMaxItemAffixes) break;
-                        if (elem.type != JsonValue::Type::Object) continue;
-                        EditAffixSpec spec{};
-                        TryGetInt64(elem, "guid", spec.guid);
-                        int32_t ex = 0, al = kMaxAffixTier;
-                        if (!TryGetInt32(elem, "exaltStacks", ex)) {
-                            TryGetInt32(elem, "exalt", ex);
-                        }
-                        TryGetInt32(elem, "level", al);
-                        spec.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
-                        spec.level = static_cast<int16_t>(std::clamp(al, kMinAffixTier, kMaxAffixTier));
-                        if (spec.guid != 0) affixes.push_back(spec);
-                    }
-                }
-            }
-            if (engine->RequestForgeGodRoll(ref, static_cast<uint8_t>(lvl), static_cast<uint8_t>(rar),
+            if (!parseAffixes(affixes)) return;
+            if (engine->RequestForgeGodRoll(revision, ref, expectedGuid, static_cast<uint8_t>(lvl), static_cast<uint8_t>(rar),
                                             static_cast<uint8_t>(slots), static_cast<uint8_t>(links), affixes)) {
                 SendJsonOk(s);
             } else {
@@ -4193,7 +4108,11 @@ struct RemoteServer::Impl {
         if (path == "/api/presets/save") {
             BuildPreset p;
             std::string tmp;
-            if (TryGetString(root, "id", tmp)) p.id = tmp;
+            if (root.Find("id") && (!TryGetString(root, "id", p.id) ||
+                                    detail_presets::SanitizePresetId(p.id) != p.id)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_preset_id");
+                return;
+            }
             if (TryGetString(root, "nameZh", tmp)) p.nameZh = detail_presets::Utf8ToWide(tmp);
             if (TryGetString(root, "nameEn", tmp)) p.nameEn = detail_presets::Utf8ToWide(tmp);
             if (TryGetString(root, "descZh", tmp)) p.descZh = detail_presets::Utf8ToWide(tmp);
@@ -4204,35 +4123,29 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "missing_preset_name");
                 return;
             }
-            TryGetBool(root, "hasHeroMeta", p.hasHeroMeta);
-            int32_t i32 = 0;
-            if (TryGetInt32(root, "heroLevel", i32)) p.heroLevel = std::clamp(i32, kMinLevel, kMaxLevel);
-            if (TryGetInt32(root, "activeClassId", i32)) p.activeClassId = std::clamp(i32, 0, kMaxClassId);
-            if (TryGetInt32(root, "gold", i32)) p.gold = std::clamp(i32, 0, kMaxCurrency);
-            TryGetInt64(root, "itemGuid", p.itemGuid);
-            if (TryGetInt32(root, "itemLevel", i32)) p.itemLevel = static_cast<uint8_t>(std::clamp(i32, kMinItemLevel, kMaxItemLevel));
-            if (TryGetInt32(root, "rarity", i32)) p.rarity = static_cast<uint8_t>(std::clamp(i32, 0, 3));
-            if (TryGetInt32(root, "potentialGemSlots", i32)) p.potentialGemSlots = static_cast<uint8_t>(std::clamp(i32, 0, kMaxPotentialGemSlots));
-            if (TryGetInt32(root, "fusionLinks", i32)) p.fusionLinks = static_cast<uint8_t>(std::clamp(i32, 0, kMaxFusionLinks));
-
-            if (const JsonValue* arr = root.Find("affixes")) {
-                if (arr->type == JsonValue::Type::Array) {
-                    for (const auto& elem : arr->arrVal) {
-                        if (p.affixes.size() >= kMaxItemAffixes) break;
-                        if (elem.type != JsonValue::Type::Object) continue;
-                        EditAffixSpec spec{};
-                        TryGetInt64(elem, "guid", spec.guid);
-                        int32_t ex = 0, al = kMaxAffixTier;
-                        if (!TryGetInt32(elem, "exaltStacks", ex)) {
-                            TryGetInt32(elem, "exalt", ex);
-                        }
-                        TryGetInt32(elem, "level", al);
-                        spec.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
-                        spec.level = static_cast<int16_t>(std::clamp(al, kMinAffixTier, kMaxAffixTier));
-                        if (spec.guid != 0) p.affixes.push_back(spec);
-                    }
-                }
+            auto readInt = [&](const char* key, auto& target, int lo, int hi) {
+                if (!root.Find(key)) return true;
+                int32_t n = 0;
+                if (!TryGetInt32(root, key, n) || n < lo || n > hi) return false;
+                target = n;
+                return true;
+            };
+            // Import may replace an existing template. Reject malformed fields
+            // before SavePreset rather than silently storing default values.
+            if ((root.Find("hasHeroMeta") && !TryGetBool(root, "hasHeroMeta", p.hasHeroMeta)) ||
+                (root.Find("itemGuid") && !TryGetInt64(root, "itemGuid", p.itemGuid)) ||
+                !readInt("heroLevel", p.heroLevel, kMinLevel, kMaxLevel) ||
+                !readInt("activeClassId", p.activeClassId, 0, kMaxClassId) ||
+                !readInt("gold", p.gold, 0, kMaxCurrency) ||
+                !readInt("itemLevel", p.itemLevel, kMinItemLevel, kMaxItemLevel) ||
+                !readInt("rarity", p.rarity, 0, 3) ||
+                !readInt("potentialGemSlots", p.potentialGemSlots, 0, kMaxPotentialGemSlots) ||
+                !readInt("fusionLinks", p.fusionLinks, 0, kMaxFusionLinks)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_preset");
+                return;
             }
+
+            if (root.Find("affixes") && !parseAffixes(p.affixes)) return;
 
             std::string savedId;
             if (!PresetsStore::SavePreset(p, &savedId)) {
@@ -4277,7 +4190,24 @@ struct RemoteServer::Impl {
             }
 
             bool applyHeroMeta = false;
-            TryGetBool(root, "applyHeroMeta", applyHeroMeta);
+            if (root.Find("applyHeroMeta") && !TryGetBool(root, "applyHeroMeta", applyHeroMeta)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_hero_meta");
+                return;
+            }
+            // A targeted preset is never a grant. Validate before queueing even hero edits.
+            ItemRefHandle ref{};
+            int64_t expectedGuid = 0;
+            const bool hasRef = root.Find("refIndex") || root.Find("refVersion") || root.Find("expectedGuid");
+            if (hasRef) {
+                if (!TryGetInt32(root, "refIndex", ref.index) || !TryGetInt32(root, "refVersion", ref.version)) {
+                    SendJsonError(s, 400, "Bad Request", "missing_item_ref");
+                    return;
+                }
+                if (!pinItem(ref, expectedGuid)) return;
+            } else if (!p.itemGuid && !(applyHeroMeta && p.hasHeroMeta)) {
+                SendJsonError(s, 400, "Bad Request", "missing_preset_target");
+                return;
+            }
             bool appliedLevel = false;
             bool appliedGold = false;
             bool forged = false;
@@ -4293,12 +4223,8 @@ struct RemoteServer::Impl {
                 }
             }
 
-            int32_t refIdx = 0, refVer = 0;
-            const bool hasRef = TryGetInt32(root, "refIndex", refIdx) &&
-                                TryGetInt32(root, "refVersion", refVer);
             if (hasRef) {
-                ItemRefHandle ref{refIdx, refVer};
-                forged = engine->RequestForgeGodRoll(ref, p.itemLevel, p.rarity,
+                forged = engine->RequestForgeGodRoll(revision, ref, expectedGuid, p.itemLevel, p.rarity,
                                                      p.potentialGemSlots, p.fusionLinks, p.affixes);
                 ok = ok && forged;
             } else if (p.itemGuid != 0) {
@@ -4338,7 +4264,6 @@ struct RemoteServer::Impl {
 
     void HandleClient(SOCKET s) {
         ApplySocketTimeouts(s, kSocketTimeoutMs);
-        RegisterClientSocket(s);
 
         HttpRequest req;
         int errStatus = 400;
@@ -4425,6 +4350,8 @@ struct RemoteServer::Impl {
         ::shutdown(s, SD_BOTH);
         ::closesocket(s);
 
+        // Keep Stop() from destroying the condition variable during notification.
+        std::lock_guard<std::mutex> lock(clientsMu);
         activeClients.fetch_sub(1, std::memory_order_acq_rel);
         clientsCv.notify_all();
     }
@@ -4457,10 +4384,12 @@ struct RemoteServer::Impl {
                          reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
 
             try {
+                RegisterClientSocket(clientSock);
                 std::thread([this, clientSock]() {
                     HandleClient(clientSock);
                 }).detach();
             } catch (...) {
+                UnregisterClientSocket(clientSock);
                 activeClients.fetch_sub(1, std::memory_order_acq_rel);
                 clientsCv.notify_all();
                 ::closesocket(clientSock);
@@ -4894,8 +4823,13 @@ void RemoteServer::Stop() {
     if (impl_->listenSock != INVALID_SOCKET) {
         ::shutdown(impl_->listenSock, SD_BOTH);
         ::closesocket(impl_->listenSock);
-        impl_->listenSock = INVALID_SOCKET;
     }
+    if (impl_->acceptThread.joinable()) impl_->acceptThread.join();
+    impl_->listenSock = INVALID_SOCKET;
+    // Registration is complete before the accept thread exits, even for
+    // connections whose detached worker has yet to start.
+    impl_->ShutdownClientSockets();
+    if (impl_->mdnsThread.joinable()) impl_->mdnsThread.join();
     {
         std::lock_guard<std::mutex> lock(impl_->mdnsMu);
         if (impl_->mdnsSock != INVALID_SOCKET) {
@@ -4905,21 +4839,13 @@ void RemoteServer::Stop() {
         impl_->mdnsJoinedIfaces.clear();
     }
 
-    impl_->CloseAllClientSockets();
-
-    if (impl_->acceptThread.joinable()) {
-        impl_->acceptThread.join();
-    }
-    if (impl_->mdnsThread.joinable()) {
-        impl_->mdnsThread.join();
-    }
-
     {
         std::unique_lock<std::mutex> lock(impl_->clientsMu);
-        impl_->clientsCv.wait_for(lock, std::chrono::seconds(3), [this]() {
+        impl_->clientsCv.wait(lock, [this]() {
             return impl_->activeClients.load(std::memory_order_acquire) == 0;
         });
     }
+    impl_->shortcutsLeaseUntilMs.store(0, std::memory_order_release);
 
     if (impl_->wsaStarted) {
         ::WSACleanup();

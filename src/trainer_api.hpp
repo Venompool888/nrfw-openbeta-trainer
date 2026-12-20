@@ -357,14 +357,14 @@ struct CombatTelemetry {
 
 // --- Wave 2: Safe Restorable QoL Toggles (NEVER bind F8/F9 — reserved for nrfw_zh!) ---
 struct QolToggles {
-    // Verified Build 36823 toggles (restorable on off/exit/crash):
+    // Solo-only toggles. Trait and fishing settings restore on toggle-off or clean exit.
     bool infinitePoise = false;     bool infinitePoiseAvailable = false;    // PoiseComponent+0x20
     bool ignoreItemReqs = false;    bool ignoreItemReqsAvailable = false;   // HeroComponentDebugFlags 0x20
-    bool ignoreTraitReqs = false;   bool ignoreTraitReqsAvailable = false;  // _globals_+0xB9C
+    bool ignoreTraitReqs = false;   bool ignoreTraitReqsAvailable = false;
     bool keepItemsOnDeath = false;  bool keepItemsOnDeathAvailable = false; // HeroComponentDebugFlags 0x02
     bool forceTornDrops = false;    bool forceTornDropsAvailable = false;   // HeroComponentDebugFlags 0x40
-    bool losslessFishing = false;   bool losslessFishingAvailable = false;  // _globals_+0xB9D
-    bool rareOnlyFishing = false;   bool rareOnlyFishingAvailable = false;  // _globals_+0xB9E
+    bool losslessFishing = false;   bool losslessFishingAvailable = false;
+    bool rareOnlyFishing = false;   bool rareOnlyFishingAvailable = false;
     bool instagib = false;          bool instagibAvailable = false;         // HeroComponentDebugFlags 0x08 (solo caution!)
     // Deferred toggles (kept false/*Available=false in live mode until verified):
     bool weightless = false;        bool weightlessAvailable = false;
@@ -442,9 +442,12 @@ enum class AttachError : uint8_t {
     WaitingForWorld = 8,
 };
 
-// F1 through F7 in UI order. Unspecified controls keep their current value.
+// One admission check for F1 through F7 and QoL. Omitted controls keep their current value.
 struct TogglePatch {
     std::optional<bool> lockHp, lockStamina, infiniteFocus, invincible, invisible, infiniteDurability, freeUpgrades;
+    std::optional<bool> infinitePoise, ignoreItemReqs, ignoreTraitReqs, keepItemsOnDeath, forceTornDrops;
+    std::optional<bool> losslessFishing, rareOnlyFishing, instagib, weightless, speedMultEnabled, noFallDamage;
+    std::optional<float> speedMultiplier;
 };
 
 struct LiveSnapshot {
@@ -643,41 +646,41 @@ public:
         uint64_t worldId = 0);
 
     // Wave 2: Finley World Dashboard & Vendors
-    bool RequestRelocateFinley(int32_t spotIndex); // 0..6, rejected unless finley.canRelocate
-    bool RequestRestockFinley();
-    bool RequestTeleportToFinley();
-    bool RequestRestockAllVendors();
+    bool RequestRelocateFinley(uint64_t revision, int32_t spotIndex); // 0..6, rejected unless finley.canRelocate
+    bool RequestRestockFinley(uint64_t revision);
+    bool RequestTeleportToFinley(uint64_t revision);
+    bool RequestRestockAllVendors(uint64_t revision);
 
     // Wave 2: Whispers
     void RequestRefreshWhispers();
-    bool RequestUnlockAllWhispers();
-    bool RequestTeleportToWhisper(int32_t catalogIndex);
+    bool RequestUnlockAllWhispers(uint64_t revision);
+    bool RequestTeleportToWhisper(uint64_t revision, int32_t catalogIndex);
 
     // Wave 2: World Systems (Danos, Time-of-Day, Dynamic Weather)
-    bool RequestFinishDanosProjects();
-    bool RequestSetTimeOfDay(float normalizedTime); // 0.0..1.0
-    bool RequestSetTimeOfDayHour(float hourOfDay);  // 0.0..24.0
-    bool RequestSetClockPaused(bool paused);
-    bool RequestSetWeather(const WeatherSnapshot& target);
-    bool RequestSetWeatherPreset(int32_t presetId); // 0=Auto, 1=Clear, 2=LightRain, 3=HeavyStorm, 4=DenseFog, 5=PlagueSky
-    bool RequestSetWeatherEnabled(bool enabled);
+    bool RequestFinishDanosProjects(uint64_t revision);
+    bool RequestSetTimeOfDay(uint64_t revision, float normalizedTime); // 0.0..1.0
+    bool RequestSetTimeOfDayHour(uint64_t revision, float hourOfDay);  // 0.0..24.0
+    bool RequestSetClockPaused(uint64_t revision, bool paused);
+    bool RequestSetWeather(uint64_t revision, const WeatherSnapshot& target);
+    bool RequestSetWeatherPreset(uint64_t revision, int32_t presetId); // 0=Auto, 1=Clear, 2=LightRain, 3=HeavyStorm, 4=DenseFog, 5=PlagueSky
+    bool RequestSetWeatherEnabled(uint64_t revision, bool enabled);
 
     // Wave 2: Safe Restorable QoL Toggles (NO F8/F9 hotkeys!)
-    void SetInfinitePoise(bool enabled);
-    void SetIgnoreItemReqs(bool enabled);
-    void SetIgnoreTraitReqs(bool enabled);
-    void SetKeepItemsOnDeath(bool enabled);
-    void SetForceTornDrops(bool enabled);
-    void SetLosslessFishing(bool enabled);
-    void SetRareOnlyFishing(bool enabled);
-    void SetInstagib(bool enabled);
-    void SetWeightless(bool enabled);
-    void SetSpeedMultiplier(bool enabled, float multiplier);
-    void SetNoFallDamage(bool enabled);
+    bool SetInfinitePoise(uint64_t revision, bool enabled);
+    bool SetIgnoreItemReqs(uint64_t revision, bool enabled);
+    bool SetIgnoreTraitReqs(uint64_t revision, bool enabled);
+    bool SetKeepItemsOnDeath(uint64_t revision, bool enabled);
+    bool SetForceTornDrops(uint64_t revision, bool enabled);
+    bool SetLosslessFishing(uint64_t revision, bool enabled);
+    bool SetRareOnlyFishing(uint64_t revision, bool enabled);
+    bool SetInstagib(uint64_t revision, bool enabled);
+    bool SetWeightless(uint64_t revision, bool enabled);
+    bool SetSpeedMultiplier(uint64_t revision, bool enabled, float multiplier);
+    bool SetNoFallDamage(uint64_t revision, bool enabled);
 
-    // Wave 2: God-Roll Forge helper (batches EditBagItemStats + SetBagItemAffixes)
-    bool RequestForgeGodRoll(const ItemRefHandle& ref, uint8_t targetLevel,
-                             uint8_t targetRarity, uint8_t potentialGemSlots,
+    // A preset validates stats and affixes together against one selected item.
+    bool RequestForgeGodRoll(uint64_t revision, const ItemRefHandle& ref, int64_t expectedGuid,
+                             uint8_t targetLevel, uint8_t targetRarity, uint8_t potentialGemSlots,
                              uint8_t fusionLinks, const std::vector<EditAffixSpec>& affixes);
 
 private:

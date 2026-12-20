@@ -890,6 +890,205 @@ struct EngineFixture {
 
     }
 
+    void pollFrameChanges() {
+        const auto before = tick();
+        assert(before.writeAllowed && before.inWorld);
+        assert(engine.SetLockHp(before.worldRevision, true));
+        assert(engine.RequestSetLevel(before.worldRevision, 33));
+        // Advance the in-process frame pair at the scheduler yield, without
+        // timing races or changing the application's session checks.
+        int yields = 0;
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        worker.TickOnce([&] {
+            ++yields;
+            verified.frame.put(kOffFrameVerified, uint8_t{1});
+        });
+        const auto recovered = engine.GetSnapshot();
+        assert(recovered.inWorld && recovered.worldRevision == before.worldRevision);
+        assert(yields == 1 && recovered.lockHp && recovered.level == 33);
+        assert(recovered.bagRevision == before.bagRevision);
+
+        frames.link(kOffFramesPredicted, verified.frame);
+        yields = 0;
+        worker.TickOnce([&] {
+            if (++yields == 2) frames.link(kOffFramesPredicted, predicted.frame);
+        });
+        assert(yields == 2 && engine.GetSnapshot().worldRevision == before.worldRevision);
+        assert(engine.GetSnapshot().lockHp);
+
+        // The third failed sample must drop the old batch and controls.
+        assert(engine.RequestSetLevel(before.worldRevision, 40));
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        yields = 0;
+        worker.TickOnce([&] { ++yields; });
+        const auto exhausted = engine.GetSnapshot();
+        assert(yields == 2 && !exhausted.inWorld && !exhausted.lockHp);
+        assert(exhausted.worldRevision != before.worldRevision && worker.commandQueue.empty());
+        assert(verified.currentLevel() == 33 && predicted.currentLevel() == 33);
+
+        verified.frame.put(kOffFrameVerified, uint8_t{1});
+        const auto again = tick();
+        assert(again.writeAllowed && engine.SetLockHp(again.worldRevision, true));
+        session.put(kOffSessionState, 5);
+        yields = 0;
+        worker.TickOnce([&] { ++yields; });
+        assert(yields == 0 && !engine.GetSnapshot().inWorld && !engine.GetSnapshot().lockHp);
+
+        // A rebound session after a transient sample must not inherit edits.
+        session.put(kOffSessionState, kSessionStateRunning);
+        const auto previous = tick();
+        assert(engine.RequestSetLevel(previous.worldRevision, 40));
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        worker.TickOnce([&] {
+            verified.frame.put(kOffFrameVerified, uint8_t{1});
+            session.put(kOffSessionHandleId, 77);
+        });
+        const auto rebound = engine.GetSnapshot();
+        assert(rebound.inWorld && rebound.worldRevision != previous.worldRevision);
+        assert(rebound.level == 33 && worker.commandQueue.empty());
+        // Writes still invalidate on the first inconsistent read.
+        ActiveWorldContext world{};
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        assert(!worker.RefreshWritableWorld(world));
+        verified.frame.put(kOffFrameVerified, uint8_t{1});
+        assert(!worker.RefreshWritableWorld(world) && worker.writeInvalidated);
+        std::puts("PASS transient poll resampling, bounded failure, definite exit, rebound and strict write checks");
+    }
+
+    void soloControls() {
+        Block globalsV, globalsP;
+        verified.frame.link(kOffFrameGlobals, globalsV);
+        const auto partial = tick();
+        assert(partial.realmTime.available && partial.weather.available);
+        assert(!partial.realmTime.writable && !partial.weather.writable && !partial.qol.losslessFishingAvailable);
+        assert(!engine.SetLosslessFishing(partial.worldRevision, true));
+        predicted.frame.link(kOffFrameGlobals, globalsP);
+        globalsP.put(kOffGlobalsRareOnlyFishing, uint8_t{1});
+        auto solo = tick();
+        assert(solo.realmWriteAllowed && solo.qol.ignoreTraitReqsAvailable);
+        TogglePatch mixed{};
+        mixed.lockHp = mixed.losslessFishing = mixed.infinitePoise = true;
+        assert(!engine.SetToggles(solo.worldRevision, mixed)); // unsupported poise vetoes the entire request
+        const auto rejected = tick();
+        assert(!rejected.lockHp && !rejected.qol.losslessFishing && !rejected.qol.infinitePoise);
+        assert(globalsV.data[kOffGlobalsLosslessFishing] == 0);
+        assert(engine.SetIgnoreTraitReqs(solo.worldRevision, true));
+        assert(engine.SetLosslessFishing(solo.worldRevision, true));
+        assert(engine.SetRareOnlyFishing(solo.worldRevision, true));
+        const auto on = tick();
+        assert(on.qol.ignoreTraitReqs && on.qol.losslessFishing && on.qol.rareOnlyFishing);
+        for (auto* block : {&globalsV, &globalsP}) {
+            assert(block->data[kOffGlobalsIgnoreTraitReqs] == 1);
+            assert(block->data[kOffGlobalsLosslessFishing] == 1);
+            assert(block->data[kOffGlobalsRareOnlyFishing] == 1);
+        }
+        assert(engine.SetIgnoreTraitReqs(solo.worldRevision, false));
+        assert(engine.SetLosslessFishing(solo.worldRevision, false));
+        assert(engine.SetRareOnlyFishing(solo.worldRevision, false));
+        const auto off = tick();
+        assert(!off.qol.ignoreTraitReqs && !off.qol.losslessFishing && !off.qol.rareOnlyFishing);
+        for (auto* block : {&globalsV, &globalsP}) {
+            assert(block->data[kOffGlobalsIgnoreTraitReqs] == 0);
+            assert(block->data[kOffGlobalsLosslessFishing] == 0);
+        }
+        assert(globalsV.data[kOffGlobalsRareOnlyFishing] == 0);
+        assert(globalsP.data[kOffGlobalsRareOnlyFishing] == 1);
+        session.put(kOffSessionDefinitionType, 2);
+        const auto readOnly = tick();
+        assert(!readOnly.writeAllowed && !readOnly.isSoloRealm);
+        assert(!readOnly.realmTime.writable && !readOnly.weather.writable && !readOnly.qol.losslessFishingAvailable);
+        quantum.put(kOffQuantumMode, 0);
+        net.link(0, view);
+        const auto shared = tick();
+        assert(shared.coopAvailable && shared.writeAllowed && !shared.realmWriteAllowed);
+        assert(!shared.isSoloRealm && !shared.realmTime.writable && !shared.weather.writable);
+        assert(!shared.qol.ignoreTraitReqsAvailable && !shared.qol.losslessFishingAvailable);
+        assert(!engine.SetLosslessFishing(shared.worldRevision, true));
+        assert(!engine.GetSnapshot().lastActionSuccess && !tick().qol.losslessFishing);
+        net.link(0, localClass);
+        quantum.put(kOffQuantumMode, 1);
+        session.put(kOffSessionDefinitionType, 1);
+        const auto returned = tick();
+        assert(returned.realmWriteAllowed && returned.worldRevision != solo.worldRevision);
+        assert(!engine.SetLosslessFishing(solo.worldRevision, true));
+        assert(!engine.RequestSetTimeOfDayHour(solo.worldRevision, 6));
+        assert(!engine.RequestSetWeatherPreset(solo.worldRevision, 3));
+        assert(!engine.RequestRestockAllVendors(solo.worldRevision));
+        assert(worker.commandQueue.empty());
+        mixed.infinitePoise.reset();
+        assert(engine.SetToggles(returned.worldRevision, mixed));
+        const auto accepted = engine.GetSnapshot();
+        assert(accepted.lockHp && accepted.qol.losslessFishing && accepted.toggleRevision > returned.toggleRevision);
+        assert(tick().qol.losslessFishing && globalsV.data[kOffGlobalsLosslessFishing] == 1);
+        session.put(kOffSessionDefinitionType, 2);
+        const auto disconnected = tick();
+        assert(!disconnected.lockHp && !disconnected.qol.losslessFishing);
+        assert(globalsV.data[kOffGlobalsLosslessFishing] == 0 && globalsP.data[kOffGlobalsLosslessFishing] == 0);
+        std::puts("PASS solo-only capabilities and independent frame restoration after switching off the last control");
+    }
+
+    void forgedItemIdentity() {
+        worker.compIds.inventory = 5;
+        worker.compIds.heroInventory = 6;
+        worker.compIds.equipment = 7;
+        constexpr int64_t weapon = 3531758029158791863LL;
+        constexpr int64_t other = 3950237475393754292LL;
+        for (auto* f : {&verified, &predicted}) {
+            f->items.put(kOffItemDataGuid, weapon);
+            f->items.put(kOffItemCount, uint16_t{1});
+            f->items.put(kOffItemHasStats, uint8_t{1});
+            f->items.put(kOffItemHasEnchantment, uint8_t{1});
+            f->items.put(kOffItemLevel, uint8_t{12});
+        }
+        const auto snap = tick();
+        assert(snap.bagItems.size() == 1 && snap.bagItems[0].itemGuid == weapon);
+        const auto ref = snap.bagItems[0].itemRef;
+        assert(!engine.RequestForgeGodRoll(snap.worldRevision + 1, ref, weapon, 25, 2, 1, 0, {}));
+        assert(!engine.RequestForgeGodRoll(snap.worldRevision, ref, other, 25, 2, 1, 0, {}));
+        assert(worker.commandQueue.empty());
+        // The attributes half of a preset must stay untouched when the
+        // enchantment table cannot resolve an affix.
+        verified.frame.link(kOffFrameArmamentSystem, game);
+        worker.itemTables.cachedGame = game.addr();
+        worker.itemTables.cachedArmamentSys = game.addr();
+        worker.itemTables.ready = true;
+        assert(engine.RequestForgeGodRoll(snap.worldRevision, ref, weapon, 25, 2, 1, 0, {{91, 1, 5}}));
+        assert(!tick().lastActionSuccess);
+        for (auto* f : {&verified, &predicted}) assert(f->items.data[kOffItemLevel] == 12);
+        worker.itemTables.enchGuidToId[91] = 12;
+        worker.itemTables.enchIdToGuid[12] = 91;
+        assert(engine.RequestForgeGodRoll(snap.worldRevision, ref, weapon, 25, 2, 1, 0, {{91, 1, 5}}));
+        const auto forged = tick();
+        assert(forged.lastActionSuccess && forged.bagItems[0].level == 25);
+        assert(forged.bagItems[0].affixCount == 1 && forged.bagItems[0].affixes[0].guid == 91);
+        assert(engine.RequestForgeGodRoll(snap.worldRevision, ref, weapon, 27, 2, 1, 0, {}));
+        for (auto* f : {&verified, &predicted}) f->items.put(kOffItemDataGuid, other);
+        assert(!tick().lastActionSuccess);
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->items.data[kOffItemLevel] == 25 && f->items.data[kOffItemEnchantCount] == 1);
+            f->items.put(kOffItemDataGuid, weapon);
+        }
+        engine.RequestRefreshBag();
+        assert(tick().itemTablesReady);
+        // A registry replacement within the reload backoff window must
+        // invalidate old small IDs before either display or mutation.
+        worker.lastTablesAttemptMs = GetTickCount64();
+        verified.frame.link(kOffFrameArmamentSystem, view);
+        assert(engine.RequestForgeGodRoll(snap.worldRevision, ref, weapon, 30, 2, 1, 0, {{91, 1, 5}}));
+        engine.RequestRefreshBag();
+        const auto reloaded = tick();
+        assert(!reloaded.lastActionSuccess && !reloaded.itemTablesReady);
+        assert(reloaded.bagItems[0].level == 25 && reloaded.bagItems[0].affixes[0].guid == 0);
+        verified.entries.put(kOffIl2CppArrData + 0x10, uintptr_t{0});
+        engine.RequestRefreshBag();
+        const auto unavailable = tick();
+        assert(unavailable.bagItems.empty() && unavailable.bagRevision > reloaded.bagRevision);
+        assert(!engine.RequestForgeGodRoll(snap.worldRevision, ref, weapon, 25, 2, 1, 0, {}));
+        verified.entries.link(kOffIl2CppArrData + 0x10, verified.items);
+        assert(tick().bagItems.size() == 1);
+        std::puts("PASS forge preflight, stale item handles and changed affix registry during backoff");
+    }
+
     void run() {
         checkRejected(0);
         auto solo = tick();
@@ -1038,7 +1237,34 @@ struct EngineFixture {
 
 #include "session_commands.hpp"
 
+void checkDemo() {
+    nrfw::TrainerEngine engine;
+    engine.SetDemoMode(true);
+    auto& worker = *engine.impl_;
+    worker.running = true;
+    worker.TickDemoOnce();
+    const auto demo = engine.GetSnapshot();
+    assert(demo.demoMode && demo.writeAllowed && demo.realmWriteAllowed && demo.isSoloRealm);
+    assert(demo.bagRevision && demo.shortcutsRevision);
+    assert(!worker.proc.IsAttached());
+    assert(engine.RequestSetLevel(demo.worldRevision, 23));
+    assert(engine.SetLockHp(demo.worldRevision, true));
+    assert(engine.SetFreeUpgrades(demo.worldRevision, true));
+    assert(engine.RequestUnlockAllScribeRecipes(demo.worldRevision));
+    worker.TickDemoOnce();
+    const auto updated = engine.GetSnapshot();
+    assert(updated.level == 23 && updated.lockHp && updated.freeUpgrades);
+    assert(!updated.pendingToggleMask && !updated.unlockRecipesInFlight);
+    assert(!worker.proc.IsAttached());
+    engine.Stop();
+    std::puts("PASS demo controls and snapshot revisions work without a game session");
+}
+
 int main() {
+    std::make_unique<nrfw::EngineFixture>()->pollFrameChanges();
+    std::make_unique<nrfw::EngineFixture>()->soloControls();
+    std::make_unique<nrfw::EngineFixture>()->forgedItemIdentity();
+    checkDemo();
     std::make_unique<nrfw::EngineFixture>()->fourPlayers();
     std::make_unique<nrfw::EngineFixture>()->sharedHero();
     nrfw::EngineFixture fixture;

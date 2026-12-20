@@ -21,11 +21,80 @@ export const PERSONAL_TOGGLES = Object.freeze([
 const NON_GAME_ACTIONS = new Set([
   '/api/inventory/refresh', '/api/shortcuts/scan', '/api/shortcuts/refresh',
   '/api/updater/check', '/api/zh-patch/hot-reload', '/api/lang',
+  '/api/whispers/refresh', '/api/presets/save', '/api/presets/delete',
 ]);
 
 export function itemTarget(item) {
   return { refIndex: item.refIndex, refVersion: item.refVersion, expectedGuid: String(item.itemGuid),
     worldRevision: item.worldRevision };
+}
+
+function invalidPreset(field, guid = false) {
+  const message = guid
+    ? t('请用双引号包住完整的 GUID', 'Use the full GUID in double quotes')
+    : t('预设字段无效', 'Invalid preset field');
+  throw Object.assign(new TypeError(message + ' (' + field + ')'), { status: 400, invalidPreset: true });
+}
+
+function presetGuid(value, field) {
+  // JSON.parse may already have rounded an unquoted int64. Stringifying the
+  // rounded number would overwrite a valid preset with a different item.
+  if (!Number.isSafeInteger(value) && !(typeof value === 'string' && /^-?[0-9]{1,19}$/.test(value))) {
+    invalidPreset(field, true);
+  }
+  const guid = BigInt(value);
+  if (BigInt.asIntN(64, guid) !== guid || (!guid && field !== 'itemGuid')) invalidPreset(field, true);
+  return String(guid);
+}
+
+function presetInt(value, field, min, max) {
+  if (typeof value === 'string' && /^[0-9]+$/.test(value)) value = Number(value);
+  if (!Number.isSafeInteger(value) || value < min || value > max) invalidPreset(field);
+  return value;
+}
+
+function normalizePreset(preset) {
+  const payload = { ...preset };
+  if ('itemGuid' in payload) payload.itemGuid = presetGuid(payload.itemGuid, 'itemGuid');
+  for (const [field, min, max] of [
+    ['heroLevel', 1, 60], ['activeClassId', 0, 42], ['gold', 0, 999999999],
+    ['itemLevel', 1, 40], ['rarity', 0, 3], ['potentialGemSlots', 0, 4], ['fusionLinks', 0, 2],
+  ]) {
+    if (field in payload) payload[field] = presetInt(payload[field], field, min, max);
+  }
+  if ('affixes' in payload) {
+    if (!Array.isArray(payload.affixes) || payload.affixes.length > 6) invalidPreset('affixes');
+    payload.affixes = payload.affixes.map((af) => {
+      if (!af || typeof af !== 'object') invalidPreset('affixes');
+      const guid = presetGuid(af.guid, 'affix.guid');
+      const level = 'level' in af ? presetInt(af.level, 'level', 1, 10) : 10;
+      // Native files use exalt, exported web files can include both names.
+      const exalt = 'exalt' in af ? presetInt(af.exalt, 'exalt', 0, 3) : 0;
+      const exaltStacks = 'exaltStacks' in af ? presetInt(af.exaltStacks, 'exaltStacks', 0, 3) : exalt;
+      if ('exalt' in af && exaltStacks !== exalt) invalidPreset('exaltStacks');
+      return { guid, level, exaltStacks };
+    });
+  }
+  return payload;
+}
+
+// Item capabilities come from the host catalogue. Category alone cannot tell
+// a non-stackable consumable from a stack or a fixed rarity from an editable one.
+export function itemCapabilities(item, live = {}) {
+  const raw = item?.cap || {};
+  const cat = Number(item?.cat ?? 15);
+  const gear = cat >= 0 && cat <= 6;
+  const stats = raw.stats ?? raw.hasStatsAndDurability ?? (gear || cat === 12 || !!(live.hasStats || live.hasDurability || live.hasEnchantment));
+  const enchantable = raw.enchantable ?? raw.isEnchantable ?? (gear || !!live.hasEnchantment);
+  const stackable = !stats && !live.hasWeapon && (raw.stackable ?? raw.isStackable ?? (item?.maxStack == null || item.maxStack > 1));
+  const maxRarity = raw.maxRarity ?? raw.maxSafeForcedRarity ?? (enchantable ? 2 : -1);
+  const potential = raw.potential ?? raw.usesPotential ?? (gear && cat !== 6 && !item?.isUnique);
+  return {
+    stackable, enchantable, stats, potential, maxRarity,
+    canSetRarity: enchantable && !item?.isUnique && maxRarity > 0,
+    links: raw.links ?? raw.canAddFusionLinks ?? (potential && cat !== 1),
+    sockets: raw.sockets ?? raw.canHaveSockets ?? (gear && cat !== 6),
+  };
 }
 
 function stripTrailingSlash(url) {
@@ -249,16 +318,19 @@ export class TrainerApiClient {
 
   async _postAction(path, body = {}) {
     try {
+      if (path === '/api/presets/save') body = normalizePreset(body);
       if (!NON_GAME_ACTIONS.has(path)) {
         const snap = this.lastSnapshot;
-        if (!snap?.writeAllowed || !Number.isSafeInteger(snap.worldRevision)) {
+        if (!snap?.writeAllowed || !Number.isSafeInteger(snap.worldRevision) || snap.worldRevision <= 0) {
           const err = new Error(snap?.writeAllowed === false
             ? snap.statusMessage : 'Read only · 请连接新版修改器 / Connect to an updated trainer');
           err.status = 409;
           throw err;
         }
         if (!snap.realmWriteAllowed && (path === '/api/shortcuts/trigger' || path === '/api/shortcuts/close' ||
-            (path === '/api/toggles' && Object.hasOwn(body, 'freeUpgrades')))) {
+            path === '/api/qol' || path.startsWith('/api/world/') || path.startsWith('/api/finley/') ||
+            path.startsWith('/api/whispers/') ||
+            (path === '/api/toggles' && Object.keys(body).some(k => k !== 'worldRevision' && !PERSONAL_TOGGLES.includes(k))))) {
           const err = new Error(t('会影响共享王国的操作仅限单人', 'World changes require a solo realm.'));
           err.status = 409;
           throw err;
@@ -271,16 +343,19 @@ export class TrainerApiClient {
         body = { ...body, worldRevision: snap.worldRevision };
       }
       const data = await this._fetchJson(path, { method: 'POST', body });
-      if (data && data.ok === false) {
-        this._emit('toast', { ok: false, message: data.error || data.message || 'Action failed', path });
+      if (data?.ok !== true) {
+        throw new Error(data?.error || data?.message || t('操作未获确认', 'Action not acknowledged'));
       }
       return data;
     } catch (err) {
       if (!err.authRequired) {
         this._emit('error', err);
-        const message = err.message === 'free_upgrades_unavailable'
-          ? t('F7 暂不可用，请进入受支持的离线单人王国', 'F7 unavailable. Enter a supported offline realm.')
-          : err.message || 'Request failed';
+        const messages = {
+          free_upgrades_unavailable: t('F7 暂不可用，请进入受支持的离线单人王国', 'F7 unavailable. Enter a supported offline realm.'),
+          qol_toggle_unavailable: t('该功能当前不可用，请进入离线单人王国', 'Unavailable in current realm state'),
+          request_rejected: t('请求被引擎拒绝，请检查当前角色与王国状态', 'Request rejected. Check the current character and realm.'),
+        };
+        const message = messages[err.message] || err.message || 'Request failed';
         this._emit('toast', { ok: false, message, path });
       }
       throw err;
@@ -894,16 +969,7 @@ export class TrainerApiClient {
   }
 
   savePreset(preset) {
-    const payload = { ...(preset || {}) };
-    if (payload.itemGuid !== undefined) payload.itemGuid = String(payload.itemGuid ?? '0');
-    if (Array.isArray(payload.affixes)) {
-      payload.affixes = payload.affixes.map((af) => ({
-        guid: String(af.guid ?? '0'),
-        exaltStacks: Number(af.exaltStacks ?? af.exalt ?? 0) || 0,
-        level: Number(af.level) || 10,
-      }));
-    }
-    return this._postAction('/api/presets/save', payload);
+    return this._postAction('/api/presets/save', preset);
   }
 
   deletePreset(id) {

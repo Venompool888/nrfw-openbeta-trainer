@@ -85,6 +85,55 @@ controlled[2].resolve({ ok: true, toggleRevision: 6 });
 await third;
 assert.equal(controlled.length, 3);
 
+// The catalogue can be maintained without entering a realm. Applying a preset
+// still edits the game, and realm-wide actions must never send a co-op POST.
+const offline = new TrainerApiClient({ pin: '' });
+offline._fetchJson = api._fetchJson;
+await offline.savePreset({ nameEn: 'Test', itemGuid: '4447920109930538643' });
+await offline.deletePreset('test');
+await offline.refreshWhispers();
+assert.deepEqual(sent.slice(-3).map(({ path }) => path),
+  ['/api/presets/save', '/api/presets/delete', '/api/whispers/refresh']);
+await assert.rejects(offline.applyPreset({ id: 'test' }), { status: 409 });
+offline._handleSnapshot({ worldRevision: 12, writeAllowed: true, realmWriteAllowed: false });
+const count = sent.length;
+for (const op of [() => offline.restockVendors(), () => offline.setWorldWeather({ preset: 3 }),
+  () => offline.setWorldTime({ paused: true }), () => offline.unlockAllWhispers(),
+  () => offline.setQol({ infinitePoise: true })]) {
+  await assert.rejects(op(), { status: 409 });
+}
+assert.equal(sent.length, count);
+// Never round an imported item or affix through JS Number, or convert a
+// malformed number into a default before the host can validate it.
+for (const invalid of [
+  JSON.parse('{"itemGuid":1803458902118588703}'),
+  JSON.parse('{"affixes":[{"guid":2322257165694503480}]}'),
+  { itemGuid: '123junk' }, { itemGuid: '9223372036854775808' }, { itemGuid: null },
+  { itemLevel: '4x' }, { itemLevel: 41 }, { rarity: null }, { rarity: 0.5 }, { fusionLinks: false },
+  { potentialGemSlots: -1 }, { heroLevel: 0 }, { activeClassId: [] }, { gold: '1e3' },
+  { affixes: null }, { affixes: [{ guid: '0' }] }, { affixes: [{ guid: '42', level: 'oops' }] },
+  { affixes: [{ guid: '42', exalt: null }] }, { affixes: [{ guid: '42', exaltStacks: 4 }] },
+  { affixes: [{ guid: '42', exalt: 2, exaltStacks: 1 }] }, { affixes: Array(7).fill({ guid: 42 }) },
+  { affixes: [{ guid: '-9223372036854775809' }] },
+]) {
+  await assert.rejects(offline.savePreset({ nameEn: 'Rejected', ...invalid }), { status: 400 });
+}
+assert.equal(sent.length, count);
+await offline.savePreset({ nameEn: 'Valid', itemGuid: '1803458902118588703', rarity: 0,
+  affixes: [{ guid: '2322257165694503480', level: '3', exalt: 0 }, { guid: 34, exalt: 2, exaltStacks: 2 }] });
+assert.deepEqual(sent.at(-1).body, { nameEn: 'Valid', itemGuid: '1803458902118588703', rarity: 0,
+  affixes: [{ guid: '2322257165694503480', level: 3, exaltStacks: 0 }, { guid: '34', level: 10, exaltStacks: 2 }] });
+const edges = { nameEn: 'Edges', itemGuid: '9223372036854775807', heroLevel: 60, activeClassId: 0,
+  gold: 999999999, affixes: [{ guid: '-9223372036854775808', level: 1, exaltStacks: 3 }] };
+await offline.savePreset(edges);
+assert.deepEqual(sent.at(-1).body, edges);
+const toasts = [];
+offline.on('toast', toast => toasts.push(toast));
+offline._fetchJson = async () => ({ ok: false, error: 'preset_save_failed' });
+await assert.rejects(offline.savePreset({ nameEn: 'Test' }), /preset_save_failed/);
+assert.equal(toasts.length, 1);
+assert.equal(toasts[0].ok, false);
+
 // Check the files actually shipped to desktop and Android.
 const read = (name) => fs.readFileSync(new URL('../' + name, import.meta.url));
 const pack = read('src/web_assets.pak');

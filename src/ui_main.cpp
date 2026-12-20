@@ -1276,6 +1276,16 @@ private:
                         : DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
+    static std::wstring ComboItemText(HWND combo, WPARAM row) {
+        const auto len = SendMessageW(combo, CB_GETLBTEXTLEN, row, 0);
+        if (len <= 0) return {};
+        std::wstring text(static_cast<size_t>(len) + 1, L'\0');
+        const auto copied = SendMessageW(combo, CB_GETLBTEXT, row, reinterpret_cast<LPARAM>(text.data()));
+        if (copied < 0) return {};
+        text.resize(static_cast<size_t>(copied));
+        return text;
+    }
+
     void PaintDarkComboBox(HWND hwnd) {
         PAINTSTRUCT ps{};
         HDC targetDc = BeginPaint(hwnd, &ps);
@@ -1321,8 +1331,7 @@ private:
         const int ctlId = GetDlgCtrlID(hwnd);
         const LRESULT sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
         if (sel >= 0) {
-            wchar_t text[256]{};
-            SendMessageW(hwnd, CB_GETLBTEXT, static_cast<WPARAM>(sel), reinterpret_cast<LPARAM>(text));
+            const auto text = ComboItemText(hwnd, static_cast<WPARAM>(sel));
             COLORREF txtCol = kTextPrimary;
             if (!enabled) {
                 txtCol = kTextMuted;
@@ -1332,7 +1341,7 @@ private:
                 txtCol = RarityColor(static_cast<uint8_t>(sel - 1));
             }
             RECT txtRc = { S(7), 0, std::max(S(14), w - S(20)), h };
-            DrawTextStyled(drawDc, text, txtRc, venompoolFonts_.small, txtCol,
+            DrawTextStyled(drawDc, text.c_str(), txtRc, venompoolFonts_.small, txtCol,
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
@@ -2304,7 +2313,17 @@ private:
         PollAllSnapshots();
     }
 
+    void CancelWorldDrag() {
+        if (!finleyWorldView_.IsDragging()) return;
+        finleyWorldView_.CancelDrag();
+        if (GetCapture() == hwnd_) ReleaseCapture();
+    }
+
     void SwitchTab(ActiveTab tab) {
+        if (activeTab_ == ActiveTab::Finley && tab != activeTab_) {
+            CancelWorldDrag();
+            finleyWorldView_.OnMouseLeave();
+        }
         activeTab_ = tab;
         buttonMeta_[ID_TAB_CORE].active      = (tab == ActiveTab::Core);
         buttonMeta_[ID_TAB_FINLEY].active    = (tab == ActiveTab::Finley);
@@ -3035,7 +3054,8 @@ private:
             const int rx = M + leftW + colGap;
 
             int ly = contentTop;
-            const bool compactH = (contentH < S(620));
+            const int fullHeight = S(96) + S(44) + S(190) + S(104) + 4 * S(7) + S(170);
+            const bool compactH = (contentH < fullHeight);
             const int vGap = compactH ? S(5) : S(7);
             const int vitalsH = compactH ? S(80) : S(96);
             layout_.vitalsCard = { lx, ly, lx + leftW, ly + vitalsH };
@@ -3455,8 +3475,12 @@ private:
 
                 // Mode 1: Affix Editor (stacked cleanly: top current 6 affixes, bottom 1,010 search)
                 {
-                    const int detH = std::max(S(300), contentBottom - detTop);
-                    const int curListH = std::max(S(96), (detH - S(160)) * 42 / 100);
+                    // Reserve both button rows and split the remaining space
+                    // between two scrollable lists even at minimum height.
+                    const int rAffBot = contentBottom - S(10) - rowH;
+                    const int listSpace = rAffBot - S(7) - detTop - S(38) - S(26)
+                                        - S(6) - rowH - S(14) - S(6) - rowH - S(6);
+                    const int curListH = std::max(S(48), listSpace * 45 / 100);
                     const int r0 = detTop + S(38);
                     const int wClr = S(46);
                     MoveWindow(hBtnAffixClear_, inR - wClr, r0, wClr, S(22), TRUE);
@@ -3494,13 +3518,12 @@ private:
                                layout_.affixSearchFrame.left + S(4), rSearch + S(5),
                                (layout_.affixSearchFrame.right - layout_.affixSearchFrame.left) - S(8), rowH - S(8), TRUE);
 
-                    const int rAffBot = contentBottom - S(10) - rowH;
                     const int halfGap = S(8);
                     const int halfW = (inW - halfGap) / 2;
                     MoveWindow(hBtnAffixAdd_,     inL, rAffBot, halfW, rowH, TRUE);
                     MoveWindow(hBtnAffixReplace_, inL + halfW + halfGap, rAffBot, inW - halfW - halfGap, rowH, TRUE);
 
-                    layout_.catAffixListFrame = { inL, rSearch + rowH + S(6), inR, std::max<LONG>(rSearch + rowH + S(60), rAffBot - S(7)) };
+                    layout_.catAffixListFrame = { inL, rSearch + rowH + S(6), inR, rAffBot - S(7) };
                     MoveWindow(hListCatalogAffixes_,
                                layout_.catAffixListFrame.left + 1, layout_.catAffixListFrame.top + 1,
                                (layout_.catAffixListFrame.right - layout_.catAffixListFrame.left) - 2,
@@ -4475,6 +4498,8 @@ private:
         nrfw::LiveSnapshot next = moonknightEngine_.GetSnapshot();
         const bool worldChanged = next.worldRevision != snapshot_.worldRevision;
         if (worldChanged) {
+            CancelWorldDrag();
+            lastObservedFinleySpot_ = -99;
             HideQuantityPopover();
             selectedBagRef_ = {};
             workingAffixes_.clear();
@@ -6201,8 +6226,7 @@ private:
         bool warn;
     };
 
-    std::array<QolItemDesc, 8> GetQolItems() const noexcept {
-        const auto& q = snapshot_.qol;
+    static std::array<QolItemDesc, 8> GetQolItems(const nrfw::QolToggles& q) noexcept {
         return {{
             { L"无限韧性",   L"Infinite Poise",   q.infinitePoise,    q.infinitePoiseAvailable,    false },
             { L"无视装备需求", L"Ignore Item Req", q.ignoreItemReqs,   q.ignoreItemReqsAvailable,   false },
@@ -6220,12 +6244,12 @@ private:
         if (rc.right <= rc.left || rc.bottom <= rc.top) return;
         DrawRoundRect(hdc, rc, S(10), kBgCard, CLR_INVALID, 0);
 
-        const auto items = GetQolItems();
+        const auto items = GetQolItems(snapshot_.qol);
         int onCount = 0;
         for (const auto& it : items) if (it.on) ++onCount;
 
         wchar_t subBuf[48]{};
-        std::swprintf(subBuf, 48, isEn_ ? L"%d / 8 Active · Safe" : L"已开启 %d / 8 · 安全可还原", onCount);
+        std::swprintf(subBuf, 48, isEn_ ? L"%d / 8 Active · Solo" : L"已开启 %d / 8 · 限单人", onCount);
         const int padX = S(12);
         DrawTextStyled(hdc, T(L"体验增强 · QoL 开关", L"Safe QoL Toggles"),
                        { rc.left + padX, rc.top + S(6), rc.left + S(190), rc.top + S(25) },
@@ -6264,45 +6288,52 @@ private:
     }
 
     void ToggleQolIndex(int idx) {
-        const auto items = GetQolItems();
         if (idx < 0 || idx >= 8) return;
-        if (!items[static_cast<size_t>(idx)].avail) {
-            SetToast(T(L"请先进入游戏世界且等待引擎就绪后再开启此 QoL 开关",
-                       L"Enter the game world first to toggle this QoL option"), false);
+        const auto latest = moonknightEngine_.GetSnapshot();
+        const auto item = GetQolItems(latest.qol)[static_cast<size_t>(idx)];
+        if (!snapshot_.realmWriteAllowed || !latest.realmWriteAllowed ||
+            latest.worldRevision != snapshot_.worldRevision || (!item.avail && !item.on)) {
+            SetToast(T(L"请在单人王国中等待此开关就绪", L"Wait for this toggle in a solo realm."), false);
             return;
         }
-        const bool next = !items[static_cast<size_t>(idx)].on;
+        nrfw::TogglePatch patch{};
+        const bool next = !item.on;
         switch (idx) {
-            case 0: moonknightEngine_.SetInfinitePoise(next);    break;
-            case 1: moonknightEngine_.SetIgnoreItemReqs(next);   break;
-            case 2: moonknightEngine_.SetIgnoreTraitReqs(next);  break;
-            case 3: moonknightEngine_.SetKeepItemsOnDeath(next); break;
-            case 4: moonknightEngine_.SetForceTornDrops(next);   break;
-            case 5: moonknightEngine_.SetLosslessFishing(next);  break;
-            case 6: moonknightEngine_.SetRareOnlyFishing(next);  break;
-            case 7: moonknightEngine_.SetInstagib(next);         break;
-            default: break;
+            case 0: patch.infinitePoise = next; break;
+            case 1: patch.ignoreItemReqs = next; break;
+            case 2: patch.ignoreTraitReqs = next; break;
+            case 3: patch.keepItemsOnDeath = next; break;
+            case 4: patch.forceTornDrops = next; break;
+            case 5: patch.losslessFishing = next; break;
+            case 6: patch.rareOnlyFishing = next; break;
+            case 7: patch.instagib = next; break;
         }
+        if (!moonknightEngine_.SetToggles(latest.worldRevision, patch)) return;
+        PollAllSnapshots();
         InvalidateRect(hwnd_, &layout_.qolCard, FALSE);
     }
 
-    void RefreshPresetsCombo() {
+    void RefreshPresetsCombo(std::string selectId = {}) {
+        if (hComboPresets_ && selectId.empty()) {
+            const auto prev = SendMessageW(hComboPresets_, CB_GETCURSEL, 0, 0);
+            if (prev >= 0 && static_cast<size_t>(prev) < presetsList_.size())
+                selectId = presetsList_[static_cast<size_t>(prev)].id;
+        }
         presetsList_ = nrfw::PresetsStore::ListPresets(true);
         if (!hComboPresets_) return;
-        const int prev = static_cast<int>(SendMessageW(hComboPresets_, CB_GETCURSEL, 0, 0));
         SendMessageW(hComboPresets_, CB_RESETCONTENT, 0, 0);
+        LRESULT selected = selectId.empty() ? 0 : -1;
         for (const auto& p : presetsList_) {
             std::wstring label = isEn_ ? p.nameEn : p.nameZh;
             if (!p.isBuiltin) label = L"★ " + label;
-            SendMessageW(hComboPresets_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            LRESULT row = SendMessageW(hComboPresets_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            if (p.id == selectId) selected = row;
         }
-        if (!presetsList_.empty()) {
-            const int sel = (prev >= 0 && static_cast<size_t>(prev) < presetsList_.size()) ? prev : 0;
-            SendMessageW(hComboPresets_, CB_SETCURSEL, sel, 0);
-        }
+        SendMessageW(hComboPresets_, CB_SETCURSEL, selected, 0);
     }
 
     void ExecutePresetForge(bool grantNew) {
+        if (!CanEditHero()) return;
         if (!hComboPresets_ || presetsList_.empty()) return;
         const int sel = static_cast<int>(SendMessageW(hComboPresets_, CB_GETCURSEL, 0, 0));
         if (sel < 0 || static_cast<size_t>(sel) >= presetsList_.size()) return;
@@ -6321,8 +6352,8 @@ private:
             req.level = p.itemLevel;
             req.overrideRarity = true;
             req.rarity = p.rarity;
-            moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req);
-            SetToast((isEn_ ? L"Granted preset item: " : L"已发送预设物品: ") + (isEn_ ? p.nameEn : p.nameZh), true);
+            if (!RequestCatalogGrant(req)) return;
+            SetToast((isEn_ ? L"Requested preset item: " : L"已请求生成预设物品: ") + (isEn_ ? p.nameEn : p.nameZh), true);
             return;
         }
         const auto* bagItem = GetSelectedBagItem();
@@ -6330,9 +6361,12 @@ private:
             SetToast(T(L"请先在左侧物品栏选中一件可锻造装备", L"Select a gear tile on the left first"), false);
             return;
         }
-        moonknightEngine_.RequestForgeGodRoll(bagItem->itemRef, p.itemLevel, p.rarity,
-                                              p.potentialGemSlots, p.fusionLinks, p.affixes);
-        SetToast((isEn_ ? L"Forged God-Roll preset: " : L"已一键锻造预设: ") + (isEn_ ? p.nameEn : p.nameZh), true);
+        if (!moonknightEngine_.RequestForgeGodRoll(snapshot_.worldRevision, bagItem->itemRef, bagItem->itemGuid,
+                                                 p.itemLevel, p.rarity, p.potentialGemSlots, p.fusionLinks, p.affixes)) {
+            SetToast(T(L"无法提交锻造请求，请核对角色和装备", L"Forge request rejected. Check your character and item."), false);
+            return;
+        }
+        SetToast((isEn_ ? L"Requested preset forge: " : L"已请求锻造预设: ") + (isEn_ ? p.nameEn : p.nameZh), true);
     }
 
     void SaveCurrentItemAsPreset() {
@@ -6357,11 +6391,9 @@ private:
                 p.affixes.push_back({ bagItem->affixes[i].guid, bagItem->affixes[i].exaltStacks, bagItem->affixes[i].level });
             }
         }
-        if (nrfw::PresetsStore::SavePreset(p)) {
-            RefreshPresetsCombo();
-            if (hComboPresets_ && !presetsList_.empty()) {
-                SendMessageW(hComboPresets_, CB_SETCURSEL, static_cast<WPARAM>(presetsList_.size() - 1), 0);
-            }
+        std::string savedId;
+        if (nrfw::PresetsStore::SavePreset(p, &savedId)) {
+            RefreshPresetsCombo(savedId);
             SetToast(T(L"已保存当前装备为 JSON 预设", L"Saved current item as JSON preset"), true);
         } else {
             SetToast(T(L"保存预设失败", L"Failed to save preset"), false);
@@ -6400,29 +6432,36 @@ private:
     }
 
     void HandleFinleyAction(const FinleyWorldView::ActionEvent& ev) {
+        const auto revision = snapshot_.worldRevision;
+        const bool timeReady = snapshot_.realmWriteAllowed && snapshot_.realmTime.available && snapshot_.realmTime.writable;
+        const bool weatherReady = snapshot_.realmWriteAllowed && snapshot_.weather.available && snapshot_.weather.writable;
+        bool accepted = false;
         switch (ev.kind) {
             case FinleyWorldView::ActionKind::RestockAll:
-                moonknightEngine_.RequestRestockAllVendors();
-                SetToast(T(L"已发送补货请求（芬利与全部商人）", L"Restock request sent for Finley & all vendors"), true);
+                accepted = snapshot_.realmWriteAllowed && (snapshot_.vendorsCanRestock || snapshot_.finley.canRestock)
+                           && moonknightEngine_.RequestRestockAllVendors(revision);
+                if (accepted) SetToast(T(L"已发送补货请求（芬利与全部商人）", L"Restock request sent for Finley & all vendors"), true);
                 break;
             case FinleyWorldView::ActionKind::SetTimeNormalized:
-                moonknightEngine_.RequestSetTimeOfDay(ev.floatVal);
+                accepted = timeReady && moonknightEngine_.RequestSetTimeOfDay(revision, ev.floatVal);
                 break;
             case FinleyWorldView::ActionKind::ToggleClockPause:
-                moonknightEngine_.RequestSetClockPaused(ev.boolVal);
+                accepted = timeReady && moonknightEngine_.RequestSetClockPaused(revision, ev.boolVal);
                 break;
             case FinleyWorldView::ActionKind::SetWeatherPreset:
-                moonknightEngine_.RequestSetWeatherPreset(ev.intVal);
+                accepted = weatherReady && moonknightEngine_.RequestSetWeatherPreset(revision, ev.intVal);
                 break;
             case FinleyWorldView::ActionKind::ToggleDynamicWeather:
-                moonknightEngine_.RequestSetWeatherEnabled(ev.boolVal);
+                accepted = weatherReady && moonknightEngine_.RequestSetWeatherEnabled(revision, ev.boolVal);
                 break;
             case FinleyWorldView::ActionKind::ShowInfoToast:
                 SetToast(ev.toastMsg, ev.toastOk);
-                break;
+                return;
             default:
-                break;
+                return;
         }
+        if (!accepted) SetToast(T(L"操作未提交，请在单人王国中等待功能就绪",
+                                  L"Request rejected. Wait until this action is available in a solo realm."), false);
         if (activeTab_ == ActiveTab::Finley) InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
     }
 
@@ -6441,8 +6480,17 @@ private:
         addTab("tab_updates", L"升级与伴侣", L"Updates & Companion", L"update lan qr web studio zh",      L"Ctrl+5", ActiveTab::Updates);
 
         // 2. F1-F7 Toggles (never F8/F9!)
+        auto forSession = [this, revision = snapshot_.worldRevision](auto fn) {
+            return [this, revision, fn]() {
+                if (revision != snapshot_.worldRevision) {
+                    SetToast(T(L"会话已切换，请重新确认", L"Session changed. Check your character."), false);
+                    return;
+                }
+                fn();
+            };
+        };
         auto addHk = [&](const char* id, const wchar_t* zh, const wchar_t* en, const wchar_t* kw, const wchar_t* hk, int ctrlId) {
-            cmds.push_back({ id, L"热键开关", L"Toggle", zh, en, L"开启/关闭", L"Toggle", kw, hk, [this, ctrlId]() { ToggleFeature(ctrlId); } });
+            cmds.push_back({ id, L"热键开关", L"Toggle", zh, en, L"开启/关闭", L"Toggle", kw, hk, forSession([this, ctrlId]() { ToggleFeature(ctrlId); }) });
         };
         addHk("hk_hp",   L"实时锁血",   L"Lock HP",         L"hp health god",  L"F1", ID_TOGGLE_HP);
         addHk("hk_sta",  L"实时锁体力", L"Lock Stamina",    L"stamina sta",    L"F2", ID_TOGGLE_STAMINA);
@@ -6453,41 +6501,51 @@ private:
         addHk("hk_f7",   L"升级附魔建造免费", L"Free Upgrades & Danos", L"free upgrade enchant danos", L"F7", ID_TOGGLE_FREE_UPGRADES);
 
         // 3. QoL Toggles
-        const auto qols = GetQolItems();
+        const auto qols = GetQolItems(snapshot_.qol);
         for (int i = 0; i < 8; ++i) {
             cmds.push_back({
                 "qol_" + std::to_string(i), L"体验增强", L"QoL",
                 qols[static_cast<size_t>(i)].zh, qols[static_cast<size_t>(i)].en,
-                L"安全可还原", L"Safe restorable", L"qol toggle", L"QoL",
-                [this, i]() { ToggleQolIndex(i); }
+                L"仅限单人王国", L"Solo realms only", L"qol toggle", L"QoL",
+                forSession([this, i]() { ToggleQolIndex(i); })
             });
         }
 
         // 4. Finley & World Actions
+        using WorldAction = FinleyWorldView::ActionKind;
+        auto worldAction = [&](WorldAction kind, int value = 0) {
+            return forSession([this, kind, value]() {
+                FinleyWorldView::ActionEvent ev;
+                ev.kind = kind;
+                if (kind == WorldAction::SetTimeNormalized) ev.floatVal = value / 24.f;
+                else ev.intVal = value;
+                HandleFinleyAction(ev);
+            });
+        };
         cmds.push_back({
             "restock_all", L"世界指令", L"World",
             L"补货芬利与全部商人", L"Restock Finley & All Vendors",
             L"刷新所有商店库存", L"Force restock vendors", L"finley restock vendor shop", L"CTA",
-            [this]() { moonknightEngine_.RequestRestockAllVendors(); }
+            worldAction(WorldAction::RestockAll)
         });
-        cmds.push_back({ "tod_dawn",  L"时间", L"Time", L"切换至黎明 (06:00)", L"Time → Dawn",  L"06:00", L"06:00", L"time dawn morning",  L"06:00", [this]() { moonknightEngine_.RequestSetTimeOfDay(0.25f); } });
-        cmds.push_back({ "tod_noon",  L"时间", L"Time", L"切换至正午 (12:00)", L"Time → Noon",  L"12:00", L"12:00", L"time noon day",      L"12:00", [this]() { moonknightEngine_.RequestSetTimeOfDay(0.50f); } });
-        cmds.push_back({ "tod_dusk",  L"时间", L"Time", L"切换至黄昏 (18:00)", L"Time → Dusk",  L"18:00", L"18:00", L"time dusk evening",  L"18:00", [this]() { moonknightEngine_.RequestSetTimeOfDay(0.75f); } });
-        cmds.push_back({ "tod_night", L"时间", L"Time", L"切换至深夜 (01:00)", L"Time → Night", L"01:00", L"01:00", L"time night dark",    L"01:00", [this]() { moonknightEngine_.RequestSetTimeOfDay(0.04f); } });
+        cmds.push_back({ "tod_dawn",  L"时间", L"Time", L"切换至黎明 (06:00)", L"Time → Dawn",  L"06:00", L"06:00", L"time dawn morning",  L"06:00", worldAction(WorldAction::SetTimeNormalized, 6) });
+        cmds.push_back({ "tod_noon",  L"时间", L"Time", L"切换至正午 (12:00)", L"Time → Noon",  L"12:00", L"12:00", L"time noon day",      L"12:00", worldAction(WorldAction::SetTimeNormalized, 12) });
+        cmds.push_back({ "tod_dusk",  L"时间", L"Time", L"切换至黄昏 (18:00)", L"Time → Dusk",  L"18:00", L"18:00", L"time dusk evening",  L"18:00", worldAction(WorldAction::SetTimeNormalized, 18) });
+        cmds.push_back({ "tod_night", L"时间", L"Time", L"切换至深夜 (01:00)", L"Time → Night", L"01:00", L"01:00", L"time night dark",    L"01:00", worldAction(WorldAction::SetTimeNormalized, 1) });
         cmds.push_back({
             "wx_clear", L"天气", L"Weather", L"天气 → 晴朗", L"Weather → Clear",
             L"关闭雨雾", L"Clear sky", L"weather clear sun", L"WX",
-            [this]() { moonknightEngine_.RequestSetWeatherPreset(1); }
+            worldAction(WorldAction::SetWeatherPreset, 1)
         });
         cmds.push_back({
             "wx_rain", L"天气", L"Weather", L"天气 → 小雨", L"Weather → Rain",
             L"开启细雨", L"Light rain", L"weather rain", L"WX",
-            [this]() { moonknightEngine_.RequestSetWeatherPreset(2); }
+            worldAction(WorldAction::SetWeatherPreset, 2)
         });
         cmds.push_back({
             "wx_storm", L"天气", L"Weather", L"天气 → 暴风雨", L"Weather → Storm",
             L"雷暴天气", L"Heavy storm", L"weather storm thunder", L"WX",
-            [this]() { moonknightEngine_.RequestSetWeatherPreset(3); }
+            worldAction(WorldAction::SetWeatherPreset, 3)
         });
 
         // 5. All 7 Finley Spots
@@ -6527,17 +6585,30 @@ private:
         }
 
         // 7. Presets & Utilities
+        const auto* item = GetSelectedBagItem();
+        const auto guid = item ? item->itemGuid : 0;
         for (size_t i = 0; i < presetsList_.size(); ++i) {
             const auto& p = presetsList_[i];
             cmds.push_back({
                 "pre_" + p.id, L"极品预设", L"Preset",
                 p.nameZh, p.nameEn, p.descZh, p.descEn,
                 L"preset forge godroll build", L"FORGE",
-                [this, i]() {
+                forSession([this, id = p.id, ref = selectedBagRef_, guid]() {
                     SwitchTab(ActiveTab::Items);
-                    if (hComboPresets_) SendMessageW(hComboPresets_, CB_SETCURSEL, i, 0);
+                    const auto* current = GetSelectedBagItem();
+                    if (!current || current->itemRef != ref || current->itemGuid != guid) {
+                        SetToast(T(L"请重新选择要锻造的装备", L"Reselect the item to forge."), false);
+                        return;
+                    }
+                    const auto found = std::find_if(presetsList_.begin(), presetsList_.end(),
+                                                    [&](const auto& preset) { return preset.id == id; });
+                    if (found == presetsList_.end()) {
+                        SetToast(T(L"预设已移除", L"Preset removed."), false);
+                        return;
+                    }
+                    SendMessageW(hComboPresets_, CB_SETCURSEL, found - presetsList_.begin(), 0);
                     ExecutePresetForge(false);
-                }
+                })
             });
         }
         cmds.push_back({ "util_lang", L"工具", L"Utility", L"切换语言 (中文 / EN)", L"Switch Language (ZH / EN)", L"", L"", L"lang chinese english", L"ZH/EN", [this]() { ApplyLanguage(!isEn_, true); } });
@@ -6570,8 +6641,7 @@ private:
                 }
                 ++p;
             }
-        }
-        if (favItemGuids_.empty()) {
+        } else {
             // Seed 4 iconic Open Beta items on first launch
             favItemGuids_ = { 1803458902118588703LL, 1255347419677630554LL, 4058128398977305389LL, 3422367516077842578LL };
         }
@@ -6587,14 +6657,14 @@ private:
         return base + L"\\favorites.json";
     }
 
-    void SaveFavorites() const {
+    bool SaveFavorites() const {
         std::string j = "[";
         for (size_t i = 0; i < favItemGuids_.size(); ++i) {
             if (i > 0) j += ", ";
             j += "\"" + std::to_string(favItemGuids_[i]) + "\"";
         }
         j += "]\n";
-        nrfw::detail_presets::WriteWholeFile(GetFavoritesPath(), j);
+        return nrfw::detail_presets::WriteWholeFile(GetFavoritesPath(), j);
     }
 
     void ToggleFavoriteSelectedCatalogItem() {
@@ -6603,17 +6673,36 @@ private:
             SetToast(T(L"请先在上方目录中选中一件物品", L"Select an item in the catalog first"), false);
             return;
         }
+        const auto previous = favItemGuids_;
         auto it = std::find(favItemGuids_.begin(), favItemGuids_.end(), target->guid);
-        if (it != favItemGuids_.end()) {
+        const bool removing = it != favItemGuids_.end();
+        if (removing) {
             favItemGuids_.erase(it);
-            SetToast(T(L"已取消收藏: ", L"Unfavorited: ") + std::wstring(ItemDisplayName(target)), true);
         } else {
             favItemGuids_.insert(favItemGuids_.begin(), target->guid);
             if (favItemGuids_.size() > 8) favItemGuids_.resize(8);
-            SetToast(T(L"已加入常用收藏: ", L"Favorited: ") + std::wstring(ItemDisplayName(target)), true);
         }
-        SaveFavorites();
+        if (!SaveFavorites()) {
+            favItemGuids_ = previous;
+            SetToast(T(L"无法保存收藏，请检查文件权限", L"Could not save favorites. Check file permissions."), false);
+            return;
+        }
+        const auto prefix = removing ? T(L"已取消收藏: ", L"Unfavorited: ") : T(L"已加入常用收藏: ", L"Favorited: ");
+        SetToast(prefix + std::wstring(ItemDisplayName(target)), true);
         InvalidateRect(hwnd_, &layout_.favBarRc, FALSE);
+    }
+
+    bool RequestCatalogGrant(const nrfw::GiveItemRequest& req) {
+        if (!CanEditHero()) return false;
+        if (!snapshot_.simBridgeReady && !snapshot_.coopAvailable) {
+            SetToast(T(L"原生桥尚未就绪", L"Simulation bridge not ready"), false);
+            return false;
+        }
+        if (!moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req)) {
+            SetToast(T(L"无法提交物品请求，请核对当前角色", L"Grant request rejected. Check your character."), false);
+            return false;
+        }
+        return true;
     }
 
     void QuickGiveFavorite(int64_t guid) {
@@ -6623,8 +6712,8 @@ private:
         req.itemGuid = guid;
         req.category = cat->cat;
         req.count = 1;
-        moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req);
-        SetToast((isEn_ ? L"★ Quick-granted: " : L"★ 已快速发放: ") + std::wstring(ItemDisplayName(cat)), true);
+        if (!RequestCatalogGrant(req)) return;
+        SetToast((isEn_ ? L"★ Requested: " : L"★ 已请求发放: ") + std::wstring(ItemDisplayName(cat)), true);
     }
 
     void ToggleCommandPalette() {
@@ -7460,6 +7549,7 @@ private:
             case ID_COMBO_AFFIX_TYPE:
             case ID_COMBO_SC_TYPE:
             case ID_COMBO_SC_RADIUS:
+            case ID_COMBO_PRESETS:
             case ID_LAN_COMBO_IP:         DrawDarkComboItem(dis);        return;
             default:                      DrawCustomButton(dis);         return;
         }
@@ -7480,8 +7570,7 @@ private:
         }
 
         if (dis->itemID != static_cast<UINT>(-1)) {
-            wchar_t text[128]{};
-            SendMessageW(dis->hwndItem, CB_GETLBTEXT, dis->itemID, reinterpret_cast<LPARAM>(text));
+            const auto text = ComboItemText(dis->hwndItem, dis->itemID);
             COLORREF col = kTextPrimary;
             if (disabled) {
                 col = kTextMuted;
@@ -7493,7 +7582,7 @@ private:
                 col = kAccentGold;
             }
             RECT txtRc = { rc.left + S(6), rc.top, rc.right - S(4), rc.bottom };
-            DrawTextStyled(dis->hDC, text, txtRc, venompoolFonts_.small, col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextStyled(dis->hDC, text.c_str(), txtRc, venompoolFonts_.small, col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
     }
 
@@ -9133,7 +9222,7 @@ private:
                     return 0;
                 }
                 if (activeTab_ == ActiveTab::Shortcuts) {
-                    const int row = radarWidget_.OnClick(mx, my);
+                    const int row = radarWidget_.OnClick(mx, my, snapshot_, filteredShortcuts_);
                     if (row >= 0 && hListShortcuts_) {
                         SendMessageW(hListShortcuts_, LB_SETCURSEL, row, 0);
                         RememberShortcutSelection();
@@ -9172,10 +9261,11 @@ private:
                 if (activeTab_ == ActiveTab::Shortcuts) {
                     const int mx = GET_X_LPARAM(lParam);
                     const int my = GET_Y_LPARAM(lParam);
-                    const int row = radarWidget_.OnClick(mx, my);
-                    if (row >= 0 && hListShortcuts_) {
-                        SendMessageW(hListShortcuts_, LB_SETCURSEL, row, 0);
-                        RememberShortcutSelection();
+                    const int row = radarWidget_.OnClick(mx, my, snapshot_, filteredShortcuts_);
+                    // The first click selected this mechanism. If a scan
+                    // replaced it between clicks, never select a new one here.
+                    if (row >= 0 && hListShortcuts_ &&
+                        SendMessageW(hListShortcuts_, LB_GETCURSEL, 0, 0) == row) {
                         if (const auto* sc = GetSelectedShortcut()) {
                             TriggerShortcutEntry(*sc);
                         }
@@ -9185,10 +9275,16 @@ private:
                 return 0;
             }
 
+            case WM_CAPTURECHANGED:
+            case WM_CANCELMODE:
+                CancelWorldDrag();
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+
             case WM_LBUTTONUP: {
-                if (GetCapture() == hwnd) ReleaseCapture();
                 if (activeTab_ == ActiveTab::Finley) {
                     auto ev = finleyWorldView_.OnLButtonUp(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+                    // ReleaseCapture synchronously delivers WM_CAPTURECHANGED.
+                    if (GetCapture() == hwnd) ReleaseCapture();
                     HandleFinleyAction(ev);
                 }
                 return 0;

@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-import { TrainerApiClient, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
+import { TrainerApiClient, itemCapabilities, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
   ISOLA_MAP_PROJECTION,
@@ -578,10 +578,6 @@ function getSelectedBagItem() {
   if (!Array.isArray(bag) || !state.selectedBagRef) return null;
   return bag.find((bi) => bagRefKey(bi) === state.selectedBagRef) || null;
 }
-function isStackableCat(cat) {
-  const c = Number(cat);
-  return !((c >= 0 && c <= 6) || c === 12);
-}
 
 // ---- Connection Pill ----
 function renderConnectionPill() {
@@ -760,7 +756,7 @@ function renderQolToggles() {
   if (!grid) return;
   const s = state.snapshot;
   const qol = s?.qol || {};
-  const isSolo = s?.isSoloRealm !== false;
+  const isSolo = Boolean(s?.realmWriteAllowed);
   const soloBadge = $('soloRealmBadge');
   if (soloBadge) {
     soloBadge.textContent = s?.inWorld
@@ -769,21 +765,29 @@ function renderQolToggles() {
     soloBadge.className = `badge ${s?.inWorld ? (isSolo ? 'badge-green' : 'badge-amber') : 'badge-muted'}`;
   }
 
-  const frag = document.createDocumentFragment();
+  // A 150 ms vitals update must not replace the button between press and release.
+  if (grid.lang !== getLang()) {
+    clearEl(grid);
+    grid.lang = getLang();
+  }
   for (const def of QOL_TOGGLE_DEFS) {
     const on = Boolean(qol[def.key] ?? s?.toggles?.[def.key]);
-    const avail = qol[def.availKey] !== undefined ? Boolean(qol[def.availKey]) : Boolean(s?.connected && s?.inWorld);
-    const blockedSolo = def.soloOnly && s?.inWorld && !isSolo;
-    const disabled = !on && (!avail || blockedSolo);
+    const disabled = !isSolo || !s?.writeAllowed || (!on && !qol[def.availKey]);
+    const existing = grid.querySelector(`[data-qol="${def.key}"]`);
+    if (existing) {
+      existing.disabled = disabled;
+      existing.setAttribute('aria-pressed', String(on));
+      continue;
+    }
     const btn = el('button', {
       type: 'button',
+      dataset: { qol: def.key },
       className: `toggle-tile${def.danger ? ' is-danger' : ''}`,
       'aria-pressed': on ? 'true' : 'false',
       disabled,
       title: getLang() === 'en' ? def.hintEn : def.hintZh,
       onclick: () => {
-        const next = !on;
-        btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+        const next = btn.getAttribute('aria-pressed') !== 'true';
         playSfx(next ? 'toggleOn' : 'toggleOff');
         api.setQol({ [def.key]: next }).catch(() => {});
       },
@@ -794,10 +798,8 @@ function renderQolToggles() {
       ]),
       el('span', { className: 'switch-track' }, el('span', { className: 'switch-knob' })),
     ]);
-    frag.appendChild(btn);
+    grid.appendChild(btn);
   }
-  clearEl(grid);
-  grid.appendChild(frag);
 
   // Speed multiplier row
   const spdBtn = $('btnSpeedToggle');
@@ -806,8 +808,9 @@ function renderQolToggles() {
   if (spdBtn) {
     const spdOn = Boolean(qol.speedMultEnabled);
     spdBtn.setAttribute('aria-pressed', spdOn ? 'true' : 'false');
-    spdBtn.disabled = !spdOn && qol.speedMultAvailable === false;
+    spdBtn.disabled = !isSolo || !qol.speedMultAvailable;
   }
+  if (spdRange) spdRange.disabled = !isSolo || !qol.speedMultAvailable;
   if (spdRange && !state.dirtyInputs.has('rangeSpeedMult') && Number.isFinite(qol.speedMultiplier)) {
     const m = clamp(qol.speedMultiplier, 1.0, 2.5);
     spdRange.value = m.toFixed(1);
@@ -1091,6 +1094,7 @@ function renderTimeAndWeatherChips() {
 
 function renderFinleyAndWorld() {
   const s = state.snapshot;
+  const canEditRealm = !!(s?.writeAllowed && s.realmWriteAllowed);
   const f = s?.finley || {};
   const catSpots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
   const activeSpot = catSpots.find((sp) => Number(sp.index) === Number(f.activeSpotIndex)) || null;
@@ -1123,12 +1127,13 @@ function renderFinleyAndWorld() {
 
   updateFinleyCountdownVisual();
 
-  const btnRestock = $('btnFinleyRestock');
-  if (btnRestock) btnRestock.disabled = !(f.canRestock || s?.vendorsCanRestock || s?.inWorld);
+  const canRestock = canEditRealm && (f.canRestock || s.vendorsCanRestock);
+  $('btnFinleyRestock').disabled = $('btnRestockAllWorld').disabled = !canRestock;
+  $('btnUnlockAllWhispers').disabled = !canEditRealm || !s.whispersCanUnlockAll;
   const btnTp = $('btnFinleyTeleport');
-  if (btnTp) btnTp.disabled = !f.canTeleportTo;
+  if (btnTp) btnTp.disabled = !canEditRealm || !f.canTeleportTo;
   const btnRel = $('btnFinleyRelocate');
-  if (btnRel) btnRel.disabled = !f.canRelocate;
+  if (btnRel) btnRel.disabled = !canEditRealm || !f.canRelocate;
   const capHint = $('finleyCapHint');
   if (capHint) {
     const notes = [];
@@ -1150,12 +1155,13 @@ function renderFinleyAndWorld() {
   $('valRealmTime').textContent = rt.available ? formatHourHHMM(hour) : '--:--';
   $('valTimePhase').textContent = (getLang() === 'en' ? rt.phaseEn : rt.phaseZh) || '—';
   const rHour = $('rangeRealmHour');
+  if (rHour) rHour.disabled = !canEditRealm || !rt.writable;
   if (rHour && !state.dirtyInputs.has('rangeRealmHour')) rHour.value = String(hour);
   const pBtn = $('btnTimePause');
   if (pBtn) {
     pBtn.setAttribute('aria-pressed', rt.paused ? 'true' : 'false');
     pBtn.textContent = rt.paused ? t('恢复', 'Resume') : t('暂停', 'Pause');
-    pBtn.disabled = !rt.writable;
+    pBtn.disabled = !canEditRealm || !rt.writable;
   }
   for (const ch of document.querySelectorAll('#timePresetChips .time-chip')) {
     const pid = ch.dataset.preset;
@@ -1164,7 +1170,7 @@ function renderFinleyAndWorld() {
                    (pid === 'dusk' && hour >= 16 && hour < 20) ||
                    (pid === 'night' && (hour >= 20 || hour < 4));
     ch.setAttribute('aria-pressed', isNear ? 'true' : 'false');
-    ch.disabled = !rt.writable && s?.inWorld && !s?.demoMode;
+    ch.disabled = !canEditRealm || !rt.writable;
   }
 
   const w = s?.weather || {};
@@ -1172,7 +1178,7 @@ function renderFinleyAndWorld() {
   const wDyn = $('btnWeatherDynamic');
   if (wDyn) {
     wDyn.setAttribute('aria-pressed', w.dynamicEnabled ? 'true' : 'false');
-    wDyn.disabled = !w.writable && s?.inWorld && !s?.demoMode;
+    wDyn.disabled = !canEditRealm || !w.writable;
   }
   for (const ch of document.querySelectorAll('#weatherPresetChips .weather-chip')) {
     const wp = WEATHER_PRESETS[Number(ch.dataset.wpreset)];
@@ -1181,7 +1187,7 @@ function renderFinleyAndWorld() {
       (w.presetNameZh || '').includes(wp.labelZh.slice(0, 2))
     );
     ch.setAttribute('aria-pressed', active ? 'true' : 'false');
-    ch.disabled = !w.writable && s?.inWorld && !s?.demoMode;
+    ch.disabled = !canEditRealm || !w.writable;
   }
 
   const plague = s?.pestilence || {};
@@ -1199,7 +1205,7 @@ function renderFinleyAndWorld() {
   $('danosStatusText').textContent = activeDanos.length > 0
     ? `${activeDanos.length} ${t('项进行中', 'in progress')}: ${getLang() === 'en' ? activeDanos[0].nameEn : activeDanos[0].nameZh}`
     : (danos.length > 0 ? t('全部工程已完成', 'All projects complete') : t('暂无建造工程', 'No active projects'));
-  $('btnDanosFinish').disabled = !s?.danosCanInstantFinish && activeDanos.length === 0;
+  $('btnDanosFinish').disabled = !canEditRealm || !s.danosCanInstantFinish;
 }
 
 function renderFinleyOffers() {
@@ -1604,7 +1610,7 @@ function renderBagGrid() {
     const bgUrl = spriteUrl(rarityBgSprite(bi.rarity));
     const iconUrl = meta ? itemIconUrl(meta.icon) : '';
     const hasExalt = Array.isArray(bi.affixes) && bi.affixes.some((a) => (a.exaltStacks || 0) > 0);
-    const stackable = isStackableCat(meta ? meta.cat : 15);
+    const { stackable } = itemCapabilities(meta, bi);
     const name = meta ? itemDisplayName(meta) : `#${String(bi.itemGuid).slice(-6)}`;
     frag.appendChild(el('button', {
       type: 'button',
@@ -1703,8 +1709,8 @@ function renderInspector() {
     return;
   }
   const meta = api.itemsByGuid.get(String(bi.itemGuid));
-  const cap = meta?.cap || { potential: false, links: false, sockets: false, maxRarity: -1 };
-  const stackable = isStackableCat(meta ? meta.cat : 15);
+  const cap = itemCapabilities(meta, bi);
+  const { stackable } = cap;
   const bgUrl = spriteUrl(rarityBgSprite(bi.rarity));
   slotBox.style.backgroundImage = bgUrl ? `url("${bgUrl}")` : '';
   const iconUrl = meta ? itemIconUrl(meta.icon) : '';
@@ -1723,8 +1729,8 @@ function renderInspector() {
   clearEl(rarSel);
   for (let r = 0; r <= Math.min(3, maxRar); r++) rarSel.appendChild(el('option', { value: String(r), textContent: rarityName(r) }));
   rarSel.value = String(Math.min(Number(bi.rarity) || 0, maxRar));
-  lvlIn.disabled = stackable; rarSel.disabled = stackable || maxRar <= 0; cntIn.disabled = !stackable;
-  btnStats.disabled = !state.snapshot?.writeAllowed;
+  lvlIn.disabled = !cap.stats; rarSel.disabled = !cap.canSetRarity; cntIn.disabled = !stackable;
+  btnStats.disabled = !state.snapshot?.writeAllowed || !(stackable || cap.stats || cap.canSetRarity);
   btnRepair.disabled = !state.snapshot?.writeAllowed || !bi.hasDurability;
 
   // Potential & Socket capability guardrails
@@ -1912,17 +1918,18 @@ function renderPresetsList() {
             const bi = getSelectedBagItem();
             if (!bi) { showToast(t('请先从左侧选择一件装备', 'Select a bag item first'), false); return; }
             try {
-              await api.applyPreset({ id: p.id, refIndex: bi.refIndex, refVersion: bi.refVersion });
+              await api.applyPreset({ id: p.id, ...itemTarget(bi) });
               $('inspectorCard')?.classList.remove('shimmer');
               void $('inspectorCard')?.offsetWidth;
               $('inspectorCard')?.classList.add('shimmer');
-              showToast(t('预设锻造成功', 'Preset forged!'), true);
+              showToast(t('已提交预设锻造请求', 'Preset forge request submitted'), true);
             } catch { /* toast from api */ }
           },
         }),
         el('button', {
-          type: 'button', className: 'btn btn-xs btn-tonal-gold', textContent: t('直接刷入', 'Grant New'),
-          onclick: () => api.applyPreset({ id: p.id }).then(() => showToast(t('已发放预设物品', 'Preset granted'), true)).catch(() => {}),
+          type: 'button', className: 'btn btn-xs btn-tonal-gold', textContent: t('发放基础装备', 'Grant Base Item'),
+          disabled: !p.itemGuid || p.itemGuid === '0',
+          onclick: () => api.applyPreset({ id: p.id }).then(() => showToast(t('已提交装备发放请求', 'Grant request submitted'), true)).catch(() => {}),
         }),
         !p.isBuiltin ? el('button', {
           type: 'button', className: 'btn btn-xs btn-danger', textContent: t('删除', 'Delete'),
@@ -2262,6 +2269,16 @@ function buildCommandList() {
 
   // Toggles
   const gTg = t('核心开关 & QoL', 'Toggles & QoL');
+  // Resolve the live control at execution, including pending/cancel and
+  // availability checks. The snapshot used to label this result may be old.
+  const clickToggle = selector => {
+    const btn = document.querySelector(selector);
+    if (!btn || btn.disabled) {
+      showToast(t('该开关当前不可用', 'This toggle is unavailable'), false);
+      return;
+    }
+    btn.click();
+  };
   const coreToggles = [
     ['lockHp', 'F1', t('实时锁血', 'Lock HP')],
     ['lockStamina', 'F2', t('实时锁体力', 'Lock Stamina')],
@@ -2269,14 +2286,15 @@ function buildCommandList() {
     ['invincible', 'F4', t('无敌防死', 'Invincible')],
     ['invisible', 'F5', t('隐身模式', 'Invisibility')],
     ['infiniteDurability', 'F6', t('无限耐久', 'Inf Durability')],
+    ['freeUpgrades', 'F7', t('免费升级、附魔与建造', 'Free upgrades, enchanting and construction')],
   ];
   for (const [k, hk, lbl] of coreToggles) {
     const on = Boolean(state.snapshot?.toggles?.[k]);
-    add(gTg, `${lbl} (${on ? 'ON' : 'OFF'})`, hk, hk, `${k} ${lbl} ${hk}`, () => api.setToggles({ [k]: !on }).catch(() => {}));
+    add(gTg, `${lbl} (${on ? 'ON' : 'OFF'})`, hk, hk, `${k} ${lbl} ${hk}`, () => clickToggle(`[data-toggle="${k}"]`));
   }
   for (const def of QOL_TOGGLE_DEFS) {
     const on = Boolean(state.snapshot?.qol?.[def.key]);
-    add(gTg, `${getLang() === 'en' ? def.labelEn : def.labelZh} (${on ? 'ON' : 'OFF'})`, def.hintEn, 'QoL', `${def.key} ${def.labelZh} ${def.labelEn}`, () => api.setQol({ [def.key]: !on }).catch(() => {}));
+    add(gTg, `${getLang() === 'en' ? def.labelEn : def.labelZh} (${on ? 'ON' : 'OFF'})`, def.hintEn, 'QoL', `${def.key} ${def.labelZh} ${def.labelEn}`, () => clickToggle(`[data-qol="${def.key}"]`));
   }
 
   // Finley spots & Whispers
@@ -2653,7 +2671,7 @@ function bindEvents() {
   $('btnItemStatsApply').addEventListener('click', () => {
     const bi = getSelectedBagItem(); if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
-    const stackable = isStackableCat(meta ? meta.cat : 15);
+    const { stackable } = itemCapabilities(meta, bi);
     const req = {
       ...itemTarget(bi),
     };
@@ -2679,7 +2697,7 @@ function bindEvents() {
     const bi = getSelectedBagItem();
     if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
-    const cap = meta?.cap || {};
+    const cap = itemCapabilities(meta, bi);
     const req = { ...itemTarget(bi) };
     if (cap.sockets && cap.potential && !$('selectPotSockets').disabled) {
       req.setPotentialGemSlots = true;
@@ -2786,8 +2804,7 @@ function bindEvents() {
     if (!bi) return showToast(t('请先从左侧选择一件装备', 'Select a bag item first'), false);
     try {
       await api.forgeItem({
-        refIndex: bi.refIndex,
-        refVersion: bi.refVersion,
+        ...itemTarget(bi),
         level: clamp($('inputForgeLvl').value, 1, 40),
         rarity: clamp($('selectForgeRar').value, 0, 3),
         potentialGemSlots: clamp($('selectForgeSlots').value, 0, 4),
@@ -2797,7 +2814,7 @@ function bindEvents() {
       $('inspectorCard')?.classList.remove('shimmer');
       void $('inspectorCard')?.offsetWidth;
       $('inspectorCard')?.classList.add('shimmer');
-      showToast(t('极品神装锻造完成!', 'God-Roll forged!'), true);
+      showToast(t('已提交极品锻造请求', 'Forge request submitted'), true);
     } catch { /* api toast */ }
   });
   $('btnPresetSaveCurrent').addEventListener('click', async () => {
@@ -2815,8 +2832,8 @@ function bindEvents() {
         descEn: `${rarityName(bi.rarity)} · L${bi.level} · ${state.draftAffixes.length} affixes`,
         itemGuid: String(bi.itemGuid),
         itemLevel: clamp(bi.level || 40, 1, 40),
-        rarity: clamp(bi.rarity || 2, 0, 3),
-        potentialGemSlots: clamp(bi.potentialGemSlots || 2, 0, 4),
+        rarity: clamp(bi.rarity ?? 2, 0, 3),
+        potentialGemSlots: clamp(bi.potentialGemSlots ?? 2, 0, 4),
         fusionLinks: clamp(bi.fusionLinks || 0, 0, 2),
         affixes: state.draftAffixes,
       });
@@ -2839,19 +2856,30 @@ function bindEvents() {
     try {
       const parsed = JSON.parse(await file.text());
       const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.presets) ? parsed.presets : [parsed]);
-      let saved = 0;
+      let saved = 0, failed = 0;
+      let invalidReason = '';
       for (const p of arr) {
         if (p && (p.nameZh || p.nameEn) && !p.isBuiltin) {
-          await api.savePreset(p).catch(() => {});
-          saved++;
+          try {
+            await api.savePreset(p);
+            saved++;
+          } catch (err) {
+            if (err.authRequired) return;
+            if (err.invalidPreset && !invalidReason) invalidReason = ' · ' + err.message;
+            failed++;
+          }
+        } else if (!p?.isBuiltin) {
+          failed++;
         }
       }
       await refreshPresets();
-      showToast(t(`已导入 ${saved} 个预设`, `Imported ${saved} presets`), true);
+      if (failed) showToast(t(`已导入 ${saved} 个预设，${failed} 个失败`, `Imported ${saved} presets, ${failed} failed`) + invalidReason, false);
+      else showToast(t(`已导入 ${saved} 个预设`, `Imported ${saved} presets`), true);
     } catch {
       showToast(t('JSON 格式无效', 'Invalid JSON file'), false);
+    } finally {
+      e.target.value = '';
     }
-    e.target.value = '';
   });
 
   // Shortcuts & Radar Compass interactions
@@ -2932,6 +2960,12 @@ function wireApiEvents() {
   api.on('snapshot', (snap) => {
     if (!state.snapshot || snap.worldRevision !== state.snapshot.worldRevision) {
       closeQtyPopover();
+      if ($('cmdPalette').open) $('cmdPalette').close();
+      state.cmdItems = [];
+      state.heroTrail = [];
+      state.mapSelectedPin = state.mapHoveredPin = null;
+      $('mapDetailCard').hidden = true;
+      clearEl($('mapDetailActions'));
       state.selectedBagRef = state.selectedShortcutKey = state.draftForBagRef = null;
       state.draftAffixes = [];
       state.draftFacet = null;

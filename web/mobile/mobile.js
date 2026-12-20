@@ -46,7 +46,7 @@ import {
   soundToggleLabel,
   soundToggleToast,
 } from '../shared/i18n.js';
-import { TrainerApiClient, PERSONAL_TOGGLES, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
+import { TrainerApiClient, PERSONAL_TOGGLES, itemCapabilities, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 
 // ==================== CONSTANTS & HELPERS ====================
 const HOST_STORAGE_KEY = 'nrfw_host_override';
@@ -206,24 +206,6 @@ function getInitialApiBase() {
   return (typeof window !== 'undefined' && window.location && window.location.origin) || '';
 }
 
-function readCap(item) {
-  const raw = (item && item.cap) || {};
-  const cat = item && item.cat !== undefined ? Number(item.cat) : 15;
-  const isGear = (cat >= 0 && cat <= 6);
-  const isTool = cat === 12;
-  return {
-    stackable: raw.stackable ?? raw.isStackable ?? (!isGear && !isTool),
-    enchantable: raw.enchantable ?? raw.isEnchantable ?? isGear,
-    stats: raw.stats ?? raw.hasStatsAndDurability ?? (isGear || isTool),
-    potential: raw.potential ?? raw.usesPotential ?? (isGear && cat !== 6),
-    links: raw.links ?? raw.canAddFusionLinks ?? (cat === 0 || (cat >= 2 && cat <= 5)),
-    sockets: raw.sockets ?? raw.canHaveSockets ?? (isGear && cat !== 6),
-    maxRarity: Number.isFinite(raw.maxRarity)
-      ? raw.maxRarity
-      : (Number.isFinite(raw.maxSafeForcedRarity) ? raw.maxSafeForcedRarity : -1),
-  };
-}
-
 function splitGold(totalCopper) {
   const c = Math.max(0, Math.trunc(Number(totalCopper) || 0));
   return {
@@ -267,7 +249,6 @@ const api = new TrainerApiClient({
   assetBase: typeof window !== 'undefined' ? window.NRFW_ASSET_BASE || '' : '',
 });
 
-// Direct REST helpers (immune to shared/api.js timing while preserving PIN auth)
 function officialAssetUrl(spriteName) {
   const fromMap = spriteUrl(spriteName);
   if (fromMap) return fromMap;
@@ -275,60 +256,9 @@ function officialAssetUrl(spriteName) {
   return `${base}/api/asset/${encodeURIComponent(spriteName)}`;
 }
 
-async function mobileFetchJson(path, options = {}) {
-  const method = options.method || 'GET';
-  const hasBody = options.body !== undefined;
-  const headers = {};
-  if (hasBody) headers['Content-Type'] = 'application/json';
-  const pin = api.getPin();
-  if (pin) headers['X-NRFW-Pin'] = pin;
-  const url = `${(api.apiBase || '').replace(/\/+$/, '')}${path}`;
-  const res = await fetch(url, {
-    method,
-    headers,
-    body: hasBody ? JSON.stringify(options.body) : undefined,
-    cache: 'no-store',
-  });
-  if (res.status === 401) {
-    showToast(t('需要输入有效 PIN 码', 'Valid PIN required'), 'error');
-    const err = new Error('PIN required');
-    err.authRequired = true;
-    throw err;
-  }
-  let data = null;
-  const txt = await res.text();
-  if (txt) {
-    try { data = JSON.parse(txt); } catch { data = { ok: res.ok, raw: txt }; }
-  }
-  if (!res.ok) {
-    const err = new Error((data && (data.error || data.message)) || `HTTP ${res.status}`);
-    err.status = res.status;
-    err.data = data;
-    throw err;
-  }
-  return data;
-}
-
-async function mobilePostAction(path, body = {}, okMsg = '') {
-  try {
-    const res = await mobileFetchJson(path, { method: 'POST', body });
-    if (res && res.ok === false) {
-      showToast(res.error || res.message || t('操作失败', 'Action failed'), 'error');
-      return res;
-    }
-    if (okMsg) showToast(okMsg, 'ok');
-    return res;
-  } catch (err) {
-    if (!err.authRequired) {
-      const msg = err.message === 'qol_toggle_unavailable'
-        ? t('该功能当前不可用，请进入离线单人王国', 'Unavailable in current realm state')
-        : err.message === 'request_rejected'
-          ? t('请求被引擎拒绝（请确认已进入游戏世界）', 'Rejected by engine (enter world first)')
-          : (err.message || t('请求失败', 'Request failed'));
-      showToast(msg, 'error');
-    }
-    throw err;
-  }
+async function notifyRequest(request, message) {
+  await request;
+  showToast(message, 'ok');
 }
 
 const state = {
@@ -1396,8 +1326,8 @@ async function ensureWorldCatalogs() {
   worldCatalogPromise = (async () => {
     try {
       const [fin, wh] = await Promise.all([
-        mobileFetchJson('/api/catalog/finley').catch(() => null),
-        mobileFetchJson('/api/catalog/whispers').catch(() => null),
+        api.getFinleyCatalog().catch(() => null),
+        api.getWhisperCatalog().catch(() => null),
       ]);
       if (fin) {
         state.finleyCatalog = fin;
@@ -1958,7 +1888,7 @@ function openMapPinSheet(payload) {
       btnRestock.addEventListener('click', () => {
         playSfx('primary');
         haptic('success');
-        mobilePostAction('/api/finley/restock', {}, t('已请求补货', 'Restock requested')).catch(() => {});
+        notifyRequest(api.restockVendors(), t('已请求补货', 'Restock requested')).catch(() => {});
         closeSheet('sheet-map-pin');
       });
       actionsEl.appendChild(btnRestock);
@@ -1968,7 +1898,7 @@ function openMapPinSheet(payload) {
       btnReloc.addEventListener('click', () => {
         playSfx('primary');
         haptic('success');
-        mobilePostAction('/api/finley/relocate', { spotIndex: Number(s.index) }, t('已请求切换点位', 'Relocate requested')).catch(() => {});
+        notifyRequest(api.relocateFinley(s.index), t('已请求切换点位', 'Relocate requested')).catch(() => {});
         closeSheet('sheet-map-pin');
       });
       actionsEl.appendChild(btnReloc);
@@ -1991,7 +1921,7 @@ function openMapPinSheet(payload) {
       btnTp.addEventListener('click', () => {
         playSfx('primary');
         haptic('success');
-        mobilePostAction('/api/whispers/teleport', { catalogIndex: Number(w.catalogIndex) }, t('正在传送…', 'Warping…')).catch(() => {});
+        notifyRequest(api.teleportWhisper(w.catalogIndex), t('正在传送…', 'Warping…')).catch(() => {});
         closeSheet('sheet-map-pin');
       });
       actionsEl.appendChild(btnTp);
@@ -2002,7 +1932,7 @@ function openMapPinSheet(payload) {
       btnUnl.addEventListener('click', () => {
         playSfx('primary');
         haptic('success');
-        mobilePostAction('/api/whispers/unlock-all', {}, t('已请求解锁全部低语', 'Unlocking whispers…')).catch(() => {});
+        notifyRequest(api.unlockAllWhispers(), t('已请求解锁全部低语', 'Unlocking whispers…')).catch(() => {});
         closeSheet('sheet-map-pin');
       });
       actionsEl.appendChild(btnUnl);
@@ -2040,7 +1970,7 @@ function openFinleySpotsSheet() {
         btn.addEventListener('click', () => {
           playSfx('primary');
           haptic('success');
-          mobilePostAction('/api/finley/relocate', { spotIndex: Number(s.index) }, t('已请求切换芬利点位', 'Relocate requested')).catch(() => {});
+          notifyRequest(api.relocateFinley(s.index), t('已请求切换芬利点位', 'Relocate requested')).catch(() => {});
           closeSheet('sheet-finley-spots');
         });
         card.appendChild(btn);
@@ -2199,19 +2129,22 @@ function renderBag(snap, force = false) {
 async function openPresetsSheet(targetItem = null) {
   state.presetsTargetItem = targetItem;
   const banner = $('presets-forge-target');
+  $('input-preset-name').disabled = $('btn-preset-save-current').disabled = !targetItem;
+  $('input-preset-name').value = '';
   if (targetItem) {
     const meta = api.itemsByGuid.get(String(targetItem.itemGuid || '0'));
     banner.textContent = t(
       `锻造目标: ${getItemLabel(meta, String(targetItem.itemGuid || ''))} — 点模板可直接覆写`,
       `Forge target: ${getItemLabel(meta, String(targetItem.itemGuid || ''))}`
     );
-    banner.hidden = false;
   } else {
-    banner.hidden = true;
+    banner.textContent = t('保存装备请从背包选择装备，再点「极品锻造」。', 'To save gear, open the item in your bag and choose Forge.');
   }
+  banner.hidden = false;
+  clearNode($('presets-list'));
   openSheet('sheet-presets');
   try {
-    const res = await mobileFetchJson('/api/presets');
+    const res = await api.getPresets();
     state.presets = Array.isArray(res?.presets) ? res.presets : [];
     state.presetsLoaded = true;
   } catch {
@@ -2222,6 +2155,7 @@ async function openPresetsSheet(targetItem = null) {
 
 function renderPresetsList() {
   const box = $('presets-list');
+  const target = state.presetsTargetItem;
   if (!box) return;
   clearNode(box);
 
@@ -2248,18 +2182,16 @@ function renderPresetsList() {
     if (Array.isArray(p.affixes)) badges.appendChild(el('span', 'insp-chip', t(`${p.affixes.length} 词缀`, `${p.affixes.length} affix`)));
 
     const acts = el('div', 'preset-actions');
-    const btnApply = el('button', 'm3-btn-tonal-gold grow', state.presetsTargetItem ? t('一键覆写锻造', 'Forge Selected') : t('一键发放预设', 'Apply / Grant'));
+    const btnApply = el('button', 'm3-btn-tonal-gold grow', target ? t('一键覆写锻造', 'Forge Selected') : t('发放基础装备', 'Grant Base Item'));
     btnApply.type = 'button';
+    btnApply.disabled = !api.lastSnapshot?.writeAllowed || (!target && (!p.itemGuid || p.itemGuid === '0'));
     btnApply.addEventListener('click', () => {
+      if (!$('sheet-presets').open || target !== state.presetsTargetItem) return;
       playSfx('primary');
       haptic('success');
-      const body = { id: p.id };
-      if (state.presetsTargetItem) {
-        body.refIndex = state.presetsTargetItem.refIndex;
-        body.refVersion = state.presetsTargetItem.refVersion;
-      }
-      mobilePostAction('/api/presets/apply', body, t('已应用预设模板', 'Preset applied')).then(() => {
-        closeSheet('sheet-presets');
+      const body = target ? { id: p.id, ...itemTarget(target) } : { id: p.id };
+      notifyRequest(api.applyPreset(body), t('已提交预设请求', 'Preset request submitted')).then(() => {
+        if (target === state.presetsTargetItem) closeSheet('sheet-presets');
       }).catch(() => {});
     });
     acts.appendChild(btnApply);
@@ -2269,7 +2201,9 @@ function renderPresetsList() {
       btnDel.type = 'button';
       btnDel.addEventListener('click', async () => {
         haptic('click');
-        await mobilePostAction('/api/presets/delete', { id: p.id }, t('已删除预设', 'Preset deleted')).catch(() => {});
+        try {
+          await notifyRequest(api.deletePreset(p.id), t('已删除预设', 'Preset deleted'));
+        } catch { return; }
         state.presets = state.presets.filter((x) => x.id !== p.id);
         renderPresetsList();
       });
@@ -2290,7 +2224,7 @@ function openItemInspector(bagItem) {
   state.inspItem = bagItem;
   const guid = String(bagItem.itemGuid || '0');
   const meta = api.itemsByGuid.get(guid);
-  const cap = readCap(meta);
+  const cap = itemCapabilities(meta, bagItem);
   const rarity = clampInt(bagItem.rarity, 0, 3, 0);
 
   setImgSrc($('insp-slot-bg'), spriteUrl(RARITY_BG_SPRITES[rarity]));
@@ -2314,7 +2248,8 @@ function openItemInspector(bagItem) {
   $('input-insp-count').value = String(clampInt(bagItem.count, 1, 9999, 1));
   $('wrap-insp-level').hidden = !cap.stats;
   $('input-insp-level').value = String(clampInt(bagItem.level, 1, 40, 1));
-  $('wrap-insp-rarity').hidden = !cap.enchantable;
+  $('wrap-insp-rarity').hidden = !cap.canSetRarity;
+  $('btn-insp-save-stats').disabled = !api.lastSnapshot?.writeAllowed || !(cap.stackable || cap.stats || cap.canSetRarity);
   populateRaritySelect($('select-insp-rarity'), false, cap.maxRarity);
   $('select-insp-rarity').value = String(Math.min(rarity, cap.maxRarity >= 0 ? cap.maxRarity : 3));
 
@@ -2332,7 +2267,7 @@ function openItemInspector(bagItem) {
   if (showPot) {
     $('wrap-pot-sockets').hidden = !cap.potential;
     $('wrap-pot-extra').hidden = cap.potential;
-    $('wrap-pot-links').hidden = !cap.links;
+    $('wrap-pot-links').hidden = !cap.links || rarity !== 0;
     $('wrap-pot-stored').hidden = !cap.potential;
     $('input-pot-sockets').value = String(clampInt(bagItem.potentialGemSlots, 0, 4, 0));
     $('input-pot-extra').value = String(clampInt(bagItem.extraGemSlots, 0, 3, 0));
@@ -2550,7 +2485,7 @@ function renderSpawnerResults() {
       btn.classList.add('is-selected');
       $('btn-spawn-give').disabled = !api.lastSnapshot?.writeAllowed;
       $('btn-spawn-transform').disabled = !api.lastSnapshot?.writeAllowed;
-      const cap = readCap(it);
+      const cap = itemCapabilities(it);
       populateRaritySelect($('select-spawn-rar'), true, cap.maxRarity);
     });
     frag.appendChild(btn);
@@ -3203,7 +3138,7 @@ function bindEvents() {
       if (tile) tile.classList.toggle('is-on', next);
       playSfx(next ? 'toggleOn' : 'toggleOff');
       haptic('toggle');
-      mobilePostAction('/api/qol', { [k]: next }).catch(() => {
+      api.setQol({ [k]: next }).catch(() => {
         input.checked = !next;
         if (tile) tile.classList.toggle('is-on', !next);
       });
@@ -3214,13 +3149,13 @@ function bindEvents() {
   const spSl = $('slider-qol-speed');
   if (spEn && spSl) {
     spEn.addEventListener('change', () => {
-      mobilePostAction('/api/qol', { speedMultEnabled: spEn.checked, speedMultiplier: Number(spSl.value) || 1.0 }).catch(() => {});
+      api.setQol({ speedMultEnabled: spEn.checked, speedMultiplier: Number(spSl.value) || 1.0 }).catch(() => {});
     });
     spSl.addEventListener('input', () => {
       $('val-qol-speed').textContent = `${Number(spSl.value).toFixed(2)}×`;
       clearTimeout(state.speedSliderTimer);
       state.speedSliderTimer = setTimeout(() => {
-        mobilePostAction('/api/qol', { speedMultiplier: Number(spSl.value) || 1.0 }).catch(() => {});
+        api.setQol({ speedMultiplier: Number(spSl.value) || 1.0 }).catch(() => {});
       }, 180);
     });
   }
@@ -3229,17 +3164,17 @@ function bindEvents() {
   $('btn-finley-restock').addEventListener('click', () => {
     playSfx('primary');
     haptic('success');
-    mobilePostAction('/api/finley/restock', {}, t('已请求一键补货', 'Restock requested')).catch(() => {});
+    notifyRequest(api.restockVendors(), t('已请求一键补货', 'Restock requested')).catch(() => {});
   });
   $('btn-restock-all-vendors').addEventListener('click', () => {
     playSfx('primary');
     haptic('success');
-    mobilePostAction('/api/world/restock-vendors', {}, t('已请求全部商人补货', 'Vendor restock requested')).catch(() => {});
+    notifyRequest(api.restockVendors(), t('已请求全部商人补货', 'Vendor restock requested')).catch(() => {});
   });
   $('btn-finley-teleport').addEventListener('click', () => {
     playSfx('primary');
     haptic('success');
-    mobilePostAction('/api/finley/teleport', {}, t('正在传送至芬利…', 'Warping to Finley…')).catch(() => {});
+    notifyRequest(api.teleportFinley(), t('正在传送至芬利…', 'Warping to Finley…')).catch(() => {});
   });
   $('btn-finley-relocate').addEventListener('click', () => {
     haptic('click');
@@ -3257,13 +3192,13 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       playSfx('tap');
       haptic('click');
-      mobilePostAction('/api/world/time', { preset: btn.dataset.tod }, t(`已切换时间：${btn.textContent}`, `Time set: ${btn.textContent}`)).catch(() => {});
+      api.setWorldTime({ preset: btn.dataset.tod }).catch(() => {});
     });
   }
   $('tgl-clock-pause').addEventListener('change', (e) => {
     playSfx(e.target.checked ? 'toggleOn' : 'toggleOff');
     haptic('toggle');
-    mobilePostAction('/api/world/time', { paused: e.target.checked }).catch(() => {});
+    api.setWorldTime({ paused: e.target.checked }).catch(() => {});
   });
 
   // Weather Presets
@@ -3271,7 +3206,7 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       playSfx('tap');
       haptic('click');
-      mobilePostAction('/api/world/weather', { preset: Number(btn.dataset.weather) }, t(`天气：${btn.textContent}`, `Weather: ${btn.textContent}`)).catch(() => {});
+      api.setWorldWeather({ preset: Number(btn.dataset.weather) }).catch(() => {});
     });
   }
 
@@ -3279,12 +3214,12 @@ function bindEvents() {
   $('btn-danos-finish').addEventListener('click', () => {
     playSfx('primary');
     haptic('success');
-    mobilePostAction('/api/world/danos-finish', {}, t('已完成达诺斯建造项目', 'Finished Danos projects')).catch(() => {});
+    notifyRequest(api.finishDanos(), t('已请求完成达诺斯工程', 'Danos request submitted')).catch(() => {});
   });
   $('btn-unlock-whispers').addEventListener('click', () => {
     playSfx('primary');
     haptic('success');
-    mobilePostAction('/api/whispers/unlock-all', {}, t('已请求解锁全部低语', 'Unlocking all whispers…')).catch(() => {});
+    notifyRequest(api.unlockAllWhispers(), t('已请求解锁全部低语', 'Unlocking all whispers…')).catch(() => {});
   });
 
   bindMapInteractions();
@@ -3387,28 +3322,29 @@ function bindEvents() {
   $('btn-open-presets').addEventListener('click', () => { haptic('click'); openPresetsSheet(null); });
   $('btn-insp-open-forge').addEventListener('click', () => { if (state.inspItem) { haptic('click'); openPresetsSheet(state.inspItem); } });
   $('btn-preset-save-current').addEventListener('click', async () => {
+    const bi = state.presetsTargetItem;
+    if (!bi || !$('sheet-presets').open) return;
     const name = ($('input-preset-name').value || '').trim();
     if (!name) {
       showToast(t('请输入预设名称', 'Enter a preset name'), 'error');
       return;
     }
-    const bi = state.presetsTargetItem || state.inspItem;
     const payload = {
       nameZh: name,
       nameEn: name,
-      itemGuid: bi ? String(bi.itemGuid || '0') : '0',
-      itemLevel: bi ? clampInt(bi.level, 1, 40, 40) : 40,
-      rarity: bi ? clampInt(bi.rarity, 0, 3, 2) : 2,
-      potentialGemSlots: bi ? clampInt(bi.potentialGemSlots, 0, 4, 2) : 2,
-      fusionLinks: bi ? clampInt(bi.fusionLinks, 0, 2, 0) : 0,
-      affixes: bi && Array.isArray(bi.affixes)
+      itemGuid: String(bi.itemGuid),
+      itemLevel: clampInt(bi.level, 1, 40, 40),
+      rarity: clampInt(bi.rarity, 0, 3, 2),
+      potentialGemSlots: clampInt(bi.potentialGemSlots, 0, 4, 2),
+      fusionLinks: clampInt(bi.fusionLinks, 0, 2, 0),
+      affixes: Array.isArray(bi.affixes)
         ? bi.affixes.filter((a) => a && a.guid && String(a.guid) !== '0').map((a) => ({ guid: String(a.guid), level: clampInt(a.level, 1, 10, 10), exaltStacks: clampInt(a.exaltStacks, 0, 3, 0) }))
         : [],
     };
     try {
-      await mobilePostAction('/api/presets/save', payload, t('已保存预设', 'Preset saved'));
+      await notifyRequest(api.savePreset(payload), t('已保存预设', 'Preset saved'));
       $('input-preset-name').value = '';
-      const res = await mobileFetchJson('/api/presets');
+      const res = await api.getPresets();
       state.presets = Array.isArray(res?.presets) ? res.presets : [];
       renderPresetsList();
     } catch { /* toast shown */ }
@@ -3529,7 +3465,7 @@ function bindEvents() {
     const bi = state.inspItem;
     if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid || '0'));
-    const cap = readCap(meta);
+    const cap = itemCapabilities(meta, bi);
     const req = { ...itemTarget(bi) };
     if (cap.stackable) {
       req.setCount = true;
@@ -3539,7 +3475,7 @@ function bindEvents() {
       req.setLevel = true;
       req.level = clampInt($('input-insp-level').value, 1, 40, 1);
     }
-    if (cap.enchantable) {
+    if (cap.canSetRarity) {
       req.setRarity = true;
       req.rarity = clampInt($('select-insp-rarity').value, 0, cap.maxRarity >= 0 ? cap.maxRarity : 3, 0);
     }
@@ -3559,12 +3495,12 @@ function bindEvents() {
     const bi = state.inspItem;
     if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid || '0'));
-    const cap = readCap(meta);
+    const cap = itemCapabilities(meta, bi);
     const req = { ...itemTarget(bi) };
     if (cap.potential) {
       req.setPotentialGemSlots = true; req.potentialGemSlots = clampInt($('input-pot-sockets').value, 0, 4, 0);
       req.setStoredPotential = true; req.storedPotential = clampInt($('input-pot-stored').value, 0, 999, 0);
-      if (cap.links) { req.setFusionLinks = true; req.fusionLinks = clampInt($('input-pot-links').value, 0, 2, 0); }
+      if (cap.links && bi.rarity === 0) { req.setFusionLinks = true; req.fusionLinks = clampInt($('input-pot-links').value, 0, 2, 0); }
     } else if (cap.sockets) {
       req.setExtraGemSlots = true; req.extraGemSlots = clampInt($('input-pot-extra').value, 0, 3, 0);
     }
@@ -3679,7 +3615,9 @@ function bindEvents() {
       $('btn-fab-spawn').setAttribute('aria-label', $('lbl-fab-spawn').textContent);
       state.lastBagRevRendered = -1;
       state.lastShortcutView = null;
-      for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item']) closeSheet(id);
+      clearTimeout(state.speedSliderTimer);
+      for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item', 'sheet-presets', 'sheet-map-pin', 'sheet-finley-spots']) closeSheet(id);
+      state.presetsTargetItem = null;
       state.selectedBagRef = state.inspItem = state.affixTarget = null;
       state.inspAffixesDraft = [];
       state.inspFacetDraft = { guid: '0', level: 1, exaltStacks: 0 };
@@ -3704,6 +3642,15 @@ function bindEvents() {
     renderBag(snap, false);
     renderShortcuts(snap, false);
     renderCapabilitiesGrid();
+    if (state.presetsTargetItem && Array.isArray(snap.bagItems)) {
+      const target = state.presetsTargetItem;
+      const current = snap.bagItems.find(b => b.refIndex === target.refIndex &&
+        b.refVersion === target.refVersion && b.itemGuid === target.itemGuid);
+      if (!current) {
+        state.presetsTargetItem = null;
+        closeSheet('sheet-presets');
+      }
+    }
     if (state.inspItem && $('sheet-item').open && Array.isArray(snap.bagItems)) {
       const updated = snap.bagItems.find(
         (b) => b.refIndex === state.inspItem.refIndex && b.refVersion === state.inspItem.refVersion

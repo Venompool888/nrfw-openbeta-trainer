@@ -112,10 +112,9 @@ public:
     bool OnMouseMove(int mx, int my, const nrfw::LiveSnapshot& snap, bool isEn) noexcept {
         bool dirty = false;
         if (draggingMap_) {
-            const int mw = std::max(1, static_cast<int>(mapCanvasRc_.right - mapCanvasRc_.left));
-            const int mh = std::max(1, static_cast<int>(mapCanvasRc_.bottom - mapCanvasRc_.top));
-            const float dx = static_cast<float>(mx - dragStartX_) / (static_cast<float>(mw) * mapZoom_);
-            const float dy = static_cast<float>(my - dragStartY_) / (static_cast<float>(mh) * mapZoom_);
+            const float side = MapBaseSize() * mapZoom_;
+            const float dx = static_cast<float>(mx - dragStartX_) / side;
+            const float dy = static_cast<float>(my - dragStartY_) / side;
             mapPanX_ = dragStartPanX_ + dx;
             mapPanY_ = dragStartPanY_ + dy;
             ClampMapPan();
@@ -158,9 +157,12 @@ public:
         bool dirty = (hoveredHitIdx_ != -1 || hoveredPinIdx_ != -1);
         hoveredHitIdx_ = -1;
         hoveredPinIdx_ = -1;
+        return dirty;
+    }
+
+    void CancelDrag() noexcept {
         draggingMap_ = false;
         draggingTimeSlider_ = false;
-        return dirty;
     }
 
     bool OnMouseWheel(int mx, int my, int delta) noexcept {
@@ -177,11 +179,9 @@ public:
             const float factor = (delta > 0) ? 1.22f : (1.0f / 1.22f);
             const float newZoom = std::clamp(mapZoom_ * factor, 1.0f, 4.0f);
             if (std::fabs(newZoom - mapZoom_) < 0.001f) return false;
-            // Zoom centered slightly toward mouse cursor
-            const float mw = std::max(1.0f, static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left));
-            const float mh = std::max(1.0f, static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top));
-            const float nx = (static_cast<float>(mx - mapCanvasRc_.left) / mw) - 0.5f;
-            const float ny = (static_cast<float>(my - mapCanvasRc_.top) / mh) - 0.5f;
+            // Keep the world point under the cursor stationary during zoom.
+            const float nx = (mx - (mapCanvasRc_.left + mapCanvasRc_.right) * 0.5f) / MapBaseSize();
+            const float ny = (my - (mapCanvasRc_.top + mapCanvasRc_.bottom) * 0.5f) / MapBaseSize();
             const float ratio = 1.0f / mapZoom_ - 1.0f / newZoom;
             mapPanX_ -= nx * ratio;
             mapPanY_ -= ny * ratio;
@@ -195,12 +195,11 @@ public:
     ActionEvent OnLButtonDown(int mx, int my, const nrfw::LiveSnapshot& snap, bool isEn) noexcept {
         ActionEvent ev;
 
-        // Check Time slider first
-        if (PtInRect(&timeSliderRc_, { mx, my }) && snap.realmTime.available) {
+        // Scrubbing is a preview until capture ends with a valid release.
+        if (PtInRect(&timeSliderRc_, { mx, my })) {
+            if (!snap.realmWriteAllowed || !snap.realmTime.available || !snap.realmTime.writable) return ev;
             draggingTimeSlider_ = true;
             hoverTimePreview_ = ComputeTimeSliderValue(mx);
-            ev.kind = ActionKind::SetTimeNormalized;
-            ev.floatVal = hoverTimePreview_;
             return ev;
         }
 
@@ -268,7 +267,7 @@ public:
                     return ev;
                 }
                 case HitRect::TimeChip: {
-                    static constexpr float kPresets[4] = { 0.25f, 0.50f, 0.75f, 0.04f };
+                    static constexpr float kPresets[4] = { 0.25f, 0.50f, 0.75f, 1.f / 24.f };
                     if (h.id >= 0 && h.id < 4) {
                         ev.kind = ActionKind::SetTimeNormalized;
                         ev.floatVal = kPresets[h.id];
@@ -387,14 +386,15 @@ private:
         return std::clamp(static_cast<float>(mx - timeSliderRc_.left) / static_cast<float>(w), 0.0f, 1.0f);
     }
 
+    float MapBaseSize() const noexcept {
+        const auto side = std::min(mapCanvasRc_.right - mapCanvasRc_.left, mapCanvasRc_.bottom - mapCanvasRc_.top);
+        return std::max(1.f, static_cast<float>(side) * 1.18f);
+    }
+
     void WorldToMapScreen(float wx, float wz, int& outX, int& outY) const noexcept {
         float u = 0.0f, v = 0.0f;
         nrfw::ProjectWorldToMapUv(wx, wz, u, v);
-        const float viewW = static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left);
-        const float viewH = static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top);
-        // Compute centered square image rect inside mapCanvasRc_ (must match PaintWorldMap baseSz!)
-        const float baseSz = std::min(viewW, viewH) * 1.18f;
-        const float imgSz = baseSz * mapZoom_;
+        const float imgSz = MapBaseSize() * mapZoom_;
         const float cx = static_cast<float>(mapCanvasRc_.left + mapCanvasRc_.right) * 0.5f;
         const float cy = static_cast<float>(mapCanvasRc_.top + mapCanvasRc_.bottom) * 0.5f;
         const float left = cx + (u - 0.5f + mapPanX_) * imgSz;
@@ -620,7 +620,7 @@ private:
         // Action CTAs (Restock Brass Primary + honest DEFER pills for Relocate/Teleport)
         const int ctaY = spotsY + spotChipH + S(8);
         const int ctaH = S(30);
-        const bool canRestock = snap.vendorsCanRestock || snap.finley.canRestock;
+        const bool canRestock = snap.realmWriteAllowed && (snap.vendorsCanRestock || snap.finley.canRestock);
         RECT restockRc = { inL, ctaY, inR, ctaY + ctaH };
         DrawBurnishedBrassButton(hdc, restockRc, S(6), IsHitHovered(HitRect::BtnRestock), false, !canRestock);
         DrawTextStyled(hdc,
@@ -813,10 +813,7 @@ private:
         FillSolidRect(hdc, mapCanvasRc_, RGB(0x02, 0x03, 0x03));
 
         // Render stitched 1024x1024 Isola Sacra ortho map centered tightly on the landmass (zero empty ocean bars!)
-        const float viewW = static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left);
-        const float viewH = static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top);
-        const float baseSz = std::min(viewW, viewH) * 1.18f;
-        const float imgSz = baseSz * mapZoom_;
+        const float imgSz = MapBaseSize() * mapZoom_;
         const float mcx = static_cast<float>(mapCanvasRc_.left + mapCanvasRc_.right) * 0.5f;
         const float mcy = static_cast<float>(mapCanvasRc_.top + mapCanvasRc_.bottom) * 0.5f;
         const int dstL = static_cast<int>(mcx + (-0.5f + mapPanX_) * imgSz + 0.5f);
@@ -1316,7 +1313,7 @@ private:
 
         // 5. Right Restock All CTA
         RECT btnRc = { rc.right - padX - restockBtnW, midY - S(16), rc.right - padX, midY + S(16) };
-        const bool canRestock = snap.vendorsCanRestock || snap.finley.canRestock;
+        const bool canRestock = snap.realmWriteAllowed && (snap.vendorsCanRestock || snap.finley.canRestock);
         DrawBurnishedBrassButton(hdc, btnRc, S(6), IsHitHovered(HitRect::StripRestock), false, !canRestock);
         DrawTextStyled(hdc, isEn ? L"Restock All" : L"全部补货",
                        btnRc, fonts.smallBold, canRestock ? kTextDark : kTextMuted,

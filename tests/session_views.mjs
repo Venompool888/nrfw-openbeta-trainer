@@ -21,6 +21,7 @@ for (const name of ['window', 'document', 'location', 'localStorage', 'HTMLEleme
   Object.defineProperty(globalThis, name, { value: w[name], configurable: true });
 }
 w.HTMLElement.prototype.scrollIntoView = () => {};
+w.HTMLCanvasElement.prototype.getContext = () => null;
 w.matchMedia = () => ({ matches: false, addEventListener() {} });
 w.HTMLDialogElement.prototype.showModal = function() { this.open = true; };
 w.HTMLDialogElement.prototype.close = function() { this.open = false; };
@@ -195,6 +196,158 @@ assert.deepEqual(labels().slice(0, 6), originals.slice(0, 6));
 button(tiles[0]).click();
 assert.equal(sent.at(-1)[0], '/api/toggles');
 assert.equal(sent.at(-1)[1].worldRevision, 25);
+
+// The world controls must use the same session-aware requests as F1–F7.
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const id = (mobileId, pcId) => document.getElementById(mobile ? mobileId : pcId);
+const world = { ...solo, worldRevision: 3001, isSoloRealm: true,
+  qol: { infinitePoise: false, infinitePoiseAvailable: true }, realmTime: { writable: true },
+  weather: { writable: true }, finley: { canRestock: true }, danosCanInstantFinish: true,
+  whispersCanUnlockAll: true, shortcuts: [] };
+api._handleSnapshot(world);
+const qolButton = () => document.querySelector(mobile ? '#qol-infinitePoise' : '#qolTogglesGrid button');
+const poise = qolButton();
+poise.focus();
+api._handleVitals({ worldRevision: 3001, hp: 77 });
+assert.ok(document.activeElement === qolButton(), 'vitals interrupted a focused QoL control');
+const clickPost = (element, path, expected) => {
+  assert.ok(element && !element.disabled, path + ' should be enabled');
+  const start = sent.length;
+  element.click();
+  assert.deepEqual(sent.slice(start), [[path, { worldRevision: 3001, ...expected }]]);
+};
+clickPost(poise, '/api/qol', { infinitePoise: true });
+document.querySelector('[data-tab="finley"]').click();
+clickPost(id('btn-finley-restock', 'btnFinleyRestock'), '/api/finley/restock', {});
+clickPost(id('btn-danos-finish', 'btnDanosFinish'), '/api/world/danos-finish', {});
+clickPost(id('btn-unlock-whispers', 'btnUnlockAllWhispers'), '/api/whispers/unlock-all', {});
+const noon = document.querySelector(mobile ? '[data-tod="noon"]' : '[data-preset="noon"]');
+const rain = document.querySelector(mobile ? '[data-weather="2"]' : '[data-wpreset="2"]');
+clickPost(noon, '/api/world/time', { preset: 'noon' });
+clickPost(rain, '/api/world/weather', { preset: 2 });
+api._handleSnapshot({ ...coop, worldRevision: 3002, isSoloRealm: false, danosProjects: [{ completed: false }] });
+for (const control of [qolButton(), noon, rain, id('btn-finley-restock', 'btnFinleyRestock'),
+    id('btn-restock-all-vendors', 'btnRestockAllWorld'), id('btn-danos-finish', 'btnDanosFinish'),
+    id('btn-unlock-whispers', 'btnUnlockAllWhispers')]) {
+  assert.equal(control.disabled, true, control.id + ' must be disabled in co-op');
+}
+await flush();
+document.querySelector(mobile ? '[data-tab="inventory"]' : '[data-tab="items"]').click();
+
+// A preset must not silently retarget a replacement item or the next world.
+const equipment = { ...stack, rarity: 0, potentialGemSlots: 0, hasStats: true };
+api.itemsByGuid.get(equipment.itemGuid).cat = 0;
+api._handleSnapshot({ ...world, bagRevision: 80, bagItems: [equipment] });
+pick();
+const preset = { id: 'test', nameZh: '测试', nameEn: 'Test', itemGuid: stack.itemGuid };
+api._fetchJson = async (path, options) => {
+  if (path === '/api/presets') return { presets: [preset] };
+  return send(path, options);
+};
+const openPresets = async () => {
+  id('btn-insp-open-forge', 'btnModeForge').click();
+  await flush();
+};
+const fetchPresets = api._fetchJson;
+if (mobile) {
+  document.getElementById('btn-close-sheet-item').click();
+  document.getElementById('btn-open-presets').click();
+  await flush();
+  const start = sent.length;
+  document.getElementById('input-preset-name').value = 'No selection';
+  document.getElementById('btn-preset-save-current').click();
+  assert.equal(sent.length, start, 'a closed inspector must not supply a stale item');
+  api._fetchJson = async () => { throw new Error('preset_delete_failed'); };
+  document.querySelector('.preset-actions .m3-btn-outlined').click();
+  await flush();
+  assert.ok(document.querySelector('.preset-card'), 'rejected delete removed preset');
+  document.getElementById('btn-close-sheet-presets').click();
+  pick();
+} else {
+  const fileInput = document.getElementById('inputPresetFile');
+  const file = { text: async () => JSON.stringify([preset, { ...preset, id: 'bad' },
+    { ...preset, itemGuid: Number(stack.itemGuid) }, { ...preset, itemLevel: 'oops' }]) };
+  Object.defineProperty(fileInput, 'files', { value: [file] });
+  api._fetchJson = async (path, options) => {
+    if (options?.body.id === 'bad') throw new Error('preset_save_failed');
+    return fetchPresets(path, options);
+  };
+  const beforeImport = sent.length;
+  fileInput.dispatchEvent(new w.Event('change'));
+  await flush();
+  assert.ok(document.getElementById('toast').classList.contains('toast-err'));
+  assert.match(document.getElementById('toast').textContent, /1.*3.*GUID/);
+  assert.deepEqual(sent.slice(beforeImport), [['/api/presets/save', preset]]);
+}
+api._fetchJson = fetchPresets;
+await openPresets();
+const target = { refIndex: 5, refVersion: 1, expectedGuid: equipment.itemGuid };
+const forgePreset = () => document.querySelector('.preset-actions button');
+clickPost(forgePreset(), '/api/presets/apply', { id: 'test', ...target });
+await flush();
+if (!mobile) {
+  document.getElementById('btnForgeGodRoll').click();
+  const [route, payload] = sent.at(-1);
+  assert.equal(route, '/api/inventory/forge');
+  for (const [key, value] of Object.entries({ ...target, worldRevision: 3001 })) assert.equal(payload[key], value);
+  window.prompt = () => 'Test';
+  document.getElementById('btnPresetSaveCurrent').click();
+  const [savePath, saved] = sent.at(-1);
+  assert.equal(savePath, '/api/presets/save');
+  assert.equal(saved.rarity, 0);
+  assert.equal(saved.potentialGemSlots, 0);
+} else {
+  await openPresets();
+  const sheet = document.getElementById('sheet-presets');
+  assert.equal(sheet.open, true);
+  api._handleSnapshot({ ...world, bagRevision: 81, bagItems: [nextStack] });
+  assert.equal(sheet.open, false);
+  await openPresets();
+  api._handleSnapshot({ ...world, worldRevision: 3003 });
+  assert.equal(sheet.open, false);
+}
+await flush();
+// Charged Essence Ember is a consumable, but its catalogue entry has maxStack 1.
+const ember = { ...stack, itemGuid: '2016688082556250269', count: 1 };
+api.itemsByGuid.set(ember.itemGuid, { nameEn: 'Charged Essence Ember', cat: 10, icon: -1, maxStack: 1,
+  cap: { stackable: false, stats: false, enchantable: false, maxRarity: -1 } });
+api._handleSnapshot({ ...world, bagRevision: 84, bagItems: [ember] });
+pick();
+assert.ok(mobile ? document.getElementById('wrap-insp-count').hidden : quantity.disabled);
+assert.ok(save.disabled, 'an uneditable item must not send an empty or invalid count request');
+// For unique gear the catalogue permits a level change but locks the rarity.
+const unique = { ...equipment, itemGuid: '443366552211005544', count: 1, rarity: 3 };
+api.itemsByGuid.set(unique.itemGuid, { nameEn: 'Unique', cat: 0, icon: -1, isUnique: true,
+  cap: { stackable: false, stats: true, enchantable: true, maxRarity: -1 } });
+api._handleSnapshot({ ...world, bagRevision: 85, bagItems: [unique] });
+pick();
+assert.ok(mobile ? document.getElementById('wrap-insp-rarity').hidden : document.getElementById('selectItemRarity').disabled);
+id('input-insp-level', 'inputItemLevel').value = '15';
+clickPost(save, '/api/inventory/edit-stats', { ...target, expectedGuid: unique.itemGuid, setLevel: true, level: 15 });
+if (!mobile) {
+  const palette = document.getElementById('cmdPalette');
+  const search = query => {
+    document.getElementById('btnCmdPalette').click();
+    const input = document.getElementById('cmdInput');
+    input.value = query;
+    input.dispatchEvent(new w.Event('input'));
+    return document.querySelector('#cmdResults button');
+  };
+  const old = search('lockHp');
+  assert.ok(old);
+  const start = sent.length;
+  api._handleSnapshot({ ...world, worldRevision: 3004 });
+  old.click();
+  assert.equal(sent.length, start, 'stale command switched a different hero');
+  assert.equal(palette.open, false);
+  const command = search('lockHp');
+  api._handleVitals({ worldRevision: 3004, toggles: { lockHp: true } });
+  command.click();
+  assert.deepEqual(sent.at(-1), ['/api/toggles', { lockHp: false, worldRevision: 3004 }]);
+  api._handleVitals({ worldRevision: 3004, freeUpgradesStarting: true });
+  search('F7').click();
+  assert.deepEqual(sent.at(-1), ['/api/toggles', { freeUpgrades: false, worldRevision: 3004 }]);
+}
 assert.deepEqual(errors, []);
 dom.window.close();
 console.log(kind + ' co-op UI events passed');

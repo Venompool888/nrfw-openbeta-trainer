@@ -3526,6 +3526,7 @@ struct TrainerCommand {
         TransformBagItem,
         EditBagItemStats,
         SetBagItemAffixes,
+        ForgeGodRoll,
         GiveItem,
         SetGold,
         AddGold,
@@ -3619,7 +3620,8 @@ struct TrainerEngine::Impl {
     // Original _globals_ byte backup for clean restore on off/world-change/Stop()
     struct GlobalsByteBackup {
         bool saved = false;
-        uint8_t orig = 0;
+        uint8_t origVer = 0;
+        uint8_t origPred = 0;
         uintptr_t verGlobals = 0;
         uintptr_t predGlobals = 0;
     };
@@ -3823,10 +3825,13 @@ struct TrainerEngine::Impl {
         // appear in the next session or the last snapshot.
         ownerWindow = 0;
         RestoreAllToggledFlags();
+        demoInitialized = false;
         costRequest.store(CostRequest::None);
         unlockRecipesInFlight.store(false);
         {
             SrwExclusiveLock guard(commandLock);
+            writableRevision = realmRevision = 0;
+            unobservedControls = 0;
             commandQueue.clear();
         }
         {
@@ -3851,6 +3856,61 @@ struct TrainerEngine::Impl {
         return running.load() && !stopRequested.load() && revision != 0 && revision == writableRevision;
     }
 
+    // commandLock serializes approval with session transitions and keeps a
+    // mixed F-key/QoL request from applying its first half on a rejection.
+    bool ApplyQolPatch(const TogglePatch& patch, bool& changed) {
+        SrwSharedLock read(snapshotLock);
+        const auto& q = snapshot.qol;
+        if ((patch.infinitePoise.value_or(false) && !q.infinitePoiseAvailable) ||
+            (patch.ignoreItemReqs.value_or(false) && !q.ignoreItemReqsAvailable) ||
+            (patch.ignoreTraitReqs.value_or(false) && !q.ignoreTraitReqsAvailable) ||
+            (patch.keepItemsOnDeath.value_or(false) && !q.keepItemsOnDeathAvailable) ||
+            (patch.forceTornDrops.value_or(false) && !q.forceTornDropsAvailable) ||
+            (patch.losslessFishing.value_or(false) && !q.losslessFishingAvailable) ||
+            (patch.rareOnlyFishing.value_or(false) && !q.rareOnlyFishingAvailable) ||
+            (patch.instagib.value_or(false) && !q.instagibAvailable) ||
+            (patch.weightless.value_or(false) && !q.weightlessAvailable) ||
+            (patch.noFallDamage.value_or(false) && !q.noFallDamageAvailable) ||
+            (patch.speedMultEnabled.value_or(false) && !q.speedMultAvailable) ||
+            (patch.speedMultiplier && (!q.speedMultAvailable || !std::isfinite(*patch.speedMultiplier)))) {
+            return false;
+        }
+        auto set = [&](std::atomic<bool>& target, std::optional<bool> value) {
+            if (value && target.exchange(*value) != *value) changed = true;
+        };
+        set(qolInfinitePoise, patch.infinitePoise);
+        set(qolIgnoreItemReqs, patch.ignoreItemReqs);
+        set(qolIgnoreTraitReqs, patch.ignoreTraitReqs);
+        set(qolKeepItemsOnDeath, patch.keepItemsOnDeath);
+        set(qolForceTornDrops, patch.forceTornDrops);
+        set(qolLosslessFishing, patch.losslessFishing);
+        set(qolRareOnlyFishing, patch.rareOnlyFishing);
+        set(qolInstagib, patch.instagib);
+        set(qolWeightless, patch.weightless);
+        set(qolNoFallDamage, patch.noFallDamage);
+        set(qolSpeedMultEnabled, patch.speedMultEnabled);
+        if (patch.speedMultiplier) {
+            const auto speed = std::clamp(*patch.speedMultiplier, 0.5f, 2.5f);
+            if (qolSpeedMultiplier.exchange(speed) != speed) changed = true;
+        }
+        return true;
+    }
+
+    void CopyQolState(QolToggles& q) const {
+        q.infinitePoise = qolInfinitePoise.load();
+        q.ignoreItemReqs = qolIgnoreItemReqs.load();
+        q.ignoreTraitReqs = qolIgnoreTraitReqs.load();
+        q.keepItemsOnDeath = qolKeepItemsOnDeath.load();
+        q.forceTornDrops = qolForceTornDrops.load();
+        q.losslessFishing = qolLosslessFishing.load();
+        q.rareOnlyFishing = qolRareOnlyFishing.load();
+        q.instagib = qolInstagib.load();
+        q.weightless = qolWeightless.load();
+        q.noFallDamage = qolNoFallDamage.load();
+        q.speedMultEnabled = qolSpeedMultEnabled.load();
+        q.speedMultiplier = qolSpeedMultiplier.load();
+    }
+
     bool SetToggles(uint64_t revision, const TogglePatch& patch) {
         SrwExclusiveLock guard(commandLock);
         if (!AcceptsEdits(revision)) {
@@ -3861,8 +3921,17 @@ struct TrainerEngine::Impl {
             PublishActionFeedback(false, Tr(L"F7 会修改全局费用，仅限单人王国", L"F7 changes global costs. Solo realms only."));
             return false;
         }
+        const bool hasQol = patch.infinitePoise || patch.ignoreItemReqs || patch.ignoreTraitReqs ||
+            patch.keepItemsOnDeath || patch.forceTornDrops || patch.losslessFishing ||
+            patch.rareOnlyFishing || patch.instagib || patch.weightless || patch.noFallDamage ||
+            patch.speedMultEnabled || patch.speedMultiplier;
         if (!patch.lockHp && !patch.lockStamina && !patch.infiniteFocus && !patch.invincible &&
-            !patch.invisible && !patch.infiniteDurability && !patch.freeUpgrades) return false;
+            !patch.invisible && !patch.infiniteDurability && !patch.freeUpgrades && !hasQol) return false;
+        bool qolChanged = false;
+        if (hasQol && (revision != realmRevision || !ApplyQolPatch(patch, qolChanged))) {
+            PublishActionFeedback(false, Tr(L"当前王国暂不支持此开关", L"Toggle unavailable in this realm."));
+            return false;
+        }
 
         const uint32_t before = RequestedControls();
         if (patch.lockHp) lockHp = *patch.lockHp;
@@ -3873,7 +3942,8 @@ struct TrainerEngine::Impl {
         if (patch.infiniteDurability) infiniteDurability = *patch.infiniteDurability;
         if (patch.freeUpgrades) costRequest.store(*patch.freeUpgrades ? CostRequest::Enable : CostRequest::Disable);
         const uint32_t requested = RequestedControls();
-        if (before != requested) {
+        if (qolChanged) PublishActionFeedback(true, Tr(L"已接收额外开关请求", L"Extra toggle request received."));
+        if (before != requested || qolChanged) {
             // Publish intent before returning so a second input can cancel it
             // even while the worker is waiting for a command result.
             unobservedControls = (unobservedControls | ~before) & requested;
@@ -3881,6 +3951,7 @@ struct TrainerEngine::Impl {
             if (snapshot.worldRevision == revision) {
                 ++snapshot.toggleRevision;
                 CopyControlState(snapshot, requested, before & ~snapshot.pendingToggleMask);
+                if (qolChanged) CopyQolState(snapshot.qol);
             }
         }
         WakeWorker();
@@ -3905,12 +3976,12 @@ struct TrainerEngine::Impl {
     }
 
     // Solo-realm-gated enqueue for Wave 2 world/Finley actions (also allowed in opt-in --demo mode).
-    bool EnqueueWorldCommand(TrainerCommand cmd) {
+    bool EnqueueWorldCommand(uint64_t revision, TrainerCommand cmd) {
         SrwExclusiveLock guard(commandLock);
         if (!running.load() || stopRequested.load()) {
             return false;
         }
-        if (!demoMode.load() && (realmRevision == 0 || realmRevision != writableRevision)) {
+        if (!AcceptsEdits(revision) || revision != realmRevision) {
             PublishActionFeedback(false, Tr(L"世界与商人操作仅限已确认的单人王国",
                 L"World and vendor actions require a verified solo realm."));
             return false;
@@ -3942,6 +4013,7 @@ struct TrainerEngine::Impl {
                qolInfinitePoise.load() || qolIgnoreItemReqs.load() || qolIgnoreTraitReqs.load() ||
                qolKeepItemsOnDeath.load() || qolForceTornDrops.load() || qolLosslessFishing.load() ||
                qolRareOnlyFishing.load() || qolInstagib.load() ||
+               bakIgnoreTraitReqs.saved || bakLosslessFishing.saved || bakRareOnlyFishing.saved ||
                publishedQolToggles != 0 || toggleRequestPublished;
     }
 
@@ -4781,11 +4853,14 @@ struct TrainerEngine::Impl {
     void EnsureItemTablesResolved(const ActiveWorldContext& world) {
         uintptr_t curArmSys = 0;
         proc.ReadPointer(world.verifiedFrame + kOffFrameArmamentSystem, curArmSys);
-        if (itemTables.ready &&
-            itemTables.cachedGame == world.game &&
-            itemTables.cachedArmamentSys == curArmSys &&
-            ProcessMemory::IsValidUserAddress(curArmSys)) {
-            return;
+        if (itemTables.ready) {
+            if (itemTables.cachedGame == world.game && itemTables.cachedArmamentSys == curArmSys &&
+                ProcessMemory::IsValidUserAddress(curArmSys)) return;
+            // Backoff only delays rebuilding. A changed registry retires the
+            // old IDs immediately, even when map sizes happen to match.
+            itemTables.Reset();
+            lastBagHash = 0;
+            forceBagRefresh = true;
         }
         const ULONGLONG now = GetTickCount64();
         if (lastTablesAttemptMs != 0 && now - lastTablesAttemptMs < 1000) {
@@ -4887,7 +4962,13 @@ struct TrainerEngine::Impl {
         return loc.Valid() && proc.Read(loc.addr + kOffHeroCharacterRef, character) && character > 0;
     }
 
-    bool ResolveActiveWorld(ActiveWorldContext& out, bool& outHasVerified, bool& outHasPredicted) const {
+    bool ResolveActiveWorld(ActiveWorldContext& out, bool& outHasVerified, bool& outHasPredicted,
+                            bool* retryable = nullptr) const {
+        if (retryable) *retryable = false;
+        auto frameMismatch = [retryable]() {
+            if (retryable) *retryable = true;
+            return false;
+        };
         out = {};
         outHasVerified = false;
         outHasPredicted = false;
@@ -4932,15 +5013,15 @@ struct TrainerEngine::Impl {
         if (!proc.ReadPointer(session + kOffSessionGame, game) ||
             !ProcessMemory::IsValidUserAddress(game) ||
             !proc.ReadPointer(game + kOffGameCurrentFrames, framesContainer) ||
-            !ProcessMemory::IsValidUserAddress(framesContainer) ||
-            !proc.ReadPointer(framesContainer + kOffFramesVerified, verifiedFrame) ||
-            !proc.ReadPointer(framesContainer + kOffFramesPredicted, predictedFrame)) {
+            !ProcessMemory::IsValidUserAddress(framesContainer)) {
             return false;
         }
-        if (!ProcessMemory::IsValidUserAddress(verifiedFrame) ||
+        if (!proc.ReadPointer(framesContainer + kOffFramesVerified, verifiedFrame) ||
+            !proc.ReadPointer(framesContainer + kOffFramesPredicted, predictedFrame) ||
+            !ProcessMemory::IsValidUserAddress(verifiedFrame) ||
             !ProcessMemory::IsValidUserAddress(predictedFrame) ||
             verifiedFrame == predictedFrame) {
-            return false;
+            return frameMismatch();
         }
 
         uint8_t verFlag = 0;
@@ -4951,18 +5032,18 @@ struct TrainerEngine::Impl {
             !proc.Read<uint8_t>(predictedFrame + kOffFrameVerified, predFlag) ||
             !proc.Read<int32_t>(verifiedFrame + kOffFrameNumber, frameNum) ||
             !proc.Read<uint32_t>(verifiedFrame + kOffFrameActivePlayers, activePlayers)) {
-            return false;
+            return frameMismatch();
         }
         outHasVerified = (verFlag == 1);
         outHasPredicted = (predFlag == 0);
         if (!outHasVerified || !outHasPredicted || frameNum <= 0 || activePlayers == 0) {
-            return false;
+            return frameMismatch();
         }
 
         // Initialize cached ECS headers ONCE per frame for the entire tick
         if (!InitFrameEcsHeader(proc, verifiedFrame, out.verEcs) ||
             !InitFrameEcsHeader(proc, predictedFrame, out.predEcs)) {
-            return false;
+            return frameMismatch();
         }
 
         out.game = game;
@@ -4972,24 +5053,26 @@ struct TrainerEngine::Impl {
         if (!proc.Read(session + kOffSessionHandleId, out.handleId) ||
             !proc.ReadPointer(session + kOffSessionDeterministic, out.quantum) ||
             !ProcessMemory::IsValidUserAddress(out.quantum) ||
-            !proc.ReadPointer(out.quantum + kOffQuantumGame, boundGame) || boundGame != game ||
-            !ReadLocalPlayerRef(out.quantum, out.playerRef) ||
+            !proc.ReadPointer(out.quantum + kOffQuantumGame, boundGame) || boundGame != game) {
+            return false;
+        }
+        if (!ReadLocalPlayerRef(out.quantum, out.playerRef) ||
             !proc.ReadPointer(viewFrame + static_cast<size_t>(offViewFramePlayers), playersApi) ||
             !ProcessMemory::IsValidUserAddress(playersApi) ||
             !proc.ReadPointer(playersApi + kOffPlayersGame, boundGame) || boundGame != game ||
             !proc.ReadPointer(playersApi + kOffPlayersLocalPlayerState, localView) ||
             !proc.Read(predictedFrame + kOffFrameActivePlayers, predictedPlayers)) {
-            return false;
+            return frameMismatch();
         }
         const uint32_t localBit = 1u << (out.playerRef - 1);
-        if ((activePlayers & predictedPlayers & localBit) == 0) return false;
+        if ((activePlayers & predictedPlayers & localBit) == 0) return frameMismatch();
         bool solePlayer = activePlayers == localBit && predictedPlayers == localBit;
         EntityRef predictedHero{};
         int32_t predictedCharacter = 0;
         if (!FindLocalHero(out.verEcs, out.playerRef, out.hero, out.characterRef, solePlayer) ||
             !FindLocalHero(out.predEcs, out.playerRef, predictedHero, predictedCharacter, solePlayer) ||
             out.hero != predictedHero || out.characterRef != predictedCharacter) {
-            return false;
+            return frameMismatch();
         }
         if (localView != 0) {
             int32_t viewPlayer = 0;
@@ -4997,7 +5080,7 @@ struct TrainerEngine::Impl {
             if (!ProcessMemory::IsValidUserAddress(localView) ||
                 !proc.Read(localView + kOffPlayerViewPlayerRef, viewPlayer) || viewPlayer != out.playerRef ||
                 !proc.Read(localView + kOffPlayerViewHeroEnt, viewHero) || viewHero != out.hero) {
-                return false;
+                return frameMismatch();
             }
         }
         out.playerCount = std::popcount(activePlayers & predictedPlayers);
@@ -5007,12 +5090,12 @@ struct TrainerEngine::Impl {
         out.verHealthLoc = GetHeroComponentLoc(proc, out.verEcs, compIds.health, 0x49);
         out.predHealthLoc = GetHeroComponentLoc(proc, out.predEcs, compIds.health, 0x49);
         if (!out.verHealthLoc.Valid() || !out.predHealthLoc.Valid()) {
-            return false;
+            return frameMismatch();
         }
         int64_t rawMaxHp = 0;
         if (!proc.Read<int64_t>(out.verHealthLoc.addr + kOffHealthMaxAmount, rawMaxHp) ||
             rawMaxHp <= kFpOne || rawMaxHp > (10000000LL * kFpOne)) {
-            return false;
+            return frameMismatch();
         }
 
         // Cross-process reads are not atomic. Reject a world that was
@@ -5023,8 +5106,10 @@ struct TrainerEngine::Impl {
         if (!ReadLocalPlayerRef(out.quantum, currentPlayer) || currentPlayer != out.playerRef ||
             !proc.ReadPointer(game + kOffGameCurrentFrames, current) || current != framesContainer ||
             !proc.ReadPointer(framesContainer + kOffFramesVerified, current) || current != verifiedFrame ||
-            !proc.ReadPointer(framesContainer + kOffFramesPredicted, current) || current != predictedFrame ||
-            !proc.ReadPointer(sessionHandler + kOffSessionHandlerBoundHandle, current) || current != session ||
+            !proc.ReadPointer(framesContainer + kOffFramesPredicted, current) || current != predictedFrame) {
+            return frameMismatch();
+        }
+        if (!proc.ReadPointer(sessionHandler + kOffSessionHandlerBoundHandle, current) || current != session ||
             !proc.Read(session + kOffSessionHandleId, handle) || handle != out.handleId ||
             !proc.ReadPointer(session + kOffSessionGame, current) || current != game ||
             !proc.ReadPointer(session + kOffSessionDeterministic, current) || current != out.quantum ||
@@ -5511,31 +5596,17 @@ struct TrainerEngine::Impl {
         GlobalsByteBackup& backup) {
         if (!enabled || !soloAllowed || !ProcessMemory::IsValidUserAddress(verGlobals) ||
             !ProcessMemory::IsValidUserAddress(predGlobals)) {
-            if (backup.saved) {
-                if (ProcessMemory::IsValidUserAddress(backup.verGlobals)) {
-                    proc.Write<uint8_t>(backup.verGlobals + offset, backup.orig);
-                }
-                if (ProcessMemory::IsValidUserAddress(backup.predGlobals)) {
-                    proc.Write<uint8_t>(backup.predGlobals + offset, backup.orig);
-                }
-                backup = {};
-            }
+            RestoreGlobalsByteToggle(offset, backup);
             return;
         }
         if (!backup.saved || backup.verGlobals != verGlobals || backup.predGlobals != predGlobals) {
-            if (backup.saved) {
-                if (ProcessMemory::IsValidUserAddress(backup.verGlobals)) {
-                    proc.Write<uint8_t>(backup.verGlobals + offset, backup.orig);
-                }
-                if (ProcessMemory::IsValidUserAddress(backup.predGlobals)) {
-                    proc.Write<uint8_t>(backup.predGlobals + offset, backup.orig);
-                }
-            }
-            uint8_t cur = 0;
-            if (!proc.Read<uint8_t>(verGlobals + offset, cur)) {
+            RestoreGlobalsByteToggle(offset, backup);
+            // The two frames can start in different states. Never borrow
+            // the verified value for the predicted frame on release.
+            if (!proc.Read<uint8_t>(verGlobals + offset, backup.origVer) ||
+                !proc.Read<uint8_t>(predGlobals + offset, backup.origPred)) {
                 return;
             }
-            backup.orig = cur;
             backup.verGlobals = verGlobals;
             backup.predGlobals = predGlobals;
             backup.saved = true;
@@ -5552,10 +5623,10 @@ struct TrainerEngine::Impl {
     void RestoreGlobalsByteToggle(size_t offset, GlobalsByteBackup& backup) {
         if (!backup.saved) return;
         if (ProcessMemory::IsValidUserAddress(backup.verGlobals)) {
-            proc.Write<uint8_t>(backup.verGlobals + offset, backup.orig);
+            proc.Write<uint8_t>(backup.verGlobals + offset, backup.origVer);
         }
-        if (ProcessMemory::IsValidUserAddress(backup.predGlobals)) {
-            proc.Write<uint8_t>(backup.predGlobals + offset, backup.orig);
+        if (backup.predGlobals != backup.verGlobals && ProcessMemory::IsValidUserAddress(backup.predGlobals)) {
+            proc.Write<uint8_t>(backup.predGlobals + offset, backup.origPred);
         }
         backup = {};
     }
@@ -5800,6 +5871,8 @@ struct TrainerEngine::Impl {
         qolLosslessFishing.store(false);
         qolRareOnlyFishing.store(false);
         qolInstagib.store(false);
+        qolWeightless = qolSpeedMultEnabled = qolNoFallDamage = false;
+        qolSpeedMultiplier = 1.0f;
         RestoreGlobalsByteToggle(kOffGlobalsIgnoreTraitReqs, bakIgnoreTraitReqs);
         RestoreGlobalsByteToggle(kOffGlobalsLosslessFishing, bakLosslessFishing);
         RestoreGlobalsByteToggle(kOffGlobalsRareOnlyFishing, bakRareOnlyFishing);
@@ -6895,7 +6968,8 @@ struct TrainerEngine::Impl {
                 : (L"已将槽位替换为「" + targetName + L"」（若背包已打开请重开以刷新图标）"));
     }
 
-    void ExecuteEditBagItemStats(const ActiveWorldContext& world, const EditItemStatsRequest& req) {
+    void ExecuteEditBagItemStats(const ActiveWorldContext& world, const EditItemStatsRequest& req,
+                                 const EditItemAffixesRequest* forge = nullptr) {
         if (!compIds.InventoryValid() || !req.itemRef.Valid()) {
             PublishActionFeedback(false, Tr(L"修改物品属性失败：无效槽位", L"Item edit failed: invalid slot"));
             return;
@@ -7026,7 +7100,10 @@ struct TrainerEngine::Impl {
         if (caps.usesPotential && hasEnch) {
             EnsureItemTablesResolved(world);
         }
-        const int32_t nonPurpleCount = CountNonPurpleAffixesInRawSlot(verSlot, itemTables);
+        const int32_t nonPurpleCount = forge
+            ? static_cast<int32_t>(std::count_if(forge->affixes.begin(), forge->affixes.end(),
+                  [](const EditAffixSpec& spec) { return CountsTowardPotentialAffixCap(spec.guid); }))
+            : CountNonPurpleAffixesInRawSlot(verSlot, itemTables);
 
         uint8_t newPotSlots = curPotSlots;
         uint8_t newLinks = curLinks;
@@ -7165,6 +7242,17 @@ struct TrainerEngine::Impl {
             edit.Write<int32_t>(kOffItemPotentialStoredPoints, clampedStored);
         }
 
+        // A preset is one edit. Validate its affixes against the proposed
+        // stats before committing any field, keeping the original for the
+        // normal identity and consistency checks on both frames.
+        std::wstring affixSummary;
+        if (forge) {
+            auto proposed = verSlot;
+            for (size_t i = 0; i < edit.touched.size(); ++i) {
+                if (edit.touched[i]) proposed[i] = edit.bytes[i];
+            }
+            if (!StageItemAffixes(world, *forge, proposed, edit, affixSummary)) return;
+        }
         if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, req.expectedGuid, isEquipped, edit)) return;
         std::wstring parts;
         auto addPart = [&](const std::wstring& s) {
@@ -7181,7 +7269,8 @@ struct TrainerEngine::Impl {
         if (writePotSlots) addPart(IsEnglish() ? (L"Sockets " + std::to_wstring(newPotSlots)) : (L"宝石孔 " + std::to_wstring(newPotSlots)));
         if (writeLinks) addPart(IsEnglish() ? (L"Links " + std::to_wstring(newLinks)) : (L"融合链 " + std::to_wstring(newLinks)));
         if (writeStored) addPart(IsEnglish() ? (L"Stored " + std::to_wstring(clampedStored)) : (L"潜能 " + std::to_wstring(clampedStored)));
-        if (clearAffixesForWhite) addPart(Tr(L"已清空词条", L"affixes cleared"));
+        if (forge) addPart(affixSummary);
+        else if (clearAffixesForWhite) addPart(Tr(L"已清空词条", L"affixes cleared"));
         if (didClamp) addPart(Tr(L"部分值已按游戏规则夹紧", L"clamped to safe rule limits"));
         PublishActionFeedback(
             true,
@@ -7193,12 +7282,6 @@ struct TrainerEngine::Impl {
             PublishActionFeedback(false, Tr(L"修改词条失败：无效槽位", L"Affix edit failed: invalid slot"));
             return;
         }
-        EnsureItemTablesResolved(world);
-        if (!itemTables.ready) {
-            PublishActionFeedback(false, Tr(L"修改词条失败：运行时附魔索引表尚未就绪", L"Affix edit failed: runtime enchantment table not ready"));
-            return;
-        }
-
         ResolvedInventory verInv{};
         ResolvedInventory predInv{};
         if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, verInv)) {
@@ -7214,6 +7297,29 @@ struct TrainerEngine::Impl {
             return;
         }
 
+        ItemMutation edit{};
+        std::wstring summary;
+        if (!StageItemAffixes(world, req, verSlot, edit, summary)) return;
+        std::array<ItemRefHandle, kEquipSlotCount> eqSlots{};
+        ReadEquipmentSlots(proc, world.verEcs, compIds.equipment, eqSlots);
+        const bool isEquipped = (FindEquipSlotIndex(eqSlots, req.itemRef) >= 0);
+
+        const uintptr_t predItemAddr =
+            predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, req.itemRef) : 0;
+        const uintptr_t targets[2] = {verItemAddr, predItemAddr};
+
+        if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, req.expectedGuid, isEquipped, edit)) return;
+        PublishActionFeedback(true, std::move(summary));
+    }
+
+    bool StageItemAffixes(const ActiveWorldContext& world, const EditItemAffixesRequest& req,
+                          const std::vector<uint8_t>& verSlot, ItemMutation& edit, std::wstring& summary) {
+        EnsureItemTablesResolved(world);
+        if (!itemTables.ready) {
+            PublishActionFeedback(false, Tr(L"修改词条失败：运行时附魔索引表尚未就绪", L"Affix edit failed: runtime enchantment table not ready"));
+            return false;
+        }
+
         int64_t curGuid = 0;
         std::memcpy(&curGuid, verSlot.data() + kOffItemDataGuid, sizeof(curGuid));
         const CatalogItem* curInfo = FindCatalogItemByGuid(curGuid);
@@ -7221,7 +7327,7 @@ struct TrainerEngine::Impl {
                                 (curInfo && IsEnchantableCategory(curInfo->cat));
         if (!canEnchant) {
             PublishActionFeedback(false, Tr(L"该物品类型不支持附魔词条", L"This item type does not support affixes"));
-            return;
+            return false;
         }
 
         std::array<RawEnchantment, kMaxItemAffixes> rawAffixes{};
@@ -7238,7 +7344,7 @@ struct TrainerEngine::Impl {
             auto it = itemTables.enchGuidToId.find(spec.guid);
             if (it == itemTables.enchGuidToId.end() || it->second == 0) {
                 PublishActionFeedback(false, Tr(L"所选词条未在游戏运行时附魔表中找到，已中止写入", L"Selected affix not found in runtime table; write aborted"));
-                return;
+                return false;
             }
             if (const CatalogAffix* af = FindCatalogAffixByGuid(spec.guid)) {
                 if (af->enchType == 1u || af->enchType == 2u) {
@@ -7263,20 +7369,20 @@ struct TrainerEngine::Impl {
                 false,
                 Tr(L"烟斗在 Build 27544212 无附魔词条池，禁止写入词条（仅支持宝石槽与潜能）",
                    L"Pipes have no enchantment pool in Build 27544212 (sockets/Potential only)"));
-            return;
+            return false;
         }
         if (!isUnique && caps.maxSafeForcedRarity < 0 && newCount > 0 && verSlot[kOffItemHasEnchantment] == 0) {
             PublishActionFeedback(
                 false,
                 Tr(L"该非潜能副手物品不支持附魔词条", L"This non-Potential offhand item cannot hold affixes"));
-            return;
+            return false;
         }
         if (caps.usesPotential && nonPurpleCount > kMaxNonPurplePotentialAffixes) {
             PublishActionFeedback(
                 false,
                 Tr(L"潜能装备非紫常规词条最多 4 条（增益+负面紫词条不占名额，最多共 6 条）",
                    L"Potential gear allows at most 4 regular affixes (+2 purple = 6 max)"));
-            return;
+            return false;
         }
 
         RawEnchantment rawFacet{};
@@ -7284,7 +7390,7 @@ struct TrainerEngine::Impl {
             auto it = itemTables.enchGuidToId.find(req.facet.guid);
             if (it == itemTables.enchGuidToId.end() || it->second == 0) {
                 PublishActionFeedback(false, Tr(L"所选刻面未在运行时附魔表中找到", L"Selected facet not found in runtime table"));
-                return;
+                return false;
             }
             rawFacet.exaltStacks =
                 static_cast<int16_t>(std::clamp<int32_t>(req.facet.exaltStacks, 0, kMaxAffixExalt));
@@ -7292,10 +7398,6 @@ struct TrainerEngine::Impl {
                 static_cast<int16_t>(std::clamp<int32_t>(req.facet.level, kMinAffixTier, kMaxAffixTier));
             rawFacet.smallRefId = it->second;
         }
-
-        std::array<ItemRefHandle, kEquipSlotCount> eqSlots{};
-        ReadEquipmentSlots(proc, world.verEcs, compIds.equipment, eqSlots);
-        const bool isEquipped = (FindEquipSlotIndex(eqSlots, req.itemRef) >= 0);
 
         const uint8_t prevHasEnch = verSlot[kOffItemHasEnchantment];
         const uint8_t curRarity = verSlot[kOffItemRarity];
@@ -7335,11 +7437,6 @@ struct TrainerEngine::Impl {
             }
         }
 
-        const uintptr_t predItemAddr =
-            predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, req.itemRef) : 0;
-        const uintptr_t targets[2] = {verItemAddr, predItemAddr};
-
-        ItemMutation edit{};
         if (prevHasEnch == 0) {
             const uint8_t one = 1;
             uint8_t zeros[kItemEnchantmentCompSize]{};
@@ -7371,7 +7468,6 @@ struct TrainerEngine::Impl {
             edit.Write<uint8_t>(kOffItemGemCount, newGemCount);
         }
 
-        if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, req.expectedGuid, isEquipped, edit)) return;
         std::wstring note;
         if (enforcePotClamp) {
             note += IsEnglish()
@@ -7384,11 +7480,10 @@ struct TrainerEngine::Impl {
         if (clampedGems) {
             note += Tr(L"；超出宝石已移除", L"; overflow gems cleared");
         }
-        PublishActionFeedback(
-            true,
-            IsEnglish()
+        summary = IsEnglish()
                 ? (L"Updated affixes (" + std::to_wstring(newCount) + L" total" + note + L")")
-                : (L"已更新装备词条（共 " + std::to_wstring(newCount) + L" 条" + note + L"）"));
+                : (L"已更新装备词条（共 " + std::to_wstring(newCount) + L" 条" + note + L"）");
+        return true;
     }
 
     bool ExecutePendingCommands(ActiveWorldContext& world) {
@@ -7434,6 +7529,10 @@ struct TrainerEngine::Impl {
 
                 case TrainerCommand::Type::EditBagItemStats:
                     ExecuteEditBagItemStats(world, cmd.statsReq);
+                    break;
+
+                case TrainerCommand::Type::ForgeGodRoll:
+                    ExecuteEditBagItemStats(world, cmd.statsReq, &cmd.affixesReq);
                     break;
 
                 case TrainerCommand::Type::SetBagItemAffixes:
@@ -7537,7 +7636,8 @@ struct TrainerEngine::Impl {
 
     bool IsSoloLocalRealm(const ActiveWorldContext& world) const {
         uint32_t ap = 0;
-        return proc.Read<uint32_t>(world.verifiedFrame + kOffFrameActivePlayers, ap) && ap == 1u;
+        return world.access == WorldAccess::Local &&
+               proc.Read<uint32_t>(world.verifiedFrame + kOffFrameActivePlayers, ap) && ap == 1u;
     }
 
     void ExecuteForceRestockAllVendors(const ActiveWorldContext& world) {
@@ -8641,9 +8741,9 @@ struct TrainerEngine::Impl {
         // Bag & Currency (~6-10Hz or immediately on forceBagRefresh)
         const uint32_t bagPeriod = HasAnyActiveOrPendingToggle() ? 6u : 2u;
         if (forceBagRefresh.exchange(false) || (tickCounter % bagPeriod == 0)) {
-            if (!RefreshBagAndCurrency(world) && world.access == WorldAccess::Coop && !cachedBagItems.empty()) {
-                // A transfer can temporarily invalidate the inventory without
-                // changing session identity. Discard stale handles immediately.
+            if (!RefreshBagAndCurrency(world) && !cachedBagItems.empty()) {
+                // Inventory replacement can invalidate handles even before a
+                // change of session. Drop stale selections and retry promptly.
                 cachedBagItems = {};
                 lastBagHash = 0;
                 ++bagRevision;
@@ -8710,9 +8810,9 @@ struct TrainerEngine::Impl {
     }
 
     void ReadWorldAndTelemetry(const ActiveWorldContext& world, LiveSnapshot& out) {
-        uint32_t activePlayers = 0;
-        proc.Read<uint32_t>(world.verifiedFrame + kOffFrameActivePlayers, activePlayers);
-        const bool isSolo = (activePlayers == 1u);
+        // A shared realm may contain only player 1. The mask alone cannot
+        // establish that world edits or solo-only controls are available.
+        const bool isSolo = IsSoloLocalRealm(world);
         out.isSoloRealm = isSolo;
 
         int32_t frameNum = 0;
@@ -8723,6 +8823,10 @@ struct TrainerEngine::Impl {
         const bool hasGlobals =
             proc.ReadPointer(world.verifiedFrame + kOffFrameGlobals, globals) &&
             ProcessMemory::IsValidUserAddress(globals);
+        uintptr_t predictedGlobals = 0;
+        const bool canEditGlobals = isSolo && hasGlobals &&
+            proc.ReadPointer(world.predictedFrame + kOffFrameGlobals, predictedGlobals) &&
+            ProcessMemory::IsValidUserAddress(predictedGlobals);
 
         if (hasGlobals) {
             // GameTimeScale & RealmDifficulty
@@ -8756,7 +8860,7 @@ struct TrainerEngine::Impl {
             } clock{};
             if (proc.Read<RawClockData>(globals + kOffGlobalsPersistentClock, clock)) {
                 out.realmTime.available = true;
-                out.realmTime.writable = isSolo;
+                out.realmTime.writable = canEditGlobals;
                 out.realmTime.paused = (clock.isPaused != 0);
                 // Frame delta ticks (~60Hz sim => 16.6667ms = 166667 .NET ticks per frame)
                 int64_t curGameTime = clock.gameTimeBase;
@@ -8815,7 +8919,7 @@ struct TrainerEngine::Impl {
             if (proc.ReadBytes(globals + kOffGlobalsWeatherState + kOffWeatherSnapshot, wSnap, sizeof(wSnap)) &&
                 proc.Read<uint8_t>(globals + kOffGlobalsWeatherState + kOffWeatherEnabled, wEnabled)) {
                 out.weather.available = true;
-                out.weather.writable = isSolo;
+                out.weather.writable = canEditGlobals;
                 out.weather.dynamicEnabled = (wEnabled != 0);
                 out.weather.cloudCover = Q16ToFloat(wSnap[0]);
                 out.weather.fogginess = Q16ToFloat(wSnap[1]);
@@ -8938,29 +9042,14 @@ struct TrainerEngine::Impl {
 
         // QoL Toggles state & live capability flags
         const bool qolBridgeOk = isSolo && simBridgeInstalled;
-        out.qol.infinitePoise = qolInfinitePoise.load();
         out.qol.infinitePoiseAvailable = qolBridgeOk && (compIds.poise > 0);
-        out.qol.ignoreItemReqs = qolIgnoreItemReqs.load();
         out.qol.ignoreItemReqsAvailable = qolBridgeOk;
-        out.qol.ignoreTraitReqs = qolIgnoreTraitReqs.load();
-        out.qol.ignoreTraitReqsAvailable = isSolo && hasGlobals;
-        out.qol.keepItemsOnDeath = qolKeepItemsOnDeath.load();
+        out.qol.ignoreTraitReqsAvailable = canEditGlobals;
         out.qol.keepItemsOnDeathAvailable = qolBridgeOk;
-        out.qol.forceTornDrops = qolForceTornDrops.load();
         out.qol.forceTornDropsAvailable = qolBridgeOk;
-        out.qol.losslessFishing = qolLosslessFishing.load();
-        out.qol.losslessFishingAvailable = isSolo && hasGlobals;
-        out.qol.rareOnlyFishing = qolRareOnlyFishing.load();
-        out.qol.rareOnlyFishingAvailable = isSolo && hasGlobals;
-        out.qol.instagib = qolInstagib.load();
+        out.qol.losslessFishingAvailable = canEditGlobals;
+        out.qol.rareOnlyFishingAvailable = canEditGlobals;
         out.qol.instagibAvailable = qolBridgeOk;
-        out.qol.weightless = false;
-        out.qol.weightlessAvailable = false;
-        out.qol.speedMultEnabled = false;
-        out.qol.speedMultAvailable = false;
-        out.qol.speedMultiplier = 1.0f;
-        out.qol.noFallDamage = false;
-        out.qol.noFallDamageAvailable = false;
     }
 
     void ApplyDemoCommands() {
@@ -8994,8 +9083,13 @@ struct TrainerEngine::Impl {
                     PublishActionFeedback(true, Tr(L"[演示] 圣痕核心已更新", L"[DEMO] Cerim Core updated"));
                     break;
                 case TrainerCommand::Type::AddCerimCoreCurrency:
-                    demoSnap.cerimCoreCurrency = std::clamp(demoSnap.cerimCoreCurrency + cmd.value, 0, kMaxCerimCoreCurrency);
+                    demoSnap.cerimCoreCurrency = std::clamp<int64_t>(static_cast<int64_t>(demoSnap.cerimCoreCurrency) + cmd.value, 0, kMaxCerimCoreCurrency);
                     PublishActionFeedback(true, Tr(L"[演示] 圣痕核心已增减", L"[DEMO] Cerim Core adjusted"));
+                    break;
+                case TrainerCommand::Type::UnlockAllScribeRecipes:
+                    demoSnap.learnedRecipeCount = demoSnap.totalScribeRecipeCount;
+                    unlockRecipesInFlight = false;
+                    PublishActionFeedback(true, Tr(L"[演示] 已模拟解锁配方", L"[DEMO] Recipe unlock simulated"));
                     break;
                 case TrainerCommand::Type::ForceRestockAllVendors:
                     PublishActionFeedback(true, Tr(L"[演示] 已模拟补货芬利及全部商人", L"[DEMO] Simulated restock of Finley & all vendors"));
@@ -9046,10 +9140,13 @@ struct TrainerEngine::Impl {
         const ULONGLONG now = GetTickCount64();
         if (!demoInitialized) {
             demoInitialized = true;
+            ++worldRevision;
             demoStartMs = now;
             demoSnap = BuildDemoSnapshot(0, IsEnglish());
         }
         ApplyDemoCommands();
+        const auto costs = costRequest.exchange(CostRequest::None);
+        if (costs != CostRequest::None) demoSnap.freeUpgrades = costs == CostRequest::Enable;
         LiveSnapshot next = BuildDemoSnapshot(now - demoStartMs, IsEnglish());
         // Preserve user-mutated demo state
         next.level = demoSnap.level;
@@ -9058,24 +9155,8 @@ struct TrainerEngine::Impl {
         next.cerimCoreCurrency = demoSnap.cerimCoreCurrency;
         next.realmTime = demoSnap.realmTime;
         next.weather = demoSnap.weather;
-        next.lockHp = lockHp.load();
-        next.lockStamina = lockStamina.load();
-        next.infiniteFocus = infiniteFocus.load();
-        next.invincible = invincible.load();
-        next.invisible = invisible.load();
-        next.infiniteDurability = infiniteDurability.load();
-        next.qol.infinitePoise = qolInfinitePoise.load();
-        next.qol.ignoreItemReqs = qolIgnoreItemReqs.load();
-        next.qol.ignoreTraitReqs = qolIgnoreTraitReqs.load();
-        next.qol.keepItemsOnDeath = qolKeepItemsOnDeath.load();
-        next.qol.forceTornDrops = qolForceTornDrops.load();
-        next.qol.losslessFishing = qolLosslessFishing.load();
-        next.qol.rareOnlyFishing = qolRareOnlyFishing.load();
-        next.qol.instagib = qolInstagib.load();
-        next.qol.weightless = qolWeightless.load();
-        next.qol.speedMultEnabled = qolSpeedMultEnabled.load();
-        next.qol.speedMultiplier = qolSpeedMultiplier.load();
-        next.qol.noFallDamage = qolNoFallDamage.load();
+        next.learnedRecipeCount = demoSnap.learnedRecipeCount;
+        next.freeUpgrades = demoSnap.freeUpgrades;
         CommitSnapshot(next);
     }
 
@@ -9178,7 +9259,8 @@ struct TrainerEngine::Impl {
         CommitSnapshot(next);
     }
 
-    void TickOnce() {
+    template<class Yield = decltype(&SwitchToThread)>
+    void TickOnce(Yield yield = &SwitchToThread) {
         ++tickCounter;
         proc.EnsurePrivilegeState();
 
@@ -9310,7 +9392,16 @@ struct TrainerEngine::Impl {
         ActiveWorldContext world{};
         bool hasVerified = false;
         bool hasPredicted = false;
-        if (!ResolveActiveWorld(world, hasVerified, hasPredicted)) {
+        // A frame rotation can tear a poll. Retry the entire read at most
+        // twice. Session exits and every pre-write check remain single-pass.
+        bool resolved = false;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            bool retryable = false;
+            resolved = ResolveActiveWorld(world, hasVerified, hasPredicted, &retryable);
+            if (resolved || !retryable || attempt == 2 || stopRequested.load()) break;
+            yield();
+        }
+        if (!resolved) {
             UpdateUpgradeCosts(nullptr, next);
             next.hasVerifiedFrame = hasVerified;
             next.hasPredictedFrame = hasPredicted;
@@ -9410,13 +9501,20 @@ struct TrainerEngine::Impl {
         MoonKnightStampSnapshotProvenance(next);
         SrwExclusiveLock admission(commandLock);
         next.worldRevision = worldRevision;
-        next.bagRevision = bagRevision;
-        next.shortcutsRevision = shortcutsRevision;
-        next.writeAllowed = next.inWorld && CanEditHero(activeAccess) && !stopRequested;
-        next.realmWriteAllowed = next.writeAllowed && activeAccess == WorldAccess::Local;
+        // The demo worker never resolves a live world. Keep its fixture's
+        // revisions and accept simulated edits only for the current run.
+        const bool simulated = demoMode.load() && next.demoMode;
+        if (!simulated) {
+            next.bagRevision = bagRevision;
+            next.shortcutsRevision = shortcutsRevision;
+        }
+        next.writeAllowed = next.inWorld && (simulated || CanEditHero(activeAccess)) && !stopRequested;
+        next.realmWriteAllowed = next.writeAllowed && (simulated || activeAccess == WorldAccess::Local);
         writableRevision = next.writeAllowed ? worldRevision : 0;
         realmRevision = next.realmWriteAllowed ? worldRevision : 0;
-        CopyControlState(next, RequestedControls(), confirmedControls & ~unobservedControls);
+        const auto requested = RequestedControls();
+        CopyControlState(next, requested, simulated ? requested : confirmedControls & ~unobservedControls);
+        CopyQolState(next.qol);
         next.unlockRecipesInFlight = unlockRecipesInFlight.load();
         SrwExclusiveLock guard(snapshotLock);
         next.toggleRevision = snapshot.toggleRevision;
@@ -9752,243 +9850,207 @@ bool TrainerEngine::RequestUnlockAllScribeRecipes(uint64_t revision) {
     return impl_->EnqueueCommand(revision, std::move(cmd));
 }
 
-bool TrainerEngine::RequestRelocateFinley(int32_t spotIndex) {
+bool TrainerEngine::RequestRelocateFinley(uint64_t revision, int32_t spotIndex) {
     if (!impl_->running.load() || spotIndex < 0 || spotIndex > 6) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::RelocateFinley;
     cmd.value = spotIndex;
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
-bool TrainerEngine::RequestRestockFinley() {
-    return RequestRestockAllVendors();
+bool TrainerEngine::RequestRestockFinley(uint64_t revision) {
+    return RequestRestockAllVendors(revision);
 }
 
-bool TrainerEngine::RequestTeleportToFinley() {
+bool TrainerEngine::RequestTeleportToFinley(uint64_t revision) {
     if (!impl_->running.load()) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::TeleportToFinley;
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
-bool TrainerEngine::RequestRestockAllVendors() {
+bool TrainerEngine::RequestRestockAllVendors(uint64_t revision) {
     if (!impl_->running.load()) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::ForceRestockAllVendors;
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
 void TrainerEngine::RequestRefreshWhispers() {
     impl_->WakeWorker();
 }
 
-bool TrainerEngine::RequestUnlockAllWhispers() {
+bool TrainerEngine::RequestUnlockAllWhispers(uint64_t revision) {
     if (!impl_->running.load()) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::UnlockAllWhispers;
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
-bool TrainerEngine::RequestTeleportToWhisper(int32_t catalogIndex) {
+bool TrainerEngine::RequestTeleportToWhisper(uint64_t revision, int32_t catalogIndex) {
     if (!impl_->running.load() || catalogIndex < 0) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::TeleportToWhisper;
     cmd.value = catalogIndex;
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
-bool TrainerEngine::RequestFinishDanosProjects() {
+bool TrainerEngine::RequestFinishDanosProjects(uint64_t revision) {
     if (!impl_->running.load()) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::FinishDanosProjects;
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
-bool TrainerEngine::RequestSetTimeOfDay(float normalizedTime) {
-    return RequestSetTimeOfDayHour(std::clamp(normalizedTime, 0.0f, 0.9999f) * 24.0f);
+bool TrainerEngine::RequestSetTimeOfDay(uint64_t revision, float normalizedTime) {
+    return RequestSetTimeOfDayHour(revision, std::clamp(normalizedTime, 0.0f, 0.9999f) * 24.0f);
 }
 
-bool TrainerEngine::RequestSetTimeOfDayHour(float hourOfDay) {
+bool TrainerEngine::RequestSetTimeOfDayHour(uint64_t revision, float hourOfDay) {
     if (!impl_->running.load()) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::SetTimeOfDayHour;
     cmd.floatVal = std::clamp(hourOfDay, 0.0f, 23.999f);
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
-bool TrainerEngine::RequestSetClockPaused(bool paused) {
+bool TrainerEngine::RequestSetClockPaused(uint64_t revision, bool paused) {
     if (!impl_->running.load()) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::SetClockPaused;
     cmd.flag = paused;
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
-bool TrainerEngine::RequestSetWeather(const WeatherSnapshot& target) {
+bool TrainerEngine::RequestSetWeather(uint64_t revision, const WeatherSnapshot& target) {
     if (!impl_->running.load()) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::SetWeather;
     cmd.weatherReq = target;
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
-bool TrainerEngine::RequestSetWeatherPreset(int32_t presetId) {
+bool TrainerEngine::RequestSetWeatherPreset(uint64_t revision, int32_t presetId) {
     if (!impl_->running.load()) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::SetWeatherPreset;
     cmd.value = std::clamp(presetId, 0, 5);
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
-bool TrainerEngine::RequestSetWeatherEnabled(bool enabled) {
+bool TrainerEngine::RequestSetWeatherEnabled(uint64_t revision, bool enabled) {
     if (!impl_->running.load()) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::SetWeatherEnabled;
     cmd.flag = enabled;
-    return impl_->EnqueueWorldCommand(std::move(cmd));
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 
-void TrainerEngine::SetInfinitePoise(bool enabled) {
-    impl_->qolInfinitePoise.store(enabled);
-    impl_->PublishActionFeedback(true, enabled
-        ? impl_->Tr(L"已开启：霸体韧性 (防硬直/打断)", L"Enabled: Infinite Poise")
-        : impl_->Tr(L"已关闭：霸体韧性", L"Disabled: Infinite Poise"));
-    impl_->WakeWorker();
+bool TrainerEngine::SetInfinitePoise(uint64_t revision, bool enabled) {
+    TogglePatch patch{};
+    patch.infinitePoise = enabled;
+    return SetToggles(revision, patch);
 }
 
-void TrainerEngine::SetIgnoreItemReqs(bool enabled) {
-    impl_->qolIgnoreItemReqs.store(enabled);
-    impl_->PublishActionFeedback(true, enabled
-        ? impl_->Tr(L"已开启：无视装备需求", L"Enabled: Ignore Item Requirements")
-        : impl_->Tr(L"已关闭：无视装备需求", L"Disabled: Ignore Item Requirements"));
-    impl_->WakeWorker();
+bool TrainerEngine::SetIgnoreItemReqs(uint64_t revision, bool enabled) {
+    TogglePatch patch{};
+    patch.ignoreItemReqs = enabled;
+    return SetToggles(revision, patch);
 }
 
-void TrainerEngine::SetIgnoreTraitReqs(bool enabled) {
-    impl_->qolIgnoreTraitReqs.store(enabled);
-    impl_->PublishActionFeedback(true, enabled
-        ? impl_->Tr(L"已开启：无视特质需求", L"Enabled: Ignore Trait Requirements")
-        : impl_->Tr(L"已关闭：无视特质需求", L"Disabled: Ignore Trait Requirements"));
-    impl_->WakeWorker();
+bool TrainerEngine::SetIgnoreTraitReqs(uint64_t revision, bool enabled) {
+    TogglePatch patch{};
+    patch.ignoreTraitReqs = enabled;
+    return SetToggles(revision, patch);
 }
 
-void TrainerEngine::SetKeepItemsOnDeath(bool enabled) {
-    impl_->qolKeepItemsOnDeath.store(enabled);
-    impl_->PublishActionFeedback(true, enabled
-        ? impl_->Tr(L"已开启：死亡保留物品", L"Enabled: Keep Items on Death")
-        : impl_->Tr(L"已关闭：死亡保留物品", L"Disabled: Keep Items on Death"));
-    impl_->WakeWorker();
+bool TrainerEngine::SetKeepItemsOnDeath(uint64_t revision, bool enabled) {
+    TogglePatch patch{};
+    patch.keepItemsOnDeath = enabled;
+    return SetToggles(revision, patch);
 }
 
-void TrainerEngine::SetForceTornDrops(bool enabled) {
-    impl_->qolForceTornDrops.store(enabled);
-    impl_->PublishActionFeedback(true, enabled
-        ? impl_->Tr(L"已开启：必掉裂隙装备", L"Enabled: Force Torn Drops")
-        : impl_->Tr(L"已关闭：必掉裂隙装备", L"Disabled: Force Torn Drops"));
-    impl_->WakeWorker();
+bool TrainerEngine::SetForceTornDrops(uint64_t revision, bool enabled) {
+    TogglePatch patch{};
+    patch.forceTornDrops = enabled;
+    return SetToggles(revision, patch);
 }
 
-void TrainerEngine::SetLosslessFishing(bool enabled) {
-    impl_->qolLosslessFishing.store(enabled);
-    impl_->PublishActionFeedback(true, enabled
-        ? impl_->Tr(L"已开启：无损垂钓", L"Enabled: Lossless Fishing")
-        : impl_->Tr(L"已关闭：无损垂钓", L"Disabled: Lossless Fishing"));
-    impl_->WakeWorker();
+bool TrainerEngine::SetLosslessFishing(uint64_t revision, bool enabled) {
+    TogglePatch patch{};
+    patch.losslessFishing = enabled;
+    return SetToggles(revision, patch);
 }
 
-void TrainerEngine::SetRareOnlyFishing(bool enabled) {
-    impl_->qolRareOnlyFishing.store(enabled);
-    impl_->PublishActionFeedback(true, enabled
-        ? impl_->Tr(L"已开启：仅钓稀有鱼获", L"Enabled: Rare-Only Fishing")
-        : impl_->Tr(L"已关闭：仅钓稀有鱼获", L"Disabled: Rare-Only Fishing"));
-    impl_->WakeWorker();
+bool TrainerEngine::SetRareOnlyFishing(uint64_t revision, bool enabled) {
+    TogglePatch patch{};
+    patch.rareOnlyFishing = enabled;
+    return SetToggles(revision, patch);
 }
 
-void TrainerEngine::SetInstagib(bool enabled) {
-    impl_->qolInstagib.store(enabled);
-    impl_->PublishActionFeedback(true, enabled
-        ? impl_->Tr(L"已开启：一击必杀 (单人王国，注意多阶段 Boss!)", L"Enabled: Instagib (Solo only; mind multi-phase bosses!)")
-        : impl_->Tr(L"已关闭：一击必杀", L"Disabled: Instagib"));
-    impl_->WakeWorker();
+bool TrainerEngine::SetInstagib(uint64_t revision, bool enabled) {
+    TogglePatch patch{};
+    patch.instagib = enabled;
+    return SetToggles(revision, patch);
 }
 
-void TrainerEngine::SetWeightless(bool enabled) {
-    impl_->qolWeightless.store(enabled);
-    if (impl_->demoMode.load()) {
-        impl_->PublishActionFeedback(true, enabled
-            ? impl_->Tr(L"[演示] 已开启：无负重轻滚", L"[DEMO] Weightless enabled")
-            : impl_->Tr(L"[演示] 已关闭：无负重轻滚", L"[DEMO] Weightless disabled"));
-    } else {
-        impl_->PublishActionFeedback(false, impl_->Tr(
-            L"无负重轻滚暂为待验证状态 (DEFER)",
-            L"Weightless toggle is deferred (DEFER) pending live check"));
-    }
-    impl_->WakeWorker();
+bool TrainerEngine::SetWeightless(uint64_t revision, bool enabled) {
+    TogglePatch patch{};
+    patch.weightless = enabled;
+    return SetToggles(revision, patch);
 }
 
-void TrainerEngine::SetSpeedMultiplier(bool enabled, float multiplier) {
-    impl_->qolSpeedMultEnabled.store(enabled);
-    impl_->qolSpeedMultiplier.store(std::clamp(multiplier, 0.5f, 2.5f));
-    if (impl_->demoMode.load()) {
-        impl_->PublishActionFeedback(true, enabled
-            ? impl_->Tr(L"[演示] 已开启：移速倍率", L"[DEMO] Move speed multiplier enabled")
-            : impl_->Tr(L"[演示] 已关闭：移速倍率", L"[DEMO] Move speed multiplier disabled"));
-    } else {
-        impl_->PublishActionFeedback(false, impl_->Tr(
-            L"移速倍率暂为待验证状态 (DEFER)",
-            L"Move speed multiplier is deferred (DEFER) pending live check"));
-    }
-    impl_->WakeWorker();
+bool TrainerEngine::SetSpeedMultiplier(uint64_t revision, bool enabled, float multiplier) {
+    TogglePatch patch{};
+    patch.speedMultEnabled = enabled;
+    patch.speedMultiplier = multiplier;
+    return SetToggles(revision, patch);
 }
 
-void TrainerEngine::SetNoFallDamage(bool enabled) {
-    impl_->qolNoFallDamage.store(enabled);
-    if (impl_->demoMode.load()) {
-        impl_->PublishActionFeedback(true, enabled
-            ? impl_->Tr(L"[演示] 已开启：免摔伤", L"[DEMO] No fall damage enabled")
-            : impl_->Tr(L"[演示] 已关闭：免摔伤", L"[DEMO] No fall damage disabled"));
-    } else {
-        impl_->PublishActionFeedback(false, impl_->Tr(
-            L"独立免摔伤暂为待验证 (DEFER)；F1/F4 已防摔死扣血",
-            L"Standalone no-fall-damage is deferred (DEFER); F1/F4 already protect falls"));
-    }
-    impl_->WakeWorker();
+bool TrainerEngine::SetNoFallDamage(uint64_t revision, bool enabled) {
+    TogglePatch patch{};
+    patch.noFallDamage = enabled;
+    return SetToggles(revision, patch);
 }
 
 bool TrainerEngine::RequestForgeGodRoll(
+    uint64_t revision,
     const ItemRefHandle& ref,
+    int64_t expectedGuid,
     uint8_t targetLevel,
     uint8_t targetRarity,
     uint8_t potentialGemSlots,
     uint8_t fusionLinks,
     const std::vector<EditAffixSpec>& affixes) {
-    if (!impl_->running.load() || !ref.Valid()) {
-        return false;
-    }
-    EditItemStatsRequest statsReq{};
+    if (!ref.Valid() || !expectedGuid || affixes.size() > kMaxItemAffixes) return false;
+    for (const auto& affix : affixes) if (!affix.guid) return false;
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::ForgeGodRoll;
+    auto& statsReq = cmd.statsReq;
     statsReq.itemRef = ref;
+    statsReq.expectedGuid = expectedGuid;
     statsReq.setLevel = true;
     statsReq.level = std::clamp<uint8_t>(targetLevel, kMinItemLevel, kMaxItemLevel);
     statsReq.setRarity = true;
@@ -10000,21 +10062,22 @@ bool TrainerEngine::RequestForgeGodRoll(
         statsReq.setFusionLinks = true;
         statsReq.fusionLinks = std::clamp<uint8_t>(fusionLinks, 0, kMaxFusionLinks);
     }
-    uint64_t rev = 0;
-    {
-        SrwSharedLock guard(impl_->commandLock);
-        rev = impl_->writableRevision;
-    }
-    const bool okStats = RequestEditBagItemStats(rev, statsReq);
-    EditItemAffixesRequest affixReq{};
+    auto& affixReq = cmd.affixesReq;
     affixReq.itemRef = ref;
+    affixReq.expectedGuid = expectedGuid;
     affixReq.affixes = affixes;
-    if (affixReq.affixes.size() > kMaxItemAffixes) {
-        affixReq.affixes.resize(kMaxItemAffixes);
-    }
     affixReq.autoUpgradeRarity = false;
-    const bool okAffix = RequestSetBagItemAffixes(rev, affixReq);
-    return okStats && okAffix;
+
+    SrwExclusiveLock guard(impl_->commandLock);
+    if (!impl_->AcceptsEdits(revision)) return false;
+    {
+        SrwSharedLock read(impl_->snapshotLock);
+        const auto* current = impl_->snapshot.FindBagItem(ref);
+        if (!current || current->itemGuid != expectedGuid) return false;
+    }
+    impl_->commandQueue.push_back(std::move(cmd));
+    impl_->WakeWorker();
+    return true;
 }
 
 } // namespace nrfw

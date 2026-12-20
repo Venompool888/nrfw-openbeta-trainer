@@ -9,6 +9,146 @@
 #define CHECK(test) do { if (!(test)) { \
     std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #test); std::exit(1); } } while (false)
 
+static void CheckPresets() {
+    using Store = nrfw::PresetsStore;
+    wchar_t root[MAX_PATH]{};
+    CHECK(GetTempPathW(MAX_PATH, root));
+    const auto dir = std::wstring(root) + L"nrfw-ui-" + std::to_wstring(GetCurrentProcessId()) +
+                     L"-" + std::to_wstring(GetTickCount64());
+    CHECK(dir.size() < MAX_PATH - 100 && CreateDirectoryW(dir.c_str(), nullptr));
+    CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA", dir.c_str()));
+    MoonKnightVenompoolTrainerWindow w;
+    w.hwnd_ = CreateWindowW(L"STATIC", L"Presets", WS_POPUP, 0, 0, 500, 300,
+                            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CHECK(w.hwnd_);
+    w.hComboPresets_ = w.CreateDarkComboBox(ID_COMBO_PRESETS);
+    CHECK(w.hComboPresets_);
+    nrfw::BuildPreset sentinel;
+    sentinel.id = "zz_last";
+    sentinel.nameZh = sentinel.nameEn = std::wstring(300, L'W');
+    CHECK(Store::SavePreset(sentinel));
+    w.snapshot_ = nrfw::BuildDemoSnapshot(0, false);
+    w.selectedBagRef_ = w.snapshot_.bagItems[0].itemRef;
+    w.SaveCurrentItemAsPreset();
+    auto selection = [&]() {
+        const auto i = SendMessageW(w.hComboPresets_, CB_GETCURSEL, 0, 0);
+        CHECK(i >= 0 && static_cast<size_t>(i) < w.presetsList_.size());
+        return w.presetsList_[static_cast<size_t>(i)];
+    };
+    const auto saved = selection();
+    CHECK(!saved.isBuiltin && saved.itemGuid == w.snapshot_.bagItems[0].itemGuid);
+    sentinel.id = "aa_first";
+    CHECK(Store::SavePreset(sentinel));
+    w.RefreshPresetsCombo();
+    CHECK(selection().id == saved.id);
+    // Exercise WM_DRAWITEM routing, not just combo metadata. A preset is
+    // visible only if its drop-down row paints both background and text.
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, 200, 28);
+    ReleaseDC(nullptr, screen);
+    CHECK(dc && bmp);
+    const auto old = SelectObject(dc, bmp);
+    w.venompoolFonts_.CreateForDpi(96);
+    DRAWITEMSTRUCT row{};
+    row.CtlType = ODT_COMBOBOX;
+    row.CtlID = ID_COMBO_PRESETS;
+    row.itemAction = ODA_DRAWENTIRE;
+    row.hDC = dc;
+    row.hwndItem = w.hComboPresets_;
+    row.rcItem = {0, 0, 200, 28};
+    for (UINT i = 0; i < w.presetsList_.size(); ++i) {
+        row.itemID = i;
+        PatBlt(dc, 0, 0, 200, 28, BLACKNESS);
+        w.OnDrawItem(&row);
+        bool hasText = false;
+        for (int x = 5; x < 196 && !hasText; ++x)
+            for (int y = 0; y < 28 && !hasText; ++y)
+                hasText = GetRValue(GetPixel(dc, x, y)) > 100;
+        CHECK(hasText);
+    }
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    // A deliberately empty favorites list must survive a restart.
+    w.SaveFavorites();
+    w.EnsureFavoritesLoaded();
+    CHECK(w.favItemGuids_.empty());
+    w.hListCatalogItems_ = w.CreateVirtualListBox(ID_LIST_CATALOG_ITEMS);
+    w.RebuildCatalogItemFilter();
+    CHECK(w.GetSelectedCatalogItem());
+    HANDLE locked = CreateFileW(w.GetFavoritesPath().c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(locked != INVALID_HANDLE_VALUE);
+    w.ToggleFavoriteSelectedCatalogItem();
+    CHECK(w.favItemGuids_.empty() && !w.toastSuccess_);
+    CloseHandle(locked);
+    w.ToggleFavoriteSelectedCatalogItem();
+    CHECK(w.favItemGuids_.size() == 1 && w.toastSuccess_);
+    CHECK(DeleteFileW(w.GetFavoritesPath().c_str()));
+    for (const auto& p : Store::ListPresets(false)) CHECK(Store::DeletePreset(p.id));
+    CHECK(RemoveDirectoryW(Store::GetPresetsDirectory().c_str()));
+    CHECK(RemoveDirectoryW((dir + L"\\NRFWOpenBetaTrainer").c_str()));
+    CHECK(RemoveDirectoryW(dir.c_str()));
+    DestroyWindow(w.hwnd_);
+    w.hwnd_ = nullptr;
+    std::puts("PASS: Win32 preset selection by ID and empty favorites");
+}
+
+static void CheckWorldInputs() {
+    using View = trainer::FinleyWorldView;
+    using Action = View::ActionKind;
+    MoonKnightVenompoolTrainerWindow w;
+    w.hwnd_ = CreateWindowW(L"STATIC", L"World", WS_POPUP, 0, 0, 500, 300,
+                            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CHECK(w.hwnd_);
+    w.activeTab_ = ActiveTab::Finley;
+    auto& view = w.finleyWorldView_;
+    auto& snap = w.snapshot_;
+    snap.inWorld = snap.realmTime.available = snap.weather.available = true;
+    // Map image is square even when the window is wide. Drag and cursor zoom
+    // should keep the same landmark under the pointer on both axes.
+    view.mapCanvasRc_ = {0, 0, 800, 400};
+    view.FocusWorldPoint(200.f, 160.f, 2.f);
+    view.OnLButtonDown(400, 200, snap, false);
+    CHECK(view.OnMouseMove(460, 240, snap, false));
+    view.OnLButtonUp(460, 240);
+    int x = 0, y = 0;
+    view.WorldToMapScreen(200.f, 160.f, x, y);
+    CHECK(x == 460 && y == 240);
+    CHECK(view.OnMouseWheel(460, 240, WHEEL_DELTA));
+    view.WorldToMapScreen(200.f, 160.f, x, y);
+    CHECK(x == 460 && y == 240);
+    view.mapCanvasRc_ = {};
+    view.timeSliderRc_ = {10, 5, 110, 20};
+    CHECK(view.OnLButtonDown(35, 10, snap, false).kind == Action::None);
+    CHECK(!view.IsDragging());
+    snap.realmWriteAllowed = true;
+    CHECK(view.OnLButtonDown(35, 10, snap, false).kind == Action::None);
+    snap.realmTime.writable = true;
+    // Scrubbing is a preview. Only mouse-up in the same world may commit it.
+    CHECK(view.OnLButtonDown(35, 10, snap, false).kind == Action::None);
+    CHECK(view.IsDragging());
+    const auto noon = view.OnLButtonUp(60, 10);
+    CHECK(noon.kind == Action::SetTimeNormalized && noon.floatVal == 0.5f);
+    view.OnLButtonDown(35, 10, snap, false);
+    w.SwitchTab(ActiveTab::Core);
+    CHECK(view.OnLButtonUp(70, 10).kind == Action::None && !view.IsDragging());
+    w.SwitchTab(ActiveTab::Finley);
+    view.timeSliderRc_ = {10, 5, 110, 20};
+    view.OnLButtonDown(35, 10, snap, false);
+    w.WndProc(w.hwnd_, WM_CAPTURECHANGED, 0, 0);
+    CHECK(view.OnLButtonUp(90, 10).kind == Action::None);
+    view.OnLButtonDown(35, 10, snap, false);
+    CHECK(view.IsDragging());
+    ++snap.worldRevision;
+    w.PollAllSnapshots();
+    CHECK(view.OnLButtonUp(70, 10).kind == Action::None);
+    DestroyWindow(w.hwnd_);
+    w.hwnd_ = nullptr;
+    std::puts("PASS: Win32 world time preview, read-only, capture loss, navigation and world changes");
+}
+
 int main() {
     using namespace nrfw;
     MoonKnightVenompoolTrainerWindow w;
@@ -70,6 +210,36 @@ int main() {
             CHECK(queue.back().shortcutAction == ShortcutAction::Open && queue.back().shortcutInstanceGuid == 103);
         }
     }
+
+    // Clicks can arrive after a scan has resorted the list but before repaint.
+    // The old blip and row must never activate the replacement.
+    w.activeTab_ = ActiveTab::Shortcuts;
+    w.radarWidget_.SetBounds({0, 0, 400, 440});
+    w.venompoolFonts_.CreateForDpi(96);
+    HDC dc = CreateCompatibleDC(nullptr);
+    CHECK(dc);
+    (*rows)[2].dx = 25.f;
+    w.radarWidget_.Paint(dc, w.snapshot_, w.filteredShortcuts_, 0, 50, 0, false, 96,
+                         w.venompoolFonts_, w.moonknightAssets_);
+    CHECK(w.radarWidget_.blips_.size() == 4);
+    const auto& hit = w.radarWidget_.blips_[2];
+    const LPARAM point = MAKELPARAM(hit.cx, hit.cy);
+    queue.clear();
+    w.WndProc(w.hwnd_, WM_LBUTTONDOWN, 0, point);
+    w.WndProc(w.hwnd_, WM_LBUTTONDBLCLK, 0, point);
+    CHECK(queue.size() == 1 && queue.back().shortcutInstanceGuid == 103);
+    queue.clear();
+    ++(*rows)[2].entityVersion;
+    w.RebuildShortcutFilter();
+    w.WndProc(w.hwnd_, WM_LBUTTONDBLCLK, 0, point);
+    CHECK(queue.empty() && !w.GetSelectedShortcut());
+    w.radarWidget_.Paint(dc, w.snapshot_, w.filteredShortcuts_, 0, 50, 0, false, 96,
+                         w.venompoolFonts_, w.moonknightAssets_);
+    w.WndProc(w.hwnd_, WM_LBUTTONDBLCLK, 0, point);
+    CHECK(queue.empty() && !w.GetSelectedShortcut());
+    --(*rows)[2].entityVersion;
+    w.activeTab_ = ActiveTab::Core;
+    DeleteDC(dc);
 
     // A rapid reorder must preserve the entity, not the row. Losing that entity
     // must never redirect a second click to the first remaining gate.
@@ -214,8 +384,54 @@ int main() {
     for (int key : keys) w.OnHotKey(key);
     checkTiles(0, 0);
     std::puts("PASS: Win32 co-op F1-F6 keys, tiles, fast cancellation, local confirmation and stale input");
+    w.snapshot_.qol.infinitePoiseAvailable = true;
+    w.ToggleQolIndex(0);
+    CHECK(!engine.qolInfinitePoise.load());
+    w.QuickGiveFavorite(1803458902118588703LL);
+    CHECK(!w.toastSuccess_ && queue.empty());
+    trainer::FinleyWorldView::ActionEvent restock;
+    restock.kind = trainer::FinleyWorldView::ActionKind::RestockAll;
+    w.HandleFinleyAction(restock);
+    CHECK(!w.toastSuccess_ && queue.empty());
+    engine.activeAccess = WorldAccess::Local;
+    ++engine.worldRevision;
+    LiveSnapshot local = w.snapshot_;
+    local.coopAvailable = false;
+    local.realmTime.available = local.realmTime.writable = true;
+    local.qol.infinitePoiseAvailable = true;
+    engine.CommitSnapshot(local);
+    w.PollAllSnapshots();
+    auto runNight = [&](const auto& commands) {
+        for (const auto& cmd : commands) {
+            if (cmd.id == "tod_night") {
+                cmd.action();
+                return;
+            }
+        }
+        CHECK(false);
+    };
+    const auto commands = w.BuildPaletteCommands();
+    w.ToggleQolIndex(0);
+    CHECK(engine.qolInfinitePoise.load() && w.snapshot_.qol.infinitePoise);
+    // An active request must still be cancellable after losing availability.
+    local = w.snapshot_;
+    local.qol.infinitePoiseAvailable = false;
+    engine.CommitSnapshot(local);
+    w.PollAllSnapshots();
+    w.ToggleQolIndex(0);
+    CHECK(!engine.qolInfinitePoise.load() && !w.snapshot_.qol.infinitePoise);
+    runNight(commands);
+    CHECK(queue.size() == 1 && std::fabs(queue.back().floatVal - 1.f) < 0.0001f);
+    queue.clear();
+    ++engine.worldRevision;
+    engine.CommitSnapshot(local);
+    w.PollAllSnapshots();
+    runNight(commands);
+    CHECK(queue.empty());
     engine.running = false;
     DestroyWindow(w.hwnd_);
     w.hwnd_ = nullptr;
     std::puts("PASS: Win32 shortcut controls, stable selection, lost targets and nearest action");
+    CheckWorldInputs();
+    CheckPresets();
 }
