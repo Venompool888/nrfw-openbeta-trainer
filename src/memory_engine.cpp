@@ -1660,9 +1660,23 @@ bool LoadRuntimeItemTables(
 
 constexpr uint64_t kSimBridgeMagic   = 0x314E52545746524EULL; // "NRFWTRN1"
 constexpr uint32_t kSimBridgeVersion = 9u;
-constexpr uint32_t kSimBridgeLayout = 0x354C4754u; // "TGL5": v8 toggles + shortcut checks + v9 restock/QoL + 32-bit F7 mask
+#ifdef NRFW_COOP_SYNC_PROTO
+constexpr uint32_t kSimBridgeLayout  = 0x364C4754u; // "TGL6": TGL5 + in-band Photon 0x17 sync proto
+constexpr size_t   kSimBridgeCodeSz  = 0x2000;      // 8 KB RX code page
+constexpr size_t   kSimBridgeDataSz  = 0x1000;      // 4 KB RW mailbox page
+constexpr size_t   kSimBridgePageSz  = kSimBridgeCodeSz; // offset of RW mailbox from remoteBase
+constexpr size_t   kSimBridgeAllocSz = kSimBridgeCodeSz + kSimBridgeDataSz; // 0x3000
+constexpr uint32_t kSimOpCoopSend    = 7;
+constexpr uint32_t kCoopSyncOpPing       = 1;
+constexpr uint32_t kCoopSyncOpSetToggles = 2;
+constexpr uint32_t kCoopSyncOpGiveItem   = 3;
+#else
+constexpr uint32_t kSimBridgeLayout  = 0x354C4754u; // "TGL5": v8 toggles + shortcut checks + v9 restock/QoL + 32-bit F7 mask
+[[maybe_unused]] constexpr size_t kSimBridgeCodeSz = 0x1000;
+constexpr size_t   kSimBridgeDataSz  = 0x1000;
 constexpr size_t   kSimBridgePageSz  = 0x1000;
 constexpr size_t   kSimBridgeAllocSz = 0x2000;
+#endif
 constexpr size_t   kSimBridgeMaxRecipeBatch = 64u;
 
 constexpr uint32_t kSimOpGiveItem                = 1;
@@ -2014,9 +2028,89 @@ struct alignas(8) SimBridgeMailbox {
     uint64_t fnForceRestockVendors;  // Quantum.VendorAPI::ForceRestockAllVendorInventories(Frame*, MethodInfo*)
     uint64_t miForceRestockVendors;  // matching MethodInfo*
     BridgeQolToggles qolToggles;     // v8, independent crash-safe QoL toggles (uint16_t offsets)
+#ifdef NRFW_COOP_SYNC_PROTO
+    struct alignas(8) CoopSyncProto {
+        uint32_t enabled;                // +0x00
+        int32_t  selfTestState;          // +0x04: 0=pending, 1=ok, <0=fail
+        uint64_t game;                   // +0x08
+        uint64_t moonCmdClass;           // +0x10
+        uint64_t fnObjectNew;            // +0x18
+        uint64_t fnMoonCmdCtor;          // +0x20
+        uint64_t fnBitStreamReadUShort;  // +0x28
+        uint64_t fnCheatCmdSerialize;    // +0x30
+        uint64_t fnSendCommand;          // +0x38
+        uint64_t fnGetCommandCount;      // +0x40
+        uint64_t fnGetCommand;           // +0x48
+        uint64_t fnFindAsset;            // +0x50
+        uint64_t findAssetSlot;          // +0x58
+        uint64_t fnCreateInto;           // +0x60
+        uint64_t heroItemDataClass;      // +0x68
+        int32_t  compPlayerController;   // +0x70
+        int32_t  compHealth;             // +0x74
+        int32_t  compStamina;            // +0x78
+        int32_t  compFocus;              // +0x7C
+        int32_t  compSpecialState;       // +0x80
+        int32_t  compAiTargetable;       // +0x84
+        int32_t  localPlayerRef;         // +0x88: 1-based; TX sends localPlayerRef - 1
+        uint32_t txOp;                   // +0x8C: 1=Ping, 2=SetToggles, 3=GiveItem
+        uint32_t txTargetPlayer;         // +0x90: 1-based PlayerRef
+        uint32_t txMask;                 // +0x94: low=changeMask, high=stateMask
+        uint64_t txParam1;               // +0x98: nonce / itemGuid
+        uint32_t txParam2;               // +0xA0: count
+        uint32_t txReserved;             // +0xA4
+        uint32_t measuredWireBytes;      // +0xA8
+        uint32_t maxCommandBytes;        // +0xAC
+        uint32_t txCount;                // +0xB0
+        uint32_t lastTxSeq;              // +0xB4
+        int32_t  lastTxResult;           // +0xB8
+        uint32_t lastTxNonce;            // +0xBC
+        uint32_t rxCount;                // +0xC0
+        int32_t  lastRxTick;             // +0xC4
+        int32_t  lastRxSender;           // +0xC8
+        uint32_t lastRxOp;               // +0xCC
+        uint32_t lastRxTarget;           // +0xD0
+        uint32_t lastRxMask;             // +0xD4
+        uint64_t lastRxNonce;            // +0xD8
+        int32_t  lastRxResult;           // +0xE0
+        uint32_t lastRxParam2;           // +0xE4
+        uint8_t  lastRxTransferStatus;   // +0xE8
+        uint8_t  padE9[3];               // +0xE9
+        int32_t  lastRxTransferMoved;    // +0xEC
+        uint8_t  createParamsScratch[0x40]; // +0xF0..0x12F
+        uint8_t  pad130[0x10];           // +0x130..0x13F
+    } coopSync;
+#endif
 };
 
-static_assert(sizeof(SimBridgeMailbox) <= kSimBridgePageSz, "SimBridgeMailbox must fit in RW page");
+static_assert(sizeof(SimBridgeMailbox) <= kSimBridgeDataSz, "SimBridgeMailbox must fit in RW page");
+#ifdef NRFW_COOP_SYNC_PROTO
+static_assert(sizeof(SimBridgeMailbox::CoopSyncProto) == 0x140);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, selfTestState) == 0x04);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, game) == 0x08);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, moonCmdClass) == 0x10);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, fnObjectNew) == 0x18);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, fnMoonCmdCtor) == 0x20);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, fnBitStreamReadUShort) == 0x28);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, fnCheatCmdSerialize) == 0x30);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, fnSendCommand) == 0x38);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, fnGetCommandCount) == 0x40);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, fnGetCommand) == 0x48);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, fnFindAsset) == 0x50);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, fnCreateInto) == 0x60);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, heroItemDataClass) == 0x68);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, compPlayerController) == 0x70);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, localPlayerRef) == 0x88);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, txOp) == 0x8C);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, txParam1) == 0x98);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, measuredWireBytes) == 0xA8);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, txCount) == 0xB0);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, lastTxResult) == 0xB8);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, rxCount) == 0xC0);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, lastRxNonce) == 0xD8);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, lastRxResult) == 0xE0);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, lastRxTransferStatus) == 0xE8);
+static_assert(offsetof(SimBridgeMailbox::CoopSyncProto, createParamsScratch) == 0xF0);
+#endif
 
 static_assert(offsetof(SimBridgeMailbox, magic) == 0x00, "SimBridgeMailbox layout mismatch");
 static_assert(offsetof(SimBridgeMailbox, stubVersion) == 0x08, "SimBridgeMailbox layout mismatch");
@@ -2122,6 +2216,9 @@ struct X64Emit {
 extern "C" const uint8_t NrfwToggleUpdate[], NrfwToggleUpdateEnd[];
 extern "C" const uint8_t NrfwQolToggleUpdate[], NrfwQolToggleUpdateEnd[];
 extern "C" const uint8_t NrfwShortcutCheck[], NrfwShortcutCheckEnd[];
+#ifdef NRFW_COOP_SYNC_PROTO
+extern "C" const uint8_t NrfwCoopSyncProtoStart[], NrfwCoopSyncSelfTest[], NrfwCoopSyncSend[], NrfwCoopSyncRx[], NrfwCoopSyncProtoEnd[];
+#endif
 
 // The F7 fallback is restore-only. All eight destinations, expected
 // signatures and original bytes live in the immutable code page. The
@@ -2163,6 +2260,10 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     X64Emit::Label lErrCancelled, lErrInvalidEnt, lErrNotFound, lErrNotHeroItem, lErrGuid;
     X64Emit::Label lCountPos, lCountReady, lClampRarityMagic, lClampRarityWhite, lRarityOk;
     X64Emit::Label lDoAddGold, lRecipeCntOk, lRecipeLoop, lRecipeNext, lRecipeDone, lOk, lSetResult, lDone;
+#ifdef NRFW_COOP_SYNC_PROTO
+    constexpr auto coopSyncOff = static_cast<uint32_t>(offsetof(SimBridgeMailbox, coopSync));
+    X64Emit::Label lCoopSelfTest, lCoopSend, lCoopRx, lCoopPost, lCoopAfterSelfTest, lCoopAfterRx, lCheckCoopSend;
+#endif
 
     // Entry: Hook_Update(rcx=this, rdx=frame, r8=methodInfo); RSP % 16 == 8.
     // lea rax, [rip + (0x1000 - 7)]  -> rax = remoteBase + 0x1000 = &mailbox
@@ -2185,6 +2286,12 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     // cmp r9d, dword ptr [rax + 0x44] (handledSeq) ; jne lSlow
     e.EmitBytes({0x44, 0x3B, 0x48, 0x44});
     e.Jne(lSlow);
+#ifdef NRFW_COOP_SYNC_PROTO
+    // When in-band Photon 0x17 sync proto is enabled, Verified frames also enter lSlow
+    // to run the 1-shot self-test (if pending) and post-origUpdate RX dispatcher.
+    e.EmitBytes({0x83, 0xB8}); e.Emit32(coopSyncOff); e.Emit8(0); // cmp dword ptr [rax + coopSync.enabled], 0
+    e.Jne(lSlow);
+#endif
 
     // lTail: jmp qword ptr [rax + 0x10] (origUpdate)
     e.Bind(lTail);
@@ -2232,10 +2339,17 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.EmitBytes({0x80, 0x7F, static_cast<uint8_t>(kOffFrameVerified), 0x00});
     e.Jz(lReleaseAndBail);
     // Re-check pendingSeq/handledSeq under exclusive claim.
+#ifdef NRFW_COOP_SYNC_PROTO
+    e.EmitBytes({0x44, 0x3B, 0x6B, 0x44});       // cmp r13d, dword ptr [rbx + 0x44] (handledSeq)
+    e.Jz(lCoopPost);
+    e.EmitBytes({0x44, 0x3B, 0x6B, 0x40});       // cmp r13d, dword ptr [rbx + 0x40] (pendingSeq)
+    e.Jne(lCoopPost);
+#else
     e.EmitBytes({0x44, 0x3B, 0x6B, 0x44});       // cmp r13d, dword ptr [rbx + 0x44] (handledSeq)
     e.Jz(lReleaseAndBail);
     e.EmitBytes({0x44, 0x3B, 0x6B, 0x40});       // cmp r13d, dword ptr [rbx + 0x40] (pendingSeq)
     e.Jne(lReleaseAndBail);
+#endif
 
     // Zero result fields [rbx + 0xB0 .. 0xD4] (10 dwords = 5 qwords; stops before heroItemDataClass at +0xD8)
     // and recipe output counters ([rbx + 0x11C .. 0x123]) using 64-bit stores.
@@ -2252,6 +2366,17 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, cancelled)));
     e.Emit8(0x00);
     e.Jne(lErrCancelled);
+
+#ifdef NRFW_COOP_SYNC_PROTO
+    // kSimOpCoopSend (7) uses coopSync.localPlayerRef + SendCommand; no heroEntity gate needed.
+    e.EmitBytes({0x83, 0x7B, 0x48, static_cast<uint8_t>(kSimOpCoopSend)});
+    e.Jne(lCheckCoopSend);
+    e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(coopSyncOff); // lea rcx, [rbx + coopSync]
+    e.EmitBytes({0x48, 0x89, 0xFA});                         // mov rdx, rdi (Verified Frame*)
+    e.Emit8(0xE8); e.EmitRel32Ref(lCoopSend);
+    e.Jmp(lSetResult);
+    e.Bind(lCheckCoopSend);
+#endif
 
     // Guard heroEntity ([rbx + 0x50]) validity on live Frame* (rdi) before calling any game API.
     // Matches verified Frame::Exists (Build 36823 @ 0x18075cc20):
@@ -2595,6 +2720,36 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.EmitBytes({0x0F, 0xAE, 0xF8});       // sfence
     e.EmitBytes({0x44, 0x89, 0x6B, 0x44}); // mov dword ptr [rbx + 0x44], r13d (handledSeq = pendingSeq)
 
+#ifdef NRFW_COOP_SYNC_PROTO
+    e.Bind(lCoopPost);
+    // If coopSync.enabled == 0, fall through to normal release + tail-call origUpdate.
+    e.EmitBytes({0x83, 0xBB}); e.Emit32(coopSyncOff); e.Emit8(0);
+    e.Jz(lReleaseAndBail);
+    // 1-shot startup self-test (runs once on first Verified frame, zero network send).
+    e.EmitBytes({0x83, 0xBB}); e.Emit32(coopSyncOff + 4); e.Emit8(0); // selfTestState == 0?
+    e.Jne(lCoopAfterSelfTest);
+    e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(coopSyncOff);
+    e.EmitBytes({0x48, 0x89, 0xFA});
+    e.Emit8(0xE8); e.EmitRel32Ref(lCoopSelfTest);
+    e.Bind(lCoopAfterSelfTest);
+    // Invoke origUpdate(this, frame, methodInfo) ONCE with inHookCount == 1 held.
+    e.EmitBytes({0x48, 0x89, 0xF1});       // mov rcx, rsi
+    e.EmitBytes({0x48, 0x89, 0xFA});       // mov rdx, rdi
+    e.EmitBytes({0x4D, 0x89, 0xE0});       // mov r8,  r12
+    e.EmitBytes({0xFF, 0x53, 0x10});       // call qword ptr [rbx + 0x10] (origUpdate)
+    // Run RX dispatcher AFTER origUpdate returns (only when selfTestState == 1).
+    e.EmitBytes({0x83, 0xBB}); e.Emit32(coopSyncOff + 4); e.Emit8(1);
+    e.Jne(lCoopAfterRx);
+    e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(coopSyncOff);
+    e.EmitBytes({0x48, 0x89, 0xFA});
+    e.Emit8(0xE8); e.EmitRel32Ref(lCoopRx);
+    e.Bind(lCoopAfterRx);
+    e.EmitBytes({0xF0, 0xFF, 0x4B, 0x0C}); // lock dec dword ptr [rbx + 0x0C]
+    e.EmitBytes({0x48, 0x81, 0xC4, 0x80, 0x00, 0x00, 0x00});
+    e.EmitBytes({0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5B});
+    e.Emit8(0xC3);                         // ret
+#endif
+
     // lReleaseAndBail:
     e.Bind(lReleaseAndBail);
     e.EmitBytes({0xF0, 0xFF, 0x4B, 0x0C}); // lock dec dword ptr [rbx + 0x0C] (inHookCount)
@@ -2617,6 +2772,30 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.code.insert(e.code.end(), NrfwQolToggleUpdate, NrfwQolToggleUpdateEnd);
     e.Bind(lShortcutCheck);
     e.code.insert(e.code.end(), NrfwShortcutCheck, NrfwShortcutCheckEnd);
+#ifdef NRFW_COOP_SYNC_PROTO
+    {
+        const size_t base = e.code.size();
+        const size_t offST = static_cast<size_t>(NrfwCoopSyncSelfTest - NrfwCoopSyncProtoStart);
+        const size_t offTX = static_cast<size_t>(NrfwCoopSyncSend - NrfwCoopSyncProtoStart);
+        const size_t offRX = static_cast<size_t>(NrfwCoopSyncRx - NrfwCoopSyncProtoStart);
+        e.code.insert(e.code.end(), NrfwCoopSyncProtoStart, NrfwCoopSyncProtoEnd);
+        lCoopSelfTest.bound = base + offST;
+        for (size_t pos : lCoopSelfTest.fixups) {
+            const int32_t rel = static_cast<int32_t>(lCoopSelfTest.bound) - static_cast<int32_t>(pos + 4);
+            std::memcpy(e.code.data() + pos, &rel, 4);
+        }
+        lCoopSend.bound = base + offTX;
+        for (size_t pos : lCoopSend.fixups) {
+            const int32_t rel = static_cast<int32_t>(lCoopSend.bound) - static_cast<int32_t>(pos + 4);
+            std::memcpy(e.code.data() + pos, &rel, 4);
+        }
+        lCoopRx.bound = base + offRX;
+        for (size_t pos : lCoopRx.fixups) {
+            const int32_t rel = static_cast<int32_t>(lCoopRx.bound) - static_cast<int32_t>(pos + 4);
+            std::memcpy(e.code.data() + pos, &rel, 4);
+        }
+    }
+#endif
     return e.code;
 }
 
@@ -3666,6 +3845,9 @@ struct TrainerCommand {
         SetWeather,
         SetWeatherPreset,
         SetWeatherEnabled,
+#ifdef NRFW_COOP_SYNC_PROTO
+        CoopSyncPing,
+#endif
     };
 
     Type type = Type::SetLevel;
@@ -3841,7 +4023,24 @@ struct TrainerEngine::Impl {
         bool targetsResolved = false;
         bool shortcutReady = false;
         bool vendorRestockReady = false;
+#ifdef NRFW_COOP_SYNC_PROTO
+        uintptr_t moonCmdClass = 0;
+        uintptr_t fnObjectNew = 0;
+        uintptr_t fnMoonCmdCtor = 0;
+        uintptr_t fnBitStreamReadUShort = 0;
+        uintptr_t fnCheatCmdSerialize = 0;
+        uintptr_t fnSendCommand = 0;
+        uintptr_t fnGetCommandCount = 0;
+        uintptr_t fnGetCommand = 0;
+        bool coopSyncReady = false;
+#endif
     } simTargets{};
+#ifdef NRFW_COOP_SYNC_PROTO
+    uint64_t coopSyncNonce = 1;
+    uint64_t coopSyncLastWorldRev = 0;
+    uint32_t coopSyncLastToggleMask = 0;
+    SimBridgeMailbox::CoopSyncProto lastCoopSyncState{};
+#endif
     uintptr_t simRemoteBase = 0;
     bool simBridgeInstalled = false;
     ULONGLONG lastSimBridgeAttemptMs = 0;
@@ -4190,6 +4389,11 @@ struct TrainerEngine::Impl {
         toggleRequestPublished = false;
         toggleWarningShown = false;
         confirmedControls = 0;
+#ifdef NRFW_COOP_SYNC_PROTO
+        coopSyncLastToggleMask = 0;
+        coopSyncLastWorldRev = 0;
+        lastCoopSyncState = {};
+#endif
         activeWorld = identity;
         finleyLocation = {};
         nextFinleyReadMs = 0;
@@ -4561,10 +4765,122 @@ struct TrainerEngine::Impl {
             simTargets.targetsResolved = true;
             ResolveShortcutTriggerTarget();
             ResolveVendorRestockTarget();
+#ifdef NRFW_COOP_SYNC_PROTO
+            ResolveCoopSyncTargets();
+#endif
             return true;
         }
         return false;
     }
+
+#ifdef NRFW_COOP_SYNC_PROTO
+    bool ResolveCoopSyncTargets() {
+        if (simTargets.coopSyncReady) return true;
+        // Strict PE guard for verified Build 27544212 (36880) RVAs.
+        if (!upgrade_costs::IsSupportedImage(proc, gameAssembly)) {
+            return false;
+        }
+        if (simTargets.moonCmdClass == 0) {
+            simTargets.moonCmdClass = il2cpp.FindClass(
+                proc, "moon.quantum.forsaken.dll", "Quantum", "MoonQuantumCommand");
+            if (simTargets.moonCmdClass == 0) {
+                simTargets.moonCmdClass = il2cpp.FindClass(proc, "", "Quantum", "MoonQuantumCommand");
+            }
+        }
+        uint32_t objNewRva = 0;
+        if (simTargets.fnObjectNew == 0 &&
+            il2cpp.FindExportRva(proc, gameAssembly.base, "il2cpp_object_new", objNewRva) &&
+            objNewRva > 0 && objNewRva < gameAssembly.size) {
+            simTargets.fnObjectNew = gameAssembly.base + objNewRva;
+        }
+        if (simTargets.moonCmdClass == 0 || simTargets.fnObjectNew == 0) {
+            return false;
+        }
+        simTargets.fnMoonCmdCtor         = gameAssembly.base + 0xd28834u;
+        simTargets.fnBitStreamReadUShort = gameAssembly.base + 0x1ae5e2cu;
+        simTargets.fnCheatCmdSerialize   = gameAssembly.base + 0x8c67f8u;
+        simTargets.fnSendCommand         = gameAssembly.base + 0x3a07bd8u;
+        simTargets.fnGetCommandCount     = gameAssembly.base + 0x8c3e70u;
+        simTargets.fnGetCommand          = gameAssembly.base + 0x8c4a1cu;
+        simTargets.coopSyncReady = true;
+        return true;
+    }
+
+    void FillCoopSyncConfig(SimBridgeMailbox::CoopSyncProto& p, const ActiveWorldContext* liveWorld) const {
+        p.enabled               = simTargets.coopSyncReady ? 1u : 0u;
+        p.game                  = liveWorld ? liveWorld->game : activeWorld.game;
+        p.moonCmdClass          = simTargets.moonCmdClass;
+        p.fnObjectNew           = simTargets.fnObjectNew;
+        p.fnMoonCmdCtor         = simTargets.fnMoonCmdCtor;
+        p.fnBitStreamReadUShort = simTargets.fnBitStreamReadUShort;
+        p.fnCheatCmdSerialize   = simTargets.fnCheatCmdSerialize;
+        p.fnSendCommand         = simTargets.fnSendCommand;
+        p.fnGetCommandCount     = simTargets.fnGetCommandCount;
+        p.fnGetCommand          = simTargets.fnGetCommand;
+        p.fnFindAsset           = simTargets.fnFindAsset;
+        p.findAssetSlot         = simTargets.findAssetSlot;
+        p.fnCreateInto          = simTargets.fnCreateInto;
+        p.heroItemDataClass     = simTargets.heroItemDataClass;
+        p.compPlayerController  = compIds.playerController;
+        p.compHealth            = compIds.health;
+        p.compStamina           = compIds.stamina;
+        p.compFocus             = compIds.focus;
+        p.compSpecialState      = compIds.specialState;
+        p.compAiTargetable      = compIds.aiTargetable;
+        p.localPlayerRef        = liveWorld ? liveWorld->playerRef : activeWorld.playerRef;
+    }
+
+    bool RefreshCoopSyncState(const ActiveWorldContext* liveWorld = nullptr) {
+        if (!simBridgeInstalled || !ProcessMemory::IsValidUserAddress(simRemoteBase)) {
+            lastCoopSyncState = {};
+            return false;
+        }
+        SimBridgeMailbox mb{};
+        if (!ReadInstalledBridge(mb)) {
+            return false;
+        }
+        // Keep game/localPlayerRef/asset targets synced when idle.
+        if (mb.pendingSeq == mb.handledSeq && mb.inHookCount == 0 && simTargets.coopSyncReady && liveWorld) {
+            if (mb.coopSync.game != liveWorld->game ||
+                mb.coopSync.localPlayerRef != liveWorld->playerRef ||
+                mb.coopSync.fnFindAsset != simTargets.fnFindAsset ||
+                mb.coopSync.findAssetSlot != simTargets.findAssetSlot ||
+                mb.coopSync.heroItemDataClass != simTargets.heroItemDataClass) {
+                SimBridgeMailbox::CoopSyncProto updated = mb.coopSync;
+                FillCoopSyncConfig(updated, liveWorld);
+                proc.WriteBytes(
+                    simRemoteBase + kSimBridgePageSz + offsetof(SimBridgeMailbox, coopSync),
+                    &updated, offsetof(SimBridgeMailbox::CoopSyncProto, txOp));
+                mb.coopSync = updated;
+            }
+        }
+        lastCoopSyncState = mb.coopSync;
+        return mb.coopSync.enabled != 0;
+    }
+
+    SimInvokeStatus SendCoopSyncCommand(
+        const ActiveWorldContext& world,
+        uint32_t txOp,
+        uint32_t targetPlayer,
+        uint32_t mask,
+        uint64_t param1,
+        uint32_t param2,
+        SimBridgeMailbox& outMb) {
+        if (!simTargets.coopSyncReady && !ResolveCoopSyncTargets()) {
+            return SimInvokeStatus::NotReady;
+        }
+        SimBridgeMailbox req{};
+        req.op = kSimOpCoopSend;
+        std::memcpy(&req.heroEntity, &world.hero, sizeof(EntityRef));
+        FillCoopSyncConfig(req.coopSync, &world);
+        req.coopSync.txOp = txOp;
+        req.coopSync.txTargetPlayer = targetPlayer;
+        req.coopSync.txMask = mask;
+        req.coopSync.txParam1 = param1;
+        req.coopSync.txParam2 = param2;
+        return InvokeSimBridge(req, outMb, 1500);
+    }
+#endif
 
     bool RefreshAssetLookupTarget() {
         if (!simTargets.targetsResolved || simTargets.assetOptClass == 0) {
@@ -4793,6 +5109,9 @@ struct TrainerEngine::Impl {
         mb.fnForceRestockVendors = simTargets.fnForceRestockVendors;
         mb.miForceRestockVendors = simTargets.miForceRestockVendors;
         mb.cancelled = 0;
+#ifdef NRFW_COOP_SYNC_PROTO
+        FillCoopSyncConfig(mb.coopSync, liveWorld);
+#endif
 
         if (!proc.WriteBytes(remote, codePage.data(), codePage.size()) ||
             !proc.Write<SimBridgeMailbox>(remote + kSimBridgePageSz, mb) ||
@@ -4854,9 +5173,16 @@ struct TrainerEngine::Impl {
             EntityRef target{};
             std::memcpy(&target, &prepared.heroEntity, sizeof(target));
             // In co-op the original personal operations may only name our own hero.
+#ifdef NRFW_COOP_SYNC_PROTO
+            if (prepared.op != kSimOpCoopSend &&
+                (target != activeWorld.hero || (prepared.op != kSimOpLearnRecipe && prepared.op != kSimOpGold &&
+                !(prepared.op == kSimOpGiveItem && prepared.fallback == kFallbackAllOrNothing &&
+                  (prepared.flags & kTransferFlagsSkipDistributedLoot))))) return SimInvokeStatus::Cancelled;
+#else
             if (target != activeWorld.hero || (prepared.op != kSimOpLearnRecipe && prepared.op != kSimOpGold &&
                 !(prepared.op == kSimOpGiveItem && prepared.fallback == kFallbackAllOrNothing &&
                   (prepared.flags & kTransferFlagsSkipDistributedLoot)))) return SimInvokeStatus::Cancelled;
+#endif
         }
         if (!EnsureSimBridgeInstalled()) {
             return writeInvalidated ? SimInvokeStatus::Cancelled : SimInvokeStatus::NotReady;
@@ -4954,6 +5280,17 @@ struct TrainerEngine::Impl {
                 return SimInvokeStatus::NotReady;
             }
         }
+#ifdef NRFW_COOP_SYNC_PROTO
+        if (prepared.op == kSimOpCoopSend) {
+            const size_t coopOff = mbAddr + offsetof(SimBridgeMailbox, coopSync);
+            if (!proc.WriteBytes(coopOff + offsetof(SimBridgeMailbox::CoopSyncProto, localPlayerRef),
+                                 &prepared.coopSync.localPlayerRef,
+                                 offsetof(SimBridgeMailbox::CoopSyncProto, measuredWireBytes) -
+                                 offsetof(SimBridgeMailbox::CoopSyncProto, localPlayerRef))) {
+                return SimInvokeStatus::NotReady;
+            }
+        }
+#endif
         if (!StillWritable()) return SimInvokeStatus::Cancelled;
         if (!CanWork() || !ReadInstalledBridge(curMb) ||
             curMb.pendingSeq != curMb.handledSeq ||
@@ -5903,6 +6240,46 @@ struct TrainerEngine::Impl {
             return;
         }
         const uint32_t controls = SampleControls(0x3fu);
+#ifdef NRFW_COOP_SYNC_PROTO
+        if (world.access == WorldAccess::Coop && simTargets.coopSyncReady) {
+            RefreshCoopSyncState(&world);
+            // Skip local-only 16ms Verified polling writes for F1-F5 in Co-op proto mode
+            // so local writes never race Photon checksum verification.
+            ReleaseToggleRequest();
+            ReleaseQolToggleRequest();
+            if (lastCoopSyncState.selfTestState == 1) {
+                if (coopSyncLastWorldRev != worldRevision) {
+                    coopSyncLastWorldRev = worldRevision;
+                    coopSyncLastToggleMask = 0;
+                }
+                const uint32_t desired = controls & 0x1Fu;
+                const uint32_t changeMask = desired ^ coopSyncLastToggleMask;
+                if (changeMask != 0) {
+                    SimBridgeMailbox resp{};
+                    const auto st = SendCoopSyncCommand(
+                        world, kCoopSyncOpSetToggles,
+                        static_cast<uint32_t>(world.playerRef),
+                        changeMask | (desired << 8),
+                        ++coopSyncNonce, 0, resp);
+                    if (st == SimInvokeStatus::Completed && resp.resultCode == 1) {
+                        coopSyncLastToggleMask = desired;
+                    } else {
+                        PublishActionFeedback(false, Tr(
+                            L"双端同帧开关发送失败（等待自检或 Photon 发送失败）",
+                            L"Co-op sync toggle send failed"));
+                    }
+                }
+                confirmedControls = (confirmedControls & ~0x1Fu) | coopSyncLastToggleMask;
+            }
+            if (controls & 32u) {
+                if (ApplyInfiniteDurabilityToggle(world)) confirmedControls |= 32u;
+                else confirmedControls &= ~32u;
+            } else {
+                confirmedControls &= ~32u;
+            }
+            return;
+        }
+#endif
         const uint32_t wanted = (controls & 7) |
             (controls & 8 ? kTogglePreventDeath | kToggleInvincible : 0) |
             (controls & 16 ? kToggleInvisible : 0);
@@ -6717,6 +7094,34 @@ struct TrainerEngine::Impl {
         const bool stackable = IsItemStackable(cat, effectiveCat);
         const int32_t maxCnt = stackable ? 9999 : 50;
         const int32_t count = std::clamp(req.count, 1, maxCnt);
+
+#ifdef NRFW_COOP_SYNC_PROTO
+        if (world.access == WorldAccess::Coop && simTargets.coopSyncReady) {
+            RefreshCoopSyncState(&world);
+            if (lastCoopSyncState.selfTestState != 1) {
+                PublishActionFeedback(false, Tr(
+                    L"双端同帧协议自检未通过，已阻止本地添加物品（防止联机不同步）",
+                    L"Co-op sync proto self-test not ready; blocked local GiveItem"));
+                return;
+            }
+            SimBridgeMailbox resp{};
+            const auto st = SendCoopSyncCommand(
+                world, kCoopSyncOpGiveItem,
+                static_cast<uint32_t>(world.playerRef),
+                0, static_cast<uint64_t>(req.itemGuid),
+                static_cast<uint32_t>(count), resp);
+            if (st == SimInvokeStatus::Completed && resp.resultCode == 1) {
+                PublishActionFeedback(true, Tr(
+                    L"已通过 Photon 0x17 发送双端同帧添加物品请求",
+                    L"Sent Photon 0x17 same-tick GiveItem request"));
+            } else {
+                PublishActionFeedback(false, Tr(
+                    L"Photon 0x17 添加物品发送失败，错误码 ",
+                    L"Photon 0x17 GiveItem send failed: ") + std::to_wstring(resp.resultCode));
+            }
+            return;
+        }
+#endif
 
         ResolvedInventory before{};
         int64_t previousCount = 0;
@@ -7813,6 +8218,32 @@ struct TrainerEngine::Impl {
                 case TrainerCommand::Type::ForceRestockAllVendors:
                     ExecuteForceRestockAllVendors(world);
                     break;
+#ifdef NRFW_COOP_SYNC_PROTO
+                case TrainerCommand::Type::CoopSyncPing: {
+                    if (!EnsureSimBridgeInstalled(&world)) {
+                        PublishActionFeedback(false, Tr(
+                            L"双端同帧 Ping 失败：桥接未就绪",
+                            L"Co-op sync Ping failed: bridge not ready"));
+                        break;
+                    }
+                    RefreshCoopSyncState(&world);
+                    SimBridgeMailbox resp{};
+                    const auto st = SendCoopSyncCommand(
+                        world, kCoopSyncOpPing,
+                        static_cast<uint32_t>(world.playerRef),
+                        0, ++coopSyncNonce, 0, resp);
+                    if (st == SimInvokeStatus::Completed && resp.resultCode == 1) {
+                        PublishActionFeedback(true, Tr(
+                            L"已发送双端同帧 Ping（等待 Verified 帧回显）",
+                            L"Sent Photon 0x17 same-tick Ping (awaiting Verified echo)"));
+                    } else {
+                        PublishActionFeedback(false, Tr(
+                            L"双端同帧 Ping 发送失败，代码 ",
+                            L"Co-op sync Ping failed: ") + std::to_wstring(resp.resultCode));
+                    }
+                    break;
+                }
+#endif
 
                 case TrainerCommand::Type::SetTimeOfDayHour:
                     ExecuteSetTimeOfDayHour(world, cmd.floatVal);
@@ -10028,8 +10459,12 @@ struct TrainerEngine::Impl {
         }
 
         // A co-op observer needs no bridge. Native one-shots install on demand.
+#ifdef NRFW_COOP_SYNC_PROTO
+        const bool needsBridge = true;
+#else
         const bool needsBridge = world.access == WorldAccess::Local || lockHp || lockStamina ||
                                  infiniteFocus || invincible || invisible;
+#endif
         if (needsBridge && !simBridgeInstalled) {
             const ULONGLONG now = GetTickCount64();
             if (lastSimBridgeAttemptMs == 0 || now - lastSimBridgeAttemptMs >= 1000) {
@@ -10063,6 +10498,22 @@ struct TrainerEngine::Impl {
         }
         if (!CanWork()) return;
         ReadHeroSnapshot(world, next);
+#ifdef NRFW_COOP_SYNC_PROTO
+        if (simBridgeInstalled) {
+            RefreshCoopSyncState(&world);
+        }
+        next.coopSyncReady        = lastCoopSyncState.enabled != 0;
+        next.coopSyncSelfTest     = lastCoopSyncState.selfTestState;
+        next.coopSyncWireBytes    = lastCoopSyncState.measuredWireBytes;
+        next.coopSyncMaxBytes     = lastCoopSyncState.maxCommandBytes;
+        next.coopSyncTxCount      = lastCoopSyncState.txCount;
+        next.coopSyncLastTxResult = lastCoopSyncState.lastTxResult;
+        next.coopSyncRxCount      = lastCoopSyncState.rxCount;
+        next.coopSyncLastRxTick   = lastCoopSyncState.lastRxTick;
+        next.coopSyncLastRxSender = lastCoopSyncState.lastRxSender;
+        next.coopSyncLastRxOp     = lastCoopSyncState.lastRxOp;
+        next.coopSyncLastRxResult = lastCoopSyncState.lastRxResult;
+#endif
         CommitSnapshot(next);
     }
 
@@ -10409,6 +10860,16 @@ void TrainerEngine::RequestRefreshBag() {
     impl_->forceBagRefresh.store(true);
     impl_->WakeWorker();
 }
+#ifdef NRFW_COOP_SYNC_PROTO
+bool TrainerEngine::RequestCoopSyncPing(uint64_t revision) {
+    if (!impl_->running.load()) {
+        return false;
+    }
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::CoopSyncPing;
+    return impl_->EnqueueCommand(revision, std::move(cmd));
+}
+#endif
 
 void TrainerEngine::SetShortcutsScanEnabled(bool enabled) {
     const bool prev = impl_->shortcutsScanEnabled.exchange(enabled);

@@ -12,13 +12,15 @@
 param(
     [switch]$Debug,
     [switch]$CoopDiagnostics,
+    [switch]$CoopSyncProto,
     [switch]$RebuildAssets,
     [switch]$RebuildWeb,
     [switch]$TestUpgradeCosts,
     [string]$OutputPath = "",
     [switch]$TestToggles,
     [switch]$TestShortcuts,
-    [switch]$TestClassGrid
+    [switch]$TestClassGrid,
+    [switch]$TestCoopSyncProto
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,7 +40,9 @@ if (Test-Path $UpdaterApiPath) {
     }
 }
 $ExeName    = "NRFW_OpenBeta_Trainer_v$TrainerVersion.exe"
-if ($CoopDiagnostics) {
+if ($CoopSyncProto) {
+    $ExeName = "NRFW_OpenBeta_Trainer_v${TrainerVersion}_coop_proto.exe"
+} elseif ($CoopDiagnostics) {
     $ExeName = "NRFW_OpenBeta_Trainer_v${TrainerVersion}_coop_trace.exe"
 }
 $OutExe     = if ($OutputPath -ne "") { $OutputPath } else { Join-Path $DistDir $ExeName }
@@ -133,7 +137,28 @@ function Invoke-TrainerFixture([string]$FixtureName) {
     if ($LASTEXITCODE -ne 0) { throw "$FixtureName failed ($LASTEXITCODE)" }
 }
 
-if ($TestUpgradeCosts -or $TestToggles -or $TestShortcuts -or $TestClassGrid) {
+if ($TestUpgradeCosts -or $TestToggles -or $TestShortcuts -or $TestClassGrid -or $TestCoopSyncProto) {
+    if ($TestCoopSyncProto) {
+        $TestExe = Join-Path $ObjDir "coop_sync_proto.exe"
+        $TestSources = @(
+            (Join-Path $RootDir "tests\coop_sync_proto.cpp"),
+            (Join-Path $SrcDir "coop_sync_proto.S"),
+            (Join-Path $SrcDir "toggle_update.S"),
+            (Join-Path $SrcDir "shortcut_check.S"),
+            (Join-Path $SrcDir "il2cpp_resolver.cpp"),
+            (Join-Path $SrcDir "item_catalog.cpp"),
+            (Join-Path $SrcDir "shortcut_catalog.cpp"),
+            (Join-Path $SrcDir "finley_catalog.cpp"),
+            (Join-Path $SrcDir "whisper_catalog.cpp")
+        )
+        & $ZigExe c++ -target x86_64-windows-gnu -std=c++20 -O2 -UNDEBUG -s -static -Wall -Wextra `
+            -DNRFW_COOP_SYNC_PROTO -DNRFW_COOP_DIAGNOSTICS `
+            -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -fno-access-control `
+            "-I$SrcDir" @TestSources -o $TestExe -luser32 -ladvapi32
+        if ($LASTEXITCODE -ne 0) { throw "coop_sync_proto failed to build ($LASTEXITCODE)" }
+        & $TestExe
+        if ($LASTEXITCODE -ne 0) { throw "coop_sync_proto failed ($LASTEXITCODE)" }
+    }
     if ($TestClassGrid) { Invoke-TrainerFixture "class_grid_ui" }
     if ($TestUpgradeCosts) { Invoke-TrainerFixture "upgrade_costs" }
     if ($TestToggles) { Invoke-TrainerFixture "toggle_lifetime" }
@@ -222,7 +247,12 @@ foreach ($optional in @(
 }
 
 $OptFlags = if ($Debug) { @("-O0", "-g") } else { @("-O2", "-s") }
-if ($CoopDiagnostics) { $OptFlags += "-DNRFW_COOP_DIAGNOSTICS" }
+if ($CoopSyncProto) {
+    $Sources += (Join-Path $SrcDir "coop_sync_proto.S")
+    $OptFlags += @("-DNRFW_COOP_SYNC_PROTO", "-DNRFW_COOP_DIAGNOSTICS")
+} elseif ($CoopDiagnostics) {
+    $OptFlags += "-DNRFW_COOP_DIAGNOSTICS"
+}
 
 $CompileArgs = @(
     "c++",

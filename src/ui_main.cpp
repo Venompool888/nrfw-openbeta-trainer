@@ -704,6 +704,10 @@ enum ControlId : int {
     ID_MAP_SHORTCUTS, ID_MAP_FINLEY, ID_MAP_MARKERS,
     ID_MAP_SPOT_FIRST,
     ID_QOL_FIRST = ID_MAP_SPOT_FIRST + 9,
+#ifdef NRFW_COOP_SYNC_PROTO
+    ID_BTN_COOP_SYNC_PING = ID_QOL_FIRST + 16,
+    ID_LBL_COOP_SYNC_STATUS,
+#endif
 };
 
 constexpr std::array<const wchar_t*, 8> kQolKeys{
@@ -2033,6 +2037,9 @@ private:
 #ifdef NRFW_COOP_DIAGNOSTICS
         if (!cliOpts_.demoMode) title += T(L" · 联机诊断版", L" · Co-op diagnostics");
 #endif
+#ifdef NRFW_COOP_SYNC_PROTO
+        title += L" [CO-OP SYNC PROTO]";
+#endif
         if (updaterSnap_.trainer.updateAvailable) {
             title += T(L"（有更新）", L" (Update available)");
         }
@@ -2503,6 +2510,14 @@ private:
         hBtnOpenWebStudio_ = CreateCustomButton(hwnd_, ID_BTN_OPEN_WEB_STUDIO, L"打开 Web Studio", ButtonStyle::AccentTonal);
         hBtnCopyDiag_      = CreateCustomButton(hwnd_, ID_BTN_COPY_DIAG,       L"复制诊断信息", ButtonStyle::Normal);
         hBtnRestartAdmin_  = CreateCustomButton(hwnd_, ID_BTN_RESTART_ADMIN,   L"以管理员重启", ButtonStyle::Normal);
+#ifdef NRFW_COOP_SYNC_PROTO
+        hBtnCoopSyncPing_  = CreateCustomButton(hwnd_, ID_BTN_COOP_SYNC_PING,  T(L"双端同帧 Ping", L"Sync Ping"), ButtonStyle::PrimaryGold);
+        hLblCoopSync_      = CreateWindowExW(
+            0, L"STATIC", L"ST=WAIT W=0/0 TX=0 RX=0 T=0 P-",
+            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS,
+            0, 0, 10, 10, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_LBL_COOP_SYNC_STATUS)),
+            hInst_, nullptr);
+#endif
 
         updateControls_ = {
             hBtnCheckTrainer_, hBtnApplyTrainer_,
@@ -3347,7 +3362,20 @@ private:
         layout_.venompoolStampRc = { layout_.toastBar.right - stampW - S(8), layout_.toastBar.top, layout_.toastBar.right - S(8), layout_.toastBar.bottom };
 
         const int contentTop = layout_.moonknightFreewareBannerRc.bottom + S(8);
+#ifdef NRFW_COOP_SYNC_PROTO
+        const int protoBarH = S(26);
+        const int protoBarY = layout_.toastBar.top - S(6) - protoBarH;
+        const int pingBtnW = S(136);
+        if (hBtnCoopSyncPing_) {
+            MoveWindow(hBtnCoopSyncPing_, M, protoBarY, pingBtnW, protoBarH, TRUE);
+        }
+        if (hLblCoopSync_) {
+            MoveWindow(hLblCoopSync_, M + pingBtnW + S(10), protoBarY, std::max(S(120), cw - 2 * M - pingBtnW - S(10)), protoBarH, TRUE);
+        }
+        const int contentBottom = protoBarY - S(8);
+#else
         const int contentBottom = layout_.toastBar.top - S(10);
+#endif
         const int contentH = std::max(S(440), contentBottom - contentTop);
         const int totalW = cw - 2 * M;
 
@@ -5287,6 +5315,33 @@ private:
         }
         if (qolChanged || worldChanged) SyncExtraButtons();
         if (worldChanged) SyncEditPermissions();
+#ifdef NRFW_COOP_SYNC_PROTO
+        if (hLblCoopSync_) {
+            std::wstring st = !snapshot_.coopSyncReady ? L"OFF"
+                : snapshot_.coopSyncSelfTest == 1 ? L"OK"
+                : snapshot_.coopSyncSelfTest == 0 ? L"WAIT"
+                : (L"ERR(" + std::to_wstring(snapshot_.coopSyncSelfTest) + L")");
+            std::wstring status = L"ST=" + st
+                + L" W=" + std::to_wstring(snapshot_.coopSyncWireBytes)
+                + L"/" + std::to_wstring(snapshot_.coopSyncMaxBytes)
+                + L" TX=" + std::to_wstring(snapshot_.coopSyncTxCount)
+                + L" RX=" + std::to_wstring(snapshot_.coopSyncRxCount)
+                + L" T=" + std::to_wstring(snapshot_.coopSyncLastRxTick)
+                + L" P" + (snapshot_.coopSyncLastRxSender > 0 ? std::to_wstring(snapshot_.coopSyncLastRxSender) : L"-");
+            if (status != lastCoopSyncStatusText_) {
+                lastCoopSyncStatusText_ = std::move(status);
+                SetWindowTextW(hLblCoopSync_, lastCoopSyncStatusText_.c_str());
+            }
+        }
+        if (hBtnCoopSyncPing_) {
+            const std::wstring pingLabel = T(L"双端同帧 Ping", L"Sync Ping");
+            auto it = buttonMeta_.find(ID_BTN_COOP_SYNC_PING);
+            if (it != buttonMeta_.end() && it->second.title != pingLabel) {
+                it->second.title = pingLabel;
+                InvalidateRect(hBtnCoopSyncPing_, nullptr, FALSE);
+            }
+        }
+#endif
 
         // One-time actionable attach-error toast (deduped until reconnect or error/PID changes)
         if (snapshot_.connected) {
@@ -5658,6 +5713,16 @@ private:
         switch (id) {
             case ID_CORE_BASIC: ShowCorePage(false); break;
             case ID_CORE_EXTRA: ShowCorePage(true); break;
+#ifdef NRFW_COOP_SYNC_PROTO
+            case ID_BTN_COOP_SYNC_PING: {
+                if (!moonknightEngine_.RequestCoopSyncPing(snapshot_.worldRevision)) {
+                    SetToast(T(L"无法发送 Ping：请先进入世界并等待连接就绪", L"Cannot send Ping: enter a world first"), false);
+                } else {
+                    SetToast(T(L"已排队双端同帧 Ping", L"Queued co-op sync Ping"), true);
+                }
+                break;
+            }
+#endif
             case ID_BTN_TOPMOST: {
                 alwaysOnTop_ = !alwaysOnTop_;
                 buttonMeta_[ID_BTN_TOPMOST].active = alwaysOnTop_;
@@ -10172,6 +10237,11 @@ private:
     HWND hTabItems_      = nullptr;
     HWND hTabShortcuts_  = nullptr;
     HWND hTabUpdates_    = nullptr;
+#ifdef NRFW_COOP_SYNC_PROTO
+    HWND hBtnCoopSyncPing_ = nullptr;
+    HWND hLblCoopSync_     = nullptr;
+    std::wstring lastCoopSyncStatusText_;
+#endif
 
     // Wave 3 widgets & animation state
     FinleyWorldView finleyWorldView_{};

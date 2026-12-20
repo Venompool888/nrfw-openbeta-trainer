@@ -22,6 +22,11 @@ class CoopTrace {
         uint32_t pending;
         uint64_t bagRevision, requests;
         uint64_t resolveRetries, resolveFailures;
+#ifdef NRFW_COOP_SYNC_PROTO
+        int32_t syncSelfTest;
+        uint32_t syncTx, syncRx, syncLastRxOp;
+        int32_t syncLastRxTick, syncLastRxSender, syncLastRxRes;
+#endif
         bool operator==(const State&) const = default;
     };
     State prev_{};
@@ -40,18 +45,33 @@ public:
         if (!s.connected || !s.inWorld || !s.coopAvailable || s.demoMode) {
             if (!inWorld_) return {};
             inWorld_ = false;
-            char line[192]{};
+            char line[256]{};
+#ifdef NRFW_COOP_SYNC_PROTO
+            std::snprintf(line, sizeof(line), "leave,%u,,,,,,,,,,,,,%llu,%llu,%s,%d,%u,%u,%d,%d,%u,%d",
+                session_,
+                static_cast<unsigned long long>(s.traceResolveRetries),
+                static_cast<unsigned long long>(s.traceResolveFailures),
+                s.traceLastResolveFailure ? s.traceLastResolveFailure : "",
+                s.coopSyncSelfTest, s.coopSyncTxCount, s.coopSyncRxCount,
+                s.coopSyncLastRxTick, s.coopSyncLastRxSender, s.coopSyncLastRxOp, s.coopSyncLastRxResult);
+#else
             std::snprintf(line, sizeof(line), "leave,%u,,,,,,,,,,,,,%llu,%llu,%s",
                 session_,
                 static_cast<unsigned long long>(s.traceResolveRetries),
                 static_cast<unsigned long long>(s.traceResolveFailures),
                 s.traceLastResolveFailure ? s.traceLastResolveFailure : "");
+#endif
             return line;
         }
         const bool first = !inWorld_ || world_ != s.worldRevision;
         State current{s.hp, s.maxHp, s.localPlayer, s.rosterPending ? -1 : s.playerCount,
             s.lockHp, s.invincible, s.pendingToggleMask & 9u, s.bagRevision, s.traceGiveRequests,
-            s.traceResolveRetries, s.traceResolveFailures};
+            s.traceResolveRetries, s.traceResolveFailures
+#ifdef NRFW_COOP_SYNC_PROTO
+            , s.coopSyncSelfTest, s.coopSyncTxCount, s.coopSyncRxCount, s.coopSyncLastRxOp,
+            s.coopSyncLastRxTick, s.coopSyncLastRxSender, s.coopSyncLastRxResult
+#endif
+        };
         if (!first && current == prev_ && now - lastMs_ < 1000) return {};
         if (first) ++session_;
         inWorld_ = true;
@@ -61,7 +81,19 @@ public:
         char health[64] = ",";
         if (std::isfinite(s.hp) && std::isfinite(s.maxHp) && s.maxHp > 0)
             std::snprintf(health, sizeof(health), "%.2f,%.2f", s.hp, s.maxHp);
-        char line[448]{};
+        char line[512]{};
+#ifdef NRFW_COOP_SYNC_PROTO
+        std::snprintf(line, sizeof(line), "%s,%u,%d,%d,%d,%s,%s,%s,%d,%llu,%zu,%llu,%d,%llu,%llu,%s,%d,%u,%u,%d,%d,%u,%d",
+            first ? "world" : "sample", session_, current.player, current.count, s.combat.simTick, health,
+            Flag(s.lockHp, current.pending & 1u), Flag(s.invincible, current.pending & 8u),
+            s.predictionLead.value_or(-1), static_cast<unsigned long long>(s.bagRevision),
+            s.bagItems.size(), static_cast<unsigned long long>(current.requests), s.traceLastQuantity,
+            static_cast<unsigned long long>(current.resolveRetries),
+            static_cast<unsigned long long>(current.resolveFailures),
+            s.traceLastResolveFailure ? s.traceLastResolveFailure : "",
+            current.syncSelfTest, current.syncTx, current.syncRx,
+            current.syncLastRxTick, current.syncLastRxSender, current.syncLastRxOp, current.syncLastRxRes);
+#else
         std::snprintf(line, sizeof(line), "%s,%u,%d,%d,%d,%s,%s,%s,%d,%llu,%zu,%llu,%d,%llu,%llu,%s",
             first ? "world" : "sample", session_, current.player, current.count, s.combat.simTick, health,
             Flag(s.lockHp, current.pending & 1u), Flag(s.invincible, current.pending & 8u),
@@ -70,6 +102,7 @@ public:
             static_cast<unsigned long long>(current.resolveRetries),
             static_cast<unsigned long long>(current.resolveFailures),
             s.traceLastResolveFailure ? s.traceLastResolveFailure : "");
+#endif
         return line;
     }
 
@@ -86,7 +119,11 @@ public:
             utc.wYear, utc.wMonth, utc.wDay, utc.wHour, utc.wMinute, utc.wSecond, utc.wMilliseconds);
         FILE* file = _wfopen((dir + suffix).c_str(), L"wbx");
         if (!file) return false;
+#ifdef NRFW_COOP_SYNC_PROTO
+        std::fputs("utc,event,session,localPlayer,players,tick,hp,maxHp,f1,f4,lead,bagRevision,bagSlots,giveRequests,lastRequestedQuantity,resolveRetries,resolveFailures,lastResolveFailure,syncSelfTest,syncTx,syncRx,syncLastRxTick,syncLastRxSender,syncLastRxOp,syncLastRxResult\n", file);
+#else
         std::fputs("utc,event,session,localPlayer,players,tick,hp,maxHp,f1,f4,lead,bagRevision,bagSlots,giveRequests,lastRequestedQuantity,resolveRetries,resolveFailures,lastResolveFailure\n", file);
+#endif
         std::fflush(file);
         reader_ = std::thread([this, &engine, file] {
             uint64_t seq = 0;

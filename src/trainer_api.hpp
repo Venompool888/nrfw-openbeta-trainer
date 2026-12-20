@@ -529,6 +529,19 @@ struct LiveSnapshot {
     uint64_t traceResolveFailures = 0; // Cumulative ResolveActiveWorld failures (post-retry if transient)
     const char* traceLastResolveFailure = ""; // Static literal reason code
 #endif
+#ifdef NRFW_COOP_SYNC_PROTO
+    bool coopSyncReady = false;
+    int32_t coopSyncSelfTest = 0; // 0=pending, 1=ok, <0=fail code
+    uint32_t coopSyncWireBytes = 0;
+    uint32_t coopSyncMaxBytes = 0;
+    uint32_t coopSyncTxCount = 0;
+    int32_t coopSyncLastTxResult = 0;
+    uint32_t coopSyncRxCount = 0;
+    int32_t coopSyncLastRxTick = 0;
+    int32_t coopSyncLastRxSender = 0;
+    uint32_t coopSyncLastRxOp = 0;
+    int32_t coopSyncLastRxResult = 0;
+#endif
     SharedBagList bagItems;
 
     // Live Hero Position & Nearby Shortcuts Radar (Phase 3)
@@ -669,6 +682,9 @@ public:
     bool RequestSetCrucibleCurrency(uint64_t revision, int32_t amount);
     bool RequestUnlockAllScribeRecipes(uint64_t revision);
     void RequestRefreshBag();
+#ifdef NRFW_COOP_SYNC_PROTO
+    bool RequestCoopSyncPing(uint64_t revision);
+#endif
 
     // Phase 3: Nearby Shortcuts Radar & Native Interaction Trigger
     void SetShortcutsScanEnabled(bool enabled);
