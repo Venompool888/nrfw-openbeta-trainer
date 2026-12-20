@@ -33,7 +33,7 @@ struct Fixture {
     Bytes<0x400> frame;
     EntityRef info[(N + 1) * 2]{};
     uint64_t masks[N + 1]{};
-    SparseSetRaw sets[5]{};
+    SparseSetRaw sets[8]{};
     Block blocks[5];
     Bytes<0x100> storage;
     uintptr_t holder[3]{}, list[4]{}, array[4 + N]{};
@@ -88,7 +88,82 @@ struct Fixture {
         engine.staticClassKindCache.clear();
     }
 
+    // Preserve the shortcut fixture's existing four entities. Slot zero is
+    // a separate local hero so the real world and owner checks run unchanged.
+    Bytes<0x400> prediction;
+    Bytes<0x480> viewClass, statics, view, handler, session, players, game, frames, quantum, net, netClass, map, locals, refs;
+    Bytes<0xd10> localBlocks[3];
+    uintptr_t localPointers[3]{};
+    uint16_t localLookup[N + 1]{};
+
+    void bindSolo() {
+        engine.viewFrameClass = uintptr_t(&viewClass);
+        engine.localNetworkClass = uintptr_t(&netClass);
+        engine.runtimeResolved = true;
+        engine.compIds.playerController = 5;
+        engine.compIds.hero = 6;
+        engine.compIds.health = 7;
+        const EntityRef playerHero{0, INT32_MIN + 1};
+        info[0] = playerHero;
+        masks[0] = 0xe0;
+        for (int i = 0; i < 3; ++i) {
+            auto& set = sets[i + 5];
+            set.componentId = i + 5;
+            set.count = set.denseBlockCapacity = set.denseBlockArrayCount = 1;
+            set.componentStride = 0xd00;
+            set.denseBlockOffset = 8;
+            set.denseBlockSize = set.denseBlockOffset + set.componentStride;
+            set.lookupPtr = uintptr_t(localLookup);
+            localBlocks[i].put(0, playerHero);
+            localPointers[i] = uintptr_t(&localBlocks[i]);
+            set.denseBlockArray = uintptr_t(&localPointers[i]);
+        }
+        localBlocks[0].put(8 + kOffPlayerCtrlPlayerRef, 1);
+        localBlocks[0].put(8 + kOffPlayerCtrlHero, playerHero);
+        localBlocks[1].put(8 + kOffHeroCharacterRef, 7);
+        localBlocks[2].put(8 + kOffHealthMaxAmount, int64_t{100 * kFpOne});
+        frame.put(kOffFrameSparseSetsLength, 8);
+        frame.put(kOffFrameNumber, 11);
+        frame.put(kOffFrameActivePlayers, 1);
+        prediction = frame;
+        prediction.put(kOffFrameVerified, uint8_t{0});
+        viewClass.put(0xb8, &statics);
+        statics.put(0x20, &view);
+        view.put(0x1b0, &handler);
+        view.put(0x70, &players);
+        handler.put(kOffSessionHandlerBoundHandle, &session);
+        session.put(kOffSessionState, kSessionStateRunning);
+        session.put(kOffSessionInsertedPlayer, uint8_t{1});
+        session.put(kOffSessionDefinitionType, 1);
+        session.put(kOffSessionGame, &game);
+        session.put(kOffSessionDeterministic, &quantum);
+        players.put(kOffPlayersGame, &game);
+        game.put(kOffGameCurrentFrames, &frames);
+        frames.put(kOffFramesVerified, &frame);
+        frames.put(kOffFramesPredicted, &prediction);
+        quantum.put(kOffQuantumMode, 1);
+        quantum.put(kOffQuantumGame, &game);
+        quantum.put(kOffQuantumNetwork, &net);
+        net.put(0, &netClass);
+        net.put(kOffLocalNetworkSession, &quantum);
+        quantum.put(kOffQuantumLocalPlayerMap, &map);
+        map.put(kOffPlayerMapPlayers, &locals);
+        locals.put(0x10, &refs);
+        locals.put(0x18, 1);
+        refs.put(0x18, 1);
+        refs.put(0x20, 1);
+        bool ver = false, pred = false;
+        CHECK(engine.ResolveActiveWorld(world, ver, pred) && world.access == WorldAccess::Local);
+        engine.TransitionTo(world, world.access);
+        engine.BindShortcutWorld(&world);
+        engine.writableRevision = engine.realmRevision = engine.worldRevision;
+        CHECK(engine.EnsureSimBridgeInstalled());
+    }
+
     Fixture() {
+        engine.ownerWindow = uintptr_t(CreateWindowW(L"STATIC", L"Shortcut test", WS_POPUP,
+            0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+        CHECK(engine.ownerWindow);
         engine.proc.moonknightVenompoolProcessHandle_ = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
             PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId());
         engine.proc.pid_ = GetCurrentProcessId();
@@ -107,7 +182,6 @@ struct Fixture {
         targets.miTriggerEntity = uintptr_t(&triggers);
         targets.fnUntriggerEntity = uintptr_t(&Reset);
         targets.miUntriggerEntity = uintptr_t(&resets);
-        CHECK(engine.EnsureSimBridgeInstalled());
         for (int i = 0; i < N; ++i) {
             info[2 * (i + 1)] = {i + 1, INT32_MIN + 3};
             masks[i + 1] = 0x1E;
@@ -142,13 +216,13 @@ struct Fixture {
         links.put(0x18, uint64_t(1));
         links.put(0x20, platform);
 
-        world.hero = info[2];
-        world.verifiedFrame = uintptr_t(&frame);
-        engine.BindShortcutWorld(&world);
-        CHECK(InitFrameEcsHeader(engine.proc, world.verifiedFrame, world.verEcs));
+        bindSolo();
     }
 
-    ~Fixture() { engine.UninstallSimBridge(); }
+    ~Fixture() {
+        engine.UninstallSimBridge();
+        if (engine.ownerWindow) DestroyWindow(HWND(engine.ownerWindow));
+    }
 
     bool run(ShortcutAction action, int id = gate, int version = INT32_MIN + 3) {
         TrainerCommand cmd{};
@@ -248,29 +322,47 @@ void PreOpenedStateMatrix(Fixture& f, int guid, int outputGuid) {
 void ChangedRealm() {
     Fixture f;
     f.engine.running = true;
-    f.world.sessionHandle = 10;
+    f.world.session = 10;
     f.world.game = 11;
     const auto row = f.scan();
-    CHECK(f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion, ShortcutAction::Close));
+    CHECK(f.api.RequestTriggerShortcut(f.engine.worldRevision, row.instanceGuid, row.entityIndex, row.entityVersion, ShortcutAction::Close));
     const auto cmd = f.engine.commandQueue.front();
     f.engine.commandQueue.clear();
     f.engine.running = false;
     // EntityRef and GUID can both be identical in the next realm.
-    f.world.sessionHandle = 12;
+    f.world.session = 12;
     f.world.game = 13;
     CHECK(f.scan().isOpen);
     CHECK(!f.dispatch(cmd));
     CHECK(f.triggers.empty() && f.resets.empty());
     f.engine.running = true;
-    CHECK(!f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion, ShortcutAction::Close, row.worldId));
+    CHECK(!f.api.RequestTriggerShortcut(f.engine.worldRevision, row.instanceGuid, row.entityIndex, row.entityVersion, ShortcutAction::Close, row.worldId));
     const auto current = f.scan();
     CHECK(current.worldId && current.worldId != row.worldId);
-    CHECK(f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion, ShortcutAction::Close, current.worldId));
+    CHECK(f.api.RequestTriggerShortcut(f.engine.worldRevision, row.instanceGuid, row.entityIndex, row.entityVersion, ShortcutAction::Close, current.worldId));
     f.engine.BindShortcutWorld(nullptr);
     CHECK(!f.engine.cachedShortcuts);
-    CHECK(!f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion));
+    CHECK(!f.api.RequestTriggerShortcut(f.engine.worldRevision, row.instanceGuid, row.entityIndex, row.entityVersion));
     CHECK(f.scan().worldId != current.worldId); // Reloaded the same world with reused pointers.
     CHECK(!f.dispatch(f.engine.commandQueue.front()));
+    f.engine.running = false;
+}
+
+void StopWithShortcutSelected() {
+    Fixture f;
+    f.engine.running = true;
+    const auto row = f.scan();
+    CHECK(row.canClose);
+    CHECK(f.api.RequestTriggerShortcut(f.engine.worldRevision, row.instanceGuid, row.entityIndex, row.entityVersion,
+                                       ShortcutAction::Close, row.worldId));
+    const auto queued = f.engine.commandQueue.front();
+    f.engine.commandQueue.clear();
+    f.api.RequestStop();
+    CHECK(!f.api.RequestTriggerShortcut(f.engine.worldRevision, row.instanceGuid, row.entityIndex, row.entityVersion,
+                                        ShortcutAction::Close, row.worldId));
+    CHECK(f.engine.commandQueue.empty());
+    CHECK(!f.dispatch(queued));
+    CHECK(f.triggers.empty() && f.resets.empty() && f.scan().isOpen);
     f.engine.running = false;
 }
 
@@ -430,12 +522,14 @@ void LanRequests() {
     RemoteServer::Impl server(&engine, nullptr);
     engine.impl_->running = true;
     engine.impl_->shortcutWorldId.store(42);
+    engine.impl_->snapshot.writeAllowed = engine.impl_->snapshot.realmWriteAllowed = true;
+    engine.impl_->snapshot.worldRevision = engine.impl_->writableRevision = engine.impl_->realmRevision = 7;
     auto& queue = engine.impl_->commandQueue;
     auto post = [&](const char* path, const char* body) {
         queue.clear();
         HttpRequest req{};
         req.path = path;
-        req.body = body;
+        req.body = std::string(R"({"worldRevision":7,)") + (body + 1);
         server.HandleApiPost(INVALID_SOCKET, req); // Exercise the POST handler without opening any ports.
     };
     const char* trigger = "/api/shortcuts/trigger";
@@ -611,6 +705,7 @@ int main() {
     PreOpened();
     MissingOrMovingCoordinates();
     ChangedRealm();
+    StopWithShortcutSelected();
     StaleOrUnsafe();
     LinkedOutputs();
     Standalone();

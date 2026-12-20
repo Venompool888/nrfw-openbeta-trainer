@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-import { TrainerApiClient, canUseShortcut, shortcutViewKey } from '../shared/api.js';
+import { TrainerApiClient, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
   ISOLA_MAP_PROJECTION,
@@ -614,9 +614,15 @@ function renderConnectionPill() {
     return;
   }
   if (s.connected && s.inWorld) {
-    pill.classList.add('conn-online');
-    label.textContent = s.demoMode ? t('演示模式', 'Demo Live') : t('已进入世界', 'Online');
-    if (s.pid) tags.unshift(`PID ${s.pid}`);
+    pill.classList.add(s.demoMode || s.writeAllowed || s.coopAvailable ? 'conn-online' : 'conn-waiting');
+    label.textContent = s.demoMode
+      ? t('演示模式', 'Demo Live')
+      : s.coopAvailable
+        ? t('实验性联机', 'Experimental co-op') + ' · P' + s.localPlayer
+        : s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
+    if (!s.demoMode && !s.writeAllowed && s.statusMessage) tags.unshift(s.statusMessage);
+    if (s.coopAvailable) tags.unshift(s.playerCount + t(' 人', ' active'));
+    else if (s.pid) tags.unshift(`PID ${s.pid}`);
     if (s.hasVerifiedFrame && s.hasPredictedFrame) tags.push('V+P');
     else if (s.hasVerifiedFrame) tags.push('V');
   } else if (s.connected) {
@@ -882,10 +888,25 @@ function renderVitalsAndToggles() {
   }
 
   const toggles = s.toggles || {};
-  for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
+  const hint = document.querySelector('[data-i18n="secToggles"]');
+  if (hint) hint.textContent = s.pendingToggleMask ? t('… 待本机确认，可再次点击取消', '… Pending locally. Click to cancel.')
+    : s.coopAvailable ? t('联机 · 仅本人，可能回滚或不同步', 'Self only · Rollback or desync possible')
+    : t('实时开关 (F1–F7)', 'Live Toggles (F1–F7)');
+  for (const [i, btn] of document.querySelectorAll('#togglesGrid .toggle-tile').entries()) {
+    btn.disabled = !s.writeAllowed;
     const key = btn.dataset.toggle;
     if (key === 'freeUpgrades') renderUpgradeControl();
-    else btn.setAttribute('aria-pressed', toggles[key] ? 'true' : 'false');
+    else {
+      const pending = !!(s.pendingToggleMask & (1 << i));
+      const pressed = toggles[key] ? 'true' : 'false';
+      if (btn.getAttribute('aria-pressed') !== pressed && !pending && s.writeAllowed)
+        playSfx(toggles[key] ? 'toggleOn' : 'toggleOff');
+      btn.setAttribute('aria-pressed', pressed);
+      btn.setAttribute('aria-busy', String(pending));
+      const chip = btn.querySelector('.toggle-hotkey');
+      const hotkey = pending ? '…' : 'F' + (i + 1);
+      if (chip && chip.textContent !== hotkey) chip.textContent = hotkey;
+    }
   }
 
   renderQolToggles();
@@ -1520,9 +1541,14 @@ function renderCurrencyAndRecipes() {
     $('inputSilver').value = String(Math.floor((totalCopper % 10000) / 100));
     $('inputCopper').value = String(totalCopper % 100);
   }
-  if (!state.dirtyInputs.has('inputCrucible')) $('inputCrucible').value = String(Math.max(0, Number(s.crucibleCurrency) || 0));
-  $('recipeProgress').textContent = `${Number(s.learnedRecipeCount) || 0} / ${Number(s.totalScribeRecipeCount) || 943}`;
-  $('btnUnlockRecipes').disabled = Boolean(s.unlockRecipesInFlight);
+  if (!state.dirtyInputs.has('inputCrucible')) {
+    $('inputCrucible').value = String(Math.max(0, Number(s.crucibleCurrency) || 0));
+  }
+
+  const learned = s.hasRecipeProgress ? Number(s.learnedRecipeCount) : '—';
+  const total = Number(s.totalScribeRecipeCount) || 943;
+  $('recipeProgress').textContent = `${learned} / ${total}`;
+  $('btnUnlockRecipes').disabled = !s.writeAllowed || Boolean(s.unlockRecipesInFlight);
 }
 
 function renderBagCategoryBar() {
@@ -1591,9 +1617,14 @@ function renderBagGrid() {
         const wasSel = state.selectedBagRef === key;
         state.selectedBagRef = key;
         syncDraftFromSelectedBagItem(true);
-        renderBagGrid(); renderInspector(); renderActiveAffixes();
-        if (wasSel && stackable) openQtyPopover(bi, meta);
-        else if (!stackable) closeQtyPopover();
+        renderBagGrid();
+        renderInspector();
+        renderActiveAffixes();
+        if (wasSel && stackable) {
+          openQtyPopover(bi, meta);
+        } else {
+          closeQtyPopover();
+        }
       },
       ondblclick: () => { if (stackable) openQtyPopover(bi, meta); },
     }, [
@@ -1610,8 +1641,9 @@ function renderBagGrid() {
 }
 
 function openQtyPopover(bi, meta) {
+  if (!state.snapshot?.writeAllowed) return;
   const wasHidden = $('qtyPopover').hidden;
-  state.popoverRef = { refIndex: bi.refIndex, refVersion: bi.refVersion };
+  state.popoverRef = itemTarget(bi);
   $('qtyPopoverTitle').textContent = meta ? itemDisplayName(meta) : t('修改数量', 'Edit Quantity');
   $('qtyPopoverInput').value = String(bi.count || 1);
   $('qtyPopover').hidden = false;
@@ -1628,8 +1660,14 @@ function closeQtyPopover() {
 
 function syncDraftFromSelectedBagItem(force = false) {
   const bi = getSelectedBagItem();
-  if (!bi) return;
-  const key = bagRefKey(bi);
+  if (!bi) {
+    closeQtyPopover();
+    state.draftForBagRef = state.draftFacet = null;
+    state.draftAffixes = [];
+    return;
+  }
+  const key = bagRefKey(bi) + ':' + bi.itemGuid;
+  if (state.draftForBagRef !== key) closeQtyPopover();
   if (!force && state.draftForBagRef === key) return;
   state.draftForBagRef = key;
   state.draftAffixes = Array.isArray(bi.affixes)
@@ -1686,8 +1724,10 @@ function renderInspector() {
   for (let r = 0; r <= Math.min(3, maxRar); r++) rarSel.appendChild(el('option', { value: String(r), textContent: rarityName(r) }));
   rarSel.value = String(Math.min(Number(bi.rarity) || 0, maxRar));
   lvlIn.disabled = stackable; rarSel.disabled = stackable || maxRar <= 0; cntIn.disabled = !stackable;
-  btnStats.disabled = false; btnRepair.disabled = !bi.hasDurability;
+  btnStats.disabled = !state.snapshot?.writeAllowed;
+  btnRepair.disabled = !state.snapshot?.writeAllowed || !bi.hasDurability;
 
+  // Potential & Socket capability guardrails
   const notes = [];
   clearEl(sockSel);
   if (!cap.sockets) {
@@ -1707,7 +1747,16 @@ function renderInspector() {
   }
   linkSel.disabled = !(cap.potential && cap.links && Number(bi.rarity) === 0);
   potIn.disabled = !cap.potential;
-  btnPot.disabled = !cap.sockets && !cap.potential;
+  btnPot.disabled = !state.snapshot?.writeAllowed || (!cap.sockets && !cap.potential);
+
+  if (cap.potential && !cap.links) {
+    notes.push(t('副手/特殊部位不支持融合连接', 'Fusion links unavailable for offhand'));
+  } else if (cap.potential && cap.links && Number(bi.rarity) !== 0) {
+    notes.push(t('仅白色装备可设融合连接', 'Fusion links: White gear only'));
+  }
+  if (cap.maxRarity >= 0 && cap.maxRarity < 3) {
+    notes.push(t(`最高安全品质：${rarityName(cap.maxRarity)}`, `Max safe rarity: ${rarityName(cap.maxRarity)}`));
+  }
   capNoteEl.textContent = notes.join(' · ');
 }
 
@@ -1931,7 +1980,8 @@ function renderShortcuts() {
     ? `(${Number(s.heroPos.x).toFixed(1)}, ${Number(s.heroPos.y).toFixed(1)}, ${Number(s.heroPos.z).toFixed(1)})`
     : '(—, —, —)';
   const bridgeBadge = $('scBridgeBadge');
-  bridgeBadge.textContent = s?.shortcutBridgeReady ? t('桥接就绪', 'Bridge Ready') : t('等待扫描...', 'Scanning...');
+  bridgeBadge.textContent = s?.inWorld && !s.realmWriteAllowed ? t('只读', 'Read only')
+    : s?.shortcutBridgeReady ? t('桥接就绪', 'Bridge Ready') : t('等待扫描...', 'Scanning...');
   bridgeBadge.className = `badge ${s?.shortcutBridgeReady ? 'badge-green' : 'badge-amber'}`;
 
   const allList = Array.isArray(s?.shortcuts) ? s.shortcuts : [];
@@ -2450,10 +2500,8 @@ function bindEvents() {
         if (control.available) api.setToggles({ freeUpgrades: control.next }).catch(() => {});
         return;
       }
-      const next = btn.getAttribute('aria-pressed') !== 'true';
-      btn.setAttribute('aria-pressed', next ? 'true' : 'false');
-      playSfx(next ? 'toggleOn' : 'toggleOff');
-      api.setToggles({ [key]: next }).catch(() => {});
+      const snap = state.snapshot;
+      if (snap?.writeAllowed) api.togglePersonal(key, snap.worldRevision).catch(() => {});
     });
   }
 
@@ -2589,28 +2637,65 @@ function bindEvents() {
   $('qtyPopoverClose').addEventListener('click', closeQtyPopover);
   $('qtyPopoverApply').addEventListener('click', async () => {
     if (!state.popoverRef) return;
+    const target = state.popoverRef;
+    const count = clamp($('qtyPopoverInput').value, 1, 9999);
     try {
-      await api.editItemStats({ refIndex: state.popoverRef.refIndex, refVersion: state.popoverRef.refVersion, setCount: true, count: clamp($('qtyPopoverInput').value, 1, 9999) });
-      closeQtyPopover();
-    } catch { /* api toast */ }
+      await api.editItemStats({
+        ...target,
+        setCount: true,
+        count,
+      });
+      if (state.popoverRef === target) closeQtyPopover();
+    } catch {
+      // handled
+    }
   });
   $('btnItemStatsApply').addEventListener('click', () => {
     const bi = getSelectedBagItem(); if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
-    const req = { refIndex: bi.refIndex, refVersion: bi.refVersion };
-    if (isStackableCat(meta ? meta.cat : 15)) { req.setCount = true; req.count = clamp($('inputItemCount').value, 1, 9999); }
-    else { req.setLevel = true; req.level = clamp($('inputItemLevel').value, 1, 40); if (!$('selectItemRarity').disabled) { req.setRarity = true; req.rarity = clamp($('selectItemRarity').value, 0, 3); } }
+    const stackable = isStackableCat(meta ? meta.cat : 15);
+    const req = {
+      ...itemTarget(bi),
+    };
+    if (stackable) {
+      req.setCount = true;
+      req.count = clamp($('inputItemCount').value, 1, 9999);
+    } else {
+      req.setLevel = true;
+      req.level = clamp($('inputItemLevel').value, 1, 40);
+      if (!$('selectItemRarity').disabled) {
+        req.setRarity = true;
+        req.rarity = clamp($('selectItemRarity').value, 0, 3);
+      }
+    }
     api.editItemStats(req).catch(() => {});
   });
-  $('btnItemRepair').addEventListener('click', () => { const bi = getSelectedBagItem(); if (bi) api.editItemStats({ refIndex: bi.refIndex, refVersion: bi.refVersion, repairDurability: true }).catch(() => {}); });
+  $('btnItemRepair').addEventListener('click', () => {
+    const bi = getSelectedBagItem();
+    if (!bi) return;
+    api.editItemStats({ ...itemTarget(bi), repairDurability: true }).catch(() => {});
+  });
   $('btnPotentialApply').addEventListener('click', () => {
-    const bi = getSelectedBagItem(); if (!bi) return;
-    const meta = api.itemsByGuid.get(String(bi.itemGuid)); const cap = meta?.cap || {};
-    const req = { refIndex: bi.refIndex, refVersion: bi.refVersion };
-    if (cap.sockets && cap.potential && !$('selectPotSockets').disabled) { req.setPotentialGemSlots = true; req.potentialGemSlots = clamp($('selectPotSockets').value, 0, 4); }
-    else if (cap.sockets && !cap.potential && !$('selectPotSockets').disabled) { req.setExtraGemSlots = true; req.extraGemSlots = clamp($('selectPotSockets').value, 0, 3); }
-    if (cap.potential && !$('inputStoredPot').disabled) { req.setStoredPotential = true; req.storedPotential = clamp($('inputStoredPot').value, 0, 999); }
-    if (cap.potential && cap.links && !$('selectFusionLinks').disabled) { req.setFusionLinks = true; req.fusionLinks = clamp($('selectFusionLinks').value, 0, 2); }
+    const bi = getSelectedBagItem();
+    if (!bi) return;
+    const meta = api.itemsByGuid.get(String(bi.itemGuid));
+    const cap = meta?.cap || {};
+    const req = { ...itemTarget(bi) };
+    if (cap.sockets && cap.potential && !$('selectPotSockets').disabled) {
+      req.setPotentialGemSlots = true;
+      req.potentialGemSlots = clamp($('selectPotSockets').value, 0, 4);
+    } else if (cap.sockets && !cap.potential && !$('selectPotSockets').disabled) {
+      req.setExtraGemSlots = true;
+      req.extraGemSlots = clamp($('selectPotSockets').value, 0, 3);
+    }
+    if (cap.potential && !$('inputStoredPot').disabled) {
+      req.setStoredPotential = true;
+      req.storedPotential = clamp($('inputStoredPot').value, 0, 999);
+    }
+    if (cap.potential && cap.links && !$('selectFusionLinks').disabled) {
+      req.setFusionLinks = true;
+      req.fusionLinks = clamp($('selectFusionLinks').value, 0, 2);
+    }
     api.editItemStats(req).catch(() => {});
   });
 
@@ -2641,9 +2726,22 @@ function bindEvents() {
   });
   $('btnTransformItem').addEventListener('click', () => {
     const bi = getSelectedBagItem();
-    if (!bi || !state.selectedCatalogGuid) return showToast(t('请同时选择背包物品和目标物品', 'Select both bag item and target'), false);
-    const curMeta = api.itemsByGuid.get(String(bi.itemGuid)), tgtMeta = api.itemsByGuid.get(state.selectedCatalogGuid);
-    api.transformItem({ refIndex: bi.refIndex, refVersion: bi.refVersion, targetGuid: state.selectedCatalogGuid, currentCategory: curMeta ? Number(curMeta.cat) : 15, targetCategory: tgtMeta ? Number(tgtMeta.cat) : 15, level: $('chkSpawnLvl').checked ? clamp($('inputSpawnLvl').value, 1, 40) : 0, rarity: $('chkSpawnRarity').checked ? clamp($('selectSpawnRarity').value, 0, 3) : 255, count: clamp($('inputSpawnQty').value, 0, 9999), resetAffixes: $('chkTransformReset').checked }).catch(() => {});
+    if (!bi || !state.selectedCatalogGuid) {
+      showToast(t('请同时选择背包物品和目标物品', 'Select both a bag item and target item'), false);
+      return;
+    }
+    const curMeta = api.itemsByGuid.get(String(bi.itemGuid));
+    const tgtMeta = api.itemsByGuid.get(state.selectedCatalogGuid);
+    api.transformItem({
+      ...itemTarget(bi),
+      targetGuid: state.selectedCatalogGuid,
+      currentCategory: curMeta ? Number(curMeta.cat) : 15,
+      targetCategory: tgtMeta ? Number(tgtMeta.cat) : 15,
+      level: $('chkSpawnLvl').checked ? clamp($('inputSpawnLvl').value, 1, 40) : 0,
+      rarity: $('chkSpawnRarity').checked ? clamp($('selectSpawnRarity').value, 0, 3) : 255,
+      count: clamp($('inputSpawnQty').value, 0, 9999),
+      resetAffixes: $('chkTransformReset').checked,
+    }).catch(() => {});
   });
 
   // Affix Editor
@@ -2668,8 +2766,18 @@ function bindEvents() {
   $('btnAffixMaxAll').addEventListener('click', () => { for (const af of state.draftAffixes) { af.level = 10; af.exaltStacks = 3; } renderActiveAffixes(); });
   $('btnAffixClearAll').addEventListener('click', () => { state.draftAffixes = []; state.selectedDraftAffixIdx = -1; renderActiveAffixes(); });
   $('btnAffixApply').addEventListener('click', () => {
-    const bi = getSelectedBagItem(); if (!bi) return showToast(t('请先选择装备', 'Select an item first'), false);
-    api.editItemAffixes({ refIndex: bi.refIndex, refVersion: bi.refVersion, autoUpgradeRarity: $('chkAutoUpgradeRarity').checked, setFacet: true, facet: state.draftFacet || { guid: '0', exaltStacks: 0, level: 1 }, affixes: state.draftAffixes }).catch(() => {});
+    const bi = getSelectedBagItem();
+    if (!bi) {
+      showToast(t('请先从左侧选择装备', 'Select an item from the bag first'), false);
+      return;
+    }
+    api.editItemAffixes({
+      ...itemTarget(bi),
+      autoUpgradeRarity: $('chkAutoUpgradeRarity').checked,
+      setFacet: true,
+      facet: state.draftFacet || { guid: '0', exaltStacks: 0, level: 1 },
+      affixes: state.draftAffixes,
+    }).catch(() => {});
   });
 
   // God-Roll Forge & Presets
@@ -2822,6 +2930,25 @@ function wireApiEvents() {
   api.on('toast', ({ ok, message }) => { if (message) showToast(message, ok !== false); });
 
   api.on('snapshot', (snap) => {
+    if (!state.snapshot || snap.worldRevision !== state.snapshot.worldRevision) {
+      closeQtyPopover();
+      state.selectedBagRef = state.selectedShortcutKey = state.draftForBagRef = null;
+      state.draftAffixes = [];
+      state.draftFacet = null;
+      state.selectedDraftAffixIdx = -1;
+      state.lastBagRev = -1;
+      state.lastShortcutView = null;
+      state.dirtyInputs.clear();
+      state.selectedClassId = snap.activeClassId || 1;
+      $('inputActiveInsight').value = $('inputClassInsight').value = '10000';
+      for (const control of document.querySelectorAll([
+        '#btnLevelApply', '#btnLevelMax', '[data-level-delta]', '#btnCerimApply', '[data-cerim-delta]',
+        '#btnActiveSet', '#btnActiveMax', '[data-active-delta]', '#btnClassSet', '#btnClassMax',
+        '[data-class-delta]', '#btnAllAdd10k', '#btnUnlockAllClasses', '#btnGoldSet', '[data-gold-delta]',
+        '#btnCrucibleSet', '#btnGiveItem', '#btnTransformItem', '#btnAffixApply',
+      ].join(','))) control.disabled = !snap.writeAllowed;
+      $('btnScCloseSel').disabled = $('btnScTriggerSel').disabled = $('btnScTriggerNearest').disabled = true;
+    }
     state.snapshot = snap;
     if (Number.isFinite(snap.finley?.dailyResetSecondsRemaining) && snap.finley.dailyResetSecondsRemaining > 0) {
       state.finleyCountdownBaseSec = snap.finley.dailyResetSecondsRemaining;
@@ -2835,7 +2962,7 @@ function wireApiEvents() {
     if (snap.bagRevision !== state.lastBagRev) {
       state.lastBagRev = snap.bagRevision;
       renderBagGrid();
-      syncDraftFromSelectedBagItem(false);
+      syncDraftFromSelectedBagItem(!snap.writeAllowed);
       renderInspector();
       renderActiveAffixes();
     }

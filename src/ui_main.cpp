@@ -506,6 +506,7 @@ struct ButtonMeta {
     nrfw::UiSprite iconSelected = nrfw::UiSprite::Count;
     bool hovered = false;
     bool active = false;
+    bool pending = false;
     bool badgeDot = false;
     bool disabled = false;
 };
@@ -2387,7 +2388,7 @@ private:
 
     std::wstring RegisterGlobalHotkeys() {
         std::wstring failed;
-        auto tryReg = [&](int id, UINT vk, const wchar_t* name, UINT modifiers = 0) {
+        auto tryReg = [&](int id, UINT vk, const wchar_t* name, UINT modifiers = MOD_NOREPEAT) {
             if (!RegisterHotKey(hwnd_, id, modifiers, vk)) {
                 if (!failed.empty()) failed += L"/";
                 failed += name;
@@ -2420,6 +2421,7 @@ private:
         if (shutdownDone_) return;
         shutdownDone_ = true;
         cmdPalette_.Destroy();
+        moonknightEngine_.RequestStop();
         if (hLanDlg_) {
             DestroyWindow(hLanDlg_);
             hLanDlg_ = nullptr;
@@ -2519,6 +2521,7 @@ private:
     }
 
     void ApplyQuantityFromPopover(int32_t qty) {
+        if (!CanEditHero()) return;
         const auto* bagItem = GetSelectedBagItem();
         if (!snapshot_.inWorld || !bagItem) {
             SetToast(T(L"请先进入游戏世界并选中背包槽位", L"Enter the game world and select a bag slot first"), false);
@@ -2535,9 +2538,10 @@ private:
 
         nrfw::EditItemStatsRequest req{};
         req.itemRef = bagItem->itemRef;
+        req.expectedGuid = bagItem->itemGuid;
         req.setCount = true;
         req.count = static_cast<uint16_t>(qty);
-        moonknightEngine_.RequestEditBagItemStats(req);
+        if (!moonknightEngine_.RequestEditBagItemStats(snapshot_.worldRevision, req)) return;
 
         const auto* cat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
         std::wstring name = cat ? ItemDisplayName(cat)
@@ -2831,7 +2835,7 @@ private:
                         }
                         selectedBagRef_ = item.itemRef;
                         LoadSelectedBagItemIntoEditors(false);
-                        if (IsBagItemStackable(item)) {
+                        if (snapshot_.writeAllowed && IsBagItemStackable(item)) {
                             ShowQuantityPopoverForTile(static_cast<size_t>(hit));
                         } else {
                             // Non-stackable gear/tools: select cleanly without opening quantity popover
@@ -3761,7 +3765,7 @@ private:
                 SetWindowTextW(hEditItemCount_, std::to_wstring(bagItem->count).c_str());
             }
             EnableWindow(hEditItemCount_, stackable ? TRUE : FALSE);
-            EnableWindow(hBtnItemRepair_, bagItem->hasDurability ? TRUE : FALSE);
+            EnableWindow(hBtnItemRepair_, snapshot_.writeAllowed && bagItem->hasDurability ? TRUE : FALSE);
 
             // Potential / Socket controls
             SyncPotSocketsComboForItem(bagItem, caps, preserveFocusedEdits);
@@ -3971,13 +3975,13 @@ private:
             InvalidateRect(hComboGiveRarity_, nullptr, FALSE);
         }
         if (hBtnGiveItem_) {
-            const bool allowGive = !snapshot_.inWorld || snapshot_.simBridgeReady;
+            const bool allowGive = snapshot_.writeAllowed && (snapshot_.simBridgeReady || snapshot_.coopAvailable);
             SetButtonTitleAndEnabled(ID_BTN_GIVE_ITEM, hBtnGiveItem_,
                                      T(L"添加到背包", L"Give Item"), allowGive);
         }
         if (hBtnUnlockRecipes_) {
             const bool busy = snapshot_.unlockRecipesInFlight;
-            const bool allowUnlock = !busy && (!snapshot_.inWorld || snapshot_.simBridgeReady);
+            const bool allowUnlock = !busy && (snapshot_.writeAllowed && (snapshot_.simBridgeReady || snapshot_.coopAvailable));
             SetButtonTitleAndEnabled(
                 ID_BTN_UNLOCK_RECIPES, hBtnUnlockRecipes_,
                 busy ? T(L"正在解锁配方…", L"Unlocking Recipes…")
@@ -4085,7 +4089,7 @@ private:
     }
 
     bool ShortcutReady(const nrfw::ShortcutSnapshot& sc) const noexcept {
-        return snapshot_.inWorld && (snapshot_.shortcutBridgeReady || sc.kind == nrfw::ShortcutKind::PushCog);
+        return snapshot_.realmWriteAllowed && snapshot_.inWorld && (snapshot_.shortcutBridgeReady || sc.kind == nrfw::ShortcutKind::PushCog);
     }
 
     const nrfw::ShortcutSnapshot* FindNearestClosedShortcut() const noexcept {
@@ -4219,6 +4223,10 @@ private:
 
     void TriggerShortcutEntry(const nrfw::ShortcutSnapshot& sc,
                               nrfw::ShortcutAction action = nrfw::ShortcutAction::Open) {
+        if (!snapshot_.realmWriteAllowed) {
+            SetToast(T(L"机关会改变共享场景，仅限单人王国", L"Shared world triggers require a solo realm."), false);
+            return;
+        }
         if (!ShortcutReady(sc)) {
             SetToast(T(L"请进入游戏世界并等待模拟桥就绪", L"Enter the world and wait for the bridge"), false);
             return;
@@ -4228,7 +4236,7 @@ private:
             SetToast(T(L"机关已锁定、移动中或联动状态未知", L"Mechanism locked, moving or unavailable"), false);
         } else if (close ? !sc.canClose : !sc.canOpen) {
             SetToast(close ? T(L"当前无法关闭", L"Cannot close now") : T(L"该捷径已开启", L"Already open"), false);
-        } else if (!moonknightEngine_.RequestTriggerShortcut(sc.instanceGuid, sc.entityIndex, sc.entityVersion, action, sc.worldId)) {
+        } else if (!moonknightEngine_.RequestTriggerShortcut(snapshot_.worldRevision, sc.instanceGuid, sc.entityIndex, sc.entityVersion, action, sc.worldId)) {
             SetToast(T(L"捷径请求失败，请刷新列表", L"Request failed. Refresh the list."), false);
         }
     }
@@ -4252,8 +4260,11 @@ private:
     void SyncToggleButtonStates(const nrfw::LiveSnapshot& snap) {
         auto updateToggle = [&](int id, HWND hBtn, bool on) {
             auto& meta = buttonMeta_[id];
-            if (meta.active != on) {
+            const bool pending = id >= ID_TOGGLE_HP && id <= ID_TOGGLE_DURABILITY &&
+                (snap.pendingToggleMask & (1u << (id - ID_TOGGLE_HP)));
+            if (meta.active != on || meta.pending != pending) {
                 meta.active = on;
+                meta.pending = pending;
                 InvalidateRect(hBtn, nullptr, FALSE);
             }
         };
@@ -4361,6 +4372,35 @@ private:
         }
 
         nrfw::LiveSnapshot next = moonknightEngine_.GetSnapshot();
+        const bool worldChanged = next.worldRevision != snapshot_.worldRevision;
+        if (worldChanged) {
+            HideQuantityPopover();
+            selectedBagRef_ = {};
+            workingAffixes_.clear();
+            workingAffixesDirty_ = awaitingAffixApplyResult_ = false;
+            lastWorkingAffixSel_ = -1;
+            selectedShortcutGuid_ = 0;
+            selectedShortcutEntIdx_ = -1;
+            lastSyncedGold_ = lastSyncedCrucible_ = lastSyncedCerimCore_ = -1;
+            levelAutoSynced_ = activeClassAutoSelected_ = false;
+            // A focused editor must not retain a previous character's amount.
+            for (HWND edit : {hEditLevel_, hEditCerimCore_, hEditActiveInsight_, hEditClassInsight_,
+                              hEditGold_, hEditSilver_, hEditCopper_, hEditCrucible_}) {
+                if (GetFocus() == edit) SetFocus(hwnd_);
+                SetWindowTextW(edit, edit == hEditActiveInsight_ ? L"10000" : L"");
+            }
+        }
+
+        if (!worldChanged && next.bagRevision != snapshot_.bagRevision && selectedBagRef_.Valid()) {
+            const auto* oldItem = snapshot_.FindBagItem(selectedBagRef_);
+            const auto* item = next.FindBagItem(selectedBagRef_);
+            if (!item || !oldItem || item->itemGuid != oldItem->itemGuid) {
+                HideQuantityPopover();
+                workingAffixes_.clear();
+                workingAffixesDirty_ = awaitingAffixApplyResult_ = false;
+                lastWorkingAffixSel_ = -1;
+            }
+        }
 
         if (next.lastActionSeq != lastEngineActionSeq_ && !next.lastActionMessage.empty()) {
             lastEngineActionSeq_ = next.lastActionSeq;
@@ -4442,7 +4482,7 @@ private:
             (next.seDebugEnabled != snapshot_.seDebugEnabled) ||
             (next.unityWindowFound != snapshot_.unityWindowFound) ||
             (next.discoveredExeName != snapshot_.discoveredExeName);
-        const bool statusChanged =
+        const bool statusChanged = worldChanged || next.statusMessage != snapshot_.statusMessage ||
             (next.connected != snapshot_.connected) ||
             (next.inWorld != snapshot_.inWorld) ||
             (next.pid != snapshot_.pid) ||
@@ -4479,7 +4519,7 @@ private:
                                     prevAct->totalPoints != nextAct->totalPoints));
 
         const bool listChanged = HasClassListChanged(snapshot_, next);
-        const bool inWorldChanged = (next.inWorld != snapshot_.inWorld);
+        const bool inWorldChanged = worldChanged || (next.inWorld != snapshot_.inWorld);
         const bool bagChanged  = (next.bagRevision != snapshot_.bagRevision) ||
                                  inWorldChanged ||
                                  (next.itemTablesReady != snapshot_.itemTablesReady);
@@ -4497,7 +4537,10 @@ private:
                                    (next.hasRecipeProgress != snapshot_.hasRecipeProgress) ||
                                    (next.learnedRecipeCount != snapshot_.learnedRecipeCount) ||
                                    (next.totalScribeRecipeCount != snapshot_.totalScribeRecipeCount);
+        if (worldChanged || snapshot_.pendingToggleMask != next.pendingToggleMask)
+            InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
         snapshot_ = std::move(next);
+        if (worldChanged) SyncEditPermissions();
 
         // One-time actionable attach-error toast (deduped until reconnect or error/PID changes)
         if (snapshot_.connected) {
@@ -4678,54 +4721,58 @@ private:
         }
     }
 
+    void SyncEditPermissions() {
+        // Leave selection, filters, refresh, LAN and updater actions available.
+        for (int id : {ID_TOGGLE_HP, ID_TOGGLE_STAMINA, ID_TOGGLE_FOCUS, ID_TOGGLE_INVINCIBLE,
+                       ID_TOGGLE_INVISIBLE, ID_TOGGLE_DURABILITY, ID_BTN_LEVEL_APPLY, ID_BTN_LEVEL_DEC1,
+                       ID_BTN_LEVEL_INC1, ID_BTN_LEVEL_INC5, ID_BTN_LEVEL_MAX, ID_BTN_CERIM_APPLY,
+                       ID_BTN_CERIM_DEC1, ID_BTN_CERIM_INC1, ID_BTN_CERIM_INC5, ID_BTN_CERIM_INC10,
+                       ID_BTN_ACTIVE_SET, ID_BTN_ACTIVE_ADD1K, ID_BTN_ACTIVE_ADD10K, ID_BTN_ACTIVE_MAX,
+                       ID_BTN_CLASS_SET, ID_BTN_CLASS_ADD1K, ID_BTN_CLASS_ADD10K, ID_BTN_CLASS_MAX,
+                       ID_BTN_ALL_ADD10K, ID_BTN_UNLOCK_ALL, ID_BTN_GOLD_SET, ID_BTN_GOLD_ADD10G,
+                       ID_BTN_GOLD_ADD100G, ID_BTN_CRUCIBLE_SET, ID_BTN_ITEM_STATS_APPLY,
+                       ID_BTN_POT_APPLY, ID_BTN_ITEM_GEMS3, ID_BTN_TRANSFORM_ITEM, ID_BTN_AFFIX_APPLY}) {
+            auto it = buttonMeta_.find(id);
+            if (it != buttonMeta_.end())
+                SetButtonTitleAndEnabled(id, GetDlgItem(hwnd_, id), it->second.title, snapshot_.writeAllowed);
+        }
+    }
+
+    bool CanEditHero() {
+        if (snapshot_.writeAllowed) return true;
+        SetToast(snapshot_.statusMessage, false);
+        return false;
+    }
+
     void ToggleFeature(int controlId) {
+        if (!CanEditHero()) return;
+        // Use the same revision for the decision and the request. A pending
+        // request may be cancelled with the same key before it is observed.
+        const auto latest = moonknightEngine_.GetSnapshot();
+        if (latest.worldRevision != snapshot_.worldRevision) {
+            SetToast(T(L"会话已切换，请重新确认", L"Session changed. Check your character."), false);
+            return;
+        }
         switch (controlId) {
-            case ID_TOGGLE_HP: {
-                bool next = !snapshot_.lockHp;
-                moonknightEngine_.SetLockHp(next);
-                SetToast(next ? T(L"已开启 [F1] 实时锁血", L"Enabled [F1] Lock HP")
-                              : T(L"已关闭 [F1] 实时锁血（已恢复游戏原始标记）", L"Disabled [F1] Lock HP (original flags restored)"), true);
+            case ID_TOGGLE_HP:
+                if (!moonknightEngine_.SetLockHp(latest.worldRevision, !latest.lockHp)) return;
                 break;
-            }
-            case ID_TOGGLE_STAMINA: {
-                bool next = !snapshot_.lockStamina;
-                moonknightEngine_.SetLockStamina(next);
-                SetToast(next ? T(L"已开启 [F2] 实时锁体力", L"Enabled [F2] Lock Stamina")
-                              : T(L"已关闭 [F2] 实时锁体力（已恢复游戏原始标记）", L"Disabled [F2] Lock Stamina (original flags restored)"), true);
+            case ID_TOGGLE_STAMINA:
+                if (!moonknightEngine_.SetLockStamina(latest.worldRevision, !latest.lockStamina)) return;
                 break;
-            }
-            case ID_TOGGLE_FOCUS: {
-                bool next = !snapshot_.infiniteFocus;
-                moonknightEngine_.SetInfiniteFocus(next);
-                SetToast(next ? T(L"已开启 [F3] 无限专注", L"Enabled [F3] Infinite Focus")
-                              : T(L"已关闭 [F3] 无限专注（已恢复游戏原始标记）", L"Disabled [F3] Infinite Focus (original flags restored)"), true);
+            case ID_TOGGLE_FOCUS:
+                if (!moonknightEngine_.SetInfiniteFocus(latest.worldRevision, !latest.infiniteFocus)) return;
                 break;
-            }
-            case ID_TOGGLE_INVINCIBLE: {
-                bool next = !snapshot_.invincible;
-                moonknightEngine_.SetInvincible(next);
-                SetToast(next ? T(L"已开启 [F4] 无敌防死", L"Enabled [F4] Invincible / No Death")
-                              : T(L"已关闭 [F4] 无敌防死（已恢复游戏原始标记）", L"Disabled [F4] Invincible (original flags restored)"), true);
+            case ID_TOGGLE_INVINCIBLE:
+                if (!moonknightEngine_.SetInvincible(latest.worldRevision, !latest.invincible)) return;
                 break;
-            }
-            case ID_TOGGLE_INVISIBLE: {
-                bool next = !snapshot_.invisible;
-                moonknightEngine_.SetInvisible(next);
-                SetToast(next ? T(L"已开启 [F5] 隐身模式", L"Enabled [F5] Invisibility")
-                              : T(L"已关闭 [F5] 隐身模式（已恢复游戏原始标记）", L"Disabled [F5] Invisibility (original flags restored)"), true);
+            case ID_TOGGLE_INVISIBLE:
+                if (!moonknightEngine_.SetInvisible(latest.worldRevision, !latest.invisible)) return;
                 break;
-            }
-            case ID_TOGGLE_DURABILITY: {
-                bool next = !snapshot_.infiniteDurability;
-                moonknightEngine_.SetInfiniteDurability(next);
-                SetToast(next ? T(L"已开启 [F6] 无限耐久（装备与工具瞬间回满且不掉耐久）",
-                                  L"Enabled [F6] Infinite Durability (all gear & tools stay at full durability)")
-                              : T(L"已关闭 [F6] 无限耐久（已恢复默认耐久机制）",
-                                  L"Disabled [F6] Infinite Durability (normal durability behavior restored)"), true);
+            case ID_TOGGLE_DURABILITY:
+                if (!moonknightEngine_.SetInfiniteDurability(latest.worldRevision, !latest.infiniteDurability)) return;
                 break;
-            }
             case ID_TOGGLE_FREE_UPGRADES: {
-                const auto latest = moonknightEngine_.GetSnapshot();
                 if (latest.freeUpgradesRestorePending) {
                     SetToast(T(L"F7 还原未完成，请暂停交易。若持续失败，请重启游戏。",
                                L"F7 restoration pending. Pause purchases and restart the game if this persists."), false);
@@ -4737,7 +4784,7 @@ private:
                     break;
                 }
                 // The engine reports the result once the game state has been checked.
-                moonknightEngine_.SetFreeUpgrades(!latest.freeUpgrades && !latest.freeUpgradesStarting);
+                if (!moonknightEngine_.SetFreeUpgrades(latest.worldRevision, !latest.freeUpgrades && !latest.freeUpgradesStarting)) return;
                 break;
             }
             default:
@@ -4755,7 +4802,7 @@ private:
             SetToast(T(L"请先进入游戏世界后再修改角色等级", L"Enter the game world before editing level"), false);
             return;
         }
-        moonknightEngine_.RequestSetLevel(level);
+        if (!moonknightEngine_.RequestSetLevel(snapshot_.worldRevision, level)) return;
         SetToast(isEn_ ? (L"Requested character level -> Lv." + lvStr)
                        : (L"已请求将角色等级设为 Lv." + lvStr), true);
     }
@@ -4770,7 +4817,7 @@ private:
             SetToast(T(L"请先进入游戏世界后再修改塞利姆核心", L"Enter the game world before editing Cerim Cores"), false);
             return;
         }
-        moonknightEngine_.RequestSetCerimCoreCurrency(amount);
+        if (!moonknightEngine_.RequestSetCerimCoreCurrency(snapshot_.worldRevision, amount)) return;
         SetToast(isEn_ ? (L"Requested Cerim Cores -> " + valStr)
                        : (L"已请求将塞利姆核心设为 " + valStr), true);
     }
@@ -4780,7 +4827,7 @@ private:
             SetToast(T(L"请先进入游戏世界后再修改塞利姆核心", L"Enter the game world before editing Cerim Cores"), false);
             return;
         }
-        moonknightEngine_.RequestAddCerimCoreCurrency(delta);
+        if (!moonknightEngine_.RequestAddCerimCoreCurrency(snapshot_.worldRevision, delta)) return;
         const std::wstring deltaStr = (delta >= 0 ? L"+" : L"") + std::to_wstring(delta);
         SetToast(isEn_ ? (L"Requested Cerim Cores " + deltaStr)
                        : (L"已请求调整塞利姆核心 " + deltaStr), true);
@@ -4979,7 +5026,7 @@ private:
                                    : (L"请输入有效的洞察点数 (0–" + std::to_wstring(maxPts) + L")"), false);
                     return;
                 }
-                moonknightEngine_.RequestSetClassInsight(snapshot_.activeClassId, pts, true);
+                if (!moonknightEngine_.RequestSetClassInsight(snapshot_.worldRevision, snapshot_.activeClassId, pts, true)) return;
                 SetToast(isEn_
                     ? (std::wstring(L"Requested [") + GetClassName(snapshot_.activeClassId, true) + L"] Insights -> " + std::to_wstring(pts))
                     : (std::wstring(L"已请求将当前职业 [") + GetClassNameZh(snapshot_.activeClassId) + L"] 洞察设为 " + std::to_wstring(pts)), true);
@@ -4992,7 +5039,7 @@ private:
                     return;
                 }
                 int32_t delta = (id == ID_BTN_ACTIVE_ADD1K) ? 1000 : 10000;
-                moonknightEngine_.RequestAddClassInsight(snapshot_.activeClassId, delta);
+                if (!moonknightEngine_.RequestAddClassInsight(snapshot_.worldRevision, snapshot_.activeClassId, delta)) return;
                 SetToast(isEn_
                     ? (std::wstring(L"Requested +") + std::to_wstring(delta) + L" Insights for [" + GetClassName(snapshot_.activeClassId, true) + L"]")
                     : (std::wstring(L"已请求为当前职业 [") + GetClassNameZh(snapshot_.activeClassId) + L"] 增加 +" + std::to_wstring(delta) + L" 洞察"), true);
@@ -5005,7 +5052,7 @@ private:
                 }
                 const int32_t maxPts = std::min<int32_t>(nrfw::kMaxInsightPoints, 60000);
                 SetWindowTextW(hEditActiveInsight_, std::to_wstring(maxPts).c_str());
-                moonknightEngine_.RequestSetClassInsight(snapshot_.activeClassId, maxPts, true);
+                if (!moonknightEngine_.RequestSetClassInsight(snapshot_.worldRevision, snapshot_.activeClassId, maxPts, true)) return;
                 SetToast(isEn_
                     ? (std::wstring(L"Requested max Insights (") + std::to_wstring(maxPts) + L") for [" + GetClassName(snapshot_.activeClassId, true) + L"]")
                     : (std::wstring(L"已请求将当前职业 [") + GetClassNameZh(snapshot_.activeClassId) + L"] 洞察设满 (" + std::to_wstring(maxPts) + L")"), true);
@@ -5022,7 +5069,7 @@ private:
                     return;
                 }
                 int32_t clsId = GetSelectedClassId();
-                moonknightEngine_.RequestSetClassInsight(clsId, pts, true);
+                if (!moonknightEngine_.RequestSetClassInsight(snapshot_.worldRevision, clsId, pts, true)) return;
                 SetToast(isEn_
                     ? (std::wstring(L"Requested [") + GetClassName(clsId, true) + L"] Insights -> " + std::to_wstring(pts))
                     : (std::wstring(L"已请求将 [") + GetClassNameZh(clsId) + L"] 洞察设为 " + std::to_wstring(pts)), true);
@@ -5033,7 +5080,7 @@ private:
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再修改职业洞察", L"Enter the game world before editing Insights"), false); return; }
                 int32_t delta = (id == ID_BTN_CLASS_ADD1K) ? 1000 : 10000;
                 int32_t clsId = GetSelectedClassId();
-                moonknightEngine_.RequestAddClassInsight(clsId, delta);
+                if (!moonknightEngine_.RequestAddClassInsight(snapshot_.worldRevision, clsId, delta)) return;
                 SetToast(isEn_
                     ? (std::wstring(L"Requested +") + std::to_wstring(delta) + L" Insights for [" + GetClassName(clsId, true) + L"]")
                     : (std::wstring(L"已请求为 [") + GetClassNameZh(clsId) + L"] 增加 +" + std::to_wstring(delta) + L" 洞察"), true);
@@ -5044,7 +5091,7 @@ private:
                 const int32_t maxPts = std::min<int32_t>(nrfw::kMaxInsightPoints, 60000);
                 int32_t clsId = GetSelectedClassId();
                 SetWindowTextW(hEditClassInsight_, std::to_wstring(maxPts).c_str());
-                moonknightEngine_.RequestSetClassInsight(clsId, maxPts, true);
+                if (!moonknightEngine_.RequestSetClassInsight(snapshot_.worldRevision, clsId, maxPts, true)) return;
                 SetToast(isEn_
                     ? (std::wstring(L"Requested max Insights (") + std::to_wstring(maxPts) + L") for [" + GetClassName(clsId, true) + L"]")
                     : (std::wstring(L"已请求将 [") + GetClassNameZh(clsId) + L"] 洞察设满 (" + std::to_wstring(maxPts) + L")"), true);
@@ -5071,7 +5118,7 @@ private:
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再批量增加洞察", L"Enter the game world first"), false); return; }
                 std::array<int32_t, kPlayableClassCount> ids{};
                 for (size_t i = 0; i < kPlayableClassCount; ++i) ids[i] = kPlayableClasses[i].classId;
-                moonknightEngine_.RequestAddClassesInsight(ids.data(), ids.size(), 10000);
+                if (!moonknightEngine_.RequestAddClassesInsight(snapshot_.worldRevision, ids.data(), ids.size(), 10000)) return;
                 SetToast(T(L"已请求为全部 24 个职业各增加 +10000 洞察", L"Requested +10,000 Insights for all 24 classes"), true);
                 break;
             }
@@ -5079,7 +5126,7 @@ private:
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再解锁职业发现状态", L"Enter the game world first"), false); return; }
                 std::array<int32_t, kPlayableClassCount> ids{};
                 for (size_t i = 0; i < kPlayableClassCount; ++i) ids[i] = kPlayableClasses[i].classId;
-                moonknightEngine_.RequestUnlockClasses(ids.data(), ids.size());
+                if (!moonknightEngine_.RequestUnlockClasses(snapshot_.worldRevision, ids.data(), ids.size())) return;
                 SetToast(T(L"已请求解锁全部 24 个职业的发现状态", L"Requested discovery unlock for all 24 classes"), true);
                 break;
             }
@@ -5120,7 +5167,7 @@ private:
                 SetWindowTextW(hEditGold_,   std::to_wstring(g).c_str());
                 SetWindowTextW(hEditSilver_, std::to_wstring(s).c_str());
                 SetWindowTextW(hEditCopper_, std::to_wstring(c).c_str());
-                moonknightEngine_.RequestSetGold(total);
+                if (!moonknightEngine_.RequestSetGold(snapshot_.worldRevision, total)) return;
                 SetToast(isEn_
                     ? (L"Requested Money -> " + std::to_wstring(g) + L"g " + std::to_wstring(s) + L"s " + std::to_wstring(c) + L"c")
                     : (L"已请求将金钱设为 " + std::to_wstring(g) + L"金 " + std::to_wstring(s) + L"银 " + std::to_wstring(c) + L"铜"), true);
@@ -5128,13 +5175,13 @@ private:
             }
             case ID_BTN_GOLD_ADD10G: {
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再增加金钱", L"Enter the game world first"), false); return; }
-                moonknightEngine_.RequestAddGold(100000);
+                if (!moonknightEngine_.RequestAddGold(snapshot_.worldRevision, 100000)) return;
                 SetToast(T(L"已请求增加 +10 金", L"Requested +10 Gold"), true);
                 break;
             }
             case ID_BTN_GOLD_ADD100G: {
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再增加金钱", L"Enter the game world first"), false); return; }
-                moonknightEngine_.RequestAddGold(1000000);
+                if (!moonknightEngine_.RequestAddGold(snapshot_.worldRevision, 1000000)) return;
                 SetToast(T(L"已请求增加 +100 金", L"Requested +100 Gold"), true);
                 break;
             }
@@ -5146,7 +5193,7 @@ private:
                     return;
                 }
                 SetWindowTextW(hEditCrucible_, std::to_wstring(val).c_str());
-                moonknightEngine_.RequestSetCrucibleCurrency(val);
+                if (!moonknightEngine_.RequestSetCrucibleCurrency(snapshot_.worldRevision, val)) return;
                 SetToast(isEn_ ? (L"Requested Gloamseed -> " + FormatNumberWithCommas(val))
                                : (L"已请求将坩埚货币设为 " + FormatNumberWithCommas(val)), true);
                 break;
@@ -5156,14 +5203,14 @@ private:
                     SetToast(T(L"请先进入游戏世界后再解锁抄写台配方", L"Enter the game world first to unlock Scribe recipes"), false);
                     return;
                 }
-                if (!snapshot_.simBridgeReady) {
+                if (!snapshot_.simBridgeReady && !snapshot_.coopAvailable) {
                     SetToast(T(L"原生模拟桥尚未就绪，暂无法解锁配方", L"Native simulation bridge not ready yet"), false);
                     return;
                 }
                 if (snapshot_.unlockRecipesInFlight) {
                     return;
                 }
-                if (!moonknightEngine_.RequestUnlockAllScribeRecipes()) {
+                if (!moonknightEngine_.RequestUnlockAllScribeRecipes(snapshot_.worldRevision)) {
                     SetToast(T(L"正在解锁配方中，请稍候…", L"Recipe unlock already in progress…"), false);
                     return;
                 }
@@ -5187,6 +5234,7 @@ private:
 
                 nrfw::EditItemStatsRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 bool anyChange = false;
 
                 if (canLevel) {
@@ -5232,7 +5280,7 @@ private:
                     SetToast(T(L"未检测到属性变更", L"No stat changes to apply"), true);
                     return;
                 }
-                moonknightEngine_.RequestEditBagItemStats(req);
+                if (!moonknightEngine_.RequestEditBagItemStats(snapshot_.worldRevision, req)) return;
                 SetToast(T(L"已请求应用物品属性修改...", L"Applying item stat changes..."), true);
                 break;
             }
@@ -5242,8 +5290,9 @@ private:
                 if (!bagItem->hasDurability) { SetToast(T(L"该物品没有耐久度", L"This item has no durability"), false); return; }
                 nrfw::EditItemStatsRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 req.repairDurability = true;
-                moonknightEngine_.RequestEditBagItemStats(req);
+                if (!moonknightEngine_.RequestEditBagItemStats(snapshot_.worldRevision, req)) return;
                 SetToast(T(L"已请求修复选中装备耐久至满值", L"Requested full durability repair"), true);
                 break;
             }
@@ -5261,6 +5310,7 @@ private:
                 }
                 nrfw::EditItemStatsRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 LRESULT sockSel = SendMessageW(hComboPotSockets_, CB_GETCURSEL, 0, 0);
                 if (sockSel < 0) sockSel = 0;
 
@@ -5303,7 +5353,7 @@ private:
                         SetToast(T(L"未检测到潜能变更", L"No Potential changes to apply"), true);
                         return;
                     }
-                    moonknightEngine_.RequestEditBagItemStats(req);
+                    if (!moonknightEngine_.RequestEditBagItemStats(snapshot_.worldRevision, req)) return;
                     SetToast(T(L"已请求更新潜能属性...", L"Updating Potential attributes..."), true);
                 } else {
                     const uint8_t extra = static_cast<uint8_t>(std::clamp<LRESULT>(sockSel, 0, nrfw::kMaxExtraGemSlots));
@@ -5313,7 +5363,7 @@ private:
                     }
                     req.setExtraGemSlots = true;
                     req.extraGemSlots = extra;
-                    moonknightEngine_.RequestEditBagItemStats(req);
+                    if (!moonknightEngine_.RequestEditBagItemStats(snapshot_.worldRevision, req)) return;
                     SetToast(T(L"已请求更新独特/非潜能装备额外宝石槽", L"Updating extra gem sockets"), true);
                 }
                 break;
@@ -5330,18 +5380,19 @@ private:
                 }
                 nrfw::EditItemStatsRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 if (caps.usesPotential) {
                     req.setPotentialGemSlots = true;
                     req.potentialGemSlots = (bagItem->rarity == 0)
                         ? static_cast<uint8_t>(nrfw::kMaxPotentialGemSlots)
                         : static_cast<uint8_t>(nrfw::kMaxExtraGemSlots);
-                    moonknightEngine_.RequestEditBagItemStats(req);
+                    if (!moonknightEngine_.RequestEditBagItemStats(snapshot_.worldRevision, req)) return;
                     SetToast(T(L"已请求解锁最大潜能宝石槽（白装4孔 / 附魔按规则≤3孔）",
                                L"Requested max Potential sockets (4 White / up to 3 Enchanted)"), true);
                 } else {
                     req.setExtraGemSlots = true;
                     req.extraGemSlots = static_cast<uint8_t>(nrfw::kMaxExtraGemSlots);
-                    moonknightEngine_.RequestEditBagItemStats(req);
+                    if (!moonknightEngine_.RequestEditBagItemStats(snapshot_.worldRevision, req)) return;
                     SetToast(T(L"已请求解锁 3 个额外宝石槽（独特/非潜能）",
                                L"Requested 3 extra gem sockets (Unique / non-Potential)"), true);
                 }
@@ -5350,7 +5401,7 @@ private:
             case ID_BTN_GIVE_ITEM: {
                 const auto* targetItem = GetSelectedCatalogItem();
                 if (!snapshot_.inWorld) { SetToast(T(L"请先进入游戏世界后再添加物品", L"Enter the game world first"), false); return; }
-                if (!snapshot_.simBridgeReady) { SetToast(T(L"原生桥未就绪，暂不支持凭空添加（请使用替换选中槽位）", L"Sim bridge unavailable — use Replace Slot instead"), false); return; }
+                if (!snapshot_.simBridgeReady && !snapshot_.coopAvailable) { SetToast(T(L"原生桥尚未就绪", L"Simulation bridge not ready"), false); return; }
                 if (!targetItem) { SetToast(T(L"请在右侧物品库中选中要添加的物品", L"Select a target item from the catalog first"), false); return; }
                 const auto caps = nrfw::QueryItemCapabilities(targetItem->guid, targetItem->cat);
                 int32_t cnt = 1;
@@ -5394,7 +5445,11 @@ private:
                     }
                 }
 
-                moonknightEngine_.RequestGiveItem(req);
+                if (!moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req)) return;
+                if (snapshot_.coopAvailable) {
+                    SetToast(T(L"已请求放入本人背包，不请求地面掉落", L"Requested personal inventory only. No ground drop."), true);
+                    break;
+                }
                 SetToast(isEn_
                     ? (std::wstring(L"Granting \"") + ItemDisplayName(targetItem) + L"\" x" + std::to_wstring(cnt) + L" (overflow drops to ground)...")
                     : (std::wstring(L"正在添加 [") + ItemDisplayName(targetItem) + L"] ×" + std::to_wstring(cnt) + L"（超出背包将掉落地面）..."), true);
@@ -5414,6 +5469,7 @@ private:
                 }
                 nrfw::TransformItemRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 req.targetGuid = targetItem->guid;
                 req.currentCategory = curCat;
                 req.targetCategory = targetItem->cat;
@@ -5423,7 +5479,7 @@ private:
                 req.resetAffixes = false;
                 workingAffixesDirty_ = false;
                 HideQuantityPopover();
-                moonknightEngine_.RequestTransformBagItem(req);
+                if (!moonknightEngine_.RequestTransformBagItem(snapshot_.worldRevision, req)) return;
                 SetToast(isEn_
                     ? (L"Requested Slot #" + std::to_wstring(bagItem->slotIndex) + L" -> [" + ItemDisplayName(targetItem) + L"] (reopen bag to refresh icon)")
                     : (std::wstring(L"已请求将槽位 #") + std::to_wstring(bagItem->slotIndex) + L" 替换为 [" + ItemDisplayName(targetItem) + L"]（如背包已打开请重开刷新图标）"), true);
@@ -5548,10 +5604,11 @@ private:
                 }
                 nrfw::EditItemAffixesRequest req{};
                 req.itemRef = bagItem->itemRef;
+                req.expectedGuid = bagItem->itemGuid;
                 req.affixes = workingAffixes_;
                 req.autoUpgradeRarity = true;
+                if (!moonknightEngine_.RequestSetBagItemAffixes(snapshot_.worldRevision, req)) return;
                 awaitingAffixApplyResult_ = true;
-                moonknightEngine_.RequestSetBagItemAffixes(req);
                 SetToast(isEn_
                     ? (L"Requested writing " + std::to_wstring(workingAffixes_.size()) + L" affix(es) and recalculating stats")
                     : (L"已请求写入 " + std::to_wstring(workingAffixes_.size()) + L" 条装备词条并重算属性"), true);
@@ -5758,9 +5815,9 @@ private:
             dotColor = kAccentGold;
             statusStr = T(L"[演示] 模拟世界", L"[DEMO] Simulated");
         } else if (snapshot_.connected && snapshot_.inWorld) {
-            dotColor = kStatusConnected;
-            statusStr = T(L"已连接", L"Online");
-            if (snapshot_.pid > 0) {
+            dotColor = snapshot_.writeAllowed || snapshot_.coopAvailable ? kStatusConnected : kStatusWaiting;
+            statusStr = snapshot_.realmWriteAllowed ? T(L"单人", L"Solo") : snapshot_.statusMessage;
+            if (snapshot_.realmWriteAllowed && snapshot_.pid > 0) {
                 statusStr += L" · PID " + std::to_wstring(snapshot_.pid);
                 if (snapshot_.simBridgeReady && snapshot_.hasVerifiedFrame && snapshot_.hasPredictedFrame) {
                     statusStr += L" · V+P";
@@ -5983,7 +6040,11 @@ private:
                                 kTextMutedLift, venompoolFonts_.small);
 
         RECT footRc = { rc.left + S(14), rc.bottom - S(19), rc.right - S(14), rc.bottom - S(3) };
-        DrawTextStyled(hdc, T(L"F7 仅限离线单人，免材料和金钱，关闭或退出后恢复原价",
+        DrawTextStyled(hdc, snapshot_.pendingToggleMask
+            ? T(L"… 表示尚未在两帧确认，再按对应热键可取消", L"… Awaiting both frames. Press again to cancel.")
+            : snapshot_.coopAvailable
+            ? T(L"实验性联机 · 仅本人，可能回滚或不同步", L"Experimental co-op · Self only. Rollback or desync possible.")
+            : T(L"F7 仅限离线单人，免材料和金钱，关闭或退出后恢复原价",
                               L"F7 · Offline solo only · Includes Danos projects"),
                        footRc, venompoolFonts_.small, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
@@ -6173,7 +6234,7 @@ private:
             req.level = p.itemLevel;
             req.overrideRarity = true;
             req.rarity = p.rarity;
-            moonknightEngine_.RequestGiveItem(req);
+            moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req);
             SetToast((isEn_ ? L"Granted preset item: " : L"已发送预设物品: ") + (isEn_ ? p.nameEn : p.nameZh), true);
             return;
         }
@@ -6475,7 +6536,7 @@ private:
         req.itemGuid = guid;
         req.category = cat->cat;
         req.count = 1;
-        moonknightEngine_.RequestGiveItem(req);
+        moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req);
         SetToast((isEn_ ? L"★ Quick-granted: " : L"★ 已快速发放: ") + std::wstring(ItemDisplayName(cat)), true);
     }
 
@@ -6626,8 +6687,8 @@ private:
                        L" / " + std::to_wstring(snapshot_.totalScribeRecipeCount));
                 scribeCol = allDone ? kAccentGold : kTextPrimary;
             } else {
-                scribeLabel = isEn_
-                    ? L"Scribe Recipes: Enter world"
+                scribeLabel = snapshot_.inWorld ? T(L"抄写台配方 · 等待角色数据", L"Recipes · Waiting for character")
+                    : isEn_ ? L"Scribe Recipes: Enter world"
                     : L"抄写台配方：进图后显示";
             }
             DrawTextStyled(hdc, scribeLabel.c_str(), layout_.scribeTextRc, venompoolFonts_.small,
@@ -6780,6 +6841,10 @@ private:
                     spawnerSubCol = kStatusWaiting;
                 }
             }
+            if (snapshot_.coopAvailable) {
+                spawnerSub = T(L"仅本人背包 · 不请求掉落", L"Self only · No ground drops");
+                spawnerSubCol = kStatusConnected;
+            }
             DrawPainterlyCardHeader(hdc, dc, T(L"刷装备 / 添加物品", L"Item Spawner"), spawnerSub, spawnerSubCol, venompoolFonts_.small);
 
             DrawTextStyled(hdc, T(L"搜物品:", L"Find:"), { dc.left + S(14), layout_.catSearchFrame.top, layout_.catSearchFrame.left - S(2), layout_.catSearchFrame.bottom },
@@ -6833,7 +6898,8 @@ private:
                                  L"★ Unique item: keeps native rarity & unique affixes");
                     infoCol = RarityColor(3);
                 } else if (bagItem) {
-                    infoText = T(L"提示：“添加到背包”自动堆叠/建格，超重满格掉在地上",
+                    infoText = snapshot_.coopAvailable ? T(L"请预留本人背包空位，完成后核对实际数量", L"Leave room in your bag, then verify the quantity.")
+                        : T(L"提示：“添加到背包”自动堆叠/建格，超重满格掉在地上",
                                  L"Tip: Give Item stacks/allocates; overflow drops at feet");
                     infoCol = kTextSecondary;
                 } else {
@@ -6942,7 +7008,7 @@ private:
                 } else {
                     subText = T(L"等待角色坐标同步...", L"Syncing hero coordinates...");
                 }
-                subText += snapshot_.shortcutBridgeReady
+                subText += !snapshot_.realmWriteAllowed ? T(L"  ·  只读", L"  ·  Read only") : snapshot_.shortcutBridgeReady
                     ? T(L"  ·  原生桥就绪", L"  ·  Sim Bridge Ready")
                     : T(L"  ·  原生桥未就绪", L"  ·  Sim Bridge N/A");
                 subCol = snapshot_.shortcutBridgeReady ? kStatusConnected : kStatusWaiting;
@@ -6974,7 +7040,8 @@ private:
         {
             const RECT& rc = layout_.shortcutListCard;
             DrawPainterlyCardHeader(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Shortcuts"),
-                                    T(L"按距离升序 · 双击条目开启捷径", L"Sorted by distance · Double-click to open"),
+                                    !snapshot_.realmWriteAllowed ? T(L"按距离升序 · 请在游戏内靠近互动", L"Sorted by distance · Interact in game")
+                                    : T(L"按距离升序 · 双击条目开启捷径", L"Sorted by distance · Double-click to open"),
                                     kTextMuted, venompoolFonts_.small, nrfw::UiSprite::IconShortcutDoor);
 
             const RECT& ch = layout_.shortcutColHeader;
@@ -7037,7 +7104,9 @@ private:
                                venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
                 std::wstring hintLine;
-                if (sel->isDisabled) {
+                if (!snapshot_.realmWriteAllowed) {
+                    hintLine = T(L"机关会改变共享场景。可查看状态和位置，直接触发仅限单人王国。", L"Shared world state. Location and status only in co-op.");
+                } else if (sel->isDisabled) {
                     hintLine = T(L"机关已锁定、移动中或联动状态未知，请稍后刷新。",
                                  L"Mechanism locked, moving or unavailable. Refresh in a moment.");
                 } else if (sel->kind == nrfw::ShortcutKind::PushCog) {
@@ -7486,7 +7555,7 @@ private:
             const int hkPadY = (h <= S(24)) ? S(3) : S(5);
             RECT hkRc = { xCursor, hkPadY, xCursor + S(28), h - hkPadY };
             DrawRoundRect(hdc, hkRc, S(4), meta.active ? kAccentGoldDim : RGB(0x1E, 0x1B, 0x18), CLR_INVALID, 0);
-            DrawTextStyled(hdc, meta.hotkeyLabel ? meta.hotkeyLabel : L"", hkRc, venompoolFonts_.monoBold,
+            DrawTextStyled(hdc, meta.pending ? L"..." : meta.hotkeyLabel ? meta.hotkeyLabel : L"", hkRc, venompoolFonts_.monoBold,
                            meta.active ? kAccentGold : kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             const int swW = S(34), swH = S(17);
@@ -9018,6 +9087,10 @@ private:
 
             case WM_CLOSE:
                 DestroyWindow(hwnd);
+                return 0;
+
+            case WM_ENDSESSION:
+                if (wParam) Shutdown();
                 return 0;
 
             case WM_DESTROY:

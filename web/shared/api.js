@@ -14,6 +14,19 @@ import { initSprites, setSpriteMap } from './sprites.js';
 import { t } from './i18n.js';
 
 const PIN_STORAGE_KEY = 'nrfw_pin';
+export const PERSONAL_TOGGLES = Object.freeze([
+  'lockHp', 'lockStamina', 'infiniteFocus', 'invincible', 'invisible', 'infiniteDurability',
+]);
+
+const NON_GAME_ACTIONS = new Set([
+  '/api/inventory/refresh', '/api/shortcuts/scan', '/api/shortcuts/refresh',
+  '/api/updater/check', '/api/zh-patch/hot-reload', '/api/lang',
+]);
+
+export function itemTarget(item) {
+  return { refIndex: item.refIndex, refVersion: item.refVersion, expectedGuid: String(item.itemGuid),
+    worldRevision: item.worldRevision };
+}
 
 function stripTrailingSlash(url) {
   return String(url || '').replace(/\/+$/, '');
@@ -49,13 +62,14 @@ function readInitialPin() {
 // Bridge availability and world changes can arrive between full radar snapshots.
 export function shortcutViewKey(snapshot) {
   if (!snapshot?.inWorld) return '';
-  return [snapshot.shortcutsRevision, snapshot.shortcutBridgeReady,
+  return [snapshot.worldRevision, snapshot.realmWriteAllowed, snapshot.shortcutsRevision, snapshot.shortcutBridgeReady,
           snapshot.shortcuts?.length, snapshot.shortcuts?.[0]?.worldId].join(':');
 }
 
 // Only a host that reports explicit capabilities understands directional actions.
 export function canUseShortcut(snapshot, shortcut, action) {
-  if (!snapshot?.inWorld || !shortcut || shortcut.isDisabled ||
+  if (!snapshot?.inWorld || !snapshot.writeAllowed || !snapshot.realmWriteAllowed || !shortcut || shortcut.isDisabled ||
+      shortcut.worldRevision !== snapshot.worldRevision ||
       (!snapshot.shortcutBridgeReady && shortcut.kind !== 10)) return false;
   return action === 'open' ? shortcut.canOpen === true : action === 'close' && shortcut.canClose === true;
 }
@@ -90,6 +104,7 @@ export class TrainerApiClient {
     this.info = null;
     this.connectionState = 'connecting'; // 'connecting' | 'sse' | 'polling' | 'auth' | 'offline'
 
+    this._toggleInputs = new Map();
     this._listeners = new Map();
     this._eventSource = null;
     this._pollTimer = null;
@@ -234,6 +249,27 @@ export class TrainerApiClient {
 
   async _postAction(path, body = {}) {
     try {
+      if (!NON_GAME_ACTIONS.has(path)) {
+        const snap = this.lastSnapshot;
+        if (!snap?.writeAllowed || !Number.isSafeInteger(snap.worldRevision)) {
+          const err = new Error(snap?.writeAllowed === false
+            ? snap.statusMessage : 'Read only · 请连接新版修改器 / Connect to an updated trainer');
+          err.status = 409;
+          throw err;
+        }
+        if (!snap.realmWriteAllowed && (path === '/api/shortcuts/trigger' || path === '/api/shortcuts/close' ||
+            (path === '/api/toggles' && Object.hasOwn(body, 'freeUpgrades')))) {
+          const err = new Error(t('会影响共享王国的操作仅限单人', 'World changes require a solo realm.'));
+          err.status = 409;
+          throw err;
+        }
+        if (body.worldRevision !== undefined && body.worldRevision !== snap.worldRevision) {
+          const err = new Error('会话已变化，请刷新后重试 / Session changed. Refresh and retry.');
+          err.status = 409;
+          throw err;
+        }
+        body = { ...body, worldRevision: snap.worldRevision };
+      }
       const data = await this._fetchJson(path, { method: 'POST', body });
       if (data && data.ok === false) {
         this._emit('toast', { ok: false, message: data.error || data.message || 'Action failed', path });
@@ -253,8 +289,16 @@ export class TrainerApiClient {
 
   _setConnectionState(state) {
     if (this.connectionState === state) return;
-    if (state === 'auth' || state === 'offline') this.lastSnapshot = null;
+    if (state === 'auth' || state === 'offline') {
+      this.lastSnapshot = null;
+      this._toggleInputs.clear();
+    }
     this.connectionState = state;
+    if (state === 'offline' || state === 'auth') {
+      // Drop the old controls and modal targets even when SSE stops abruptly.
+      this._emit('snapshot', { connected: false, inWorld: false, worldRevision: null,
+        writeAllowed: false, realmWriteAllowed: false, classInsights: [], bagItems: [], shortcuts: [], toggles: {} });
+    }
     this._emit('status', { state, snapshot: this.lastSnapshot, info: this.info });
   }
 
@@ -328,6 +372,7 @@ export class TrainerApiClient {
     if (data.inWorld === false) data.shortcuts = [];
     if (Array.isArray(data.bagItems)) {
       for (const bi of data.bagItems) {
+        bi.worldRevision = data.worldRevision;
         if (bi.itemGuid !== undefined) bi.itemGuid = String(bi.itemGuid);
         if (Array.isArray(bi.affixes)) {
           for (const af of bi.affixes) {
@@ -347,6 +392,10 @@ export class TrainerApiClient {
         }
       }
     }
+    if (Array.isArray(data.shortcuts)) {
+      for (const sc of data.shortcuts) sc.worldRevision = data.worldRevision;
+    }
+    if (!data.writeAllowed || data.worldRevision !== this.lastSnapshot?.worldRevision) this._toggleInputs.clear();
     this.lastSnapshot = data;
     this._lastBagRev = Number.isFinite(data.bagRevision) ? data.bagRevision : this._lastBagRev;
     this._lastShortcutsRev = Number.isFinite(data.shortcutsRevision)
@@ -364,6 +413,11 @@ export class TrainerApiClient {
 
   _handleVitals(data) {
     if (!data || typeof data !== 'object') return;
+    if (this.lastSnapshot && data.worldRevision !== this.lastSnapshot.worldRevision) {
+      // Never splice an old bag or shortcut list into another world.
+      this._handleSnapshot({ bagItems: [], shortcuts: [], ...data });
+      return;
+    }
     if (this.lastSnapshot) {
       const merged = { ...this.lastSnapshot, ...data };
       if (!Array.isArray(data.bagItems) && Array.isArray(this.lastSnapshot.bagItems)) {
@@ -386,6 +440,7 @@ export class TrainerApiClient {
     } else {
       this.lastSnapshot = data;
     }
+    if (!this.lastSnapshot.writeAllowed) this._toggleInputs.clear();
     this._emit('vitals', this.lastSnapshot);
   }
 
@@ -539,12 +594,44 @@ export class TrainerApiClient {
     const on = s?.toggles?.freeUpgrades === true;
     const starting = s?.freeUpgradesStarting === true;
     const restoring = s?.freeUpgradesRestorePending === true;
-    const available = !restoring && (on || starting ||
+    const available = s?.realmWriteAllowed === true && s.writeAllowed && Number.isSafeInteger(s.worldRevision) && !restoring && (on || starting ||
       (s?.connected === true && s.inWorld === true && s.freeUpgradesAvailable === true));
     const hint = restoring ? t('正在还原费用，请暂停交易', 'Restoring costs. Pause purchases.')
       : starting ? t('正在核验，再按一次取消', 'Checking realm. Press again to cancel.')
       : t('免材料和金钱 · 仅限离线单人', 'No materials or coins · Offline single-player only');
     return { on, available, next: !on && !starting, hint };
+  }
+
+  // One outstanding request per personal switch. F7 has separate start,
+  // cancellation and restore semantics. Display only server snapshots.
+  async togglePersonal(key, worldRevision) {
+    const snap = this.lastSnapshot;
+    if (!snap?.writeAllowed || worldRevision !== snap.worldRevision || !PERSONAL_TOGGLES.includes(key)) return;
+    let entry = this._toggleInputs.get(key);
+    if (entry?.sending) {
+      entry.desired = !entry.desired;
+      return;
+    }
+    // The reply may arrive before the corresponding SSE/poll update. Once
+    // that update arrives, respect changes from the desktop or another UI.
+    const base = entry && snap.toggleRevision < entry.accepted
+      ? entry.desired : !!snap.toggles?.[key];
+    entry = { desired: !base, sending: true };
+    this._toggleInputs.set(key, entry);
+    try {
+      while (this._toggleInputs.get(key) === entry) {
+        const value = entry.desired;
+        const result = await this.setToggles({ [key]: value, worldRevision });
+        if (!result?.ok) return;
+        if (entry.desired !== value) continue;
+        entry.accepted = result.toggleRevision;
+        entry.sending = false;
+        return;
+      }
+    } finally {
+      // No automatic resend after failures, disconnection or a hero change.
+      if (entry.sending && this._toggleInputs.get(key) === entry) this._toggleInputs.delete(key);
+    }
   }
 
   setToggles(patch) {
@@ -704,6 +791,7 @@ export class TrainerApiClient {
     const path = action === 'close' ? '/api/shortcuts/close' : '/api/shortcuts/trigger';
     return this._postAction(path, {
       action,
+      worldRevision: req.worldRevision,
       worldId: req.worldId,
       instanceGuid: Number(req.instanceGuid) || 0,
       entityIndex: Number(req.entityIndex ?? -1),

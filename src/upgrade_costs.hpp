@@ -114,7 +114,10 @@ inline State Inspect(const auto& proc, uintptr_t base, const Site& s) {
 // owner death, even if it cannot read one of the game pages at that instant.
 struct Journal {
     LONG mask;
-    void Publish(uint32_t value) { InterlockedExchange(&mask, static_cast<LONG>(value)); }
+    bool Publish(uint32_t value) {
+        InterlockedExchange(&mask, static_cast<LONG>(value));
+        return true;
+    }
     uint32_t Read() { return static_cast<uint32_t>(InterlockedCompareExchange(&mask, 0, 0)); }
 };
 static_assert(std::size(kSites) <= 31);
@@ -123,8 +126,8 @@ static_assert(std::size(kSites) <= 31);
 // readback or cache flush never translates into an "enabled" snapshot.
 class Changes {
     uint32_t owned_ = 0;
-    void Publish(Journal* journal) const {
-        if (journal) journal->Publish(owned_);
+    bool Publish(auto* journal) const {
+        return !journal || journal->Publish(owned_);
     }
 
     static bool Write(const auto& proc, uintptr_t base, const Site& s, bool enable) {
@@ -151,7 +154,8 @@ public:
         return true;
     }
 
-    bool Enable(const auto& proc, uintptr_t base, Journal* journal = nullptr) {
+    template<class Log = Journal>
+    bool Enable(const auto& proc, uintptr_t base, Log* journal = nullptr) {
         if (Pending() || !Matches(proc, base, State::Original)) return false;
         for (size_t i = 0; i < std::size(kSites); ++i) {
             const Site& s = kSites[i];
@@ -159,7 +163,10 @@ public:
             // Publish *before* the write. A terminated writer may not return
             // from WriteBytes, even when the bytes were already copied.
             owned_ |= 1u << i;
-            Publish(journal);
+            if (!Publish(journal)) {
+                owned_ &= ~(1u << i);
+                break;
+            }
             if (!Write(proc, base, s, true)) break;
             if (i + 1 == std::size(kSites) && Matches(proc, base, State::Free)) return true;
         }
@@ -167,7 +174,8 @@ public:
         return false;
     }
 
-    bool Restore(const auto& proc, uintptr_t base, Journal* journal = nullptr) {
+    template<class Log = Journal>
+    bool Restore(const auto& proc, uintptr_t base, Log* journal = nullptr) {
         for (size_t i = std::size(kSites); i-- > 0;) {
             if (!(owned_ & (1u << i))) continue;
             const Site& s = kSites[i];

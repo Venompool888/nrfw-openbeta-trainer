@@ -123,18 +123,16 @@ Il2CppClass("__forsaken.dll", "Moon.TheLoop", "ViewFrame")
 | `+0x354` | `uint32_t` | `ActivePlayers` | Bitmask of active players (`!= 0` in-world; live test: `0x1`) |
 | `+0x368` | `uintptr_t` | `_globals` | `Quantum._globals_*` |
 
-**Mandatory In-World Gate (MUST pass before ANY read/write of player state)**:
+**In-world checks for reading the current character**
 1. `ViewFrame != 0` and `SessionHandler != 0`.
 2. `Session = *(uintptr_t*)(SessionHandler + 0x28)` is non-null.
 3. `SessionState = *(int32_t*)(Session + 0x14) == 4` (`Running`: `0=Starting, 1=OnlineSetup, 2=CreateSession, 3=WaitingForGameStart, 4=Running, 5=PendingDestruction, 6=Destructed`).
 4. `InsertedPlayer = *(uint8_t*)(Session + 0x400) == 1`.
 5. `Game != 0`, `m_currentFrames != 0`, `Verified != 0`, `Predicted != 0`, `Verified != Predicted`.
 6. `*(uint8_t*)(Verified + 0x18) == 1`, `*(uint8_t*)(Predicted + 0x18) == 0`, `*(int32_t*)(Verified + 0x28) > 0`, `*(uint32_t*)(Verified + 0x354) != 0`.
-7. Resolved `HeroEntity` is valid & active on **both** `Verified` and `Predicted` frames AND `HealthComponent.m_maxAmount > 0x10000` (`> 1.0` HP).
+7. Resolve the local player as described in section 3. Both frames must have an active matching Hero, CharacterRef and HealthComponent. Verified maximum HP must exceed 1.0 and pass the sanity check.
 
-If any check fails (main menu, character select, realm loading, disconnect), report `inWorld = false` and perform **zero writes**.
-
-> **Critical**: Always write gameplay mutations to **BOTH `Verified` and `Predicted` frames** (and re-read frame pointers every tick, as frames can be reallocated on realm reload / fast travel). Because `Verified` is the authoritative state copied into `Predicted` on rollback/resync, writing only `Predicted` gets overwritten within 1 tick, while writing only `Verified` lags by the prediction window.
+On failure, report `inWorld = false` and discard pending edits. The [multiplayer checks](multiplayer.md) are a separate requirement for all gameplay writes, including simulation bridge registration. Direct personal changes generally need both local frame copies. Writing both local frames cannot synchronize other clients. Re-read frame pointers because travel and reload can replace them.
 
 ---
 
@@ -147,28 +145,16 @@ struct EntityRef {
 };
 ```
 
-### Primary Path (Fast & Multiplayer-Safe)
-Read `ViewFrame -> Players (+0x70) -> m_localPlayerState (+0x48)` (`PlayerViewState*`):
-- `ControllerEntity` at `+0x10` (`EntityRef`)
-- `HeroEntity` at `+0x18` (`EntityRef`)
-- `Player` at `+0x20` (`int32_t`, 1-based `PlayerRef`)
+### Ownership and access for build 36823
 
-Validate `HeroEntity` against `Frame`:
-- `HeroEntity.Index >= 0 && HeroEntity.Index < Frame._capacity`
-- `(HeroEntity.Version & 0x80000000) != 0`
-- `Frame._info[HeroEntity.Index].Ref.Version == HeroEntity.Version`
+There are two scopes. `writeAllowed` covers original personal controls and edits. `realmWriteAllowed` covers process-wide fees and world triggers. Both require a [validated local hero](multiplayer.md). Only the latter needs a local solo simulation. The trainer does not synthesize player input. Reconnection, replay, spectating and uncertain ownership allow neither scope.
 
-### Pure-Frame Fallback (Zero Dependency on View Layer)
-If `m_localPlayerState == nullptr` or fails validation, scan the `PlayerControllerComponent` SparseSet (`ComponentTypeId = 155`, stride `0x258`) directly on `Verified` frame:
-1. Read `ss = Frame._componentSparseSets + compId_PlayerController * 0x60`.
-2. Iterate `b = 0 .. ss.denseBlockArrayCount - 1`, `s = 0 .. min(ss.denseBlockCapacity, remaining) - 1`:
-   - `blockPtr = *(uintptr_t*)(ss.denseBlockArray + b * 8)`
-   - `compPtr = blockPtr + ss.denseBlockOffset + s * ss.componentStride`
-   - Read `playerRef = *(int32_t*)(compPtr + 0x248)` and `heroRef = *(EntityRef*)(compPtr + 0x1E8)`.
-   - Match `playerRef == localPlayerRef` (or if `ss.count == 1`, take slot 0 directly).
-3. Validate `heroRef` is active and has `HeroComponent` & `HealthComponent`.
-
-*(Live verification confirmed both paths return the exact same entity: `Controller=(925, 0x80000003)`, `Hero=(926, 0x80000003)`, `PlayerRef=1`.)*
+1. Follow `Session + 0x450` to DeterministicSession. Its `_game` at `+0x108` and PlayerViewsAPI.Game must equal Session.Game. Read the local player map at `+0x10`, then its Players list at `+0x10`. Require exactly one 1-based PlayerRef in 1..32.
+2. On **each** frame require the corresponding ActivePlayers bit. Scan the PlayerControllerComponent sparse set for exactly one match at `+0x248`. Its Hero at `+0x1E8` must be active in that frame, with an in-bounds index and matching entity version. Both frames must agree on Hero and the positive HeroComponent.CharacterRef at `+0xCAC`. A single controller may still belong to someone else.
+3. PlayerViewsAPI.m_localPlayerState may be null in solo play. When present, require its Player at `+0x20` and Hero at `+0x18` to agree with the map and frames. A mismatch invalidates the snapshot.
+4. Personal co-op access requires Multiplayer mode, a resolved local network class, a live network object of a different class, and Quickplay, Shared, Encounter or Crucible type. Membership can decline to one without changing access. Require the local network object and its owner, Local mode, one active player, one controller in each frame, no online handler and Private, Prologue, Encounter or Crucible type for solo access.
+5. Bind each request to the current session, transport, handle, game, realm type, player, hero and character revision. Revalidate before dispatch and while waiting. The worker stops outstanding edits on a change. A temporary change in frame addresses requires fresh component lookups.
+6. Read back requested effects in each local frame. The pending mask uses UI order F1 through F6. Resource confirmation uses the capped amounts even if the native flag is unavailable. F4 requires both reasons and F5 requires its own targeting reason. Only the two local frame images are observed. [Quantum prediction and rollback](https://doc.photonengine.com/quantum/v3/manual/frames) can replace either local result on a later update.
 
 ---
 
@@ -412,15 +398,15 @@ All Quantum decimal stats (`m_amount`, `m_maxAmount`, `m_cap`, `m_experience`, e
 
 ## 6. Disassembly-Verified Mechanics for Every Trainer Feature
 
-### Real-time protection lifetime (SimBridge v6)
+### Real-time protection lifetime (SimBridge v8)
 
-The worker publishes the requested F1–F5 bits after binding the active hero, frame identities and trainer window. Only `CommandProcessingSystem.Update` can apply those bits. On each live frame it checks the owner window, process and thread. Losing the owner cancels the request for both frames. A missing bridge leaves only the worker's resource refills available.
+The worker publishes the requested F1–F5 bits after binding the active hero, frame identities and trainer window. Only `CommandProcessingSystem.Update` can apply those bits. On each live frame it checks the owner window, process and thread. Losing the owner cancels the request for both frames and any pending command. If the worker stops refreshing requests while its window is still open, a simulation update budget limits how long the protection can remain active. A missing bridge leaves only the worker's resource refills available.
 
-The bridge records which bits it set independently for `Verified` and `Predicted`. It checks the current entity version and dense slot before each change and updates `denseBlockChanged` when tracking is enabled. Unavailable components are retried. Previously set bits and unrelated reasons are preserved. Toggle-off and exit use the same release path.
+The bridge records which bits it set independently for `Verified` and `Predicted`. It also tracks changes copied from Verified to Predicted between updates so that partial copies and rollbacks do not leave protection enabled after exit. It checks the current entity version and dense slot before each change and updates `denseBlockChanged` when tracking is enabled. Unavailable components are retried. Previously set bits and unrelated reasons are preserved. Toggle-off and exit use the same release path.
 
-Normal shutdown allows up to 300 ms for cleanup before detaching. If the game is paused, the bridge stays available for cleanup on resume. Following a forced exit, the bridge passes through to the original update once cleanup finishes. Restarting the trainer cancels any stale request before reuse.
+Normal shutdown allows up to 300 ms for cleanup before detaching. If the game is paused, the bridge stays available for cleanup on resume. Following a forced exit, the bridge passes through to the original update once cleanup finishes. A new session waits for an interrupted v6 or v7 session to release its changes on live frames before taking over.
 
-Resource refills for F1–F3 and F6 stop with the worker. Already replenished amounts remain in play. Run `.\build.ps1 -TestToggles` for isolated regression tests.
+Resource refills for F1–F3 and F6 stop when the trainer begins shutting down. Already replenished amounts remain in play. Run `.\build.ps1 -TestToggles -TestUpgradeCosts -TestShortcuts` to test cleanup, F7 recovery and shortcut actions together.
 
 ### 6.1 Real-Time Lock HP (`F1`)
 - **Disassembly Proof**:
