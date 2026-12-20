@@ -13,7 +13,7 @@
 :root {
   color-scheme: dark;
 
-  /* Calm Sacrament Obsidian/Umber Palette — exact v0.3.8 sync with src/theme.hpp */
+  /* Calm Sacrament Obsidian/Umber Palette — v0.4.0 sync with src/theme.hpp */
   --bg-window: #131211;
   --bg-card: #1a1816;
   --bg-card-elevated: #211e1b;
@@ -22,11 +22,13 @@
   --bg-row-selected: #292319;
   --bg-popover: #221e1a;
   --bg-subtle-strip: #171513;
+  --bg-plague-tint: #261c30;
 
   /* Ultra-subtle tonal hairlines (border-light grouping) */
   --border-subtle: rgba(232, 224, 210, 0.06);
   --border-hairline: rgba(232, 224, 210, 0.05);
   --border-hover: rgba(232, 224, 210, 0.14);
+  --border-popover: #4a4034;
   --border-gold: rgba(207, 166, 91, 0.42);
   --border-gold-strong: #8c7244;
 
@@ -34,22 +36,30 @@
   --accent-gold: #cfa65b;
   --accent-gold-hover: #dfb96f;
   --accent-gold-dim: #2b2317;
+  --plague-accent: #b87fd6;
+  --whisper-cyan: #76e7ce;
 
   --text-primary: #e8e0d2;
   --text-section: #dcd2c1;
   --text-secondary: #a39889;
+  --text-muted-lift: #8a8072; /* WCAG AA 4.56:1 on #1a1816 */
   --text-muted: #7c7266;
-  --text-dark: #16130f;
+  --text-dark: #14110d;
   --text-alert: #df8080;
 
-  /* Vitals Colors (calm long-session tones) */
+  /* Vitals Colors (calm long-session tones + trailing ghost delta) */
   --bar-track: #12100e;
   --hp-color: #b44242;
   --hp-highlight: #ce5b58;
+  --hp-ghost: rgba(232, 198, 176, 0.48);
   --stamina-color: #559b61;
   --stamina-highlight: #70b47b;
+  --stamina-ghost: rgba(200, 224, 204, 0.48);
   --focus-color: #c99744;
   --focus-highlight: #dfb262;
+  --focus-ghost: rgba(240, 213, 156, 0.48);
+  --poise-color: #7c9cb8;
+  --poise-highlight: #9ec0dc;
 
   /* Status Indicators */
   --status-connected: #63ad77;
@@ -75,6 +85,8 @@
   --btn-bg: #23201c;
   --btn-hover: #2e2923;
   --btn-pressed: #191714;
+  --btn-danger-bg: #2b1b1a;
+  --btn-danger-hover: #3d2321;
   --btn-primary-bg: #b6904c;
   --btn-primary-hover: #caa45e;
   --btn-primary-press: #96753b;
@@ -119,9 +131,10 @@
   --md-sys-color-outline: rgba(232, 224, 210, 0.14);
   --md-sys-color-outline-variant: rgba(232, 224, 210, 0.06);
 
-  /* Typography — single versatile sans family with tabular-nums for numeric telemetry */
+  /* Typography — offline-safe painterly serif display + crisp UI sans + tabular-nums */
+  --font-display: 'Palatino Linotype', 'Book Antiqua', 'Georgia', 'Microsoft YaHei UI', 'PingFang SC', serif;
   --font-ui: 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --font-mono: var(--font-ui);
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', var(--font-ui);
 
   --text-heading: 0.9375rem;
   --text-body: 0.84375rem;
@@ -261,6 +274,33 @@ dialog::backdrop {
   overscroll-behavior: contain;
   background: rgba(10, 9, 8, 0.72);
   backdrop-filter: blur(4px);
+}
+
+/* Shared Micro-Motion Keyframes (v0.4.0) */
+@keyframes nrfwPulseBeacon {
+  0% { transform: scale(1); opacity: 0.72; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
+@keyframes nrfwPaletteIn {
+  from { opacity: 0; transform: scale(0.97) translateY(-6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes nrfwToastIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes nrfwForgeShimmer {
+  0% { box-shadow: 0 0 0 0 rgba(207, 166, 91, 0.75); }
+  50% { box-shadow: 0 0 22px 2px rgba(223, 185, 111, 0.45); }
+  100% { box-shadow: 0 0 0 0 rgba(207, 166, 91, 0); }
+}
+
+@keyframes nrfwSubtleDotPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.6; transform: scale(0.92); }
 }
 
 /* Reduced motion */

@@ -25,12 +25,15 @@
 #include "moonknight_venompool_provenance.hpp"
 #include "asset_manifest.hpp"
 #include "class_catalog.hpp"
+#include "finley_catalog.hpp"
 #include "i18n.hpp"
 #include "item_catalog.hpp"
+#include "presets_store.hpp"
 #include "shortcut_catalog.hpp"
 #include "trainer_api.hpp"
 #include "updater_api.hpp"
 #include "web_assets_loader.hpp"
+#include "whisper_catalog.hpp"
 
 static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompileTimeIntegrity(),
               "MoonKnight / Venompool888 copyright provenance integrity check failed");
@@ -197,8 +200,93 @@ void AppendJsonFloatExact(std::string& out, float v) {
     out += buf;
 }
 
+void AppendJsonFloatPrecise(std::string& out, float v) {
+    if (!std::isfinite(v)) {
+        out += "0";
+        return;
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.6g", static_cast<double>(v));
+    out += buf;
+}
+
 void AppendJsonBool(std::string& out, bool v) {
     out += v ? "true" : "false";
+}
+
+const char* FinleyStateName(FinleyState st) noexcept {
+    switch (st) {
+        case FinleyState::Trapped:      return "trapped";
+        case FinleyState::ActiveAtSpot: return "active";
+        case FinleyState::Absent:       return "absent";
+        case FinleyState::Unknown:
+        default:                        return "unknown";
+    }
+}
+
+void AppendBuildPresetJson(std::string& out, const BuildPreset& p) {
+    out += "{\"id\":";
+    AppendJsonEscaped(out, p.id);
+    out += ",\"isBuiltin\":";
+    AppendJsonBool(out, p.isBuiltin);
+    out += ",\"nameZh\":";
+    AppendJsonWide(out, p.nameZh);
+    out += ",\"nameEn\":";
+    AppendJsonWide(out, p.nameEn);
+    out += ",\"descZh\":";
+    AppendJsonWide(out, p.descZh);
+    out += ",\"descEn\":";
+    AppendJsonWide(out, p.descEn);
+    out += ",\"hasHeroMeta\":";
+    AppendJsonBool(out, p.hasHeroMeta);
+    out += ",\"heroLevel\":";
+    AppendJsonI64(out, p.heroLevel);
+    out += ",\"activeClassId\":";
+    AppendJsonI64(out, p.activeClassId);
+    out += ",\"gold\":";
+    AppendJsonI64(out, p.gold);
+    out += ",\"itemGuid\":";
+    AppendJsonI64Str(out, p.itemGuid);
+    out += ",\"itemLevel\":";
+    AppendJsonI64(out, p.itemLevel);
+    out += ",\"rarity\":";
+    AppendJsonI64(out, p.rarity);
+    out += ",\"potentialGemSlots\":";
+    AppendJsonI64(out, p.potentialGemSlots);
+    out += ",\"fusionLinks\":";
+    AppendJsonI64(out, p.fusionLinks);
+    out += ",\"affixes\":[";
+    for (size_t i = 0; i < p.affixes.size(); ++i) {
+        const auto& a = p.affixes[i];
+        if (i > 0) out.push_back(',');
+        out += "{\"guid\":";
+        AppendJsonI64Str(out, a.guid);
+        out += ",\"exaltStacks\":";
+        AppendJsonI64(out, a.exaltStacks);
+        out += ",\"exalt\":";
+        AppendJsonI64(out, a.exaltStacks);
+        out += ",\"level\":";
+        AppendJsonI64(out, a.level);
+        out.push_back('}');
+    }
+    out += "]}";
+}
+
+ItemCat FindItemCatByGuid(int64_t guid) noexcept {
+    if (guid == 0) {
+        return ItemCat::Other;
+    }
+    size_t count = 0;
+    const CatalogItem* items = GetCatalogItems(count);
+    if (!items) {
+        return ItemCat::Other;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (items[i].guid == guid) {
+            return items[i].cat;
+        }
+    }
+    return ItemCat::Other;
 }
 
 bool HexVal(char c, uint8_t& out) noexcept {
@@ -686,6 +774,34 @@ bool TryGetInt32(const JsonValue& obj, std::string_view key, int32_t& out) noexc
     return true;
 }
 
+bool ParseDoubleToken(std::string_view tok, double& out) noexcept {
+    tok = TrimAscii(tok);
+    if (tok.empty()) {
+        return false;
+    }
+    std::string tmp(tok);
+    char* end = nullptr;
+    const double val = std::strtod(tmp.c_str(), &end);
+    if (!end || end != tmp.c_str() + tmp.size() || !std::isfinite(val)) {
+        return false;
+    }
+    out = val;
+    return true;
+}
+
+bool TryGetFloat(const JsonValue& obj, std::string_view key, float& out) noexcept {
+    const JsonValue* v = obj.Find(key);
+    if (!v || (v->type != JsonValue::Type::Number && v->type != JsonValue::Type::String)) {
+        return false;
+    }
+    double d = 0.0;
+    if (!ParseDoubleToken(v->strVal, d)) {
+        return false;
+    }
+    out = static_cast<float>(d);
+    return std::isfinite(out);
+}
+
 // ============================================================================
 // Read-only NPAK (RCDATA 201) accessor (zero COM / zero GDI)
 // ============================================================================
@@ -833,6 +949,47 @@ inline constexpr SpriteNamePair kAllUiSprites[static_cast<size_t>(UiSprite::Coun
     { "IconVitalHealth",          UiSprite::IconVitalHealth },
     { "IconVitalStamina",         UiSprite::IconVitalStamina },
     { "IconVitalFocus",           UiSprite::IconVitalFocus },
+    { "FinleyPortrait",           UiSprite::FinleyPortrait },
+    { "FinleyMapPin",             UiSprite::FinleyMapPin },
+    { "FinleyPortraitPin",        UiSprite::FinleyPortraitPin },
+    { "DanosPortrait",            UiSprite::DanosPortrait },
+    { "NavTabFinley",             UiSprite::NavTabFinley },
+    { "VendorSmithy",             UiSprite::VendorSmithy },
+    { "VendorEnchanter",          UiSprite::VendorEnchanter },
+    { "VendorAlchemist",          UiSprite::VendorAlchemist },
+    { "VendorBuilder",            UiSprite::VendorBuilder },
+    { "VendorCook",               UiSprite::VendorCook },
+    { "VendorTailor",             UiSprite::VendorTailor },
+    { "VendorWoodcrafter",        UiSprite::VendorWoodcrafter },
+    { "VendorFarmer",             UiSprite::VendorFarmer },
+    { "VendorInnkeeper",          UiSprite::VendorInnkeeper },
+    { "VendorCaptain",            UiSprite::VendorCaptain },
+    { "VendorWatcher",            UiSprite::VendorWatcher },
+    { "VendorIrmgard",            UiSprite::VendorIrmgard },
+    { "VendorIlaria",             UiSprite::VendorIlaria },
+    { "WhisperUnlockedIcon",      UiSprite::WhisperUnlockedIcon },
+    { "WhisperLockedIcon",        UiSprite::WhisperLockedIcon },
+    { "PlagueZoneIcon",           UiSprite::PlagueZoneIcon },
+    { "PlagueHeartIcon",          UiSprite::PlagueHeartIcon },
+    { "PlagueEnchantGlyph",       UiSprite::PlagueEnchantGlyph },
+    { "MapPinBonfire",            UiSprite::MapPinBonfire },
+    { "MapPinChest",              UiSprite::MapPinChest },
+    { "MapPinBoss",               UiSprite::MapPinBoss },
+    { "MapPinHouse",              UiSprite::MapPinHouse },
+    { "MapPinDeath",              UiSprite::MapPinDeath },
+    { "MapPinStar",               UiSprite::MapPinStar },
+    { "MapPinSword",              UiSprite::MapPinSword },
+    { "MapPinShield",             UiSprite::MapPinShield },
+    { "TimeDawn",                 UiSprite::TimeDawn },
+    { "TimeDay",                  UiSprite::TimeDay },
+    { "TimeDusk",                 UiSprite::TimeDusk },
+    { "TimeNight",                UiSprite::TimeNight },
+    { "TimeDiamondBack",          UiSprite::TimeDiamondBack },
+    { "TimeClockGlyph",           UiSprite::TimeClockGlyph },
+    { "DanosImageOrnament",       UiSprite::DanosImageOrnament },
+    { "WhisperToastOrnament",     UiSprite::WhisperToastOrnament },
+    { "MapAtmosphereBackdrop",    UiSprite::MapAtmosphereBackdrop },
+    { "MapIsolaSacra",            UiSprite::MapIsolaSacra },
 };
 
 constexpr bool ValidateAllUiSpritesTable() noexcept {
@@ -849,6 +1006,18 @@ constexpr bool ValidateAllUiSpritesTable() noexcept {
 }
 static_assert(ValidateAllUiSpritesTable(),
               "kAllUiSprites must contain a non-empty name and exact index-matching UiSprite for every UiSprite::Count entry");
+
+int32_t FindSpriteAssetIndexByName(std::string_view name) noexcept {
+    if (name.empty()) {
+        return -1;
+    }
+    for (const auto& entry : kAllUiSprites) {
+        if (entry.name && IEqualsAscii(name, entry.name)) {
+            return static_cast<int32_t>(GetUiSpriteAssetIndex(entry.sprite));
+        }
+    }
+    return -1;
+}
 
 // ============================================================================
 // Socket helpers
@@ -937,7 +1106,8 @@ bool IsPublicRoute(std::string_view method, std::string_view path) noexcept {
         path.rfind("/mobile/", 0) == 0 ||
         path.rfind("/shared/", 0) == 0 ||
         path.rfind("/icons/", 0) == 0 ||
-        path.rfind("/api/assets/", 0) == 0) {
+        path.rfind("/api/assets/", 0) == 0 ||
+        path.rfind("/api/asset/", 0) == 0) {
         return true;
     }
     return false;
@@ -1293,6 +1463,28 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.infiniteDurability);
     out += ",\"freeUpgrades\":";
     AppendJsonBool(out, snap.freeUpgrades);
+    out += ",\"infinitePoise\":";
+    AppendJsonBool(out, snap.qol.infinitePoise);
+    out += ",\"ignoreItemReqs\":";
+    AppendJsonBool(out, snap.qol.ignoreItemReqs);
+    out += ",\"ignoreTraitReqs\":";
+    AppendJsonBool(out, snap.qol.ignoreTraitReqs);
+    out += ",\"keepItemsOnDeath\":";
+    AppendJsonBool(out, snap.qol.keepItemsOnDeath);
+    out += ",\"forceTornDrops\":";
+    AppendJsonBool(out, snap.qol.forceTornDrops);
+    out += ",\"losslessFishing\":";
+    AppendJsonBool(out, snap.qol.losslessFishing);
+    out += ",\"rareOnlyFishing\":";
+    AppendJsonBool(out, snap.qol.rareOnlyFishing);
+    out += ",\"instagib\":";
+    AppendJsonBool(out, snap.qol.instagib);
+    out += ",\"weightless\":";
+    AppendJsonBool(out, snap.qol.weightless);
+    out += ",\"speedMultEnabled\":";
+    AppendJsonBool(out, snap.qol.speedMultEnabled);
+    out += ",\"noFallDamage\":";
+    AppendJsonBool(out, snap.qol.noFallDamage);
     out += "}";
     out += ",\"freeUpgradesAvailable\":";
     AppendJsonBool(out, snap.freeUpgradesAvailable);
@@ -1300,6 +1492,402 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.freeUpgradesStarting);
     out += ",\"freeUpgradesRestorePending\":";
     AppendJsonBool(out, snap.freeUpgradesRestorePending);
+
+    // Wave 2: Demo flag & realm flags
+    out += ",\"demoMode\":";
+    AppendJsonBool(out, snap.demoMode);
+    out += ",\"isSoloRealm\":";
+    AppendJsonBool(out, snap.isSoloRealm);
+    out += ",\"whispersRevision\":";
+    AppendJsonU64(out, snap.whispersRevision);
+    out += ",\"whispersCanUnlockAll\":";
+    AppendJsonBool(out, snap.whispersCanUnlockAll);
+    out += ",\"whispersCanTeleport\":";
+    AppendJsonBool(out, snap.whispersCanTeleport);
+    out += ",\"worldRevision\":";
+    AppendJsonU64(out, snap.worldRevision);
+    out += ",\"danosCanInstantFinish\":";
+    AppendJsonBool(out, snap.danosCanInstantFinish);
+    out += ",\"vendorsCanRestock\":";
+    AppendJsonBool(out, snap.vendorsCanRestock);
+
+    // Wave 2: Finley World Dashboard
+    {
+        const FinleySnapshot& f = snap.finley;
+        out += ",\"finley\":{\"dataReady\":";
+        AppendJsonBool(out, f.dataReady);
+        out += ",\"liveStateResolved\":";
+        AppendJsonBool(out, f.liveStateResolved);
+        out += ",\"liveStockReadOnly\":";
+        AppendJsonBool(out, f.liveStockReadOnly);
+        out += ",\"canRelocate\":";
+        AppendJsonBool(out, f.canRelocate);
+        out += ",\"canRestock\":";
+        AppendJsonBool(out, f.canRestock);
+        out += ",\"canTeleportTo\":";
+        AppendJsonBool(out, f.canTeleportTo);
+        out += ",\"state\":";
+        AppendJsonI64(out, static_cast<uint8_t>(f.state));
+        out += ",\"stateName\":";
+        AppendJsonEscaped(out, FinleyStateName(f.state));
+        out += ",\"activeSpotIndex\":";
+        AppendJsonI64(out, f.activeSpotIndex);
+        out += ",\"trappedUnlockedBit\":";
+        AppendJsonBool(out, f.trappedUnlockedBit);
+        out += ",\"activeActivityGuid\":";
+        AppendJsonI64Str(out, f.activeActivityGuid);
+        out += ",\"x\":";
+        AppendJsonFloat(out, f.x);
+        out += ",\"y\":";
+        AppendJsonFloat(out, f.y);
+        out += ",\"z\":";
+        AppendJsonFloat(out, f.z);
+        out += ",\"dx\":";
+        AppendJsonFloat(out, f.dx);
+        out += ",\"dy\":";
+        AppendJsonFloat(out, f.dy);
+        out += ",\"dz\":";
+        AppendJsonFloat(out, f.dz);
+        out += ",\"distanceToHero\":";
+        AppendJsonFloatExact(out, f.distanceToHero);
+        out += ",\"distance\":";
+        AppendJsonFloatExact(out, f.distanceToHero);
+        out += ",\"nearestWhisperId\":";
+        AppendJsonI64(out, f.nearestWhisperId);
+        out += ",\"dailyResetSecondsRemaining\":";
+        AppendJsonI64(out, f.dailyResetSecondsRemaining);
+        out += ",\"timerIsLocalClock\":";
+        AppendJsonBool(out, f.timerIsLocalClock);
+        out += ",\"rotationGroup\":";
+        AppendJsonI64(out, f.rotationGroup);
+        out += ",\"statusNoteZh\":";
+        AppendJsonWide(out, f.statusNoteZh);
+        out += ",\"statusNoteEn\":";
+        AppendJsonWide(out, f.statusNoteEn);
+        out += ",\"offersCount\":";
+        AppendJsonU64(out, f.offers.size());
+        if (includeLists) {
+            out += ",\"offers\":[";
+            for (size_t i = 0; i < f.offers.size(); ++i) {
+                const FinleyShopOffer& o = f.offers[i];
+                if (i > 0) out.push_back(',');
+                out += "{\"offerGuid\":";
+                AppendJsonI64Str(out, o.offerGuid);
+                out += ",\"rotationGroupGuid\":";
+                AppendJsonI64Str(out, o.rotationGroupGuid);
+                out += ",\"itemGuid\":";
+                AppendJsonI64Str(out, o.itemGuid);
+                out += ",\"quantity\":";
+                AppendJsonI64(out, o.quantity);
+                out += ",\"remainingStock\":";
+                AppendJsonI64(out, o.remainingStock);
+                out += ",\"costItemGuid\":";
+                AppendJsonI64Str(out, o.costItemGuid);
+                out += ",\"costAmount\":";
+                AppendJsonI64(out, o.costAmount);
+                out += ",\"isBarter\":";
+                AppendJsonBool(out, o.isBarter);
+                out += ",\"isFixed\":";
+                AppendJsonBool(out, o.isFixed);
+                out.push_back('}');
+            }
+            out.push_back(']');
+        }
+        out.push_back('}');
+    }
+
+    // Wave 2: Whispers & Danos lists (emitted on full snapshot events)
+    if (includeLists) {
+        out += ",\"whispers\":[";
+        if (snap.whispers) {
+            for (size_t i = 0; i < snap.whispers->size(); ++i) {
+                const WhisperStateEntry& w = (*snap.whispers)[i];
+                if (i > 0) out.push_back(',');
+                out += "{\"catalogIndex\":";
+                AppendJsonI64(out, w.catalogIndex);
+                out += ",\"whisperId\":";
+                AppendJsonI64(out, w.whisperId);
+                out += ",\"guid\":";
+                AppendJsonI64Str(out, w.guid);
+                out += ",\"unlocked\":";
+                AppendJsonBool(out, w.unlocked);
+                out += ",\"unlockStateKnown\":";
+                AppendJsonBool(out, w.unlockStateKnown);
+                out += ",\"distanceToHero\":";
+                AppendJsonFloatExact(out, w.distanceToHero);
+                out.push_back('}');
+            }
+        }
+        out.push_back(']');
+
+        out += ",\"danosProjects\":[";
+        if (snap.danosProjects) {
+            for (size_t i = 0; i < snap.danosProjects->size(); ++i) {
+                const DanosProjectEntry& d = (*snap.danosProjects)[i];
+                if (i > 0) out.push_back(',');
+                out += "{\"projectGuid\":";
+                AppendJsonI64Str(out, d.projectGuid);
+                out += ",\"nameZh\":";
+                AppendJsonWide(out, d.nameZh);
+                out += ",\"nameEn\":";
+                AppendJsonWide(out, d.nameEn);
+                out += ",\"remainingSeconds\":";
+                AppendJsonI64(out, d.remainingSeconds);
+                out += ",\"stage\":";
+                AppendJsonI64(out, d.stage);
+                out += ",\"completed\":";
+                AppendJsonBool(out, d.completed);
+                out.push_back('}');
+            }
+        }
+        out.push_back(']');
+    }
+
+    // Wave 2: Pestilence
+    {
+        const PestilenceSnapshot& p = snap.pestilence;
+        out += ",\"pestilence\":{\"available\":";
+        AppendJsonBool(out, p.available);
+        out += ",\"active\":";
+        AppendJsonBool(out, p.active);
+        out += ",\"globalPlagueLevel\":";
+        AppendJsonI64(out, p.globalPlagueLevel);
+        out += ",\"globalPlagueLevelExact\":";
+        AppendJsonFloatExact(out, p.globalPlagueLevelExact);
+        out += ",\"lastSpreadTickTime\":";
+        AppendJsonI64Str(out, p.lastSpreadTickTime);
+        out += ",\"zoneZh\":";
+        AppendJsonWide(out, p.zoneZh);
+        out += ",\"zoneEn\":";
+        AppendJsonWide(out, p.zoneEn);
+        out += ",\"stage\":";
+        AppendJsonI64(out, p.stage);
+        out += ",\"corruptionPct\":";
+        AppendJsonFloatExact(out, p.corruptionPct);
+        out += ",\"bossAlive\":";
+        AppendJsonBool(out, p.bossAlive);
+        out.push_back('}');
+    }
+
+    // Wave 2: Realm Time-of-Day
+    {
+        const RealmTimeSnapshot& rt = snap.realmTime;
+        out += ",\"realmTime\":{\"available\":";
+        AppendJsonBool(out, rt.available);
+        out += ",\"writable\":";
+        AppendJsonBool(out, rt.writable);
+        out += ",\"paused\":";
+        AppendJsonBool(out, rt.paused);
+        out += ",\"normalizedTime\":";
+        AppendJsonFloat(out, rt.normalizedTime);
+        out += ",\"hourOfDay\":";
+        AppendJsonFloatExact(out, rt.hourOfDay);
+        out += ",\"dayIndex\":";
+        AppendJsonI64Str(out, rt.dayIndex);
+        out += ",\"phaseZh\":";
+        AppendJsonWide(out, rt.phaseZh);
+        out += ",\"phaseEn\":";
+        AppendJsonWide(out, rt.phaseEn);
+        out.push_back('}');
+    }
+
+    // Wave 2: Dynamic Weather
+    {
+        const WeatherSnapshot& w = snap.weather;
+        out += ",\"weather\":{\"available\":";
+        AppendJsonBool(out, w.available);
+        out += ",\"writable\":";
+        AppendJsonBool(out, w.writable);
+        out += ",\"dynamicEnabled\":";
+        AppendJsonBool(out, w.dynamicEnabled);
+        out += ",\"cloudCover\":";
+        AppendJsonFloatExact(out, w.cloudCover);
+        out += ",\"fogginess\":";
+        AppendJsonFloatExact(out, w.fogginess);
+        out += ",\"plagued\":";
+        AppendJsonFloatExact(out, w.plagued);
+        out += ",\"precipitation\":";
+        AppendJsonFloatExact(out, w.precipitation);
+        out += ",\"temperature\":";
+        AppendJsonFloatExact(out, w.temperature);
+        out += ",\"thunderness\":";
+        AppendJsonFloatExact(out, w.thunderness);
+        out += ",\"windDirection\":";
+        AppendJsonFloatExact(out, w.windDirection);
+        out += ",\"windStrength\":";
+        AppendJsonFloatExact(out, w.windStrength);
+        out += ",\"channels\":[";
+        AppendJsonFloatExact(out, w.cloudCover); out.push_back(',');
+        AppendJsonFloatExact(out, w.fogginess); out.push_back(',');
+        AppendJsonFloatExact(out, w.plagued); out.push_back(',');
+        AppendJsonFloatExact(out, w.precipitation); out.push_back(',');
+        AppendJsonFloatExact(out, w.temperature); out.push_back(',');
+        AppendJsonFloatExact(out, w.thunderness); out.push_back(',');
+        AppendJsonFloatExact(out, w.windDirection); out.push_back(',');
+        AppendJsonFloatExact(out, w.windStrength);
+        out += "],\"presetNameZh\":";
+        AppendJsonWide(out, w.presetNameZh);
+        out += ",\"presetNameEn\":";
+        AppendJsonWide(out, w.presetNameEn);
+        out.push_back('}');
+    }
+
+    // Wave 2: Compact world scalar summary (does not duplicate whispers/danos arrays)
+    {
+        out += ",\"world\":{\"isSoloRealm\":";
+        AppendJsonBool(out, snap.isSoloRealm);
+        out += ",\"realmDifficulty\":";
+        AppendJsonI64(out, snap.combat.realmDifficulty);
+        out += ",\"simTick\":";
+        AppendJsonI64(out, snap.combat.simTick);
+        out += ",\"gameTimeScale\":";
+        AppendJsonFloatExact(out, snap.combat.gameTimeScale);
+        out += ",\"activeZoneZh\":";
+        AppendJsonWide(out, snap.combat.activeZoneZh);
+        out += ",\"activeZoneEn\":";
+        AppendJsonWide(out, snap.combat.activeZoneEn);
+        out += ",\"globalPlagueLevel\":";
+        AppendJsonI64(out, snap.pestilence.globalPlagueLevel);
+        out += ",\"globalPlagueLevelExact\":";
+        AppendJsonFloatExact(out, snap.pestilence.globalPlagueLevelExact);
+        out += ",\"clockPaused\":";
+        AppendJsonBool(out, snap.realmTime.paused);
+        out += ",\"hourOfDay\":";
+        AppendJsonFloatExact(out, snap.realmTime.hourOfDay);
+        out += ",\"normalizedTime\":";
+        AppendJsonFloat(out, snap.realmTime.normalizedTime);
+        out += ",\"weatherEnabled\":";
+        AppendJsonBool(out, snap.weather.dynamicEnabled);
+        out += ",\"whispersCanUnlockAll\":";
+        AppendJsonBool(out, snap.whispersCanUnlockAll);
+        out += ",\"whispersCanTeleport\":";
+        AppendJsonBool(out, snap.whispersCanTeleport);
+        out += ",\"danosCanInstantFinish\":";
+        AppendJsonBool(out, snap.danosCanInstantFinish);
+        out += ",\"vendorsCanRestock\":";
+        AppendJsonBool(out, snap.vendorsCanRestock);
+        out.push_back('}');
+    }
+
+    // Wave 2: Extended Hero Combat Telemetry (canonical exact LiveSnapshot::combat)
+    {
+        const CombatTelemetry& c = snap.combat;
+        out += ",\"combat\":{\"available\":";
+        AppendJsonBool(out, c.available);
+        out += ",\"armor\":";
+        AppendJsonFloatExact(out, c.armor);
+        out += ",\"physicalArmor\":";
+        AppendJsonFloatExact(out, c.physicalArmor);
+        out += ",\"elementalArmor\":";
+        AppendJsonFloatExact(out, c.elementalArmor);
+        out += ",\"fireArmor\":";
+        AppendJsonFloatExact(out, c.fireArmor);
+        out += ",\"iceArmor\":";
+        AppendJsonFloatExact(out, c.iceArmor);
+        out += ",\"lightningArmor\":";
+        AppendJsonFloatExact(out, c.lightningArmor);
+        out += ",\"plagueArmor\":";
+        AppendJsonFloatExact(out, c.plagueArmor);
+        out += ",\"damageReduction\":";
+        AppendJsonFloatExact(out, c.damageReduction);
+        out += ",\"poise\":";
+        AppendJsonFloatExact(out, c.poise);
+        out += ",\"maxPoise\":";
+        AppendJsonFloatExact(out, c.maxPoise);
+        out += ",\"poiseDefense\":";
+        AppendJsonFloatExact(out, c.poiseDefense);
+        out += ",\"equipLoad\":";
+        AppendJsonFloatExact(out, c.equipLoad);
+        out += ",\"maxEquipLoad\":";
+        AppendJsonFloatExact(out, c.maxEquipLoad);
+        out += ",\"equipLoadRatio\":";
+        AppendJsonFloat(out, c.equipLoadRatio);
+        out += ",\"weightClass\":";
+        AppendJsonI64(out, c.weightClass);
+        out += ",\"weightClassValid\":";
+        AppendJsonBool(out, c.weightClassValid);
+        out += ",\"critChancePct\":";
+        AppendJsonFloatExact(out, c.critChancePct);
+        out += ",\"critMultiplier\":";
+        AppendJsonFloatExact(out, c.critMultiplier);
+        out += ",\"attackSpeed\":";
+        AppendJsonFloatExact(out, c.attackSpeed);
+        out += ",\"moveSpeed\":";
+        AppendJsonFloatExact(out, c.moveSpeed);
+        out += ",\"moveSpeedMult\":";
+        AppendJsonFloatExact(out, c.moveSpeedMult);
+        out += ",\"expMult\":";
+        AppendJsonFloatExact(out, c.expMult);
+        out += ",\"damage\":";
+        AppendJsonFloatExact(out, c.damage);
+        out += ",\"incomingExpBonus\":";
+        AppendJsonFloatExact(out, c.incomingExpBonus);
+        out += ",\"itemDropBonus\":";
+        AppendJsonFloatExact(out, c.itemDropBonus);
+        out += ",\"realmDifficulty\":";
+        AppendJsonI64(out, c.realmDifficulty);
+        out += ",\"gameTimeScale\":";
+        AppendJsonFloatExact(out, c.gameTimeScale);
+        out += ",\"simTick\":";
+        AppendJsonI64(out, c.simTick);
+        out += ",\"activeZoneZh\":";
+        AppendJsonWide(out, c.activeZoneZh);
+        out += ",\"activeZoneEn\":";
+        AppendJsonWide(out, c.activeZoneEn);
+        out.push_back('}');
+    }
+
+    // Wave 2: Safe Restorable QoL Toggles & capability flags
+    {
+        const QolToggles& q = snap.qol;
+        out += ",\"qol\":{\"infinitePoise\":";
+        AppendJsonBool(out, q.infinitePoise);
+        out += ",\"infinitePoiseAvailable\":";
+        AppendJsonBool(out, q.infinitePoiseAvailable);
+        out += ",\"ignoreItemReqs\":";
+        AppendJsonBool(out, q.ignoreItemReqs);
+        out += ",\"ignoreItemReqsAvailable\":";
+        AppendJsonBool(out, q.ignoreItemReqsAvailable);
+        out += ",\"ignoreTraitReqs\":";
+        AppendJsonBool(out, q.ignoreTraitReqs);
+        out += ",\"ignoreTraitReqsAvailable\":";
+        AppendJsonBool(out, q.ignoreTraitReqsAvailable);
+        out += ",\"keepItemsOnDeath\":";
+        AppendJsonBool(out, q.keepItemsOnDeath);
+        out += ",\"keepItemsOnDeathAvailable\":";
+        AppendJsonBool(out, q.keepItemsOnDeathAvailable);
+        out += ",\"forceTornDrops\":";
+        AppendJsonBool(out, q.forceTornDrops);
+        out += ",\"forceTornDropsAvailable\":";
+        AppendJsonBool(out, q.forceTornDropsAvailable);
+        out += ",\"losslessFishing\":";
+        AppendJsonBool(out, q.losslessFishing);
+        out += ",\"losslessFishingAvailable\":";
+        AppendJsonBool(out, q.losslessFishingAvailable);
+        out += ",\"rareOnlyFishing\":";
+        AppendJsonBool(out, q.rareOnlyFishing);
+        out += ",\"rareOnlyFishingAvailable\":";
+        AppendJsonBool(out, q.rareOnlyFishingAvailable);
+        out += ",\"instagib\":";
+        AppendJsonBool(out, q.instagib);
+        out += ",\"instagibAvailable\":";
+        AppendJsonBool(out, q.instagibAvailable);
+        out += ",\"weightless\":";
+        AppendJsonBool(out, q.weightless);
+        out += ",\"weightlessAvailable\":";
+        AppendJsonBool(out, q.weightlessAvailable);
+        out += ",\"speedMultEnabled\":";
+        AppendJsonBool(out, q.speedMultEnabled);
+        out += ",\"speedMultAvailable\":";
+        AppendJsonBool(out, q.speedMultAvailable);
+        out += ",\"speedMultiplier\":";
+        AppendJsonFloatExact(out, q.speedMultiplier);
+        out += ",\"noFallDamage\":";
+        AppendJsonBool(out, q.noFallDamage);
+        out += ",\"noFallDamageAvailable\":";
+        AppendJsonBool(out, q.noFallDamageAvailable);
+        out.push_back('}');
+    }
 
     out += ",\"lastActionSeq\":";
     AppendJsonU64(out, snap.lastActionSeq);
@@ -1510,6 +2098,244 @@ std::string BuildSpritesManifestJson(uint32_t entryCount) {
     out += "},\"entryCount\":";
     AppendJsonU64(out, entryCount > 0 ? entryCount : GetTotalPackedAssetCount());
     out.push_back('}');
+    return out;
+}
+
+std::string BuildFinleyCatalogJson() {
+    size_t spotCount = 0;
+    const FinleySpotEntry* spots = GetFinleySpots(&spotCount);
+    size_t offerCount = 0;
+    const FinleyOfferEntry* offers = GetFinleyOffers(&offerCount);
+
+    std::string out;
+    out.reserve(16384);
+    out += "{\"projection\":{\"scale\":";
+    AppendJsonFloatPrecise(out, kIsolaMapScale);
+    out += ",\"offsetU\":";
+    AppendJsonFloatPrecise(out, kIsolaMapOffsetU);
+    out += ",\"offsetV\":";
+    AppendJsonFloatPrecise(out, kIsolaMapOffsetV);
+    out += ",\"mapWidth\":1024,\"mapHeight\":1024},\"constants\":{\"roamingSpotCount\":";
+    AppendJsonU64(out, kFinleyRoamingSpotCount);
+    out += ",\"encounterTemplateGuid\":";
+    AppendJsonI64Str(out, kFinleyEncounterTemplateGuid);
+    out += ",\"trappedNpcGuid\":";
+    AppendJsonI64Str(out, kFinleyTrappedNpcGuid);
+    out += ",\"vendorNpcGuid\":";
+    AppendJsonI64Str(out, kFinleyVendorNpcGuid);
+    out += ",\"vendorDataGuid\":";
+    AppendJsonI64Str(out, kFinleyVendorDataGuid);
+    out += ",\"restockActivityGuid\":";
+    AppendJsonI64Str(out, kFinleyRestockActivityGuid);
+    out += ",\"tradeOfferStockGuid\":";
+    AppendJsonI64Str(out, kFinleyTradeOfferStockGuid);
+    out += ",\"interactionStatesEventGuid\":";
+    AppendJsonI64Str(out, kFinleyInteractionStatesEventGuid);
+    out += ",\"openedCellDoorBit\":";
+    AppendJsonU64(out, kFinleyOpenedCellDoorBit);
+    out += ",\"openedCellDoorMask\":";
+    AppendJsonU64(out, kFinleyOpenedCellDoorMask);
+    out += ",\"freedNuggetGuid\":";
+    AppendJsonI64Str(out, kFinleyFreedNuggetGuid);
+    out += ",\"rareItemMerchantStateEntityGuid\":";
+    AppendJsonI64Str(out, kRareItemMerchantStateEntityGuid);
+    out += ",\"vendorRestockStateEntityGuid\":";
+    AppendJsonI64Str(out, kVendorRestockStateEntityGuid);
+    out += ",\"dailyContentResetHour\":";
+    AppendJsonI64(out, kDailyContentResetHour);
+    out += "},\"spotCount\":";
+    AppendJsonU64(out, spotCount);
+    out += ",\"spots\":[";
+    for (size_t i = 0; i < spotCount; ++i) {
+        const FinleySpotEntry& s = spots[i];
+        if (i > 0) out.push_back(',');
+        const char* kindStr = (s.kind == FinleySpotKind::TrappedCell) ? "trapped"
+                            : (s.kind == FinleySpotKind::SacramentSign) ? "sacrament_sign"
+                            : "roaming";
+        out += "{\"index\":";
+        AppendJsonI64(out, s.index);
+        out += ",\"kind\":";
+        AppendJsonEscaped(out, kindStr);
+        out += ",\"regionKey\":";
+        AppendJsonEscaped(out, s.regionKey ? s.regionKey : "");
+        out += ",\"nameZh\":";
+        AppendJsonWidePtr(out, s.nameZh);
+        out += ",\"nameEn\":";
+        AppendJsonWidePtr(out, s.nameEn);
+        out += ",\"regionZh\":";
+        AppendJsonWidePtr(out, s.regionZh);
+        out += ",\"regionEn\":";
+        AppendJsonWidePtr(out, s.regionEn);
+        out += ",\"landmarkTipZh\":";
+        AppendJsonWidePtr(out, s.landmarkTipZh);
+        out += ",\"landmarkTipEn\":";
+        AppendJsonWidePtr(out, s.landmarkTipEn);
+        out += ",\"activityGuid\":";
+        AppendJsonI64Str(out, s.activityGuid);
+        out += ",\"strategyGuid\":";
+        AppendJsonI64Str(out, s.strategyGuid);
+        out += ",\"nuggetGuid\":";
+        AppendJsonI64Str(out, s.nuggetGuid);
+        out += ",\"absentNuggetGuid\":";
+        AppendJsonI64Str(out, s.absentNuggetGuid);
+        out += ",\"bucketGuid\":";
+        AppendJsonI64Str(out, s.bucketGuid);
+        out += ",\"discoveryGuid\":";
+        AppendJsonI64(out, s.discoveryGuid);
+        out += ",\"instanceGuid\":";
+        AppendJsonI64(out, s.instanceGuid);
+        out += ",\"chunkGuid\":";
+        AppendJsonI64(out, s.chunkGuid);
+        out += ",\"x\":";
+        AppendJsonFloat(out, s.x);
+        out += ",\"y\":";
+        AppendJsonFloat(out, s.y);
+        out += ",\"z\":";
+        AppendJsonFloat(out, s.z);
+        out += ",\"rotation\":";
+        AppendJsonFloat(out, s.rotation);
+        out += ",\"discoveryX\":";
+        AppendJsonFloat(out, s.discoveryX);
+        out += ",\"discoveryY\":";
+        AppendJsonFloat(out, s.discoveryY);
+        out += ",\"discoveryZ\":";
+        AppendJsonFloat(out, s.discoveryZ);
+        out += ",\"mapU\":";
+        AppendJsonFloatPrecise(out, s.mapU);
+        out += ",\"mapV\":";
+        AppendJsonFloatPrecise(out, s.mapV);
+        out += ",\"isUnderground\":";
+        AppendJsonBool(out, s.isUnderground);
+        out += ",\"isInterior\":";
+        AppendJsonBool(out, s.isInterior);
+        out += ",\"nearestWhisperId\":";
+        AppendJsonI64(out, s.nearestWhisperId);
+        out += ",\"questGateZh\":";
+        AppendJsonWidePtr(out, s.questGateZh);
+        out += ",\"questGateEn\":";
+        AppendJsonWidePtr(out, s.questGateEn);
+        out.push_back('}');
+    }
+    out += "],\"offerCount\":";
+    AppendJsonU64(out, offerCount);
+    out += ",\"offers\":[";
+    for (size_t i = 0; i < offerCount; ++i) {
+        const FinleyOfferEntry& o = offers[i];
+        if (i > 0) out.push_back(',');
+        out += "{\"offerGuid\":";
+        AppendJsonI64Str(out, o.offerGuid);
+        out += ",\"rotationGroupGuid\":";
+        AppendJsonI64Str(out, o.rotationGroupGuid);
+        out += ",\"offerKey\":";
+        AppendJsonEscaped(out, o.offerKey ? o.offerKey : "");
+        out += ",\"rotationGroupKey\":";
+        AppendJsonEscaped(out, o.rotationGroupKey ? o.rotationGroupKey : "");
+        out += ",\"isFixed\":";
+        AppendJsonBool(out, o.isFixed);
+        out += ",\"costItemGuid\":";
+        AppendJsonI64Str(out, o.costItemGuid);
+        out += ",\"costItemNameZh\":";
+        AppendJsonWidePtr(out, o.costItemNameZh);
+        out += ",\"costItemNameEn\":";
+        AppendJsonWidePtr(out, o.costItemNameEn);
+        out += ",\"costCount\":";
+        AppendJsonI64(out, o.costCount);
+        out += ",\"costIcon\":";
+        AppendJsonI64(out, FindItemIconAssetIndex(o.costItemGuid));
+        out += ",\"rewardItemGuid\":";
+        AppendJsonI64Str(out, o.rewardItemGuid);
+        out += ",\"rewardItemNameZh\":";
+        AppendJsonWidePtr(out, o.rewardItemNameZh);
+        out += ",\"rewardItemNameEn\":";
+        AppendJsonWidePtr(out, o.rewardItemNameEn);
+        out += ",\"rewardCount\":";
+        AppendJsonI64(out, o.rewardCount);
+        out += ",\"rewardIcon\":";
+        AppendJsonI64(out, FindItemIconAssetIndex(o.rewardItemGuid));
+        out += ",\"questGateZh\":";
+        AppendJsonWidePtr(out, o.questGateZh);
+        out += ",\"questGateEn\":";
+        AppendJsonWidePtr(out, o.questGateEn);
+        out.push_back('}');
+    }
+    out += "]}";
+    return out;
+}
+
+std::string BuildWhispersCatalogJson() {
+    size_t count = 0;
+    const WhisperCatalogEntry* whispers = GetWhispers(&count);
+
+    std::string out;
+    out.reserve(count * 260u + 192u);
+    out += "{\"projection\":{\"scale\":";
+    AppendJsonFloatPrecise(out, kIsolaMapScale);
+    out += ",\"offsetU\":";
+    AppendJsonFloatPrecise(out, kIsolaMapOffsetU);
+    out += ",\"offsetV\":";
+    AppendJsonFloatPrecise(out, kIsolaMapOffsetV);
+    out += ",\"mapWidth\":1024,\"mapHeight\":1024},\"count\":";
+    AppendJsonU64(out, count);
+    out += ",\"whispers\":[";
+    for (size_t i = 0; i < count; ++i) {
+        const WhisperCatalogEntry& w = whispers[i];
+        if (i > 0) out.push_back(',');
+        out += "{\"catalogIndex\":";
+        AppendJsonU64(out, i);
+        out += ",\"id\":";
+        AppendJsonI64(out, w.id);
+        out += ",\"nameZh\":";
+        AppendJsonWidePtr(out, w.nameZh);
+        out += ",\"nameEn\":";
+        AppendJsonWidePtr(out, w.nameEn);
+        out += ",\"regionZh\":";
+        AppendJsonWidePtr(out, w.regionZh);
+        out += ",\"regionEn\":";
+        AppendJsonWidePtr(out, w.regionEn);
+        out += ",\"x\":";
+        AppendJsonFloat(out, w.x);
+        out += ",\"y\":";
+        AppendJsonFloat(out, w.y);
+        out += ",\"z\":";
+        AppendJsonFloat(out, w.z);
+        out += ",\"mapU\":";
+        AppendJsonFloatPrecise(out, w.mapU);
+        out += ",\"mapV\":";
+        AppendJsonFloatPrecise(out, w.mapV);
+        out += ",\"isUnderground\":";
+        AppendJsonBool(out, w.isUnderground);
+        out += ",\"isInterior\":";
+        AppendJsonBool(out, w.isInterior);
+        out += ",\"isPrimary\":";
+        AppendJsonBool(out, w.isPrimary);
+        out += ",\"allowWarpToSacrament\":";
+        AppendJsonBool(out, w.allowWarpToSacrament);
+        out += ",\"isActive\":";
+        AppendJsonBool(out, w.isActive);
+        out += ",\"mapGuid\":";
+        AppendJsonI64Str(out, w.mapGuid);
+        out += ",\"chunkGuid\":";
+        AppendJsonI64Str(out, w.chunkGuid);
+        out += ",\"condition\":";
+        AppendJsonWidePtr(out, w.condition);
+        out.push_back('}');
+    }
+    out += "]}";
+    return out;
+}
+
+std::string BuildPresetsListJson() {
+    const auto list = PresetsStore::ListPresets(true);
+    std::string out;
+    out.reserve(list.size() * 512u + 64u);
+    out += "{\"ok\":true,\"count\":";
+    AppendJsonU64(out, list.size());
+    out += ",\"presets\":[";
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (i > 0) out.push_back(',');
+        AppendBuildPresetJson(out, list[i]);
+    }
+    out += "]}";
     return out;
 }
 
@@ -1904,6 +2730,10 @@ struct RemoteServer::Impl {
     std::string classesJson;
     std::once_flag spritesOnce;
     std::string spritesJson;
+    std::once_flag finleyOnce;
+    std::string finleyJson;
+    std::once_flag whispersOnce;
+    std::string whispersJson;
 
     Impl(TrainerEngine* e, UpdateManager* u) : engine(e), updater(u) {
         hostName = GetComputerNameUtf8();
@@ -2148,6 +2978,10 @@ struct RemoteServer::Impl {
         LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
         uint64_t lastBagRev = snap.bagRevision;
         uint64_t lastShortRev = snap.shortcutsRevision;
+        uint64_t lastWhispersRev = snap.whispersRevision;
+        uint64_t lastWorldRev = snap.worldRevision;
+        int32_t lastFinleySpot = snap.finley.activeSpotIndex;
+        size_t lastFinleyOffers = snap.finley.offers.size();
 
         if (!sendEvent("snapshot", SerializeSnapshot(snap, true))) {
             return;
@@ -2161,9 +2995,18 @@ struct RemoteServer::Impl {
             }
 
             snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
-            if (snap.bagRevision != lastBagRev || snap.shortcutsRevision != lastShortRev) {
+            if (snap.bagRevision != lastBagRev ||
+                snap.shortcutsRevision != lastShortRev ||
+                snap.whispersRevision != lastWhispersRev ||
+                snap.worldRevision != lastWorldRev ||
+                snap.finley.activeSpotIndex != lastFinleySpot ||
+                snap.finley.offers.size() != lastFinleyOffers) {
                 lastBagRev = snap.bagRevision;
                 lastShortRev = snap.shortcutsRevision;
+                lastWhispersRev = snap.whispersRevision;
+                lastWorldRev = snap.worldRevision;
+                lastFinleySpot = snap.finley.activeSpotIndex;
+                lastFinleyOffers = snap.finley.offers.size();
                 if (!sendEvent("snapshot", SerializeSnapshot(snap, true))) {
                     break;
                 }
@@ -2298,15 +3141,39 @@ struct RemoteServer::Impl {
                          "Cache-Control: public, max-age=31536000, immutable\r\n");
     }
 
+    void HandleApiAssetByName(SOCKET s, const HttpRequest& req) {
+        const std::string_view prefix = "/api/asset/";
+        std::string_view name = std::string_view(req.path).substr(prefix.size());
+        if (name.size() > 4 && IEqualsAscii(name.substr(name.size() - 4), ".png")) {
+            name.remove_suffix(4);
+        }
+        const int32_t idx = FindSpriteAssetIndexByName(name);
+        if (idx < 0) {
+            SendJsonError(s, 404, "Not Found", "asset_not_found");
+            return;
+        }
+        const uint8_t* pngData = nullptr;
+        uint32_t pngSize = 0;
+        if (!npak.GetPng(static_cast<uint32_t>(idx), pngData, pngSize)) {
+            SendJsonError(s, 404, "Not Found", "asset_not_found");
+            return;
+        }
+        SendHttpResponse(s, 200, "OK", "image/png",
+                         reinterpret_cast<const char*>(pngData), pngSize, true,
+                         "Cache-Control: public, max-age=86400, immutable\r\n");
+    }
+
     void HandleApiInfo(SOCKET s, const HttpRequest& req) {
         const auto endpoints = GetOrderedEndpoints();
         const std::string expectedPin = GetPinCopy();
         const bool pinRequired = !expectedPin.empty();
         const bool pinValid = CheckRequestPin(req);
         const std::string device = DetectDevice(req);
+        const bool demoMode = engine ? engine->IsDemoMode() : false;
+        const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
 
         std::string out;
-        out.reserve(1536);
+        out.reserve(2048);
         out += "{\"version\":";
         AppendJsonWidePtr(out, kTrainerVersion);
         out += ",\"author\":";
@@ -2346,13 +3213,141 @@ struct RemoteServer::Impl {
         AppendJsonEscaped(out, englishUi.load(std::memory_order_relaxed) ? "en" : "zh");
         out += ",\"detectedDevice\":";
         AppendJsonEscaped(out, device);
-        out.push_back('}');
+        out += ",\"demoMode\":";
+        AppendJsonBool(out, demoMode);
+        out += ",\"capabilities\":{\"freeUpgradesAvailable\":";
+        AppendJsonBool(out, snap.freeUpgradesAvailable);
+        out += ",\"finleyCanRestock\":";
+        AppendJsonBool(out, snap.finley.canRestock);
+        out += ",\"finleyCanRelocate\":";
+        AppendJsonBool(out, snap.finley.canRelocate);
+        out += ",\"finleyCanTeleportTo\":";
+        AppendJsonBool(out, snap.finley.canTeleportTo);
+        out += ",\"whispersCanUnlockAll\":";
+        AppendJsonBool(out, snap.whispersCanUnlockAll);
+        out += ",\"whispersCanTeleport\":";
+        AppendJsonBool(out, snap.whispersCanTeleport);
+        out += ",\"danosCanInstantFinish\":";
+        AppendJsonBool(out, snap.danosCanInstantFinish);
+        out += ",\"vendorsCanRestock\":";
+        AppendJsonBool(out, snap.vendorsCanRestock);
+        out += ",\"realmTimeWritable\":";
+        AppendJsonBool(out, snap.realmTime.writable);
+        out += ",\"weatherWritable\":";
+        AppendJsonBool(out, snap.weather.writable);
+        out += ",\"spriteCount\":";
+        AppendJsonU64(out, static_cast<size_t>(UiSprite::Count));
+        out += ",\"qol\":{\"infinitePoise\":";
+        AppendJsonBool(out, snap.qol.infinitePoiseAvailable);
+        out += ",\"ignoreItemReqs\":";
+        AppendJsonBool(out, snap.qol.ignoreItemReqsAvailable);
+        out += ",\"ignoreTraitReqs\":";
+        AppendJsonBool(out, snap.qol.ignoreTraitReqsAvailable);
+        out += ",\"keepItemsOnDeath\":";
+        AppendJsonBool(out, snap.qol.keepItemsOnDeathAvailable);
+        out += ",\"forceTornDrops\":";
+        AppendJsonBool(out, snap.qol.forceTornDropsAvailable);
+        out += ",\"losslessFishing\":";
+        AppendJsonBool(out, snap.qol.losslessFishingAvailable);
+        out += ",\"rareOnlyFishing\":";
+        AppendJsonBool(out, snap.qol.rareOnlyFishingAvailable);
+        out += ",\"instagib\":";
+        AppendJsonBool(out, snap.qol.instagibAvailable);
+        out += ",\"weightless\":";
+        AppendJsonBool(out, snap.qol.weightlessAvailable);
+        out += ",\"speedMult\":";
+        AppendJsonBool(out, snap.qol.speedMultAvailable);
+        out += ",\"noFallDamage\":";
+        AppendJsonBool(out, snap.qol.noFallDamageAvailable);
+        out += "}}}";
         SendJson(s, 200, "OK", out);
     }
 
+    bool ValidateAndApplyQolToggles(const JsonValue& root, SOCKET s, bool sendOk) {
+        struct QolEntry {
+            const char* key;
+            bool QolToggles::* avail;
+            void (TrainerEngine::* setter)(bool);
+            bool hasVal = false;
+            bool val = false;
+        };
+        QolEntry entries[] = {
+            { "infinitePoise",    &QolToggles::infinitePoiseAvailable,    &TrainerEngine::SetInfinitePoise },
+            { "ignoreItemReqs",   &QolToggles::ignoreItemReqsAvailable,   &TrainerEngine::SetIgnoreItemReqs },
+            { "ignoreTraitReqs",  &QolToggles::ignoreTraitReqsAvailable,  &TrainerEngine::SetIgnoreTraitReqs },
+            { "keepItemsOnDeath", &QolToggles::keepItemsOnDeathAvailable, &TrainerEngine::SetKeepItemsOnDeath },
+            { "forceTornDrops",   &QolToggles::forceTornDropsAvailable,   &TrainerEngine::SetForceTornDrops },
+            { "losslessFishing",  &QolToggles::losslessFishingAvailable,  &TrainerEngine::SetLosslessFishing },
+            { "rareOnlyFishing",  &QolToggles::rareOnlyFishingAvailable,  &TrainerEngine::SetRareOnlyFishing },
+            { "instagib",         &QolToggles::instagibAvailable,         &TrainerEngine::SetInstagib },
+            { "weightless",       &QolToggles::weightlessAvailable,       &TrainerEngine::SetWeightless },
+            { "noFallDamage",     &QolToggles::noFallDamageAvailable,     &TrainerEngine::SetNoFallDamage },
+        };
+
+        const LiveSnapshot snap = engine->GetSnapshot();
+        for (auto& e : entries) {
+            if (root.Find(e.key)) {
+                if (!TryGetBool(root, e.key, e.val)) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_qol_toggle");
+                    return false;
+                }
+                if (e.val && !(snap.qol.*(e.avail))) {
+                    SendJsonError(s, 409, "Conflict", "qol_toggle_unavailable");
+                    return false;
+                }
+                e.hasVal = true;
+            }
+        }
+
+        bool hasSpeedEn = false;
+        bool speedEn = snap.qol.speedMultEnabled;
+        if (root.Find("speedMultEnabled")) {
+            if (!TryGetBool(root, "speedMultEnabled", speedEn)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_speed_mult_enabled");
+                return false;
+            }
+            if (speedEn && !snap.qol.speedMultAvailable) {
+                SendJsonError(s, 409, "Conflict", "qol_toggle_unavailable");
+                return false;
+            }
+            hasSpeedEn = true;
+        }
+        bool hasSpeedVal = false;
+        float speedVal = snap.qol.speedMultiplier;
+        if (root.Find("speedMultiplier")) {
+            if (!TryGetFloat(root, "speedMultiplier", speedVal)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_speed_multiplier");
+                return false;
+            }
+            if (!snap.qol.speedMultAvailable) {
+                SendJsonError(s, 409, "Conflict", "qol_toggle_unavailable");
+                return false;
+            }
+            speedVal = std::clamp(speedVal, 1.0f, 2.5f);
+            hasSpeedVal = true;
+        }
+
+        for (const auto& e : entries) {
+            if (e.hasVal) {
+                (engine->*(e.setter))(e.val);
+            }
+        }
+        if (hasSpeedEn || hasSpeedVal) {
+            engine->SetSpeedMultiplier(speedEn, speedVal);
+        }
+        if (sendOk) {
+            SendJsonOk(s);
+        }
+        return true;
+    }
+
     void HandleApiPost(SOCKET s, const HttpRequest& req) {
-        if (!engine && req.path != "/api/updater/check" &&
-            req.path != "/api/zh-patch/hot-reload" && req.path != "/api/lang") {
+        if (!engine &&
+            req.path != "/api/updater/check" &&
+            req.path != "/api/zh-patch/hot-reload" &&
+            req.path != "/api/lang" &&
+            req.path != "/api/presets/save" &&
+            req.path != "/api/presets/delete") {
             SendJsonError(s, 503, "Service Unavailable", "engine_unavailable");
             return;
         }
@@ -2369,17 +3364,24 @@ struct RemoteServer::Impl {
 
         if (path == "/api/toggles") {
             // Validate the new toggle before applying any part of a batched request.
+            bool hasFreeUpgrades = false;
+            bool freeUpgradesVal = false;
             if (root.Find("freeUpgrades")) {
-                bool enabled = false;
-                if (!TryGetBool(root, "freeUpgrades", enabled)) {
+                if (!TryGetBool(root, "freeUpgrades", freeUpgradesVal)) {
                     SendJsonError(s, 400, "Bad Request", "invalid_free_upgrades");
                     return;
                 }
-                if (enabled && !engine->GetSnapshot().freeUpgradesAvailable) {
+                if (freeUpgradesVal && !engine->GetSnapshot().freeUpgradesAvailable) {
                     SendJsonError(s, 409, "Conflict", "free_upgrades_unavailable");
                     return;
                 }
-                engine->SetFreeUpgrades(enabled);
+                hasFreeUpgrades = true;
+            }
+            if (!ValidateAndApplyQolToggles(root, s, false)) {
+                return;
+            }
+            if (hasFreeUpgrades) {
+                engine->SetFreeUpgrades(freeUpgradesVal);
             }
             bool b = false;
             if (TryGetBool(root, "lockHp", b)) engine->SetLockHp(b);
@@ -2389,6 +3391,11 @@ struct RemoteServer::Impl {
             if (TryGetBool(root, "invisible", b)) engine->SetInvisible(b);
             if (TryGetBool(root, "infiniteDurability", b)) engine->SetInfiniteDurability(b);
             SendJsonOk(s);
+            return;
+        }
+
+        if (path == "/api/qol") {
+            ValidateAndApplyQolToggles(root, s, true);
             return;
         }
 
@@ -2820,6 +3827,431 @@ struct RemoteServer::Impl {
             return;
         }
 
+        // ---- Wave 2: Finley World Dashboard & Vendors ----
+        if (path == "/api/finley/restock" ||
+            path == "/api/world/restock-vendors" ||
+            path == "/api/world/vendors-restock") {
+            if (engine->RequestRestockAllVendors()) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/finley/relocate") {
+            int32_t spotIndex = -1;
+            if (!TryGetInt32(root, "spotIndex", spotIndex) || spotIndex < 0 || spotIndex >= static_cast<int32_t>(kFinleyRoamingSpotCount)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_spot_index");
+                return;
+            }
+            if (engine->RequestRelocateFinley(spotIndex)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/finley/teleport") {
+            if (engine->RequestTeleportToFinley()) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        // ---- Wave 2: Whispers ----
+        if (path == "/api/whispers/refresh") {
+            engine->RequestRefreshWhispers();
+            SendJsonOk(s);
+            return;
+        }
+
+        if (path == "/api/whispers/unlock-all") {
+            if (engine->RequestUnlockAllWhispers()) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/whispers/teleport") {
+            int32_t idx = -1;
+            if (!TryGetInt32(root, "catalogIndex", idx) || idx < 0) {
+                SendJsonError(s, 400, "Bad Request", "invalid_whisper_index");
+                return;
+            }
+            if (engine->RequestTeleportToWhisper(idx)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        // ---- Wave 2: World Systems (Danos, Time-of-Day, Dynamic Weather) ----
+        if (path == "/api/world/danos-finish") {
+            if (engine->RequestFinishDanosProjects()) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/world/time") {
+            bool any = false;
+            bool ok = true;
+            bool hasHour = false;
+            float hour = 0.0f;
+            bool hasNorm = false;
+            float norm = 0.0f;
+            bool hasPaused = false;
+            bool paused = false;
+
+            if (root.Find("paused")) {
+                if (!TryGetBool(root, "paused", paused)) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_paused");
+                    return;
+                }
+                hasPaused = true;
+            }
+            if (root.Find("hour")) {
+                if (!TryGetFloat(root, "hour", hour)) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_hour");
+                    return;
+                }
+                hour = std::clamp(hour, 0.0f, 24.0f);
+                hasHour = true;
+            } else if (root.Find("normalizedTime")) {
+                if (!TryGetFloat(root, "normalizedTime", norm)) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_normalized_time");
+                    return;
+                }
+                norm = std::clamp(norm, 0.0f, 1.0f);
+                hasNorm = true;
+            } else if (root.Find("preset")) {
+                std::string preset;
+                if (!TryGetString(root, "preset", preset)) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_time_preset");
+                    return;
+                }
+                const std::string p = ToLowerAscii(preset);
+                if (p == "dawn") { norm = 0.25f; hasNorm = true; }
+                else if (p == "noon" || p == "day") { norm = 0.50f; hasNorm = true; }
+                else if (p == "dusk") { norm = 0.75f; hasNorm = true; }
+                else if (p == "night" || p == "midnight") { norm = 0.0f; hasNorm = true; }
+                else {
+                    SendJsonError(s, 400, "Bad Request", "invalid_time_preset");
+                    return;
+                }
+            }
+
+            if (!hasHour && !hasNorm && !hasPaused) {
+                SendJsonError(s, 400, "Bad Request", "missing_time_params");
+                return;
+            }
+            if (hasHour) {
+                any = true;
+                ok = engine->RequestSetTimeOfDayHour(hour) && ok;
+            } else if (hasNorm) {
+                any = true;
+                ok = engine->RequestSetTimeOfDay(norm) && ok;
+            }
+            if (hasPaused) {
+                any = true;
+                ok = engine->RequestSetClockPaused(paused) && ok;
+            }
+            if (any && ok) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/world/weather") {
+            bool hasEnabled = false;
+            bool enabled = true;
+            bool hasPreset = false;
+            int32_t presetId = 0;
+            bool hasChannels = false;
+            WeatherSnapshot target = engine->GetSnapshot().weather;
+
+            if (root.Find("enabled")) {
+                if (!TryGetBool(root, "enabled", enabled)) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_weather_enabled");
+                    return;
+                }
+                hasEnabled = true;
+            }
+            if (const JsonValue* pv = root.Find("preset")) {
+                if (pv->type == JsonValue::Type::Number) {
+                    if (!TryGetInt32(root, "preset", presetId) || presetId < 0 || presetId > 5) {
+                        SendJsonError(s, 400, "Bad Request", "invalid_weather_preset");
+                        return;
+                    }
+                    hasPreset = true;
+                } else if (pv->type == JsonValue::Type::String) {
+                    const std::string p = ToLowerAscii(pv->strVal);
+                    if (p == "auto") presetId = 0;
+                    else if (p == "clear" || p == "sunny") presetId = 1;
+                    else if (p == "rain" || p == "lightrain" || p == "light_rain") presetId = 2;
+                    else if (p == "storm" || p == "heavystorm" || p == "heavy_storm") presetId = 3;
+                    else if (p == "fog" || p == "densefog" || p == "dense_fog") presetId = 4;
+                    else if (p == "plague" || p == "plaguesky" || p == "plague_sky") presetId = 5;
+                    else {
+                        SendJsonError(s, 400, "Bad Request", "invalid_weather_preset");
+                        return;
+                    }
+                    hasPreset = true;
+                } else {
+                    SendJsonError(s, 400, "Bad Request", "invalid_weather_preset");
+                    return;
+                }
+            }
+
+            if (const JsonValue* ch = root.Find("channels")) {
+                if (ch->type != JsonValue::Type::Array || ch->arrVal.size() > 8) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_weather_channels");
+                    return;
+                }
+                float* fields[8] = {
+                    &target.cloudCover, &target.fogginess, &target.plagued, &target.precipitation,
+                    &target.temperature, &target.thunderness, &target.windDirection, &target.windStrength
+                };
+                for (size_t i = 0; i < ch->arrVal.size(); ++i) {
+                    const JsonValue& elem = ch->arrVal[i];
+                    if (elem.type == JsonValue::Type::Null) continue;
+                    double d = 0.0;
+                    if ((elem.type != JsonValue::Type::Number && elem.type != JsonValue::Type::String) ||
+                        !ParseDoubleToken(elem.strVal, d)) {
+                        SendJsonError(s, 400, "Bad Request", "invalid_weather_channels");
+                        return;
+                    }
+                    *fields[i] = std::clamp(static_cast<float>(d), 0.0f, 1.0f);
+                    hasChannels = true;
+                }
+            }
+
+            struct ChanField { const char* name; float WeatherSnapshot::* ptr; float minV; float maxV; };
+            const ChanField namedFields[] = {
+                { "cloudCover",    &WeatherSnapshot::cloudCover,    0.0f, 1.0f },
+                { "fogginess",     &WeatherSnapshot::fogginess,     0.0f, 1.0f },
+                { "plagued",       &WeatherSnapshot::plagued,       0.0f, 1.0f },
+                { "precipitation", &WeatherSnapshot::precipitation, 0.0f, 1.0f },
+                { "temperature",   &WeatherSnapshot::temperature,   0.0f, 1.0f },
+                { "thunderness",   &WeatherSnapshot::thunderness,   0.0f, 1.0f },
+                { "windDirection", &WeatherSnapshot::windDirection, 0.0f, 1.0f },
+                { "windStrength",  &WeatherSnapshot::windStrength,  0.0f, 1.0f },
+            };
+            for (const auto& nf : namedFields) {
+                if (root.Find(nf.name)) {
+                    float val = 0.0f;
+                    if (!TryGetFloat(root, nf.name, val)) {
+                        SendJsonError(s, 400, "Bad Request", "invalid_weather_channel");
+                        return;
+                    }
+                    target.*(nf.ptr) = std::clamp(val, nf.minV, nf.maxV);
+                    hasChannels = true;
+                }
+            }
+
+            if (!hasEnabled && !hasPreset && !hasChannels) {
+                SendJsonError(s, 400, "Bad Request", "missing_weather_params");
+                return;
+            }
+            bool ok = true;
+            if (hasEnabled) {
+                target.dynamicEnabled = enabled;
+                ok = engine->RequestSetWeatherEnabled(enabled) && ok;
+            }
+            if (hasPreset) {
+                ok = engine->RequestSetWeatherPreset(presetId) && ok;
+            }
+            if (hasChannels) {
+                ok = engine->RequestSetWeather(target) && ok;
+            }
+            if (ok) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        // ---- Wave 2: God-Roll Forge ----
+        if (path == "/api/inventory/forge") {
+            ItemRefHandle ref{};
+            if (!TryGetInt32(root, "refIndex", ref.index) ||
+                !TryGetInt32(root, "refVersion", ref.version)) {
+                SendJsonError(s, 400, "Bad Request", "missing_item_ref");
+                return;
+            }
+            int32_t lvl = kMaxItemLevel;
+            int32_t rar = 2;
+            int32_t slots = 2;
+            int32_t links = 0;
+            TryGetInt32(root, "level", lvl);
+            TryGetInt32(root, "rarity", rar);
+            TryGetInt32(root, "potentialGemSlots", slots);
+            TryGetInt32(root, "fusionLinks", links);
+            lvl = std::clamp(lvl, kMinItemLevel, kMaxItemLevel);
+            rar = std::clamp(rar, 0, 3);
+            slots = std::clamp(slots, 0, kMaxPotentialGemSlots);
+            links = std::clamp(links, 0, kMaxFusionLinks);
+
+            std::vector<EditAffixSpec> affixes;
+            if (const JsonValue* arr = root.Find("affixes")) {
+                if (arr->type == JsonValue::Type::Array) {
+                    for (const auto& elem : arr->arrVal) {
+                        if (affixes.size() >= kMaxItemAffixes) break;
+                        if (elem.type != JsonValue::Type::Object) continue;
+                        EditAffixSpec spec{};
+                        TryGetInt64(elem, "guid", spec.guid);
+                        int32_t ex = 0, al = kMaxAffixTier;
+                        if (!TryGetInt32(elem, "exaltStacks", ex)) {
+                            TryGetInt32(elem, "exalt", ex);
+                        }
+                        TryGetInt32(elem, "level", al);
+                        spec.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
+                        spec.level = static_cast<int16_t>(std::clamp(al, kMinAffixTier, kMaxAffixTier));
+                        if (spec.guid != 0) affixes.push_back(spec);
+                    }
+                }
+            }
+            if (engine->RequestForgeGodRoll(ref, static_cast<uint8_t>(lvl), static_cast<uint8_t>(rar),
+                                            static_cast<uint8_t>(slots), static_cast<uint8_t>(links), affixes)) {
+                SendJsonOk(s);
+            } else {
+                SendJsonError(s, 409, "Conflict", "request_rejected");
+            }
+            return;
+        }
+
+        // ---- Wave 2: Build Presets & God-Roll Templates ----
+        if (path == "/api/presets/save") {
+            BuildPreset p;
+            std::string tmp;
+            if (TryGetString(root, "id", tmp)) p.id = tmp;
+            if (TryGetString(root, "nameZh", tmp)) p.nameZh = detail_presets::Utf8ToWide(tmp);
+            if (TryGetString(root, "nameEn", tmp)) p.nameEn = detail_presets::Utf8ToWide(tmp);
+            if (TryGetString(root, "descZh", tmp)) p.descZh = detail_presets::Utf8ToWide(tmp);
+            if (TryGetString(root, "descEn", tmp)) p.descEn = detail_presets::Utf8ToWide(tmp);
+            if (p.nameZh.empty() && !p.nameEn.empty()) p.nameZh = p.nameEn;
+            if (p.nameEn.empty() && !p.nameZh.empty()) p.nameEn = p.nameZh;
+            if (p.nameZh.empty()) {
+                SendJsonError(s, 400, "Bad Request", "missing_preset_name");
+                return;
+            }
+            TryGetBool(root, "hasHeroMeta", p.hasHeroMeta);
+            int32_t i32 = 0;
+            if (TryGetInt32(root, "heroLevel", i32)) p.heroLevel = std::clamp(i32, kMinLevel, kMaxLevel);
+            if (TryGetInt32(root, "activeClassId", i32)) p.activeClassId = std::clamp(i32, 0, kMaxClassId);
+            if (TryGetInt32(root, "gold", i32)) p.gold = std::clamp(i32, 0, kMaxCurrency);
+            TryGetInt64(root, "itemGuid", p.itemGuid);
+            if (TryGetInt32(root, "itemLevel", i32)) p.itemLevel = static_cast<uint8_t>(std::clamp(i32, kMinItemLevel, kMaxItemLevel));
+            if (TryGetInt32(root, "rarity", i32)) p.rarity = static_cast<uint8_t>(std::clamp(i32, 0, 3));
+            if (TryGetInt32(root, "potentialGemSlots", i32)) p.potentialGemSlots = static_cast<uint8_t>(std::clamp(i32, 0, kMaxPotentialGemSlots));
+            if (TryGetInt32(root, "fusionLinks", i32)) p.fusionLinks = static_cast<uint8_t>(std::clamp(i32, 0, kMaxFusionLinks));
+
+            if (const JsonValue* arr = root.Find("affixes")) {
+                if (arr->type == JsonValue::Type::Array) {
+                    for (const auto& elem : arr->arrVal) {
+                        if (p.affixes.size() >= kMaxItemAffixes) break;
+                        if (elem.type != JsonValue::Type::Object) continue;
+                        EditAffixSpec spec{};
+                        TryGetInt64(elem, "guid", spec.guid);
+                        int32_t ex = 0, al = kMaxAffixTier;
+                        if (!TryGetInt32(elem, "exaltStacks", ex)) {
+                            TryGetInt32(elem, "exalt", ex);
+                        }
+                        TryGetInt32(elem, "level", al);
+                        spec.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
+                        spec.level = static_cast<int16_t>(std::clamp(al, kMinAffixTier, kMaxAffixTier));
+                        if (spec.guid != 0) p.affixes.push_back(spec);
+                    }
+                }
+            }
+
+            std::string savedId;
+            if (!PresetsStore::SavePreset(p, &savedId)) {
+                SendJsonError(s, 500, "Internal Server Error", "preset_save_failed");
+                return;
+            }
+            std::string out = "{\"ok\":true,\"id\":";
+            AppendJsonEscaped(out, savedId);
+            out.push_back('}');
+            SendJson(s, 200, "OK", out);
+            return;
+        }
+
+        if (path == "/api/presets/delete") {
+            std::string id;
+            if (!TryGetString(root, "id", id) || id.empty()) {
+                SendJsonError(s, 400, "Bad Request", "missing_preset_id");
+                return;
+            }
+            if (id.rfind("builtin_", 0) == 0) {
+                SendJsonError(s, 409, "Conflict", "cannot_delete_builtin");
+                return;
+            }
+            if (!PresetsStore::DeletePreset(id)) {
+                SendJsonError(s, 404, "Not Found", "preset_not_found");
+                return;
+            }
+            SendJsonOk(s);
+            return;
+        }
+
+        if (path == "/api/presets/apply") {
+            std::string id;
+            if (!TryGetString(root, "id", id) || id.empty()) {
+                SendJsonError(s, 400, "Bad Request", "missing_preset_id");
+                return;
+            }
+            BuildPreset p;
+            if (!PresetsStore::LoadPreset(id, p)) {
+                SendJsonError(s, 404, "Not Found", "preset_not_found");
+                return;
+            }
+
+            bool applyHeroMeta = false;
+            TryGetBool(root, "applyHeroMeta", applyHeroMeta);
+            bool appliedLevel = false;
+            bool appliedGold = false;
+            bool forged = false;
+            bool given = false;
+            bool ok = true;
+
+            if (applyHeroMeta && p.hasHeroMeta) {
+                appliedLevel = engine->RequestSetLevel(p.heroLevel);
+                ok = ok && appliedLevel;
+                if (p.gold > 0) {
+                    appliedGold = engine->RequestSetGold(p.gold);
+                    ok = ok && appliedGold;
+                }
+            }
+
+            int32_t refIdx = 0, refVer = 0;
+            const bool hasRef = TryGetInt32(root, "refIndex", refIdx) &&
+                                TryGetInt32(root, "refVersion", refVer);
+            if (hasRef) {
+                ItemRefHandle ref{refIdx, refVer};
+                forged = engine->RequestForgeGodRoll(ref, p.itemLevel, p.rarity,
+                                                     p.potentialGemSlots, p.fusionLinks, p.affixes);
+                ok = ok && forged;
+            } else if (p.itemGuid != 0) {
+                GiveItemRequest g{};
+                g.itemGuid = p.itemGuid;
+                g.category = FindItemCatByGuid(p.itemGuid);
+                g.count = 1;
+                g.overrideLevel = true;
+                g.level = p.itemLevel;
+                g.overrideRarity = true;
+                g.rarity = p.rarity;
+                given = engine->RequestGiveItem(g);
+                ok = ok && given;
+            }
+
+            if (!ok) {
+                SendJsonError(s, 409, "Conflict", "request_rejected");
+                return;
+            }
+            std::string out = "{\"ok\":true,\"id\":";
+            AppendJsonEscaped(out, p.id);
+            out += ",\"applied\":{\"level\":";
+            AppendJsonBool(out, appliedLevel);
+            out += ",\"gold\":";
+            AppendJsonBool(out, appliedGold);
+            out += ",\"forged\":";
+            AppendJsonBool(out, forged);
+            out += ",\"given\":";
+            AppendJsonBool(out, given);
+            out += "}}";
+            SendJson(s, 200, "OK", out);
+            return;
+        }
+
         SendJsonError(s, 404, "Not Found", "route_not_found");
     }
 
@@ -2855,6 +4287,8 @@ struct RemoteServer::Impl {
             HandleApiInfo(s, req);
         } else if (req.method == "GET" && req.path.rfind("/api/assets/", 0) == 0) {
             HandleApiAssets(s, req);
+        } else if (req.method == "GET" && req.path.rfind("/api/asset/", 0) == 0) {
+            HandleApiAssetByName(s, req);
         } else if (req.method == "GET" && req.path == "/api/catalog/items") {
             std::call_once(itemsOnce, [this]() { itemsJson = BuildItemsCatalogJson(); });
             SendHttpResponse(s, 200, "OK", "application/json; charset=utf-8",
@@ -2870,6 +4304,18 @@ struct RemoteServer::Impl {
             SendHttpResponse(s, 200, "OK", "application/json; charset=utf-8",
                              classesJson.data(), classesJson.size(), true,
                              "Cache-Control: public, max-age=3600\r\n");
+        } else if (req.method == "GET" && req.path == "/api/catalog/finley") {
+            std::call_once(finleyOnce, [this]() { finleyJson = BuildFinleyCatalogJson(); });
+            SendHttpResponse(s, 200, "OK", "application/json; charset=utf-8",
+                             finleyJson.data(), finleyJson.size(), true,
+                             "Cache-Control: public, max-age=3600\r\n");
+        } else if (req.method == "GET" && req.path == "/api/catalog/whispers") {
+            std::call_once(whispersOnce, [this]() { whispersJson = BuildWhispersCatalogJson(); });
+            SendHttpResponse(s, 200, "OK", "application/json; charset=utf-8",
+                             whispersJson.data(), whispersJson.size(), true,
+                             "Cache-Control: public, max-age=3600\r\n");
+        } else if (req.method == "GET" && req.path == "/api/presets") {
+            SendJson(s, 200, "OK", BuildPresetsListJson());
         } else if (req.method == "GET" && req.path == "/api/snapshot") {
             const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
             const std::string json = SerializeSnapshot(snap, true);

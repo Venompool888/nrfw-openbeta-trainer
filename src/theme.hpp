@@ -22,6 +22,7 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace trainer::theme {
@@ -36,6 +37,7 @@ inline constexpr COLORREF kBgRowAlt        = RGB(0x17, 0x15, 0x13); // #171513 s
 inline constexpr COLORREF kBgRowSelected   = RGB(0x29, 0x23, 0x19); // #292319 warm torchlit umber selection
 inline constexpr COLORREF kBgPopover       = RGB(0x22, 0x1E, 0x1A); // #221E1A floating inline popover surface
 inline constexpr COLORREF kBgSubtleStrip   = RGB(0x17, 0x15, 0x13); // #171513 quiet borderless whisper/toast strip
+inline constexpr COLORREF kBgPlagueTint    = RGB(0x26, 0x1C, 0x30); // #261C30 subtle amethyst wash for Pestilence badges
 
 inline constexpr COLORREF kBorderWindow    = RGB(0x26, 0x22, 0x1E); // #26221E calm outer OS frame hairline
 inline constexpr COLORREF kBorderSubtle    = RGB(0x28, 0x24, 0x20); // #282420 ultra-soft recessed hairline (used sparingly)
@@ -45,11 +47,16 @@ inline constexpr COLORREF kBorderGold      = RGB(0x8C, 0x72, 0x44); // #8C7244 m
 inline constexpr COLORREF kAccentGold      = RGB(0xCF, 0xA6, 0x5B); // #CFA65B antique Cerim gold (focal points only)
 inline constexpr COLORREF kAccentGoldHover = RGB(0xDF, 0xB9, 0x6F); // #DFB96F soft brightened gold
 inline constexpr COLORREF kAccentGoldDim   = RGB(0x2F, 0x26, 0x19); // #2F2619 subtle warm brass wash
+inline constexpr COLORREF kAccentPlague    = RGB(0xB8, 0x7F, 0xD6); // #B87FD6 amethyst plague / corruption accent
+inline constexpr COLORREF kAccentCyan      = RGB(0x76, 0xE7, 0xCE); // #76E7CE unlocked Whisper / reusable cyan
+inline constexpr COLORREF kAccentSage      = RGB(0x63, 0xAD, 0x77); // #63AD77 open / safe sage green
+inline constexpr COLORREF kAccentAmber     = RGB(0xE5, 0xB8, 0x60); // #E5B860 amber caution / countdown
 inline constexpr COLORREF kTextSection     = RGB(0xDC, 0xD2, 0xC1); // #DCD2C1 calm champagne-ivory card heading
 
 inline constexpr COLORREF kTextPrimary     = RGB(0xE8, 0xE0, 0xD2); // #E8E0D2 soft warm ivory (low-fatigue primary)
 inline constexpr COLORREF kTextSecondary   = RGB(0xA3, 0x98, 0x89); // #A39889 calm weathered stone
-inline constexpr COLORREF kTextMuted       = RGB(0x73, 0x6A, 0x5F); // #736A5F quiet ash hint text
+inline constexpr COLORREF kTextMutedLift   = RGB(0x8A, 0x80, 0x72); // #8A8072 WCAG AA (4.56:1 on #1A1816) active hint/caption
+inline constexpr COLORREF kTextMuted       = RGB(0x73, 0x6A, 0x5F); // #736A5F quiet ash hint text (decorative/disabled)
 inline constexpr COLORREF kTextDark        = RGB(0x14, 0x11, 0x0D); // #14110D crisp deep-obsidian ink on burnished brass CTA
 inline constexpr COLORREF kTextAlert       = RGB(0xDF, 0x80, 0x80); // #DF8080 calm muted crimson alert text
 
@@ -57,10 +64,13 @@ inline constexpr COLORREF kTextAlert       = RGB(0xDF, 0x80, 0x80); // #DF8080 c
 inline constexpr COLORREF kBarTrack         = RGB(0x12, 0x10, 0x0E);
 inline constexpr COLORREF kHpColor          = RGB(0xBD, 0x46, 0x44);
 inline constexpr COLORREF kHpHighlight      = RGB(0xD6, 0x5F, 0x5B);
+inline constexpr COLORREF kHpTrail          = RGB(0xE8, 0xC6, 0xB0); // trailing damage-delta ghost
 inline constexpr COLORREF kStaminaColor     = RGB(0x55, 0x9B, 0x61);
 inline constexpr COLORREF kStaminaHighlight = RGB(0x70, 0xB4, 0x7B);
+inline constexpr COLORREF kStaminaTrail     = RGB(0xC8, 0xE0, 0xCC);
 inline constexpr COLORREF kFocusColor       = RGB(0xC9, 0x97, 0x44); // warm burnished amber matching official focus bar
 inline constexpr COLORREF kFocusHighlight   = RGB(0xDF, 0xB2, 0x62);
+inline constexpr COLORREF kFocusTrail       = RGB(0xF0, 0xD5, 0x9C);
 
 // Status Indicators (softened for long-session eye comfort)
 inline constexpr COLORREF kStatusConnected = RGB(0x63, 0xAD, 0x77);
@@ -559,6 +569,228 @@ inline void DrawSleekStatusBar(
     }
     RECT fillRc = { trackRc.left, trackRc.top, trackRc.left + fillW, trackRc.bottom };
     DrawRoundRect(hdc, fillRc, rad, fillCol, CLR_INVALID, 0);
+}
+
+inline void AlphaRoundRect(HDC hdc, const RECT& rc, int radius, COLORREF color, BYTE alpha) noexcept {
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0 || alpha == 0) return;
+    HRGN rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, radius * 2, radius * 2);
+    if (!rgn) {
+        AlphaFillRect(hdc, rc, color, alpha);
+        return;
+    }
+    int saved = SaveDC(hdc);
+    SelectClipRgn(hdc, rgn);
+    AlphaFillRect(hdc, rc, color, alpha);
+    RestoreDC(hdc, saved);
+    DeleteObject(rgn);
+}
+
+inline void DrawPillBadge(HDC hdc, const RECT& rc, const wchar_t* text, HFONT font,
+                          COLORREF bg, COLORREF fg, COLORREF border = CLR_INVALID, int radius = 0) noexcept {
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return;
+    const int h = rc.bottom - rc.top;
+    const int rad = (radius > 0) ? radius : std::max(4, h / 2);
+    DrawRoundRect(hdc, rc, rad, bg, border, (border != CLR_INVALID) ? 1 : 0);
+    if (text && text[0] != L'\0') {
+        DrawTextStyled(hdc, text, rc, font, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+}
+
+// Smooth translucent concentric ring drawn via 32bpp premultiplied DIBSection (zero aliasing)
+inline void DrawAlphaRing(HDC hdc, int cx, int cy, float radius, float thickness, COLORREF color, BYTE alpha) noexcept {
+    if (radius <= 1.0f || thickness <= 0.25f || alpha == 0) return;
+    const int pad = static_cast<int>(radius + thickness + 2.0f);
+    const int dim = pad * 2 + 1;
+    if (dim <= 0 || dim > 512) return;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth       = dim;
+    bmi.bmiHeader.biHeight      = -dim;
+    bmi.bmiHeader.biPlanes      = 1;
+    bmi.bmiHeader.biBitCount    = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    uint32_t* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        return;
+    }
+
+    const float halfT = thickness * 0.5f;
+    const float cr = static_cast<float>(GetRValue(color));
+    const float cg = static_cast<float>(GetGValue(color));
+    const float cb = static_cast<float>(GetBValue(color));
+    const float baseA = static_cast<float>(alpha) / 255.0f;
+
+    for (int y = 0; y < dim; ++y) {
+        const float dy = static_cast<float>(y - pad);
+        uint32_t* row = bits + y * dim;
+        for (int x = 0; x < dim; ++x) {
+            const float dx = static_cast<float>(x - pad);
+            const float d = std::sqrt(dx * dx + dy * dy);
+            const float edgeDist = std::fabs(d - radius);
+            if (edgeDist <= halfT + 1.0f) {
+                float cov = std::clamp(halfT + 0.5f - edgeDist, 0.0f, 1.0f);
+                float a = cov * baseA;
+                uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
+                uint32_t ri = static_cast<uint32_t>(cr * a + 0.5f);
+                uint32_t gi = static_cast<uint32_t>(cg * a + 0.5f);
+                uint32_t bi = static_cast<uint32_t>(cb * a + 0.5f);
+                row[x] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
+            } else {
+                row[x] = 0;
+            }
+        }
+    }
+
+    HDC srcDc = CreateCompatibleDC(hdc);
+    if (srcDc) {
+        HGDIOBJ old = SelectObject(srcDc, bmp);
+        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        AlphaBlend(hdc, cx - pad, cy - pad, dim, dim, srcDc, 0, 0, dim, dim, bf);
+        SelectObject(srcDc, old);
+        DeleteDC(srcDc);
+    }
+    DeleteObject(bmp);
+}
+
+// Smooth translucent filled glow circle via 32bpp premultiplied DIBSection
+inline void DrawAlphaGlowDisc(HDC hdc, int cx, int cy, float radius, COLORREF color, BYTE centerAlpha) noexcept {
+    if (radius <= 1.0f || centerAlpha == 0) return;
+    const int pad = static_cast<int>(radius + 2.0f);
+    const int dim = pad * 2 + 1;
+    if (dim <= 0 || dim > 512) return;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth       = dim;
+    bmi.bmiHeader.biHeight      = -dim;
+    bmi.bmiHeader.biPlanes      = 1;
+    bmi.bmiHeader.biBitCount    = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    uint32_t* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        return;
+    }
+
+    const float cr = static_cast<float>(GetRValue(color));
+    const float cg = static_cast<float>(GetGValue(color));
+    const float cb = static_cast<float>(GetBValue(color));
+    const float baseA = static_cast<float>(centerAlpha) / 255.0f;
+    const float invR = 1.0f / radius;
+
+    for (int y = 0; y < dim; ++y) {
+        const float dy = static_cast<float>(y - pad);
+        uint32_t* row = bits + y * dim;
+        for (int x = 0; x < dim; ++x) {
+            const float dx = static_cast<float>(x - pad);
+            const float t = std::sqrt(dx * dx + dy * dy) * invR;
+            if (t < 1.0f) {
+                float falloff = (1.0f - t);
+                float a = falloff * falloff * baseA;
+                uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
+                uint32_t ri = static_cast<uint32_t>(cr * a + 0.5f);
+                uint32_t gi = static_cast<uint32_t>(cg * a + 0.5f);
+                uint32_t bi = static_cast<uint32_t>(cb * a + 0.5f);
+                row[x] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
+            } else {
+                row[x] = 0;
+            }
+        }
+    }
+
+    HDC srcDc = CreateCompatibleDC(hdc);
+    if (srcDc) {
+        HGDIOBJ old = SelectObject(srcDc, bmp);
+        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        AlphaBlend(hdc, cx - pad, cy - pad, dim, dim, srcDc, 0, 0, dim, dim, bf);
+        SelectObject(srcDc, old);
+        DeleteDC(srcDc);
+    }
+    DeleteObject(bmp);
+}
+
+// Smooth anti-aliased CW circular countdown / progress ring starting at 12 o'clock
+inline void DrawProgressRing(HDC hdc, int cx, int cy, float radius, float thickness,
+                             float progress, COLORREF trackCol, COLORREF arcCol, BYTE trackAlpha = 140) noexcept {
+    if (radius <= 2.0f || thickness <= 0.5f) return;
+    progress = std::clamp(progress, 0.0f, 1.0f);
+    const int pad = static_cast<int>(radius + thickness + 2.0f);
+    const int dim = pad * 2 + 1;
+    if (dim <= 0 || dim > 512) return;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth       = dim;
+    bmi.bmiHeader.biHeight      = -dim;
+    bmi.bmiHeader.biPlanes      = 1;
+    bmi.bmiHeader.biBitCount    = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    uint32_t* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        return;
+    }
+
+    const float halfT = thickness * 0.5f;
+    const float tr = static_cast<float>(GetRValue(trackCol));
+    const float tg = static_cast<float>(GetGValue(trackCol));
+    const float tb = static_cast<float>(GetBValue(trackCol));
+    const float taBase = static_cast<float>(trackAlpha) / 255.0f;
+
+    const float ar = static_cast<float>(GetRValue(arcCol));
+    const float ag = static_cast<float>(GetGValue(arcCol));
+    const float ab = static_cast<float>(GetBValue(arcCol));
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    constexpr float kHalfPi = 1.57079632679489661923f;
+    const float arcAngle = progress * kTwoPi;
+
+    for (int y = 0; y < dim; ++y) {
+        const float dy = static_cast<float>(y - pad);
+        uint32_t* row = bits + y * dim;
+        for (int x = 0; x < dim; ++x) {
+            const float dx = static_cast<float>(x - pad);
+            const float d = std::sqrt(dx * dx + dy * dy);
+            const float edgeDist = std::fabs(d - radius);
+            if (edgeDist <= halfT + 1.0f) {
+                const float cov = std::clamp(halfT + 0.5f - edgeDist, 0.0f, 1.0f);
+                // Angle CW from 12 o'clock (dx=0, dy=-1)
+                float ang = std::atan2(dy, dx) + kHalfPi;
+                if (ang < 0.0f) ang += kTwoPi;
+                const bool inArc = (progress >= 0.999f) || (progress > 0.001f && ang <= arcAngle);
+                const float a = cov * (inArc ? 1.0f : taBase);
+                const float rr = inArc ? ar : tr;
+                const float gg = inArc ? ag : tg;
+                const float bb = inArc ? ab : tb;
+                uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
+                uint32_t ri = static_cast<uint32_t>(rr * a + 0.5f);
+                uint32_t gi = static_cast<uint32_t>(gg * a + 0.5f);
+                uint32_t bi = static_cast<uint32_t>(bb * a + 0.5f);
+                row[x] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
+            } else {
+                row[x] = 0;
+            }
+        }
+    }
+
+    HDC srcDc = CreateCompatibleDC(hdc);
+    if (srcDc) {
+        HGDIOBJ old = SelectObject(srcDc, bmp);
+        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        AlphaBlend(hdc, cx - pad, cy - pad, dim, dim, srcDc, 0, 0, dim, dim, bf);
+        SelectObject(srcDc, old);
+        DeleteDC(srcDc);
+    }
+    DeleteObject(bmp);
 }
 
 } // namespace trainer::theme

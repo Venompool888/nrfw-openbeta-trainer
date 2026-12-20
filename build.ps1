@@ -101,6 +101,12 @@ function Invoke-TrainerFixture([string]$FixtureName) {
         (Join-Path $SrcDir "item_catalog.cpp"),
         (Join-Path $SrcDir "shortcut_catalog.cpp")
     )
+    foreach ($optCat in @("finley_catalog.cpp", "whisper_catalog.cpp")) {
+        $optPath = Join-Path $SrcDir $optCat
+        if (Test-Path $optPath) {
+            $TestSources += $optPath
+        }
+    }
     if ($FixtureName -eq "shortcut_ui") {
         $TestSources += @((Join-Path $SrcDir "remote_server.cpp"), (Join-Path $SrcDir "asset_loader.cpp"),
                           "-lgdi32", "-lcomctl32", "-ldwmapi", "-luxtheme", "-lmsimg32", "-lwindowscodecs")
@@ -190,6 +196,8 @@ foreach ($optional in @(
     "updater.cpp",
     "item_catalog.cpp",
     "shortcut_catalog.cpp",
+    "finley_catalog.cpp",
+    "whisper_catalog.cpp",
     "asset_manifest.cpp",
     "asset_loader.cpp",
     "remote_server.cpp",

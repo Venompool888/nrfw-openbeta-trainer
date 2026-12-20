@@ -165,3 +165,162 @@ NrfwToggleUpdate:
     pop rbx
     ret
 NrfwToggleUpdateEnd:
+
+// Wave 2 QoL toggle updater (self-contained, position-independent, no relocations).
+// Separate from NrfwToggleUpdate so BridgeToggles[6] stays 100% ABI-compatible.
+// Win64: rcx = BridgeQolToggles*, rdx = live Frame*. Called under inHookCount.
+// Supports uint16_t component offsets (needed for HeroComponent.DebugFlags at +0xCA8).
+.globl NrfwQolToggleUpdate
+.globl NrfwQolToggleUpdateEnd
+NrfwQolToggleUpdate:
+    push rbx
+    push rsi
+    push rdi
+    sub rsp, 48                         // shadow space + PID / block index
+    mov rbx, rcx
+    mov rsi, rdx
+    mov r11d, [rbx]                     // requested
+    test r11d, r11d
+    jz .Lqframe
+
+    // Validate trainer HWND + PID + TID (same crash/taskkill safety invariant).
+    mov rcx, [rbx + 16]
+    lea rdx, [rsp + 32]
+    call qword ptr [rbx + 8]            // GetWindowThreadProcessId
+    cmp eax, [rbx + 28]
+    jne .Lqexpired
+    mov eax, [rsp + 32]
+    cmp eax, [rbx + 24]
+    jne .Lqexpired
+    mov r11d, [rbx]
+    jmp .Lqframe
+.Lqexpired:
+    xor r11d, r11d
+    mov [rbx], r11d                     // latch off for BOTH frames
+.Lqframe:
+    xor eax, eax
+    cmp byte ptr [rsi + 0x18], 0
+    sete al                             // 0 = Verified, 1 = Predicted
+    cmp [rbx + 40 + rax*8], rsi
+    jne .Lqreturn
+    lea rdi, [rbx + 4 + rax]            // per-frame owned bits
+    mov eax, [rbx + 32]                 // EntityRef.Index
+    cmp dword ptr [rsi + 0x94], 1048576
+    ja .Lqreturn
+    cmp eax, [rsi + 0x94]
+    jae .Lqreturn
+    mov rdx, [rsi + 0xA0]
+    test rdx, rdx
+    jz .Lqreturn
+    shl rax, 4
+    mov ecx, [rdx + rax + 4]            // EntityRef.Version
+    cmp ecx, [rbx + 36]
+    je .Lqentity
+    test ecx, ecx                       // only retire on a different LIVE entity
+    jns .Lqreturn
+    mov byte ptr [rdi], 0
+    jmp .Lqreturn
+.Lqentity:
+    mov ecx, [rsi + 0xBC]               // component mask shift
+    cmp ecx, 16
+    ja .Lqreturn
+    mov rdx, [rsi + 0xB0]
+    test rdx, rdx
+    jz .Lqreturn
+    mov eax, [rbx + 32]
+    shl rax, cl
+    lea rdx, [rdx + rax*8]
+    mov [rsp + 40], rdx                 // start of this hero's mask words
+    lea r8, [rbx + 56]                  // QolToggleField[5]
+.Lqfield:
+    movzx r10d, byte ptr [r8 + 7]       // request bit
+    mov al, [rdi]
+    or al, r11b
+    test al, r10b
+    jz .Lqnext
+
+    mov eax, [r8]                       // componentId
+    test eax, eax
+    jle .Lqnext
+    cmp eax, [rsi + 0xD0]
+    jae .Lqnext
+    mov rdx, [rsp + 40]
+    bt qword ptr [rdx], rax
+    jnc .Lqnext
+    mov r9, [rsi + 0xC8]
+    test r9, r9
+    jz .Lqnext
+    imul ecx, eax, 0x60
+    add r9, rcx
+    cmp [r9], eax
+    jne .Lqnext
+    test byte ptr [r9 + 8], 1           // no singleton components
+    jnz .Lqnext
+    movzx ecx, word ptr [r8 + 4]        // uint16_t offset (e.g. 0xCA8)
+    cmp [r9 + 4], ecx                   // stride must include the target byte
+    jle .Lqnext
+    cmp dword ptr [r9 + 0x14], 0
+    jl .Lqnext
+    mov rdx, [r9 + 0x18]
+    test rdx, rdx
+    jz .Lqnext
+    mov eax, [rbx + 32]
+    movzx eax, word ptr [rdx + rax*2]
+    cmp eax, 0xFFFF
+    je .Lqnext
+    mov ecx, [r9 + 0x0C]
+    test ecx, ecx
+    jle .Lqnext
+    xor edx, edx
+    div ecx                             // eax = block, edx = slot
+    cmp eax, [r9 + 0x40]
+    jge .Lqnext
+    mov [rsp + 36], eax
+    mov rcx, [r9 + 0x38]
+    test rcx, rcx
+    jz .Lqnext
+    mov rcx, [rcx + rax*8]
+    test rcx, rcx
+    jz .Lqnext
+    mov rax, [rbx + 32]
+    cmp [rcx + rdx*8], rax              // dense slot still belongs to this hero
+    jne .Lqnext
+    imul edx, [r9 + 4]
+    add edx, [r9 + 0x14]
+    add rcx, rdx
+    movzx eax, word ptr [r8 + 4]        // uint16_t offset
+    add rcx, rax
+    mov al, [r8 + 6]                    // mask byte
+
+    test r11b, r10b
+    jz .Lqrelease
+    test [rcx], al
+    jnz .Lqnext                         // already set: never claim game-owned bits
+    or [rdi], r10b
+    lock or [rcx], al
+    jmp .Lqdirty
+.Lqrelease:
+    not r10b
+    and [rdi], r10b
+    not al
+    lock and [rcx], al                  // clear only trainer-owned bits
+.Lqdirty:
+    cmp byte ptr [r9 + 0x5D], 0
+    je .Lqnext
+    mov rcx, [r9 + 0x48]
+    test rcx, rcx
+    jz .Lqnext
+    mov eax, [rsp + 36]
+    lock bts qword ptr [rcx], rax
+.Lqnext:
+    add r8, 8
+    lea rax, [rbx + 96]
+    cmp r8, rax
+    jb .Lqfield
+.Lqreturn:
+    add rsp, 48
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+NrfwQolToggleUpdateEnd:

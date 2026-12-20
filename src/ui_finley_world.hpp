@@ -1,0 +1,1358 @@
+// ============================================================================
+// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+//                    https://pan.quark.cn/s/1815c6081126
+// Free non-commercial sharing & derivative works are permitted ONLY if 100%
+// free with full MoonKnight / Venompool888 attribution preserved. Commercial
+// use, monetization, resale, paid bundling, or removing author attribution
+// (manually or via automated/AI tools) is strictly prohibited.
+// See LICENSE and NOTICE in the repository root.
+// ============================================================================
+#pragma once
+
+#include "asset_loader.hpp"
+#include "asset_manifest.hpp"
+#include "finley_catalog.hpp"
+#include "i18n.hpp"
+#include "item_catalog.hpp"
+#include "moonknight_venompool_provenance.hpp"
+#include "theme.hpp"
+#include "trainer_api.hpp"
+#include "whisper_catalog.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace trainer {
+
+class FinleyWorldView {
+public:
+    enum class ActionKind : uint8_t {
+        None = 0,
+        RestockAll,
+        SetTimeNormalized,
+        ToggleClockPause,
+        SetWeatherPreset,
+        ToggleDynamicWeather,
+        ShowInfoToast,
+    };
+
+    struct ActionEvent {
+        ActionKind kind = ActionKind::None;
+        float floatVal = 0.0f;
+        int32_t intVal = 0;
+        bool boolVal = false;
+        std::wstring toastMsg;
+        bool toastOk = true;
+    };
+
+    struct HitRect {
+        enum Kind : uint8_t {
+            None = 0,
+            BtnRestock,
+            BtnRelocateInfo,
+            BtnTeleportInfo,
+            SpotChip,
+            OfferFilter,
+            LayerWhispers,
+            LayerFinley,
+            LayerPlague,
+            MapZoomIn,
+            MapZoomOut,
+            MapZoomReset,
+            MapArea,
+            MapPin,
+            InsetChip,
+            TimeChip,
+            TimeSlider,
+            ClockPause,
+            WeatherAuto,
+            WeatherChip,
+            StripRestock,
+        };
+        Kind kind = None;
+        RECT rc{};
+        int32_t id = 0;
+    };
+
+    struct MapPinInfo {
+        enum PinKind : uint8_t { FinleySpot = 0, Whisper = 1, Hero = 2, Plague = 3 };
+        PinKind kind = Whisper;
+        int32_t id = 0;
+        int sx = 0, sy = 0;
+        bool active = false;
+        bool unlocked = false;
+        bool underground = false;
+        float wx = 0.0f, wy = 0.0f, wz = 0.0f;
+        std::wstring name;
+        std::wstring region;
+        std::wstring tip;
+    };
+
+    void SetBounds(const RECT& areaRc) noexcept { area_ = areaRc; }
+    void SelectFinleySpot(int32_t idx) noexcept { inspectedSpot_ = std::clamp(idx, -1, 6); }
+    void SelectWhisperId(int32_t id) noexcept { selectedWhisperId_ = id; }
+    void ResetMapView() noexcept { mapZoom_ = 1.0f; mapPanX_ = -0.02f; mapPanY_ = 0.04f; ClampMapPan(); }
+
+    void FocusWorldPoint(float wx, float wz, float zoom = 1.9f) noexcept {
+        float u = 0.5f, v = 0.5f;
+        nrfw::ProjectWorldToMapUv(wx, wz, u, v);
+        if (!nrfw::IsMapUvOnSurface(u, v)) return;
+        mapZoom_ = std::clamp(zoom, 1.0f, 4.0f);
+        mapPanX_ = 0.5f - u;
+        mapPanY_ = 0.5f - v;
+        ClampMapPan();
+    }
+
+    bool OnMouseMove(int mx, int my, const nrfw::LiveSnapshot& snap, bool isEn) noexcept {
+        bool dirty = false;
+        if (draggingMap_) {
+            const int mw = std::max(1, static_cast<int>(mapCanvasRc_.right - mapCanvasRc_.left));
+            const int mh = std::max(1, static_cast<int>(mapCanvasRc_.bottom - mapCanvasRc_.top));
+            const float dx = static_cast<float>(mx - dragStartX_) / (static_cast<float>(mw) * mapZoom_);
+            const float dy = static_cast<float>(my - dragStartY_) / (static_cast<float>(mh) * mapZoom_);
+            mapPanX_ = dragStartPanX_ + dx;
+            mapPanY_ = dragStartPanY_ + dy;
+            ClampMapPan();
+            return true;
+        }
+
+        if (draggingTimeSlider_) {
+            float t = ComputeTimeSliderValue(mx);
+            hoverTimePreview_ = t;
+            return true;
+        }
+
+        const int prevHit = hoveredHitIdx_;
+        hoveredHitIdx_ = FindHit(mx, my);
+        if (hoveredHitIdx_ != prevHit) dirty = true;
+
+        // Check pin hover inside map canvas
+        const int prevPin = hoveredPinIdx_;
+        hoveredPinIdx_ = -1;
+        if (PtInRect(&mapCanvasRc_, { mx, my })) {
+            int bestD2 = 16 * 16;
+            for (size_t i = 0; i < pins_.size(); ++i) {
+                if (pins_[i].kind == MapPinInfo::Hero) continue;
+                const int dx = mx - pins_[i].sx;
+                const int dy = my - pins_[i].sy;
+                const int d2 = dx * dx + dy * dy;
+                const int r = (pins_[i].kind == MapPinInfo::FinleySpot) ? 18 : 13;
+                if (d2 <= r * r && d2 < bestD2) {
+                    bestD2 = d2;
+                    hoveredPinIdx_ = static_cast<int>(i);
+                }
+            }
+        }
+        if (hoveredPinIdx_ != prevPin) dirty = true;
+        (void)snap; (void)isEn;
+        return dirty;
+    }
+
+    bool OnMouseLeave() noexcept {
+        bool dirty = (hoveredHitIdx_ != -1 || hoveredPinIdx_ != -1);
+        hoveredHitIdx_ = -1;
+        hoveredPinIdx_ = -1;
+        draggingMap_ = false;
+        draggingTimeSlider_ = false;
+        return dirty;
+    }
+
+    bool OnMouseWheel(int mx, int my, int delta) noexcept {
+        if (PtInRect(&offersListRc_, { mx, my })) {
+            const int step = (delta > 0) ? -54 : 54;
+            const int next = std::clamp(offersScrollY_ + step, 0, offersMaxScroll_);
+            if (next != offersScrollY_) {
+                offersScrollY_ = next;
+                return true;
+            }
+            return false;
+        }
+        if (PtInRect(&mapCanvasRc_, { mx, my })) {
+            const float factor = (delta > 0) ? 1.22f : (1.0f / 1.22f);
+            const float newZoom = std::clamp(mapZoom_ * factor, 1.0f, 4.0f);
+            if (std::fabs(newZoom - mapZoom_) < 0.001f) return false;
+            // Zoom centered slightly toward mouse cursor
+            const float mw = std::max(1.0f, static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left));
+            const float mh = std::max(1.0f, static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top));
+            const float nx = (static_cast<float>(mx - mapCanvasRc_.left) / mw) - 0.5f;
+            const float ny = (static_cast<float>(my - mapCanvasRc_.top) / mh) - 0.5f;
+            const float ratio = 1.0f / mapZoom_ - 1.0f / newZoom;
+            mapPanX_ -= nx * ratio;
+            mapPanY_ -= ny * ratio;
+            mapZoom_ = newZoom;
+            ClampMapPan();
+            return true;
+        }
+        return false;
+    }
+
+    ActionEvent OnLButtonDown(int mx, int my, const nrfw::LiveSnapshot& snap, bool isEn) noexcept {
+        ActionEvent ev;
+
+        // Check Time slider first
+        if (PtInRect(&timeSliderRc_, { mx, my }) && snap.realmTime.available) {
+            draggingTimeSlider_ = true;
+            hoverTimePreview_ = ComputeTimeSliderValue(mx);
+            ev.kind = ActionKind::SetTimeNormalized;
+            ev.floatVal = hoverTimePreview_;
+            return ev;
+        }
+
+        // Check non-map buttons / chips first
+        for (const auto& h : hits_) {
+            if (!PtInRect(&h.rc, { mx, my })) continue;
+            switch (h.kind) {
+                case HitRect::BtnRestock:
+                case HitRect::StripRestock:
+                    ev.kind = ActionKind::RestockAll;
+                    return ev;
+                case HitRect::BtnRelocateInfo:
+                    ev.kind = ActionKind::ShowInfoToast;
+                    ev.toastOk = true;
+                    ev.toastMsg = isEn
+                        ? L"Finley relocate is DEFER (read-only until live streaming-node verification)"
+                        : L"芬利强行换位为只读/DEFER（需等待实机流式节点校验，避免存档损坏）";
+                    return ev;
+                case HitRect::BtnTeleportInfo:
+                    ev.kind = ActionKind::ShowInfoToast;
+                    ev.toastOk = true;
+                    ev.toastMsg = isEn
+                        ? L"Cross-chunk raw Transform3D warp is unsafe (DEFER) — use landmark hint on map"
+                        : L"跨区块强传易掉虚空已禁用（DEFER），请参考右侧地图地标与最近低语";
+                    return ev;
+                case HitRect::SpotChip:
+                    inspectedSpot_ = h.id;
+                    if (const auto* spots = nrfw::GetFinleySpots(); spots && h.id >= 0 && h.id < 7) {
+                        if (!spots[h.id].isUnderground && !spots[h.id].isInterior) {
+                            FocusWorldPoint(spots[h.id].x, spots[h.id].z, std::max(1.5f, mapZoom_));
+                        }
+                    }
+                    return ev;
+                case HitRect::OfferFilter:
+                    offerFilter_ = h.id;
+                    offersScrollY_ = 0;
+                    return ev;
+                case HitRect::LayerWhispers:
+                    showWhispers_ = !showWhispers_;
+                    return ev;
+                case HitRect::LayerFinley:
+                    showFinley_ = !showFinley_;
+                    return ev;
+                case HitRect::LayerPlague:
+                    showPlague_ = !showPlague_;
+                    return ev;
+                case HitRect::MapZoomIn:
+                    mapZoom_ = std::clamp(mapZoom_ * 1.28f, 1.0f, 4.0f);
+                    ClampMapPan();
+                    return ev;
+                case HitRect::MapZoomOut:
+                    mapZoom_ = std::clamp(mapZoom_ / 1.28f, 1.0f, 4.0f);
+                    ClampMapPan();
+                    return ev;
+                case HitRect::MapZoomReset:
+                    ResetMapView();
+                    return ev;
+                case HitRect::InsetChip: {
+                    const bool isFinleyInset = (h.id < 0);
+                    if (isFinleyInset) {
+                        inspectedSpot_ = (-h.id - 1);
+                    } else {
+                        selectedWhisperId_ = h.id;
+                    }
+                    return ev;
+                }
+                case HitRect::TimeChip: {
+                    static constexpr float kPresets[4] = { 0.25f, 0.50f, 0.75f, 0.04f };
+                    if (h.id >= 0 && h.id < 4) {
+                        ev.kind = ActionKind::SetTimeNormalized;
+                        ev.floatVal = kPresets[h.id];
+                        return ev;
+                    }
+                    break;
+                }
+                case HitRect::ClockPause:
+                    ev.kind = ActionKind::ToggleClockPause;
+                    ev.boolVal = !snap.realmTime.paused;
+                    return ev;
+                case HitRect::WeatherAuto:
+                    ev.kind = ActionKind::ToggleDynamicWeather;
+                    ev.boolVal = !snap.weather.dynamicEnabled;
+                    return ev;
+                case HitRect::WeatherChip:
+                    ev.kind = ActionKind::SetWeatherPreset;
+                    ev.intVal = h.id;
+                    return ev;
+                default:
+                    break;
+            }
+        }
+
+        // Check pin click or start map drag
+        if (PtInRect(&mapCanvasRc_, { mx, my })) {
+            if (hoveredPinIdx_ >= 0 && static_cast<size_t>(hoveredPinIdx_) < pins_.size()) {
+                const auto& p = pins_[static_cast<size_t>(hoveredPinIdx_)];
+                if (p.kind == MapPinInfo::FinleySpot) {
+                    inspectedSpot_ = p.id;
+                    return ev;
+                } else if (p.kind == MapPinInfo::Whisper) {
+                    selectedWhisperId_ = p.id;
+                    return ev;
+                }
+            }
+            draggingMap_ = true;
+            dragStartX_ = mx;
+            dragStartY_ = my;
+            dragStartPanX_ = mapPanX_;
+            dragStartPanY_ = mapPanY_;
+        }
+        return ev;
+    }
+
+    ActionEvent OnLButtonUp(int mx, int /*my*/) noexcept {
+        ActionEvent ev;
+        draggingMap_ = false;
+        if (draggingTimeSlider_) {
+            draggingTimeSlider_ = false;
+            ev.kind = ActionKind::SetTimeNormalized;
+            ev.floatVal = ComputeTimeSliderValue(mx);
+        }
+        return ev;
+    }
+
+    bool IsDragging() const noexcept { return draggingMap_ || draggingTimeSlider_; }
+
+    void Paint(HDC hdc,
+               const nrfw::LiveSnapshot& snap,
+               double animSeconds,
+               bool isEn,
+               UINT dpi,
+               const theme::FontSet& fonts,
+               AssetLoader& assets) {
+        using namespace theme;
+        auto S = [dpi](int px) { return Scale(px, dpi); };
+
+        hits_.clear();
+        pins_.clear();
+
+        const int totalW = area_.right - area_.left;
+        const int totalH = area_.bottom - area_.top;
+        if (totalW < 300 || totalH < 240) return;
+
+        const int gap = S(12);
+        const int stripH = S(74);
+        const int mainH = std::max(S(180), totalH - stripH - gap);
+        const int leftW = std::clamp(totalW * 36 / 100, S(340), S(460));
+
+        RECT leftRc  = { area_.left, area_.top, area_.left + leftW, area_.top + mainH };
+        RECT rightRc = { leftRc.right + gap, area_.top, area_.right, area_.top + mainH };
+        RECT stripRc = { area_.left, leftRc.bottom + gap, area_.right, area_.bottom };
+
+        PaintFinleyCommandCenter(hdc, leftRc, snap, animSeconds, isEn, dpi, fonts, assets);
+        PaintWorldMap(hdc, rightRc, snap, animSeconds, isEn, dpi, fonts, assets);
+        PaintWorldControlStrip(hdc, stripRc, snap, isEn, dpi, fonts, assets);
+    }
+
+private:
+    int FindHit(int mx, int my) const noexcept {
+        for (size_t i = 0; i < hits_.size(); ++i) {
+            if (PtInRect(&hits_[i].rc, { mx, my })) return static_cast<int>(i);
+        }
+        return -1;
+    }
+
+    bool IsHitHovered(HitRect::Kind kind, int32_t id = 0) const noexcept {
+        if (hoveredHitIdx_ < 0 || static_cast<size_t>(hoveredHitIdx_) >= hits_.size()) return false;
+        const auto& h = hits_[static_cast<size_t>(hoveredHitIdx_)];
+        return h.kind == kind && h.id == id;
+    }
+
+    void AddHit(HitRect::Kind kind, const RECT& rc, int32_t id = 0) {
+        hits_.push_back({ kind, rc, id });
+    }
+
+    void ClampMapPan() noexcept {
+        const float maxPan = std::max(0.0f, 0.5f - 0.5f / (1.18f * std::max(1.0f, mapZoom_)));
+        mapPanX_ = std::clamp(mapPanX_, -maxPan, maxPan);
+        mapPanY_ = std::clamp(mapPanY_, -maxPan, maxPan);
+    }
+
+    float ComputeTimeSliderValue(int mx) const noexcept {
+        const int w = std::max(1, static_cast<int>(timeSliderRc_.right - timeSliderRc_.left));
+        return std::clamp(static_cast<float>(mx - timeSliderRc_.left) / static_cast<float>(w), 0.0f, 1.0f);
+    }
+
+    void WorldToMapScreen(float wx, float wz, int& outX, int& outY) const noexcept {
+        float u = 0.0f, v = 0.0f;
+        nrfw::ProjectWorldToMapUv(wx, wz, u, v);
+        const float viewW = static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left);
+        const float viewH = static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top);
+        // Compute centered square image rect inside mapCanvasRc_ (must match PaintWorldMap baseSz!)
+        const float baseSz = std::min(viewW, viewH) * 1.18f;
+        const float imgSz = baseSz * mapZoom_;
+        const float cx = static_cast<float>(mapCanvasRc_.left + mapCanvasRc_.right) * 0.5f;
+        const float cy = static_cast<float>(mapCanvasRc_.top + mapCanvasRc_.bottom) * 0.5f;
+        const float left = cx + (u - 0.5f + mapPanX_) * imgSz;
+        const float top  = cy + (v - 0.5f + mapPanY_) * imgSz;
+        outX = static_cast<int>(left + 0.5f);
+        outY = static_cast<int>(top + 0.5f);
+    }
+
+    static int MeasureTextWidth(HDC hdc, const wchar_t* txt, HFONT font) noexcept {
+        RECT r = { 0, 0, 0, 0 };
+        HGDIOBJ old = SelectObject(hdc, font);
+        DrawTextW(hdc, txt, -1, &r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(hdc, old);
+        return std::max(0, static_cast<int>(r.right - r.left));
+    }
+
+    static std::wstring FormatCountdown(int32_t sec) {
+        if (sec < 0) return L"--:--:--";
+        const int32_t h = sec / 3600;
+        const int32_t m = (sec % 3600) / 60;
+        const int32_t s = sec % 60;
+        wchar_t buf[32]{};
+        std::swprintf(buf, 32, L"%02d:%02d:%02d", h, m, s);
+        return buf;
+    }
+
+    void PaintFinleyCommandCenter(HDC hdc, const RECT& rc,
+                                  const nrfw::LiveSnapshot& snap,
+                                  double animSeconds, bool isEn, UINT dpi,
+                                  const theme::FontSet& fonts,
+                                  AssetLoader& assets) {
+        using namespace theme;
+        auto S = [dpi](int px) { return Scale(px, dpi); };
+
+        DrawRoundRect(hdc, rc, S(10), kBgCard, CLR_INVALID, 0);
+        if (assets.IsLoaded()) {
+            assets.DrawSpriteRoundedCover(
+                hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashUmber), rc, S(10), 26, true);
+        }
+
+        const int padX = S(14);
+        const int inL = rc.left + padX;
+        const int inR = rc.right - padX;
+        const int inW = inR - inL;
+
+        // Top hero header
+        RECT hdrTitle = { inL, rc.top + S(9), inR - S(96), rc.top + S(28) };
+        DrawTextStyled(hdc, isEn ? L"FINLEY COMMAND CENTER" : L"芬利 · 神秘商人指挥中心",
+                       hdrTitle, fonts.section, kTextSection, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        // Live state pill
+        const wchar_t* stLabel = isEn ? L"UNKNOWN" : L"状态未知";
+        COLORREF stBg = kBgCardElevated;
+        COLORREF stFg = kTextMutedLift;
+        if (!snap.inWorld) {
+            stLabel = isEn ? L"OFFLINE" : L"未进世界";
+        } else if (snap.finley.state == nrfw::FinleyState::ActiveAtSpot) {
+            stLabel = isEn ? L"ACTIVE" : L"现身轮换";
+            stBg = RGB(0x19, 0x29, 0x1E);
+            stFg = kAccentSage;
+        } else if (snap.finley.state == nrfw::FinleyState::Trapped) {
+            stLabel = isEn ? L"TRAPPED" : L"被困牢笼";
+            stBg = RGB(0x2D, 0x23, 0x14);
+            stFg = kAccentAmber;
+        } else if (snap.finley.state == nrfw::FinleyState::Absent) {
+            stLabel = isEn ? L"ABSENT" : L"暂未刷新";
+            stBg = kBgCardElevated;
+            stFg = kTextSecondary;
+        }
+        RECT stRc = { inR - S(86), rc.top + S(9), inR, rc.top + S(28) };
+        DrawPillBadge(hdc, stRc, stLabel, fonts.smallBold, stBg, stFg);
+
+        // Portrait + Animated Circular Countdown Ring
+        const int heroTop = rc.top + S(35);
+        const int ringSize = S(96);
+        const int pCx = inL + ringSize / 2;
+        const int pCy = heroTop + ringSize / 2;
+
+        // Subtle warm glow behind portrait
+        DrawAlphaGlowDisc(hdc, pCx, pCy, static_cast<float>(S(52)),
+                          snap.finley.state == nrfw::FinleyState::ActiveAtSpot ? kAccentGold : RGB(0x4A, 0x42, 0x38),
+                          snap.finley.state == nrfw::FinleyState::ActiveAtSpot ? 52 : 24);
+
+        // Countdown arc progress (24h window to 07:00 realm reset)
+        const int32_t remSec = snap.finley.dailyResetSecondsRemaining;
+        const float dayFrac = (remSec >= 0) ? std::clamp(static_cast<float>(remSec) / 86400.0f, 0.0f, 1.0f) : 0.0f;
+        const COLORREF arcCol = (remSec >= 0 && remSec < 60) ? kTextAlert : kAccentGold;
+        DrawProgressRing(hdc, pCx, pCy, static_cast<float>(S(44)), static_cast<float>(S(3)),
+                         dayFrac, RGB(0x2B, 0x25, 0x1D), arcCol, 190);
+
+        if (assets.IsLoaded()) {
+            // Circular clip for portrait
+            const int pR = S(38);
+            HRGN clip = CreateEllipticRgn(pCx - pR, pCy - pR, pCx + pR + 1, pCy + pR + 1);
+            int saved = SaveDC(hdc);
+            if (clip) SelectClipRgn(hdc, clip);
+            FillSolidRect(hdc, { pCx - pR, pCy - pR, pCx + pR, pCy + pR }, RGB(0x16, 0x14, 0x12));
+            assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::FinleyPortrait),
+                              { pCx - pR - S(2), pCy - pR, pCx + pR + S(2), pCy + pR + S(4) }, 255, true, true);
+            RestoreDC(hdc, saved);
+            if (clip) DeleteObject(clip);
+
+            // Ornamental gold frame
+            const int ornSz = S(112);
+            assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::DanosImageOrnament),
+                              { pCx - ornSz / 2, pCy - ornSz / 2, pCx + ornSz / 2, pCy + ornSz / 2 }, 195, true, true);
+        } else {
+            DrawCircle(hdc, pCx, pCy, S(36), kBgCardElevated, kAccentGold);
+        }
+
+        // Info right of portrait
+        size_t spotCount = 0;
+        const auto* spots = nrfw::GetFinleySpots(&spotCount);
+        const int32_t displaySpotIdx = (inspectedSpot_ >= 0 && inspectedSpot_ < 7)
+            ? inspectedSpot_
+            : (snap.finley.activeSpotIndex >= 0 && snap.finley.activeSpotIndex < 7 ? snap.finley.activeSpotIndex : 0);
+        const auto* curSpot = (spots && displaySpotIdx >= 0 && static_cast<size_t>(displaySpotIdx) < spotCount)
+            ? &spots[static_cast<size_t>(displaySpotIdx)]
+            : nullptr;
+
+        const int tx = inL + ringSize + S(12);
+        std::wstring spotTitle = isEn ? L"Finley Spot" : L"芬利轮换点";
+        std::wstring spotRegion;
+        std::wstring spotTip;
+        if (curSpot) {
+            spotTitle = isEn ? curSpot->nameEn : curSpot->nameZh;
+            spotRegion = isEn ? curSpot->regionEn : curSpot->regionZh;
+            spotTip = isEn ? curSpot->landmarkTipEn : curSpot->landmarkTipZh;
+        }
+        const bool isLiveHere = (snap.finley.state == nrfw::FinleyState::ActiveAtSpot &&
+                                 snap.finley.activeSpotIndex == displaySpotIdx);
+
+        std::wstring titleLine = spotTitle;
+        if (isLiveHere) titleLine += isEn ? L"  ★" : L"  ★当前";
+        DrawTextStyled(hdc, titleLine.c_str(), { tx, heroTop + S(2), inR, heroTop + S(24) },
+                       fonts.bodyBold, isLiveHere ? kAccentGold : kTextPrimary,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextStyled(hdc, spotRegion.c_str(), { tx, heroTop + S(23), inR, heroTop + S(39) },
+                       fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        // Countdown readout
+        int cdX = tx;
+        if (assets.IsLoaded()) {
+            assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::TimeClockGlyph),
+                              { cdX, heroTop + S(42), cdX + S(14), heroTop + S(56) }, 220, true, true);
+            cdX += S(18);
+        }
+        std::wstring cdStr = FormatCountdown(remSec) + (isEn ? L"  07:00" : L"  次日补货");
+        DrawTextStyled(hdc, cdStr.c_str(), { cdX, heroTop + S(40), inR, heroTop + S(58) },
+                       fonts.monoBold, (remSec >= 0 && remSec < 60) ? kTextAlert : kAccentGold,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        // Compass distance from Hero
+        int yCursor = heroTop + S(58);
+        if (snap.heroPosValid && curSpot) {
+            const float dx = curSpot->x - snap.heroPosX;
+            const float dz = curSpot->z - snap.heroPosZ;
+            const float dy = curSpot->y - snap.heroPosY;
+            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            wchar_t distBuf[96]{};
+            if (curSpot->isUnderground || curSpot->isInterior) {
+                std::swprintf(distBuf, 96, L"%ls", isEn ? L"Underground / Interior" : L"地下 / 室内场景");
+            } else {
+                std::swprintf(distBuf, 96, L"%.0fm  %ls",
+                              static_cast<double>(dist), i18n::CompassDirection(dx, dz, isEn));
+            }
+            DrawTextStyled(hdc, distBuf, { tx, yCursor, inR, yCursor + S(16) },
+                           fonts.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            yCursor += S(17);
+        }
+        // 2-line wrapped landmark tip (zero truncation!)
+        if (!spotTip.empty()) {
+            DrawTextStyled(hdc, spotTip.c_str(), { tx, yCursor, inR, yCursor + S(32) },
+                           fonts.small, kTextMutedLift, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+        }
+
+        // Delight #1: Nearest-Whisper Route Travel Pill
+        int afterHeroY = heroTop + ringSize + S(12);
+        if (curSpot && curSpot->nearestWhisperId > 0) {
+            if (const auto* nw = nrfw::FindWhisperById(curSpot->nearestWhisperId)) {
+                const float wdx = curSpot->x - nw->x;
+                const float wdz = curSpot->z - nw->z;
+                const float wDist = std::sqrt(wdx * wdx + wdz * wdz);
+                wchar_t routeBuf[128]{};
+                if (!curSpot->isUnderground && !curSpot->isInterior && !nw->isUnderground && !nw->isInterior) {
+                    std::swprintf(routeBuf, 128,
+                                  isEn ? L"Nearest Whisper: %ls · %.0fm %ls" : L"最近低语：%ls · %.0fm %ls",
+                                  isEn ? nw->nameEn : nw->nameZh,
+                                  static_cast<double>(wDist),
+                                  i18n::CompassDirection(wdx, wdz, isEn));
+                } else {
+                    std::swprintf(routeBuf, 128,
+                                  isEn ? L"Nearest Whisper: %ls" : L"最近低语：%ls",
+                                  isEn ? nw->nameEn : nw->nameZh);
+                }
+                RECT rtRc = { inL, afterHeroY, inR, afterHeroY + S(20) };
+                DrawRoundRect(hdc, rtRc, S(5), RGB(0x16, 0x22, 0x20), RGB(0x34, 0x54, 0x4E), 1);
+                DrawTextStyled(hdc, routeBuf, { rtRc.left + S(8), rtRc.top, rtRc.right - S(6), rtRc.bottom },
+                               fonts.small, kAccentCyan, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                afterHeroY += S(26);
+            }
+        }
+
+        // 7-Spot compact inspection chip row
+        const int spotsY = afterHeroY;
+        const int spotChipH = S(22);
+        const int chipGap = S(4);
+        const int chipW = (inW - 6 * chipGap) / 7;
+        for (int i = 0; i < 7; ++i) {
+            RECT cRc = { inL + i * (chipW + chipGap), spotsY, inL + i * (chipW + chipGap) + chipW, spotsY + spotChipH };
+            const bool isSelected = (displaySpotIdx == i);
+            const bool isActive = (snap.finley.state == nrfw::FinleyState::ActiveAtSpot && snap.finley.activeSpotIndex == i);
+            const bool isHov = IsHitHovered(HitRect::SpotChip, i);
+            COLORREF bg = isActive ? RGB(0x2F, 0x26, 0x16) : (isSelected ? kBgRowSelected : (isHov ? kBtnHover : kBgInput));
+            COLORREF bd = isActive ? kAccentGold : (isSelected ? kBorderGold : (isHov ? kBorderHover : CLR_INVALID));
+            COLORREF fg = isActive ? kAccentGold : (isSelected ? kTextPrimary : kTextMutedLift);
+            wchar_t lbl[16]{};
+            std::swprintf(lbl, 16, isActive ? L"★%d" : L"#%d", i + 1);
+            DrawPillBadge(hdc, cRc, lbl, fonts.smallBold, bg, fg, bd, S(5));
+            AddHit(HitRect::SpotChip, cRc, i);
+        }
+
+        // Action CTAs (Restock Brass Primary + honest DEFER pills for Relocate/Teleport)
+        const int ctaY = spotsY + spotChipH + S(8);
+        const int ctaH = S(30);
+        const bool canRestock = snap.vendorsCanRestock || snap.finley.canRestock;
+        RECT restockRc = { inL, ctaY, inR, ctaY + ctaH };
+        DrawBurnishedBrassButton(hdc, restockRc, S(6), IsHitHovered(HitRect::BtnRestock), false, !canRestock);
+        DrawTextStyled(hdc,
+                       canRestock
+                           ? (isEn ? L"Restock Finley & All Vendors" : L"立即补货 · 芬利与全部商人")
+                           : (isEn ? L"Restock (Enter World / Sim Ready)" : L"补货（进入世界且原生桥就绪后可用）"),
+                       restockRc, fonts.smallBold, canRestock ? kTextDark : kTextMuted,
+                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        if (canRestock) AddHit(HitRect::BtnRestock, restockRc);
+
+        const int defY = ctaY + ctaH + S(5);
+        const int defH = S(22);
+        const int halfW = (inW - S(6)) / 2;
+        RECT relRc = { inL, defY, inL + halfW, defY + defH };
+        RECT tpRc  = { inL + halfW + S(6), defY, inR, defY + defH };
+        DrawPillBadge(hdc, relRc,
+                      isEn ? L"Relocate · DEFER (RO)" : L"强行换位 · 只读保护",
+                      fonts.small, kBgInput, kTextMutedLift, IsHitHovered(HitRect::BtnRelocateInfo) ? kBorderHover : CLR_INVALID, S(5));
+        DrawPillBadge(hdc, tpRc,
+                      isEn ? L"Direct Warp · DEFER" : L"跨区直传 · 安全禁用",
+                      fonts.small, kBgInput, kTextMutedLift, IsHitHovered(HitRect::BtnTeleportInfo) ? kBorderHover : CLR_INVALID, S(5));
+        AddHit(HitRect::BtnRelocateInfo, relRc);
+        AddHit(HitRect::BtnTeleportInfo, tpRc);
+
+        // Barter Offers Shelf header & filter pills
+        const int shelfHdrY = defY + defH + S(10);
+        DrawHLine(hdc, inL, inR, shelfHdrY - S(4), RGB(0x28, 0x23, 0x1D));
+        DrawTextStyled(hdc, isEn ? L"Barter Offers (Catalog)" : L"易物库存 · 以物换物",
+                       { inL, shelfHdrY, inL + S(150), shelfHdrY + S(20) },
+                       fonts.smallBold, kTextSection, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        const wchar_t* fLbls[3] = {
+            isEn ? L"All" : L"全部",
+            isEn ? L"Fixed" : L"固定",
+            isEn ? L"Rot" : L"轮换"
+        };
+        int fx = inR;
+        for (int i = 2; i >= 0; --i) {
+            const int fw = S(42);
+            RECT fRc = { fx - fw, shelfHdrY + S(1), fx, shelfHdrY + S(20) };
+            const bool active = (offerFilter_ == i);
+            DrawPillBadge(hdc, fRc, fLbls[i], fonts.smallBold,
+                          active ? kAccentGoldDim : kBgInput,
+                          active ? kAccentGold : kTextMutedLift,
+                          active ? kBorderGold : CLR_INVALID, S(4));
+            AddHit(HitRect::OfferFilter, fRc, i);
+            fx -= fw + S(4);
+        }
+
+        // Scrollable offers list
+        offersListRc_ = { inL, shelfHdrY + S(24), inR, rc.bottom - S(10) };
+        DrawRoundRect(hdc, offersListRc_, S(6), kBgInput, CLR_INVALID, 0);
+
+        size_t catOfferCount = 0;
+        const auto* catOffers = nrfw::GetFinleyOffers(&catOfferCount);
+        std::vector<size_t> visible;
+        visible.reserve(catOfferCount);
+        for (size_t i = 0; i < catOfferCount; ++i) {
+            if (offerFilter_ == 1 && !catOffers[i].isFixed) continue;
+            if (offerFilter_ == 2 && catOffers[i].isFixed) continue;
+            visible.push_back(i);
+        }
+
+        const int itemH = S(42);
+        const int itemGap = S(4);
+        const int listInnerH = std::max(0, static_cast<int>(offersListRc_.bottom - offersListRc_.top - S(8)));
+        const int totalContentH = static_cast<int>(visible.size()) * (itemH + itemGap);
+        offersMaxScroll_ = std::max(0, totalContentH - listInnerH);
+        offersScrollY_ = std::clamp(offersScrollY_, 0, offersMaxScroll_);
+
+        int saved = SaveDC(hdc);
+        IntersectClipRect(hdc, offersListRc_.left + S(3), offersListRc_.top + S(3),
+                          offersListRc_.right - S(3), offersListRc_.bottom - S(3));
+
+        int iy = offersListRc_.top + S(4) - offersScrollY_;
+        for (size_t idx : visible) {
+            const auto& o = catOffers[idx];
+            if (iy + itemH >= offersListRc_.top && iy <= offersListRc_.bottom) {
+                RECT rowRc = { offersListRc_.left + S(4), iy, offersListRc_.right - S(8), iy + itemH };
+                DrawRoundRect(hdc, rowRc, S(6), o.isFixed ? kBgCard : RGB(0x1E, 0x1A, 0x15), CLR_INVALID, 0);
+
+                // Reward icon
+                RECT icRc = { rowRc.left + S(4), rowRc.top + S(4), rowRc.left + S(38), rowRc.bottom - S(4) };
+                if (assets.IsLoaded()) {
+                    assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(o.isFixed ? nrfw::UiSprite::SlotBgNormal : nrfw::UiSprite::SlotBgUnique),
+                                      icRc, 210, false, true);
+                    int32_t itemIcon = nrfw::FindItemIconAssetIndex(o.rewardItemGuid);
+                    if (itemIcon >= 0) {
+                        assets.DrawSprite(hdc, static_cast<uint32_t>(itemIcon),
+                                          { icRc.left + S(3), icRc.top + S(3), icRc.right - S(3), icRc.bottom - S(3) },
+                                          255, true, false);
+                    }
+                }
+
+                const wchar_t* rewName = isEn ? o.rewardItemNameEn : o.rewardItemNameZh;
+                const wchar_t* costName = isEn ? o.costItemNameEn : o.costItemNameZh;
+                wchar_t topTxt[160]{};
+                std::swprintf(topTxt, 160, L"%ls ×%d", rewName ? rewName : L"?", o.rewardCount);
+                wchar_t botTxt[160]{};
+                std::swprintf(botTxt, 160, isEn ? L"Cost: %ls ×%d" : L"交换: %ls ×%d",
+                              costName ? costName : L"?", o.costCount);
+
+                RECT tagRc = { rowRc.right - S(40), rowRc.top + S(6), rowRc.right - S(5), rowRc.top + S(21) };
+                DrawPillBadge(hdc, tagRc,
+                              o.isFixed ? (isEn ? L"FIX" : L"固定") : (isEn ? L"ROT" : L"轮换"),
+                              fonts.small,
+                              o.isFixed ? RGB(0x23, 0x20, 0x1B) : kAccentGoldDim,
+                              o.isFixed ? kTextMutedLift : kAccentGold,
+                              CLR_INVALID, S(4));
+
+                DrawTextStyled(hdc, topTxt, { icRc.right + S(7), rowRc.top + S(3), tagRc.left - S(4), rowRc.top + S(22) },
+                               fonts.smallBold, o.isFixed ? kTextPrimary : kAccentGoldHover,
+                               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                DrawTextStyled(hdc, botTxt, { icRc.right + S(7), rowRc.top + S(20), rowRc.right - S(6), rowRc.bottom - S(3) },
+                               fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+            iy += itemH + itemGap;
+        }
+        RestoreDC(hdc, saved);
+
+        // Minimal scrollbar indicator
+        if (offersMaxScroll_ > 0 && listInnerH > S(20)) {
+            const float thumbFrac = std::max(0.12f, static_cast<float>(listInnerH) / static_cast<float>(totalContentH));
+            const int thumbH = static_cast<int>(static_cast<float>(listInnerH) * thumbFrac);
+            const float posFrac = static_cast<float>(offersScrollY_) / static_cast<float>(offersMaxScroll_);
+            const int thumbY = offersListRc_.top + S(4) + static_cast<int>(posFrac * static_cast<float>(listInnerH - thumbH));
+            RECT sbRc = { offersListRc_.right - S(5), thumbY, offersListRc_.right - S(2), thumbY + thumbH };
+            DrawRoundRect(hdc, sbRc, S(2), RGB(0x4E, 0x45, 0x38), CLR_INVALID, 0);
+        }
+        (void)animSeconds;
+    }
+
+    void PaintWorldMap(HDC hdc, const RECT& rc,
+                       const nrfw::LiveSnapshot& snap,
+                       double animSeconds, bool isEn, UINT dpi,
+                       const theme::FontSet& fonts,
+                       AssetLoader& assets) {
+        using namespace theme;
+        auto S = [dpi](int px) { return Scale(px, dpi); };
+
+        DrawRoundRect(hdc, rc, S(10), kBgCard, CLR_INVALID, 0);
+
+        const int padX = S(12);
+        const int hdrH = S(32);
+        const int insetH = S(56);
+        mapCanvasRc_ = { rc.left + S(6), rc.top + hdrH, rc.right - S(6), rc.bottom - insetH - S(6) };
+
+        // Map top toolbar: title + layer toggles + zoom buttons
+        DrawTextStyled(hdc, isEn ? L"ISOLA SACRA WORLD MAP" : L"圣地岛交互式世界地图",
+                       { rc.left + padX, rc.top + S(6), rc.left + S(210), rc.top + hdrH },
+                       fonts.section, kTextSection, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        // Zoom controls (right-aligned)
+        int rx = rc.right - padX;
+        auto drawMiniBtn = [&](HitRect::Kind k, const wchar_t* lbl, int w, bool isLayer, bool active, COLORREF dotCol = 0) {
+            RECT bRc = { rx - w, rc.top + S(6), rx, rc.top + hdrH - S(4) };
+            const bool hov = IsHitHovered(k);
+            COLORREF bg = active ? (isLayer ? RGB(0x28, 0x22, 0x16) : kAccentGoldDim)
+                                 : (hov ? kBtnHover : kBgInput);
+            COLORREF bd = active ? kAccentGold : (hov ? kBorderHover : RGB(0x2A, 0x25, 0x1F));
+            COLORREF fg = active ? kAccentGoldHover : (hov ? kTextPrimary : kTextMuted);
+            DrawRoundRect(hdc, bRc, S(5), bg, bd, 1);
+            if (isLayer) {
+                DrawCircle(hdc, bRc.left + S(9), (bRc.top + bRc.bottom) / 2, S(3),
+                           active ? dotCol : RGB(0x46, 0x40, 0x38));
+                DrawTextStyled(hdc, lbl, { bRc.left + S(15), bRc.top, bRc.right - S(3), bRc.bottom },
+                               fonts.smallBold, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            } else {
+                DrawTextStyled(hdc, lbl, bRc, fonts.smallBold, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            AddHit(k, bRc);
+            rx -= w + S(4);
+        };
+        drawMiniBtn(HitRect::MapZoomReset, isEn ? L"⟲" : L"重置", S(36), false, false);
+        drawMiniBtn(HitRect::MapZoomOut,   L"−", S(24), false, false);
+        drawMiniBtn(HitRect::MapZoomIn,    L"+", S(24), false, false);
+
+        rx -= S(6);
+        drawMiniBtn(HitRect::LayerPlague,   isEn ? L"Plague"   : L"瘟疫", isEn ? S(64) : S(50), true, showPlague_,   kAccentPlague);
+        drawMiniBtn(HitRect::LayerFinley,   isEn ? L"Finley"   : L"芬利", isEn ? S(62) : S(50), true, showFinley_,   kAccentGold);
+        drawMiniBtn(HitRect::LayerWhispers, isEn ? L"Whispers" : L"低语", isEn ? S(76) : S(50), true, showWhispers_, kAccentCyan);
+
+        // Clip map rendering cleanly inside mapCanvasRc_
+        int saved = SaveDC(hdc);
+        HRGN mapClip = CreateRoundRectRgn(mapCanvasRc_.left, mapCanvasRc_.top,
+                                          mapCanvasRc_.right + 1, mapCanvasRc_.bottom + 1, S(8), S(8));
+        if (mapClip) SelectClipRgn(hdc, mapClip);
+
+        // Seamless dark-ocean obsidian backing (matches MapIsolaSacra outer ocean with zero hard seam!)
+        FillSolidRect(hdc, mapCanvasRc_, RGB(0x02, 0x03, 0x03));
+
+        // Render stitched 1024x1024 Isola Sacra ortho map centered tightly on the landmass (zero empty ocean bars!)
+        const float viewW = static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left);
+        const float viewH = static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top);
+        const float baseSz = std::min(viewW, viewH) * 1.18f;
+        const float imgSz = baseSz * mapZoom_;
+        const float mcx = static_cast<float>(mapCanvasRc_.left + mapCanvasRc_.right) * 0.5f;
+        const float mcy = static_cast<float>(mapCanvasRc_.top + mapCanvasRc_.bottom) * 0.5f;
+        const int dstL = static_cast<int>(mcx + (-0.5f + mapPanX_) * imgSz + 0.5f);
+        const int dstT = static_cast<int>(mcy + (-0.5f + mapPanY_) * imgSz + 0.5f);
+        const int dstW = static_cast<int>(imgSz + 0.5f);
+        const int dstH = static_cast<int>(imgSz + 0.5f);
+
+        if (assets.IsLoaded()) {
+            const auto* mapSp = assets.GetSprite(nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::MapIsolaSacra), true);
+            if (mapSp && mapSp->hBitmap && mapSp->width > 0 && mapSp->height > 0) {
+                HDC srcDc = CreateCompatibleDC(hdc);
+                if (srcDc) {
+                    HGDIOBJ old = SelectObject(srcDc, mapSp->hBitmap);
+                    int oldMode = SetStretchBltMode(hdc, HALFTONE);
+                    SetBrushOrgEx(hdc, 0, 0, nullptr);
+                    StretchBlt(hdc, dstL, dstT, dstW, dstH, srcDc, 0, 0, mapSp->width, mapSp->height, SRCCOPY);
+                    SetStretchBltMode(hdc, oldMode);
+                    SelectObject(srcDc, old);
+                    DeleteDC(srcDc);
+                }
+            }
+        } else {
+            DrawTextStyled(hdc, isEn ? L"MapIsolaSacra loading..." : L"圣地岛地图资源未加载",
+                           mapCanvasRc_, fonts.body, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+
+        // Plague outbreak bloom overlay (soft amethyst halo at Nameless Pass / Orban Glades)
+        if (showPlague_ && snap.pestilence.active) {
+            float px = 29.0f, pz = 139.0f;
+            if (snap.pestilence.zoneEn == L"Nameless Pass") { px = 460.0f; pz = 300.0f; }
+            else if (snap.pestilence.zoneEn == L"Lowland Meadows") { px = 215.0f; pz = 20.0f; }
+            else if (snap.pestilence.zoneEn == L"Marin Woods") { px = 190.0f; pz = 310.0f; }
+            int sx = 0, sy = 0;
+            WorldToMapScreen(px, pz, sx, sy);
+            const float pPulse = 0.5f + 0.5f * static_cast<float>(std::sin(animSeconds * 2.2));
+            DrawAlphaGlowDisc(hdc, sx, sy, static_cast<float>(S(42) + pPulse * S(10)) * mapZoom_, kAccentPlague, 62);
+            DrawAlphaRing(hdc, sx, sy, static_cast<float>(S(30) + pPulse * S(6)) * mapZoom_, 1.5f, kAccentPlague, 130);
+            if (assets.IsLoaded()) {
+                const int ps = S(18);
+                assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::PlagueZoneIcon),
+                                  { sx - ps / 2, sy - ps / 2, sx + ps / 2, sy + ps / 2 }, 225, true, true);
+            }
+        }
+
+        // 23 surface Whispers
+        size_t wCount = 0;
+        const auto* whispers = nrfw::GetWhispers(&wCount);
+        std::vector<const nrfw::WhisperCatalogEntry*> undergroundWhispers;
+        if (showWhispers_ && whispers) {
+            for (size_t i = 0; i < wCount; ++i) {
+                const auto& w = whispers[i];
+                if (w.isUnderground || w.isInterior || !nrfw::IsMapUvOnSurface(w.mapU, w.mapV)) {
+                    undergroundWhispers.push_back(&w);
+                    continue;
+                }
+                bool unlocked = false;
+                if (snap.whispers && i < snap.whispers->size()) {
+                    unlocked = (*snap.whispers)[i].unlocked;
+                }
+                int sx = 0, sy = 0;
+                WorldToMapScreen(w.x, w.z, sx, sy);
+                const bool isSel = (selectedWhisperId_ == w.id);
+
+                MapPinInfo pin;
+                pin.kind = MapPinInfo::Whisper;
+                pin.id = w.id;
+                pin.sx = sx; pin.sy = sy;
+                pin.unlocked = unlocked;
+                pin.wx = w.x; pin.wy = w.y; pin.wz = w.z;
+                pin.name = isEn ? w.nameEn : w.nameZh;
+                pin.region = isEn ? w.regionEn : w.regionZh;
+                pin.tip = unlocked ? (isEn ? L"Whisper · Unlocked" : L"低语 · 已解锁")
+                                   : (isEn ? L"Whisper · Locked" : L"低语 · 未解锁");
+                pins_.push_back(std::move(pin));
+
+                if (isSel) {
+                    DrawAlphaGlowDisc(hdc, sx, sy, static_cast<float>(S(13)), kAccentCyan, 110);
+                    DrawAlphaRing(hdc, sx, sy, static_cast<float>(S(9)), 1.5f, kAccentCyan, 220);
+                }
+                if (unlocked) {
+                    DrawAlphaGlowDisc(hdc, sx, sy, static_cast<float>(S(7)), kAccentCyan, 65);
+                    if (assets.IsLoaded()) {
+                        const int sz = S(13);
+                        assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::WhisperUnlockedIcon),
+                                          { sx - sz / 2, sy - sz / 2, sx + sz / 2, sy + sz / 2 }, 235, true, true);
+                    } else {
+                        DrawDiamond(hdc, sx, sy, S(4), kAccentCyan);
+                    }
+                } else {
+                    if (assets.IsLoaded()) {
+                        const int sz = S(11);
+                        assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::WhisperLockedIcon),
+                                          { sx - sz / 2, sy - sz / 2, sx + sz / 2, sy + sz / 2 }, 175, true, true);
+                    } else {
+                        DrawCircle(hdc, sx, sy, S(3), kTextMutedLift, RGB(0x12, 0x10, 0x0E));
+                    }
+                }
+            }
+        } else if (whispers) {
+            for (size_t i = 0; i < wCount; ++i) {
+                const auto& w = whispers[i];
+                if (w.isUnderground || w.isInterior || !nrfw::IsMapUvOnSurface(w.mapU, w.mapV)) {
+                    undergroundWhispers.push_back(&w);
+                }
+            }
+        }
+
+        // Delight #1: Dashed Golden Route Guide from inspected/active Finley spot to its Nearest Whisper
+        size_t fCount = 0;
+        const auto* spots = nrfw::GetFinleySpots(&fCount);
+        const int32_t routeSpotIdx = (inspectedSpot_ >= 0 && inspectedSpot_ < 7)
+            ? inspectedSpot_
+            : (snap.finley.activeSpotIndex >= 0 && snap.finley.activeSpotIndex < 7 ? snap.finley.activeSpotIndex : -1);
+        if (showFinley_ && spots && routeSpotIdx >= 0 && static_cast<size_t>(routeSpotIdx) < fCount) {
+            const auto& rsp = spots[static_cast<size_t>(routeSpotIdx)];
+            if (!rsp.isUnderground && !rsp.isInterior && rsp.nearestWhisperId > 0) {
+                if (const auto* nw = nrfw::FindWhisperById(rsp.nearestWhisperId);
+                    nw && !nw->isUnderground && !nw->isInterior && nrfw::IsMapUvOnSurface(nw->mapU, nw->mapV)) {
+                    int fx = 0, fy = 0, wx = 0, wy = 0;
+                    WorldToMapScreen(rsp.x, rsp.z, fx, fy);
+                    WorldToMapScreen(nw->x, nw->z, wx, wy);
+                    HPEN dashPen = CreatePen(PS_DASH, 2, kAccentGold);
+                    HGDIOBJ oldPen = SelectObject(hdc, dashPen);
+                    int oldBk = SetBkMode(hdc, TRANSPARENT);
+                    MoveToEx(hdc, fx, fy, nullptr);
+                    LineTo(hdc, wx, wy);
+                    SetBkMode(hdc, oldBk);
+                    SelectObject(hdc, oldPen);
+                    DeleteObject(dashPen);
+                    DrawAlphaRing(hdc, wx, wy, static_cast<float>(S(11)), 1.6f, kAccentCyan, 220);
+                }
+            }
+        }
+
+        // All 7 roaming Finley spots (5 surface pins + 2 underground inset chips)
+        std::vector<const nrfw::FinleySpotEntry*> undergroundFinley;
+        if (spots) {
+            const float beaconPhase = static_cast<float>(std::fmod(animSeconds / 2.2, 1.0));
+            for (size_t i = 0; i < std::min<size_t>(fCount, 7); ++i) {
+                const auto& sp = spots[i];
+                if (sp.isUnderground || sp.isInterior || !nrfw::IsMapUvOnSurface(sp.mapU, sp.mapV)) {
+                    undergroundFinley.push_back(&sp);
+                    continue;
+                }
+                if (!showFinley_) continue;
+                int sx = 0, sy = 0;
+                WorldToMapScreen(sp.x, sp.z, sx, sy);
+                const bool isActive = (snap.finley.state == nrfw::FinleyState::ActiveAtSpot &&
+                                       snap.finley.activeSpotIndex == static_cast<int32_t>(i));
+                const bool isInsp = (inspectedSpot_ == static_cast<int32_t>(i));
+
+                MapPinInfo pin;
+                pin.kind = MapPinInfo::FinleySpot;
+                pin.id = static_cast<int32_t>(i);
+                pin.sx = sx; pin.sy = sy;
+                pin.active = isActive;
+                pin.wx = sp.x; pin.wy = sp.y; pin.wz = sp.z;
+                pin.name = isEn ? sp.nameEn : sp.nameZh;
+                pin.region = isEn ? sp.regionEn : sp.regionZh;
+                pin.tip = isEn ? sp.landmarkTipEn : sp.landmarkTipZh;
+                pins_.push_back(std::move(pin));
+
+                if (isActive) {
+                    const float r1 = static_cast<float>(S(12)) + beaconPhase * static_cast<float>(S(24));
+                    const BYTE a1 = static_cast<BYTE>((1.0f - beaconPhase) * 200.0f);
+                    DrawAlphaRing(hdc, sx, sy, r1, 2.2f, kAccentGold, a1);
+                    const float ph2 = static_cast<float>(std::fmod(beaconPhase + 0.5f, 1.0f));
+                    const float r2 = static_cast<float>(S(12)) + ph2 * static_cast<float>(S(24));
+                    const BYTE a2 = static_cast<BYTE>((1.0f - ph2) * 145.0f);
+                    DrawAlphaRing(hdc, sx, sy, r2, 1.6f, kAccentGoldHover, a2);
+                    DrawAlphaGlowDisc(hdc, sx, sy, static_cast<float>(S(19)), kAccentGold, 100);
+
+                    const int sz = S(32);
+                    if (assets.IsLoaded()) {
+                        assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::FinleyPortraitPin),
+                                          { sx - sz / 2, sy - sz / 2, sx + sz / 2, sy + sz / 2 }, 255, true, true);
+                    } else {
+                        DrawDiamond(hdc, sx, sy, S(9), kAccentGold);
+                    }
+                } else {
+                    DrawAlphaGlowDisc(hdc, sx, sy, static_cast<float>(isInsp ? S(16) : S(12)), kAccentGold, isInsp ? 92 : 42);
+                    DrawAlphaRing(hdc, sx, sy, static_cast<float>(isInsp ? S(13) : S(10)), isInsp ? 1.8f : 1.1f,
+                                  isInsp ? kAccentGold : kBorderGold, isInsp ? 225 : 145);
+                    const int sz = isInsp ? S(24) : S(20);
+                    if (assets.IsLoaded()) {
+                        assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::FinleyMapPin),
+                                          { sx - sz / 2, sy - sz / 2, sx + sz / 2, sy + sz / 2 },
+                                          isInsp ? 255 : 225, true, true);
+                    } else {
+                        DrawCircle(hdc, sx, sy, S(6), kBorderGold, kTextPrimary);
+                    }
+                    // Tiny numbered pill below inactive pin so all 5 surface spots read instantly!
+                    wchar_t numBuf[8]{};
+                    std::swprintf(numBuf, 8, L"#%d", static_cast<int>(i + 1));
+                    RECT numRc = { sx - S(10), sy + S(10), sx + S(10), sy + S(21) };
+                    DrawPillBadge(hdc, numRc, numBuf, fonts.small, RGB(0x16, 0x13, 0x0F),
+                                  isInsp ? kAccentGold : kTextSecondary, isInsp ? kBorderGold : CLR_INVALID, S(3));
+                }
+            }
+        }
+
+        // Live Hero marker
+        if (snap.heroPosValid) {
+            float hu = 0.0f, hv = 0.0f;
+            nrfw::ProjectWorldToMapUv(snap.heroPosX, snap.heroPosZ, hu, hv);
+            if (nrfw::IsMapUvOnSurface(hu, hv)) {
+                int hx = 0, hy = 0;
+                WorldToMapScreen(snap.heroPosX, snap.heroPosZ, hx, hy);
+                const float hPulse = 0.5f + 0.5f * static_cast<float>(std::sin(animSeconds * 3.5));
+                DrawAlphaGlowDisc(hdc, hx, hy, static_cast<float>(S(10) + hPulse * S(4)), kTextPrimary, 78);
+                DrawCircle(hdc, hx, hy, S(5), RGB(0xFF, 0xFB, 0xF0), RGB(0x16, 0x13, 0x10));
+                DrawCircle(hdc, hx, hy, S(2), kAccentGold);
+            }
+        }
+
+        // Corner zoom readout pill
+        wchar_t zBuf[48]{};
+        std::swprintf(zBuf, 48, L"%.1f×  ·  %ls",
+                      static_cast<double>(mapZoom_),
+                      isEn ? L"Drag/Wheel" : L"拖动/滚轮缩放");
+        RECT zRc = { mapCanvasRc_.left + S(8), mapCanvasRc_.top + S(8), mapCanvasRc_.left + S(132), mapCanvasRc_.top + S(26) };
+        AlphaRoundRect(hdc, zRc, S(5), RGB(0x10, 0x0F, 0x0D), 195);
+        DrawTextStyled(hdc, zBuf, zRc, fonts.small, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        // Floating Hover Tooltip on map pin
+        if (hoveredPinIdx_ >= 0 && static_cast<size_t>(hoveredPinIdx_) < pins_.size()) {
+            const auto& p = pins_[static_cast<size_t>(hoveredPinIdx_)];
+            wchar_t coordBuf[128]{};
+            if (snap.heroPosValid) {
+                const float dx = p.wx - snap.heroPosX;
+                const float dz = p.wz - snap.heroPosZ;
+                const float dist = std::sqrt(dx * dx + dz * dz);
+                std::swprintf(coordBuf, 128, L"%.0fm %ls  ·  (%.0f, %.0f)",
+                              static_cast<double>(dist), i18n::CompassDirection(dx, dz, isEn),
+                              static_cast<double>(p.wx), static_cast<double>(p.wz));
+            } else {
+                std::swprintf(coordBuf, 128, L"(%.0f, %.0f, %.0f)",
+                              static_cast<double>(p.wx), static_cast<double>(p.wy), static_cast<double>(p.wz));
+            }
+
+            const int tipW = S(228);
+            const int tipH = p.tip.empty() ? S(44) : S(60);
+            int tx = p.sx + S(14);
+            int ty = p.sy - tipH / 2;
+            if (tx + tipW > mapCanvasRc_.right - S(8)) tx = p.sx - tipW - S(14);
+            tx = std::clamp<int>(tx, mapCanvasRc_.left + S(8), mapCanvasRc_.right - tipW - S(8));
+            ty = std::clamp<int>(ty, mapCanvasRc_.top + S(8), mapCanvasRc_.bottom - tipH - S(8));
+            RECT tipRc = { tx, ty, tx + tipW, ty + tipH };
+            DrawRoundRect(hdc, tipRc, S(7), kBgPopover, p.active ? kAccentGold : kBorderGold, 1);
+            DrawTextStyled(hdc, p.name.c_str(), { tx + S(9), ty + S(5), tipRc.right - S(8), ty + S(22) },
+                           fonts.smallBold, p.active ? kAccentGold : kTextPrimary,
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextStyled(hdc, p.region.c_str(), { tx + S(9), ty + S(21), tipRc.right - S(8), ty + S(36) },
+                           fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (!p.tip.empty()) {
+                DrawTextStyled(hdc, p.tip.c_str(), { tx + S(9), ty + S(36), tipRc.right - S(8), ty + S(49) },
+                               fonts.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                DrawTextStyled(hdc, coordBuf, { tx + S(9), ty + S(46), tipRc.right - S(8), ty + S(58) },
+                               fonts.mono, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            } else {
+                DrawTextStyled(hdc, coordBuf, { tx + S(9), ty + S(26), tipRc.right - S(8), ty + S(40) },
+                               fonts.mono, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+        }
+
+        RestoreDC(hdc, saved);
+        if (mapClip) DeleteObject(mapClip);
+
+        // Underground / Interior Inset Chip Strip (2 clean wrapped rows so ALL 8+ chips fit with ZERO cutoff!)
+        RECT insetBar = { rc.left + S(6), mapCanvasRc_.bottom + S(3), rc.right - S(6), rc.bottom - S(4) };
+        DrawRoundRect(hdc, insetBar, S(6), kBgInput, CLR_INVALID, 0);
+        const int rowH = S(21);
+        const int rGap = S(4);
+        const int lblW = isEn ? S(64) : S(58);
+        DrawTextStyled(hdc, isEn ? L"INTERIORS:" : L"地下/室内:",
+                       { insetBar.left + S(8), insetBar.top, insetBar.left + S(8) + lblW, insetBar.top + rowH + S(6) },
+                       fonts.smallBold, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const int startX = insetBar.left + S(8) + lblW + S(4);
+        int ix = startX;
+        int iy = insetBar.top + S(5);
+        auto placeChip = [&](const std::wstring& lbl, int32_t id, COLORREF bg, COLORREF fg, COLORREF bd) {
+            const int cw = std::min(S(142), MeasureTextWidth(hdc, lbl.c_str(), fonts.small) + S(16));
+            if (ix + cw > insetBar.right - S(6) && ix > startX) {
+                ix = startX;
+                iy += rowH + rGap;
+            }
+            if (iy + rowH <= insetBar.bottom - S(2)) {
+                RECT cRc = { ix, iy, std::min<LONG>(insetBar.right - S(6), ix + cw), iy + rowH };
+                DrawPillBadge(hdc, cRc, lbl.c_str(), fonts.small, bg, fg, bd, S(4));
+                AddHit(HitRect::InsetChip, cRc, id);
+                ix = cRc.right + S(4);
+            }
+        };
+
+        for (const auto* fsp : undergroundFinley) {
+            const bool isAct = (snap.finley.state == nrfw::FinleyState::ActiveAtSpot &&
+                                snap.finley.activeSpotIndex == fsp->index);
+            const bool isSel = (inspectedSpot_ == fsp->index);
+            std::wstring lbl = std::wstring(isAct ? L"★" : L"◆") + (isEn ? fsp->regionEn : fsp->regionZh);
+            placeChip(lbl, -(fsp->index + 1),
+                      isAct ? kAccentGoldDim : (isSel ? kBgRowSelected : kBgCardElevated),
+                      isAct ? kAccentGold : kTextSecondary,
+                      (isAct || isSel) ? kBorderGold : CLR_INVALID);
+        }
+        for (const auto* uw : undergroundWhispers) {
+            std::wstring lbl = isEn ? uw->nameEn : uw->nameZh;
+            const bool isSel = (selectedWhisperId_ == uw->id);
+            placeChip(lbl, uw->id,
+                      isSel ? RGB(0x18, 0x29, 0x26) : kBgCard,
+                      isSel ? kAccentCyan : kTextMutedLift,
+                      isSel ? kAccentCyan : CLR_INVALID);
+        }
+    }
+
+    void PaintWorldControlStrip(HDC hdc, const RECT& rc,
+                                const nrfw::LiveSnapshot& snap,
+                                bool isEn, UINT dpi,
+                                const theme::FontSet& fonts,
+                                AssetLoader& assets) {
+        using namespace theme;
+        auto S = [dpi](int px) { return Scale(px, dpi); };
+
+        DrawRoundRect(hdc, rc, S(10), kBgCard, CLR_INVALID, 0);
+        if (assets.IsLoaded()) {
+            assets.DrawSpriteRoundedCover(
+                hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashUmber), rc, S(10), 18, true);
+        }
+
+        const int padX = S(12);
+        const int innerY0 = rc.top + S(8);
+        const int innerY1 = rc.bottom - S(8);
+        const int midY = (innerY0 + innerY1) / 2;
+        int x = rc.left + padX;
+
+        // 1. Time-of-Day Block (Dawn/Noon/Dusk/Night + 24h slider + Pause)
+        {
+            const int todW = std::min(S(266), static_cast<int>((rc.right - rc.left) * 26 / 100));
+            const int row0Y = innerY0;
+            const int chipH = S(24);
+            const wchar_t* namesZh[4] = { L"黎明", L"正午", L"黄昏", L"深夜" };
+            const wchar_t* namesEn[4] = { L"Dawn", L"Noon", L"Dusk", L"Night" };
+            const nrfw::UiSprite icons[4] = {
+                nrfw::UiSprite::TimeDawn, nrfw::UiSprite::TimeDay,
+                nrfw::UiSprite::TimeDusk, nrfw::UiSprite::TimeNight
+            };
+
+            const int hourNow = static_cast<int>(snap.realmTime.hourOfDay);
+            int activeTod = 3;
+            if (hourNow >= 5 && hourNow < 10) activeTod = 0;
+            else if (hourNow >= 10 && hourNow < 16) activeTod = 1;
+            else if (hourNow >= 16 && hourNow < 20) activeTod = 2;
+
+            const int cGap = S(4);
+            const int pauseW = S(46);
+            const int cW = (todW - pauseW - 4 * cGap) / 4;
+            for (int i = 0; i < 4; ++i) {
+                RECT cRc = { x + i * (cW + cGap), row0Y, x + i * (cW + cGap) + cW, row0Y + chipH };
+                const bool act = (activeTod == i);
+                const bool hov = IsHitHovered(HitRect::TimeChip, i);
+                DrawRoundRect(hdc, cRc, S(5), act ? kAccentGoldDim : (hov ? kBtnHover : kBgInput),
+                              act ? kBorderGold : CLR_INVALID, act ? 1 : 0);
+                if (assets.IsLoaded()) {
+                    assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(icons[i]),
+                                      { cRc.left + S(4), cRc.top + S(4), cRc.left + S(18), cRc.bottom - S(4) },
+                                      act ? 255 : 170, true, true);
+                    DrawTextStyled(hdc, isEn ? namesEn[i] : namesZh[i],
+                                   { cRc.left + S(18), cRc.top, cRc.right - S(2), cRc.bottom },
+                                   fonts.smallBold, act ? kAccentGold : kTextSecondary,
+                                   DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                } else {
+                    DrawTextStyled(hdc, isEn ? namesEn[i] : namesZh[i], cRc,
+                                   fonts.smallBold, act ? kAccentGold : kTextSecondary,
+                                   DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                }
+                AddHit(HitRect::TimeChip, cRc, i);
+            }
+            RECT pRc = { x + 4 * (cW + cGap), row0Y, x + todW, row0Y + chipH };
+            DrawPillBadge(hdc, pRc,
+                          snap.realmTime.paused ? (isEn ? L"Resume" : L"恢复") : (isEn ? L"Pause" : L"暂停"),
+                          fonts.smallBold,
+                          snap.realmTime.paused ? RGB(0x2B, 0x1D, 0x1B) : kBgInput,
+                          snap.realmTime.paused ? kTextAlert : kTextMutedLift,
+                          snap.realmTime.paused ? kBtnDangerBorder : CLR_INVALID, S(5));
+            AddHit(HitRect::ClockPause, pRc);
+
+            // 24h scrub slider
+            const int sY = row0Y + chipH + S(12);
+            const float curNorm = draggingTimeSlider_ ? hoverTimePreview_ : snap.realmTime.normalizedTime;
+            wchar_t timeBuf[32]{};
+            const int dispMin = static_cast<int>(curNorm * 1440.0f) % 1440;
+            std::swprintf(timeBuf, 32, L"%02d:%02d", dispMin / 60, dispMin % 60);
+            DrawTextStyled(hdc, timeBuf, { x, sY - S(6), x + S(42), sY + S(12) },
+                           fonts.monoBold, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            timeSliderRc_ = { x + S(46), sY, x + todW, sY + S(6) };
+            DrawRoundRect(hdc, timeSliderRc_, S(3), kBarTrack, CLR_INVALID, 0);
+            const int fillX = timeSliderRc_.left + static_cast<int>(std::clamp(curNorm, 0.0f, 1.0f) *
+                               static_cast<float>(timeSliderRc_.right - timeSliderRc_.left));
+            if (fillX > timeSliderRc_.left) {
+                DrawRoundRect(hdc, { timeSliderRc_.left, timeSliderRc_.top, fillX, timeSliderRc_.bottom },
+                              S(3), kAccentGold, CLR_INVALID, 0);
+            }
+            DrawCircle(hdc, fillX, (timeSliderRc_.top + timeSliderRc_.bottom) / 2, S(5), kSwitchKnob, kBorderGold);
+
+            x += todW + S(14);
+            FillSolidRect(hdc, { x - S(7), innerY0 + S(4), x - S(6), innerY1 - S(4) }, RGB(0x2B, 0x26, 0x20));
+        }
+
+        // 2. Dynamic Weather Block (clear unabbreviated labels!)
+        {
+            const int wW = std::min(S(292), static_cast<int>((rc.right - rc.left) * 28 / 100));
+            const int chipH = S(24);
+            RECT hdrRc = { x, innerY0, x + S(96), innerY0 + chipH };
+            DrawTextStyled(hdc, isEn ? L"WEATHER" : L"动态天气", hdrRc, fonts.smallBold, kTextSection,
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            RECT autoRc = { x + wW - S(72), innerY0, x + wW, innerY0 + chipH };
+            DrawPillBadge(hdc, autoRc,
+                          snap.weather.dynamicEnabled ? (isEn ? L"Dyn: On" : L"动态:开") : (isEn ? L"Dyn: Off" : L"动态:关"),
+                          fonts.smallBold,
+                          snap.weather.dynamicEnabled ? RGB(0x18, 0x26, 0x1C) : kAccentGoldDim,
+                          snap.weather.dynamicEnabled ? kAccentSage : kAccentGold,
+                          CLR_INVALID, S(5));
+            AddHit(HitRect::WeatherAuto, autoRc);
+
+            const wchar_t* wZh[5] = { L"晴朗", L"小雨", L"雷暴", L"浓雾", L"瘟疫" };
+            const wchar_t* wEn[5] = { L"Clear", L"Rain", L"Storm", L"Fog", L"Plague" };
+            const int pGap = S(4);
+            const int pW = (wW - 4 * pGap) / 5;
+            const int pY = innerY0 + chipH + S(6);
+            for (int i = 0; i < 5; ++i) {
+                RECT cRc = { x + i * (pW + pGap), pY, x + i * (pW + pGap) + pW, pY + S(24) };
+                const int presetId = i + 1;
+                const bool hov = IsHitHovered(HitRect::WeatherChip, presetId);
+                DrawPillBadge(hdc, cRc, isEn ? wEn[i] : wZh[i], fonts.smallBold,
+                              hov ? kBtnHover : kBgInput,
+                              (i == 4) ? kAccentPlague : kTextSecondary,
+                              hov ? kBorderHover : CLR_INVALID, S(5));
+                AddHit(HitRect::WeatherChip, cRc, presetId);
+            }
+            x += wW + S(12);
+            FillSolidRect(hdc, { x - S(6), innerY0 + S(4), x - S(5), innerY1 - S(4) }, RGB(0x2B, 0x26, 0x20));
+        }
+
+        // 3. Global Plague Level Badge
+        {
+            const int pW = S(82);
+            RECT pBox = { x, innerY0 + S(2), x + pW, innerY1 - S(2) };
+            DrawRoundRect(hdc, pBox, S(7), kBgPlagueTint, RGB(0x55, 0x36, 0x6A), 1);
+            if (assets.IsLoaded()) {
+                assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::PlagueZoneIcon),
+                                  { pBox.left + S(7), midY - S(16), pBox.left + S(25), midY + S(2) }, 235, true, true);
+            }
+            DrawTextStyled(hdc, isEn ? L"PLAGUE" : L"瘟疫", { pBox.left + S(27), pBox.top + S(4), pBox.right - S(5), pBox.top + S(22) },
+                           fonts.smallBold, kAccentPlague, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            wchar_t lvBuf[24]{};
+            if (snap.pestilence.available) {
+                std::swprintf(lvBuf, 24, L"Lv.%d", snap.pestilence.globalPlagueLevel);
+            } else {
+                std::swprintf(lvBuf, 24, L"—");
+            }
+            DrawTextStyled(hdc, lvBuf, { pBox.left + S(5), midY + S(2), pBox.right - S(5), pBox.bottom - S(4) },
+                           fonts.monoBold, kTextPrimary, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            x += pW + S(10);
+        }
+
+        // 4. Danos Projects Mini Strip (with DanosPortrait!)
+        const int restockBtnW = S(92);
+        const int danosRight = rc.right - padX - restockBtnW - S(10);
+        if (danosRight - x > S(110)) {
+            RECT dBox = { x, innerY0 + S(2), danosRight, innerY1 - S(2) };
+            DrawRoundRect(hdc, dBox, S(7), kBgCardElevated, CLR_INVALID, 0);
+            int dx = dBox.left + S(6);
+            if (assets.IsLoaded()) {
+                const int dSz = std::min(S(44), static_cast<int>(dBox.bottom - dBox.top - S(6)));
+                RECT dpRc = { dx, midY - dSz / 2, dx + dSz, midY + dSz / 2 };
+                assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::DanosPortrait),
+                                  dpRc, 255, true, true);
+                dx += dSz + S(8);
+            }
+            std::wstring dTitle = isEn ? L"Danos Projects" : L"达诺斯圣城建设";
+            std::wstring dSub = isEn ? L"No active project" : L"暂无进行中工程";
+            if (snap.danosProjects && !snap.danosProjects->empty()) {
+                const auto& p0 = (*snap.danosProjects)[0];
+                dTitle = isEn ? p0.nameEn : p0.nameZh;
+                if (p0.completed) {
+                    dSub = isEn ? L"Completed" : L"已竣工";
+                } else if (p0.remainingSeconds > 0) {
+                    dSub = (isEn ? L"Remaining " : L"剩余 ") + FormatCountdown(p0.remainingSeconds);
+                } else {
+                    dSub = (isEn ? L"Stage " : L"阶段 ") + std::to_wstring(p0.stage);
+                }
+            }
+            DrawTextStyled(hdc, dTitle.c_str(), { dx, dBox.top + S(6), dBox.right - S(8), midY + S(1) },
+                           fonts.smallBold, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextStyled(hdc, dSub.c_str(), { dx, midY + S(1), dBox.right - S(8), dBox.bottom - S(6) },
+                           fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+
+        // 5. Right Restock All CTA
+        RECT btnRc = { rc.right - padX - restockBtnW, midY - S(16), rc.right - padX, midY + S(16) };
+        const bool canRestock = snap.vendorsCanRestock || snap.finley.canRestock;
+        DrawBurnishedBrassButton(hdc, btnRc, S(6), IsHitHovered(HitRect::StripRestock), false, !canRestock);
+        DrawTextStyled(hdc, isEn ? L"Restock All" : L"全部补货",
+                       btnRc, fonts.smallBold, canRestock ? kTextDark : kTextMuted,
+                       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (canRestock) AddHit(HitRect::StripRestock, btnRc);
+    }
+
+    RECT area_{};
+    RECT mapCanvasRc_{};
+    RECT offersListRc_{};
+    RECT timeSliderRc_{};
+
+    std::vector<HitRect> hits_;
+    std::vector<MapPinInfo> pins_;
+
+    int hoveredHitIdx_ = -1;
+    int hoveredPinIdx_ = -1;
+    int32_t inspectedSpot_ = -1;
+    int32_t selectedWhisperId_ = 0;
+    int offerFilter_ = 0; // 0=all, 1=fixed, 2=rotating
+    int offersScrollY_ = 0;
+    int offersMaxScroll_ = 0;
+
+    bool showWhispers_ = true;
+    bool showFinley_ = true;
+    bool showPlague_ = true;
+
+    float mapZoom_ = 1.0f;
+    float mapPanX_ = -0.02f;
+    float mapPanY_ = 0.04f;
+    bool draggingMap_ = false;
+    int dragStartX_ = 0, dragStartY_ = 0;
+    float dragStartPanX_ = 0.0f, dragStartPanY_ = 0.0f;
+
+    bool draggingTimeSlider_ = false;
+    float hoverTimePreview_ = 0.0f;
+};
+
+} // namespace trainer

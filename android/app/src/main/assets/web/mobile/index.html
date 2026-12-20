@@ -20,7 +20,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>NRFW Open Beta Trainer — Mobile Companion</title>
+  <title>NRFW Open Beta Trainer v0.3.8 — Mobile Companion</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="icon" type="image/png" href="../icons/icon-192.png">
   <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
@@ -29,10 +29,11 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- M3 Top App Bar -->
+    <!-- M3 Top App Bar (compact & safe at 360px+) -->
     <header class="top-app-bar" id="top-app-bar">
       <div class="top-bar-left">
         <img class="brand-logo" id="brand-logo" alt="No Rest for the Wicked" width="128" height="36">
+        <span class="ver-pill" id="top-ver-pill">v0.3.8</span>
         <button type="button" class="status-pill" id="btn-status-pill" aria-label="Connection status">
           <span class="status-dot" id="status-dot" aria-hidden="true"></span>
           <span class="status-text" id="status-text">离线</span>
@@ -79,13 +80,14 @@
 
     <!-- Main Scrollable Viewport -->
     <main class="main-content" id="main-content">
-      <!-- ==================== TAB 1: CORE & CLASSES ==================== -->
-      <section class="tab-panel is-active" id="panel-core" aria-label="Core and Classes">
-        <!-- Painterly Vitals Card -->
+      <!-- ==================== TAB 1: CORE & COMBAT ==================== -->
+      <section class="tab-panel is-active" id="panel-core" aria-label="Core and Combat">
+        <!-- Painterly Vitals Card with Trailing Delta Bars -->
         <article class="m3-card vitals-card">
           <div class="card-head">
             <h2 class="card-title" id="title-vitals">角色状态</h2>
             <div class="meta-badges" id="vitals-meta-badges">
+              <span class="meta-badge demo-badge" id="badge-demo" hidden>DEMO</span>
               <span class="meta-badge" id="badge-pid">PID --</span>
               <span class="meta-badge" id="badge-frame">--</span>
             </div>
@@ -101,6 +103,7 @@
               </div>
               <div class="painterly-bar bar-hp" id="bar-hp">
                 <img class="bar-back" id="img-bar-hp-back" alt="" aria-hidden="true">
+                <div class="bar-ghost bar-ghost-hp" id="ghost-hp"></div>
                 <div class="bar-fill-clip" id="fill-hp-clip">
                   <img class="bar-fill" id="img-bar-hp-fill" alt="" aria-hidden="true">
                 </div>
@@ -115,6 +118,7 @@
               </div>
               <div class="painterly-bar bar-thin" id="bar-stamina">
                 <img class="bar-back" id="img-bar-stam-back" alt="" aria-hidden="true">
+                <div class="bar-ghost bar-ghost-stam" id="ghost-stam"></div>
                 <div class="bar-fill-clip" id="fill-stam-clip">
                   <img class="bar-fill" id="img-bar-stam-fill" alt="" aria-hidden="true">
                 </div>
@@ -129,6 +133,7 @@
               </div>
               <div class="painterly-bar bar-thin" id="bar-focus">
                 <img class="bar-back" id="img-bar-focus-back" alt="" aria-hidden="true">
+                <div class="bar-ghost bar-ghost-focus" id="ghost-focus"></div>
                 <div class="bar-fill-clip" id="fill-focus-clip">
                   <img class="bar-fill" id="img-bar-focus-fill" alt="" aria-hidden="true">
                 </div>
@@ -136,13 +141,25 @@
               </div>
             </div>
           </div>
+
+          <!-- Horizontal Scrollable Combat Telemetry Chips -->
+          <div class="telemetry-strip-wrap">
+            <div class="telemetry-head">
+              <span class="telemetry-title" id="lbl-telemetry-title">实时战斗属性</span>
+              <button type="button" class="telemetry-expand-btn" id="btn-telemetry-expand" aria-expanded="false">详情 ▾</button>
+            </div>
+            <div class="chip-scroller" role="region" tabindex="0" aria-label="Combat telemetry">
+              <div class="telemetry-chip-row" id="combat-telemetry-chips"></div>
+            </div>
+            <div class="telemetry-details" id="combat-telemetry-details" hidden></div>
+          </div>
         </article>
 
-        <!-- Real-time toggles -->
+        <!-- Categorized Real-time Toggles: Survival & Crafting -->
         <article class="m3-card">
           <div class="card-head">
-            <h2 class="card-title" id="title-toggles">实时开关</h2>
-            <span class="card-hint" id="hint-toggles">F1–F7</span>
+            <h2 class="card-title" id="title-toggles">生存与战斗</h2>
+            <span class="card-hint" id="hint-toggles">F1–F6</span>
           </div>
           <div class="toggle-grid" id="toggle-grid">
             <label class="m3-toggle-tile" data-toggle="lockHp">
@@ -194,6 +211,83 @@
               </span>
               <input class="m3-switch" type="checkbox" switch role="switch" id="tgl-freeUpgrades" disabled>
             </label>
+          </div>
+        </article>
+
+        <!-- QoL & Extended Gameplay Toggles -->
+        <article class="m3-card">
+          <div class="card-head">
+            <h2 class="card-title" id="title-qol">体验增强 (QoL)</h2>
+            <span class="card-hint" id="hint-qol">离线单人 · 自动还原</span>
+          </div>
+          <div class="toggle-grid" id="qol-toggle-grid">
+            <label class="m3-toggle-tile" data-qol="infinitePoise">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-qol-poise">霸体 / 无限韧性</span>
+                <span class="toggle-key" id="hint-qol-poise">防硬直</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-infinitePoise" disabled>
+            </label>
+            <label class="m3-toggle-tile" data-qol="ignoreItemReqs">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-qol-item-reqs">无视装备需求</span>
+                <span class="toggle-key" id="hint-qol-item-reqs">免等级/属性</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-ignoreItemReqs" disabled>
+            </label>
+            <label class="m3-toggle-tile" data-qol="ignoreTraitReqs">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-qol-trait-reqs">无视特质需求</span>
+                <span class="toggle-key" id="hint-qol-trait-reqs">免点数限制</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-ignoreTraitReqs" disabled>
+            </label>
+            <label class="m3-toggle-tile" data-qol="keepItemsOnDeath">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-qol-keep-items">死亡不掉落</span>
+                <span class="toggle-key" id="hint-qol-keep-items">保留物资</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-keepItemsOnDeath" disabled>
+            </label>
+            <label class="m3-toggle-tile" data-qol="forceTornDrops">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-qol-torn-drops">必掉撕裂战利品</span>
+                <span class="toggle-key" id="hint-qol-torn-drops">强制掉落</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-forceTornDrops" disabled>
+            </label>
+            <label class="m3-toggle-tile" data-qol="losslessFishing">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-qol-fish-lossless">无损钓鱼</span>
+                <span class="toggle-key" id="hint-qol-fish-lossless">永不断线</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-losslessFishing" disabled>
+            </label>
+            <label class="m3-toggle-tile" data-qol="rareOnlyFishing">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-qol-fish-rare">必出稀有鱼</span>
+                <span class="toggle-key" id="hint-qol-fish-rare">垂钓增强</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-rareOnlyFishing" disabled>
+            </label>
+            <label class="m3-toggle-tile is-danger-tile" data-qol="instagib">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-qol-instagib">一击必杀 ⚠</span>
+                <span class="toggle-key danger-hint" id="hint-qol-instagib">慎用 · 仅单人离线</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-instagib" disabled>
+            </label>
+          </div>
+          <!-- Deferred QoL compact status row (only interactive when engine marks available) -->
+          <div class="qol-extra-row" id="qol-speed-row" hidden>
+            <div class="qol-speed-head">
+              <span id="lbl-qol-speed">移速倍率</span>
+              <span class="mono-val" id="val-qol-speed">1.00×</span>
+            </div>
+            <div class="qol-speed-ctrls">
+              <input type="range" class="m3-slider" id="slider-qol-speed" min="1.0" max="2.5" step="0.05" value="1.0">
+              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-speedMultEnabled" aria-label="Enable speed multiplier">
+            </div>
           </div>
         </article>
 
@@ -262,8 +356,180 @@
         </article>
       </section>
 
-      <!-- ==================== TAB 2: INVENTORY & AFFIXES ==================== -->
-      <section class="tab-panel" id="panel-inventory" aria-label="Inventory and Affixes">
+      <!-- ==================== TAB 2: FINLEY & WORLD ==================== -->
+      <section class="tab-panel" id="panel-finley" aria-label="Finley and World">
+        <!-- Hero Finley Live Card -->
+        <article class="m3-card finley-hero-card">
+          <div class="finley-hero-top">
+            <div class="finley-ring-wrap" aria-hidden="true">
+              <img class="finley-ring-ornament" id="img-finley-ornament" alt="">
+              <svg class="finley-countdown-svg" viewBox="0 0 100 100">
+                <circle class="ring-track" cx="50" cy="50" r="44"/>
+                <circle class="ring-progress" id="finley-ring-arc" cx="50" cy="50" r="44"/>
+              </svg>
+              <img class="finley-portrait" id="img-finley-portrait" alt="Finley">
+              <span class="finley-live-dot" id="finley-live-dot"></span>
+            </div>
+            <div class="finley-hero-meta">
+              <div class="finley-state-row">
+                <span class="finley-state-pill" id="finley-state-pill">等待连接</span>
+                <span class="finley-dist-badge" id="finley-dist-badge">--</span>
+              </div>
+              <h2 class="finley-spot-name" id="finley-spot-name">芬利 · 神秘商人</h2>
+              <p class="finley-spot-sub" id="finley-spot-sub">正在读取点位与轮换信息…</p>
+              <div class="finley-timer-row">
+                <img class="finley-clock-icon" id="img-finley-clock" alt="" aria-hidden="true">
+                <span class="finley-timer-val" id="finley-timer-val">--:--:--</span>
+                <span class="finley-timer-note" id="finley-timer-note">本地 07:00 刷新</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="finley-cta-primary-row">
+            <button type="button" class="m3-btn-tonal-gold full-w" id="btn-finley-restock">
+              <span id="lbl-btn-finley-restock">一键补货 (全部商人)</span>
+            </button>
+          </div>
+          <div class="finley-cta-secondary-row">
+            <button type="button" class="m3-btn-outlined grow" id="btn-finley-teleport" disabled>
+              <span id="lbl-btn-finley-teleport">传送至芬利</span>
+            </button>
+            <button type="button" class="m3-btn-outlined grow" id="btn-finley-relocate">
+              <span id="lbl-btn-finley-relocate">查看/切换点位 (7)</span>
+            </button>
+          </div>
+
+          <!-- Expandable Barter Offers Carousel -->
+          <div class="finley-offers-wrap">
+            <div class="finley-offers-head">
+              <span class="finley-offers-title" id="lbl-finley-offers">易物与库存商品</span>
+              <button type="button" class="telemetry-expand-btn" id="btn-finley-offers-toggle" aria-expanded="true">收起 ▴</button>
+            </div>
+            <div class="finley-offers-scroller" id="finley-offers-scroller">
+              <div class="finley-offers-track" id="finley-offers-track"></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Interactive Isola Sacra World Map Card -->
+        <article class="m3-card map-card">
+          <div class="card-head">
+            <h2 class="card-title" id="title-world-map">圣地岛世界地图</h2>
+            <span class="meta-badge" id="badge-map-whispers">低语 -- / 31</span>
+          </div>
+
+          <div class="map-layer-chips" id="map-layer-chips">
+            <button type="button" class="map-chip is-selected" data-layer="finley" id="chip-layer-finley">芬利</button>
+            <button type="button" class="map-chip is-selected" data-layer="whispers" id="chip-layer-whispers">低语</button>
+            <button type="button" class="map-chip is-selected" data-layer="plague" id="chip-layer-plague">瘟疫</button>
+            <button type="button" class="map-chip is-selected" data-layer="hero" id="chip-layer-hero">角色</button>
+          </div>
+
+          <div class="map-viewport" id="map-viewport">
+            <img class="map-backdrop" id="img-map-backdrop" alt="" aria-hidden="true">
+            <canvas class="map-canvas" id="world-map-canvas" aria-label="Isola Sacra interactive map"></canvas>
+            <div class="map-zoom-controls">
+              <button type="button" class="map-ctrl-btn" id="btn-map-zoom-in" aria-label="Zoom in">+</button>
+              <button type="button" class="map-ctrl-btn" id="btn-map-zoom-out" aria-label="Zoom out">−</button>
+              <button type="button" class="map-ctrl-btn" id="btn-map-reset" aria-label="Reset map">⟲</button>
+            </div>
+            <div class="map-hint-pill" id="map-hint-pill">双指缩放 · 拖动 · 点击标记</div>
+          </div>
+
+          <!-- Underground / Interiors Inset Strip -->
+          <div class="map-inset-wrap">
+            <span class="map-inset-label" id="lbl-map-inset">地下 / 室内</span>
+            <div class="chip-scroller" role="region" tabindex="0" aria-label="Underground and interior locations">
+              <div class="chip-row" id="map-inset-chips"></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- World Quick Controls Card -->
+        <article class="m3-card world-card">
+          <div class="card-head">
+            <h2 class="card-title" id="title-world-ctrl">世界与环境控制</h2>
+            <span class="meta-badge" id="badge-world-time">--:--</span>
+          </div>
+
+          <!-- Time-of-Day -->
+          <div class="world-sub-block">
+            <div class="world-sub-head">
+              <span class="world-sub-label" id="lbl-world-tod">时间段</span>
+              <label class="inline-switch-label">
+                <span id="lbl-clock-pause">暂停时钟</span>
+                <input class="m3-switch m3-switch-sm" type="checkbox" switch role="switch" id="tgl-clock-pause" disabled>
+              </label>
+            </div>
+            <div class="tod-grid" id="tod-grid">
+              <button type="button" class="tod-btn" data-tod="dawn" id="btn-tod-dawn">
+                <img class="tod-icon" id="img-tod-dawn" alt="" aria-hidden="true">
+                <span id="lbl-tod-dawn">黎明</span>
+              </button>
+              <button type="button" class="tod-btn" data-tod="noon" id="btn-tod-noon">
+                <img class="tod-icon" id="img-tod-noon" alt="" aria-hidden="true">
+                <span id="lbl-tod-noon">正午</span>
+              </button>
+              <button type="button" class="tod-btn" data-tod="dusk" id="btn-tod-dusk">
+                <img class="tod-icon" id="img-tod-dusk" alt="" aria-hidden="true">
+                <span id="lbl-tod-dusk">黄昏</span>
+              </button>
+              <button type="button" class="tod-btn" data-tod="night" id="btn-tod-night">
+                <img class="tod-icon" id="img-tod-night" alt="" aria-hidden="true">
+                <span id="lbl-tod-night">深夜</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Weather Presets -->
+          <div class="world-sub-block">
+            <div class="world-sub-head">
+              <span class="world-sub-label" id="lbl-world-weather">动态天气</span>
+              <span class="world-sub-val" id="val-weather-preset">--</span>
+            </div>
+            <div class="weather-chip-grid" id="weather-chip-grid">
+              <button type="button" class="weather-btn" data-weather="0" id="btn-w-auto">自动</button>
+              <button type="button" class="weather-btn" data-weather="1" id="btn-w-clear">晴朗</button>
+              <button type="button" class="weather-btn" data-weather="2" id="btn-w-rain">小雨</button>
+              <button type="button" class="weather-btn" data-weather="3" id="btn-w-storm">暴雨</button>
+              <button type="button" class="weather-btn" data-weather="4" id="btn-w-fog">浓雾</button>
+              <button type="button" class="weather-btn" data-weather="5" id="btn-w-plague">疫穹</button>
+            </div>
+          </div>
+
+          <!-- Global Plague / Pestilence Pill -->
+          <div class="plague-banner" id="plague-banner">
+            <img class="plague-icon" id="img-plague-icon" alt="" aria-hidden="true">
+            <div class="plague-meta">
+              <div class="plague-title" id="plague-title">全球瘟疫等级 --</div>
+              <div class="plague-sub" id="plague-sub">等待游戏世界数据…</div>
+            </div>
+            <span class="plague-badge" id="plague-badge">--</span>
+          </div>
+
+          <!-- Danos Construction Progress Card -->
+          <div class="danos-card">
+            <div class="danos-top">
+              <img class="danos-portrait" id="img-danos-portrait" alt="Danos">
+              <div class="danos-meta">
+                <div class="danos-title" id="lbl-danos-title">达诺斯建造项目</div>
+                <div class="danos-sub" id="val-danos-sub">无进行中项目</div>
+              </div>
+              <button type="button" class="m3-mini-btn mini-gold" id="btn-danos-finish" disabled>一键完成</button>
+            </div>
+            <div class="danos-list" id="danos-project-list"></div>
+          </div>
+
+          <!-- Whispers Batch Action -->
+          <div class="world-actions-row">
+            <button type="button" class="m3-btn-outlined grow" id="btn-unlock-whispers" disabled>解锁全部低语</button>
+            <button type="button" class="m3-btn-outlined grow" id="btn-restock-all-vendors" disabled>全部商人补货</button>
+          </div>
+        </article>
+      </section>
+
+      <!-- ==================== TAB 3: ITEMS & FORGE ==================== -->
+      <section class="tab-panel" id="panel-inventory" aria-label="Inventory and Forge">
         <!-- Compact Currency Card -->
         <article class="m3-card currency-card">
           <div class="currency-grid">
@@ -287,7 +553,7 @@
           <div class="currency-actions">
             <button type="button" class="m3-quick-pill pill-gold" id="btn-gold-10g">+10G</button>
             <button type="button" class="m3-quick-pill pill-gold" id="btn-gold-100g">+100G</button>
-            <button type="button" class="m3-quick-pill" id="btn-crucible-1k">+1k 辉种</button>
+            <button type="button" class="m3-quick-pill" id="btn-crucible-1k">+1k 微光种子</button>
             <button type="button" class="m3-quick-pill" id="btn-toggle-currency-edit">精确编辑</button>
           </div>
           <div class="currency-editor" id="currency-editor" hidden>
@@ -315,6 +581,16 @@
             </div>
           </div>
         </article>
+
+        <!-- Build Presets & God-Roll Forge Quick Banner -->
+        <button type="button" class="presets-cta-banner" id="btn-open-presets">
+          <img class="presets-star-icon" id="img-presets-star" alt="" aria-hidden="true">
+          <span class="presets-cta-meta">
+            <span class="presets-cta-title" id="lbl-open-presets-title">流派预设与极品锻造</span>
+            <span class="presets-cta-sub" id="lbl-open-presets-sub">内置 4 套毕业模板 + 自定义配装一键发放/锻造</span>
+          </span>
+          <span class="presets-cta-arrow" aria-hidden="true">›</span>
+        </button>
 
         <!-- Horizontal Scrollable Category Filter Chips -->
         <div class="chip-scroller" id="bag-cat-scroller" role="region" tabindex="0" aria-label="Inventory categories">
@@ -348,11 +624,11 @@
         </button>
       </section>
 
-      <!-- ==================== TAB 3: SHORTCUTS RADAR ==================== -->
-      <section class="tab-panel" id="panel-shortcuts" aria-label="Shortcuts Radar">
+      <!-- ==================== TAB 4: SHORTCUTS & 2D RADAR ==================== -->
+      <section class="tab-panel" id="panel-shortcuts" aria-label="Shortcuts and Radar">
         <article class="m3-card radar-hero-card">
           <div class="card-head">
-            <h2 class="card-title" id="title-radar">捷径雷达</h2>
+            <h2 class="card-title" id="title-radar">捷径与雷达</h2>
             <span class="meta-badge" id="badge-shortcut-bridge">未就绪</span>
           </div>
           <div class="hero-pos-row">
@@ -361,6 +637,44 @@
               <div class="hero-coords" id="radar-hero-coords">X: -- · Y: -- · Z: --</div>
             </div>
             <button type="button" class="m3-btn-tonal-gold" id="btn-trigger-nearest">开启最近未开</button>
+          </div>
+          <!-- Segmented Switch: List View <-> 2D Compass Radar -->
+          <div class="segmented-switch" role="tablist" aria-label="Radar view mode">
+            <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" id="btn-sc-mode-list">列表视图</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" id="btn-sc-mode-radar">2D 罗盘雷达</button>
+          </div>
+        </article>
+
+        <!-- 2D Live Canvas Radar Compass View -->
+        <article class="m3-card radar-compass-card" id="radar-compass-card" hidden>
+          <div class="radar-canvas-shell">
+            <img class="radar-ornament-ring" id="img-radar-ornament" alt="" aria-hidden="true">
+            <canvas class="radar-canvas" id="radar-compass-canvas" aria-label="2D proximity shortcuts radar"></canvas>
+            <span class="radar-cardinal n">N</span>
+            <span class="radar-cardinal s">S</span>
+            <span class="radar-cardinal e">E</span>
+            <span class="radar-cardinal w">W</span>
+          </div>
+          <div class="radar-range-row">
+            <span class="radar-range-lbl" id="lbl-radar-range">量程</span>
+            <div class="radar-range-pills" id="radar-range-pills">
+              <button type="button" class="range-pill" data-radar-range="25">25m</button>
+              <button type="button" class="range-pill is-selected" data-radar-range="60">60m</button>
+              <button type="button" class="range-pill" data-radar-range="120">120m</button>
+            </div>
+          </div>
+          <div class="radar-target-card" id="radar-target-card">
+            <p class="radar-target-empty" id="radar-target-empty">点击罗盘上的亮点查看并触发机关</p>
+            <div class="radar-target-body" id="radar-target-body" hidden>
+              <div class="radar-target-info">
+                <div class="radar-target-title" id="radar-target-title">--</div>
+                <div class="radar-target-sub" id="radar-target-sub">--</div>
+              </div>
+              <div class="radar-target-actions">
+                <button type="button" class="m3-btn-tonal-gold grow" id="btn-radar-target-open">开启</button>
+                <button type="button" class="m3-btn-outlined" id="btn-radar-target-close">关闭</button>
+              </div>
+            </div>
           </div>
         </article>
 
@@ -381,11 +695,11 @@
         <p class="empty-state" id="sc-empty" hidden>附近没有符合条件的捷径</p>
       </section>
 
-      <!-- ==================== TAB 4: UPDATES & CONNECTION ==================== -->
-      <section class="tab-panel" id="panel-updates" aria-label="Updates and Connection">
+      <!-- ==================== TAB 5: MORE / UPDATES & COMPANION ==================== -->
+      <section class="tab-panel" id="panel-updates" aria-label="More, Updates and Connection">
         <article class="m3-card">
           <div class="card-head">
-            <h2 class="card-title" id="title-conn">连接设置</h2>
+            <h2 class="card-title" id="title-conn">连接与诊断</h2>
             <button type="button" class="m3-mini-btn mini-gold" id="btn-open-conn-sheet">配置 / PIN</button>
           </div>
           <div class="kv-list">
@@ -418,6 +732,13 @@
               <span class="kv-v" id="val-conn-diag">--</span>
             </div>
           </div>
+
+          <!-- Engine Capabilities Badge Grid -->
+          <div class="caps-section">
+            <div class="endpoints-title" id="lbl-caps-title">引擎能力状态</div>
+            <div class="caps-grid" id="caps-grid"></div>
+          </div>
+
           <div class="endpoints-box" id="conn-endpoints-box" hidden>
             <div class="endpoints-title" id="lbl-conn-endpoints">局域网 / VPN 端点</div>
             <div class="endpoints-list" id="conn-endpoints-list"></div>
@@ -475,7 +796,7 @@
       </section>
     </main>
 
-    <!-- M3 4-Destination Bottom Navigation Bar -->
+    <!-- M3 5-Destination Bottom Navigation Bar (exact parity w/ Desktop & PC Web) -->
     <nav class="bottom-nav" id="bottom-nav" aria-label="Primary navigation">
       <button type="button" class="nav-dest is-active" data-tab="core" aria-current="page">
         <span class="nav-indicator">
@@ -483,23 +804,30 @@
         </span>
         <span class="nav-label" id="nav-lbl-core">核心</span>
       </button>
+      <button type="button" class="nav-dest" data-tab="finley">
+        <span class="nav-indicator">
+          <img class="nav-icon" id="nav-icon-finley" alt="" aria-hidden="true">
+          <span class="nav-dot-live" id="nav-dot-finley" hidden aria-hidden="true"></span>
+        </span>
+        <span class="nav-label" id="nav-lbl-finley">芬利</span>
+      </button>
       <button type="button" class="nav-dest" data-tab="inventory">
         <span class="nav-indicator">
           <img class="nav-icon" id="nav-icon-inventory" alt="" aria-hidden="true">
         </span>
-        <span class="nav-label" id="nav-lbl-inventory">背包</span>
+        <span class="nav-label" id="nav-lbl-inventory">物品</span>
       </button>
       <button type="button" class="nav-dest" data-tab="shortcuts">
         <span class="nav-indicator">
           <img class="nav-icon" id="nav-icon-shortcuts" alt="" aria-hidden="true">
         </span>
-        <span class="nav-label" id="nav-lbl-shortcuts">捷径</span>
+        <span class="nav-label" id="nav-lbl-shortcuts">雷达</span>
       </button>
       <button type="button" class="nav-dest" data-tab="updates">
         <span class="nav-indicator">
           <img class="nav-icon" id="nav-icon-updates" alt="" aria-hidden="true">
         </span>
-        <span class="nav-label" id="nav-lbl-updates">连接</span>
+        <span class="nav-label" id="nav-lbl-updates">更多</span>
       </button>
     </nav>
   </div>
@@ -554,6 +882,7 @@
           <button type="button" class="m3-btn-tonal-gold grow" id="btn-insp-save-stats">保存属性</button>
           <button type="button" class="m3-btn-outlined" id="btn-insp-repair" hidden>满耐久</button>
           <button type="button" class="m3-btn-outlined" id="btn-insp-transform">幻化/替换</button>
+          <button type="button" class="m3-btn-outlined" id="btn-insp-open-forge">极品锻造</button>
         </div>
       </section>
 
@@ -685,6 +1014,48 @@
         </div>
       </div>
     </div>
+  </dialog>
+
+  <!-- ==================== BOTTOM SHEET 5: BUILD PRESETS & GOD-ROLL FORGE ==================== -->
+  <dialog class="bottom-sheet sheet-tall" id="sheet-presets" closedby="any" aria-labelledby="sheet-presets-title">
+    <div class="sheet-drag-handle" aria-hidden="true"></div>
+    <header class="sheet-header">
+      <h1 class="sheet-title" id="sheet-presets-title">流派预设与极品锻造</h1>
+      <button type="button" class="sheet-close-btn" id="btn-close-sheet-presets" aria-label="Close">✕</button>
+    </header>
+    <div class="sheet-sticky-controls">
+      <div class="transform-banner" id="presets-forge-target" hidden></div>
+      <div class="preset-save-row">
+        <input type="text" class="m3-text-input sm" id="input-preset-name" maxlength="40" placeholder="输入新预设名称…">
+        <button type="button" class="m3-mini-btn mini-gold" id="btn-preset-save-current">存当前装备</button>
+      </div>
+    </div>
+    <div class="sheet-body sheet-scroll-list" id="presets-list"></div>
+  </dialog>
+
+  <!-- ==================== BOTTOM SHEET 6: MAP PIN DETAILS ==================== -->
+  <dialog class="bottom-sheet" id="sheet-map-pin" closedby="any" aria-labelledby="sheet-map-pin-title">
+    <div class="sheet-drag-handle" aria-hidden="true"></div>
+    <header class="sheet-header">
+      <h1 class="sheet-title" id="sheet-map-pin-title">地图标记详情</h1>
+      <button type="button" class="sheet-close-btn" id="btn-close-sheet-map-pin" aria-label="Close">✕</button>
+    </header>
+    <div class="sheet-body" id="sheet-map-pin-body">
+      <div class="pin-sheet-badges" id="pin-sheet-badges"></div>
+      <p class="pin-sheet-desc" id="pin-sheet-desc">--</p>
+      <div class="pin-sheet-coords" id="pin-sheet-coords">--</div>
+      <div class="pin-sheet-actions" id="pin-sheet-actions"></div>
+    </div>
+  </dialog>
+
+  <!-- ==================== BOTTOM SHEET 7: FINLEY 7 SPOTS ==================== -->
+  <dialog class="bottom-sheet sheet-tall" id="sheet-finley-spots" closedby="any" aria-labelledby="sheet-finley-spots-title">
+    <div class="sheet-drag-handle" aria-hidden="true"></div>
+    <header class="sheet-header">
+      <h1 class="sheet-title" id="sheet-finley-spots-title">芬利全部出没点位</h1>
+      <button type="button" class="sheet-close-btn" id="btn-close-sheet-finley-spots" aria-label="Close">✕</button>
+    </header>
+    <div class="sheet-body sheet-scroll-list" id="finley-spots-list"></div>
   </dialog>
 
   <script src="../shared/sfx.js"></script>

@@ -545,13 +545,41 @@ void Catalog() {
 
 void Overload() {
     Fixture f;
+    // Build a minimal in-process IL2CPP assembly table containing Quantum.Frame and
+    // Quantum.PureRefLinkedEntityInstanceData so ResolveShortcutTriggerTarget exercises
+    // exact byval_arg.data matching (distinguishing PureRef from EntityRef, both code 0x11).
+    uint32_t frameToken = 1, pureRefToken = 2, entityRefToken = 3;
+    Bytes<0x130> frameCls, pureRefCls;
+    frameCls.put(0x10, "Frame");
+    frameCls.put(0x18, "Quantum");
+    frameCls.put(0x20, &frameToken);
+    frameCls.put(0x2A, uint8_t(0x12)); // IL2CPP_TYPE_CLASS
+    pureRefCls.put(0x10, "PureRefLinkedEntityInstanceData");
+    pureRefCls.put(0x18, "Quantum");
+    pureRefCls.put(0x20, &pureRefToken);
+    pureRefCls.put(0x2A, uint8_t(0x11)); // IL2CPP_TYPE_VALUETYPE
+
+    uintptr_t typeInfoTable[2] = {uintptr_t(&frameCls), uintptr_t(&pureRefCls)};
+    uintptr_t typeInfoTablePtr = uintptr_t(typeInfoTable);
+    int32_t typeStart = 0;
+    Bytes<0x30> img;
+    img.put(0x00, "Quantum.Engine.dll");
+    img.put(0x18, uint32_t(2));
+    img.put(0x28, &typeStart);
+    uintptr_t asmObj[1] = {uintptr_t(&img)};
+    uintptr_t asmList[1] = {uintptr_t(asmObj)};
+
     Bytes<0x130> klass;
     Bytes<0x54> methods[3];
     Bytes<16> types[4];
-    const uint8_t codes[] = {0x12, 0x0A, 0x02, 0x11}; // class, Int64, Boolean, EntityRef
-    for (int i = 0; i < 4; ++i) types[i].put(10, codes[i]);
-    void* params[3][3] = {{types, types + 3, types + 2}, {types, types + 1, types + 3},
-                          {types, types + 1, types + 2}};
+    // [0]=Frame(0x12), [1]=PureRef(0x11), [2]=bool(0x02), [3]=EntityRef(0x11)
+    types[0].put(0, &frameToken);     types[0].put(10, uint8_t(0x12));
+    types[1].put(0, &pureRefToken);   types[1].put(10, uint8_t(0x11));
+    types[2].put(10, uint8_t(0x02));
+    types[3].put(0, &entityRefToken); types[3].put(10, uint8_t(0x11));
+    void* params[3][3] = {{types, types + 3, types + 2},  // (Frame, EntityRef, bool) — must REJECT!
+                          {types, types + 1, types + 3},  // (Frame, PureRef, EntityRef) — must REJECT!
+                          {types, types + 1, types + 2}}; // (Frame, PureRef, bool) — must MATCH!
     void* ptrs[3]{};
     for (int i = 0; i < 3; ++i) {
         ptrs[i] = &methods[i];
@@ -564,6 +592,11 @@ void Overload() {
     klass.put(0x120, uint16_t(3));
     auto& engine = f.engine;
     engine.il2cpp.moonknightResolverInitialized_ = true;
+    uintptr_t asmBeginPtr = uintptr_t(asmList);
+    uintptr_t asmEndPtr = uintptr_t(asmList + 1);
+    engine.il2cpp.moonknightAssembliesBegin_ = uintptr_t(&asmBeginPtr);
+    engine.il2cpp.venompoolAssembliesEnd_ = uintptr_t(&asmEndPtr);
+    engine.il2cpp.venompoolTypeInfoTablePtr_ = uintptr_t(&typeInfoTablePtr);
     engine.simTargets.triggerApiClass = uintptr_t(&klass);
     engine.simTargets.shortcutReady = false;
     engine.simTargets.miUntriggerEntity = engine.simTargets.fnUntriggerEntity = 0;

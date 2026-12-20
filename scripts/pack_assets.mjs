@@ -139,6 +139,74 @@ const UI_SPRITES = [
   { name: 'IconVitalHealth',        rel: '07-icons-hud-input-glyphs/界面标记/uiHudStatusHealthIcon.png',         w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Painterly dusty-rose diamond heart icon for HP bar' },
   { name: 'IconVitalStamina',       rel: '07-icons-hud-input-glyphs/界面标记/uiHudStatusStaminaIcon.png',        w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Painterly moss-green stamina boot icon for Stamina bar' },
   { name: 'IconVitalFocus',         rel: '07-icons-hud-input-glyphs/界面标记/uiHudStatusFocusIcon.png',          w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Painterly burnished-amber focus diamond icon for Focus bar' },
+
+  // --- Wave 2 / v0.4.0+ Curated Portraits, Vendor Pins, World Map & Glyphs (indices 83..123) ---
+  // Appended strictly AFTER IconVitalFocus (82) so indices 0..82 NEVER shift.
+  { name: 'FinleyPortrait',         rel: '03-compendium-illustrations-portraits/对话肖像/uiDialoguePortraitFinley.png',     w: 256, h: 256, mode: 'contain',        rgba: true, desc: 'Finley Command Center hero portrait (cobalt caged-bird crown, full alpha)' },
+  { name: 'FinleyMapPin',           rel: '04-maps-minimap/地图标记/vendorFinleyMapIcon.png',                                w: 48,  h: 48,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Inactive Finley map pin (lavender sack + phoenix coin)' },
+  { name: 'FinleyPortraitPin',      rel: '04-maps-minimap/地图标记/vendorFinleyPortreitMapIcon.png',                        w: 64,  h: 64,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Active Finley pulsing map pin (diamond-cropped painted portrait)' },
+  { name: 'DanosPortrait',          rel: '03-compendium-illustrations-portraits/对话肖像/uiDialoguePortraitMakerDanos.png', w: 192, h: 192, mode: 'contain',        rgba: true, desc: 'Master Builder Danos portrait (crimson beret, compass brooch)' },
+  { name: 'NavTabFinley',           rel: '04-maps-minimap/地图标记/TraderMapIcon.png',                                      w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Top-nav icon for Finley & World tab' },
+  { name: 'VendorSmithy',           rel: '04-maps-minimap/地图标记/vendorSmithyMapIcon.png',                                w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Fillmore (Blacksmith) restock / map icon' },
+  { name: 'VendorEnchanter',        rel: '04-maps-minimap/地图标记/vendorEnchanterMapIcon.png',                             w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Eleanor (Enchanter) restock / map icon' },
+  { name: 'VendorAlchemist',        rel: '04-maps-minimap/地图标记/vendorAlchemistMapIcon.png',                             w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Alchemist / potion vendor icon' },
+  { name: 'VendorBuilder',          rel: '04-maps-minimap/地图标记/vendorBuilderMapIcon.png',                               w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Danos (Sacrament Builder) action icon' },
+  { name: 'VendorCook',             rel: '04-maps-minimap/地图标记/vendorCookMapIcon.png',                                  w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Gordon (Chef) restock icon' },
+  { name: 'VendorTailor',           rel: '04-maps-minimap/地图标记/vendorTailorMapIcon.png',                                w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Mira & Meri (Tailor) restock icon' },
+  { name: 'VendorWoodcrafter',      rel: '04-maps-minimap/地图标记/vendorWoodcrafterMapIcon.png',                           w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Whittacker (Woodcrafter) restock icon' },
+  { name: 'VendorFarmer',           rel: '04-maps-minimap/地图标记/vendorFarmerMapIcon.png',                                w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Farmer / seed vendor icon' },
+  { name: 'VendorInnkeeper',        rel: '04-maps-minimap/地图标记/vendorInnkeeperMapIcon.png',                             w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Caroline (Innkeeper) icon' },
+  { name: 'VendorCaptain',          rel: '04-maps-minimap/地图标记/vendorCaptainOfGuardsMapIcon.png',                       w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Captain Randolph (bounties) icon' },
+  { name: 'VendorWatcher',          rel: '04-maps-minimap/地图标记/vendorWatcherMapIcon.png',                               w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'The Watcher (Seneschal / Crucible) icon' },
+  { name: 'VendorIrmgard',          rel: '04-maps-minimap/地图标记/vendorIrmgardMapIcon.png',                               w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Irmgard vendor icon' },
+  { name: 'VendorIlaria',           rel: '04-maps-minimap/地图标记/vendorIlariaMapIcon.png',                                w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Ilaria (rune/scribe) vendor icon' },
+  { name: 'WhisperUnlockedIcon',    rel: '07-icons-hud-input-glyphs/界面标记/uiWhisperValueIcon.png',                       w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Unlocked Whisper swirl pin (tint cyan-ivory)' },
+  { name: 'WhisperLockedIcon',      rel: '07-icons-hud-input-glyphs/界面标记/uiWhisperAffixLock.png',                       w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Locked Whisper padlock glyph' },
+  { name: 'PlagueZoneIcon',         rel: '07-icons-hud-input-glyphs/界面标记/PlagueIcon.png',                               w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Pestilence / Plague outbreak pin glyph' },
+  { name: 'PlagueHeartIcon',        rel: '04-maps-minimap/地图标记/creepHeartMapIcon.png',                                  w: 40,  h: 40,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Plague boss / heart hotspot icon' },
+  { name: 'PlagueEnchantGlyph',     rel: '07-icons-hud-input-glyphs/界面标记/uiEnchantPlague.png',                          w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Amethyst crystal badge (Plagued / Exalt forge tag)' },
+  { name: 'MapPinBonfire',          rel: '04-maps-minimap/地图标记/BonfireMapIcon.png',                                     w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Campfire / cooking hearth POI marker' },
+  { name: 'MapPinChest',            rel: '04-maps-minimap/地图标记/ChestMapIcon.png',                                       w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Chest / Whisper Shard chest radar marker' },
+  { name: 'MapPinBoss',             rel: '04-maps-minimap/地图标记/bossMapIcon.png',                                        w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Boss arena marker' },
+  { name: 'MapPinHouse',            rel: '04-maps-minimap/地图标记/PlayerHouseMapIcon.png',                                 w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Player housing marker' },
+  { name: 'MapPinDeath',            rel: '04-maps-minimap/地图标记/playerDeathMapIcon.png',                                 w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Death / corpse marker' },
+  { name: 'MapPinStar',             rel: '04-maps-minimap/地图标记/StarMapIcon.png',                                        w: 32,  h: 32,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Exalted / God-Roll preset star & favorite pin' },
+  { name: 'MapPinSword',            rel: '04-maps-minimap/地图标记/SwordMapIcon.png',                                       w: 32,  h: 32,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Combat telemetry / offense stat glyph' },
+  { name: 'MapPinShield',           rel: '04-maps-minimap/地图标记/ShieldMapIcon.png',                                      w: 32,  h: 32,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Armor / survival category glyph' },
+  { name: 'TimeDawn',               rel: '07-icons-hud-input-glyphs/界面标记/DaytimeDawnIcon.png',                          w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Time-of-Day: Dawn' },
+  { name: 'TimeDay',                rel: '07-icons-hud-input-glyphs/界面标记/DaytimeDayIcon.png',                           w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Time-of-Day: Noon / Day' },
+  { name: 'TimeDusk',               rel: '07-icons-hud-input-glyphs/界面标记/DaytimeDuskIcon.png',                          w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Time-of-Day: Dusk' },
+  { name: 'TimeNight',              rel: '07-icons-hud-input-glyphs/界面标记/DaytimeNightIcon.png',                         w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Time-of-Day: Night' },
+  { name: 'TimeDiamondBack',        rel: '09-misc-2d-art/零散素材/DaytimeBack.png',                                         w: 44,  h: 44,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Diamond horizon backdrop behind active time glyph' },
+  { name: 'TimeClockGlyph',         rel: '06-icons-skills-runes-status/增益与状态/uiStatTimeIcon.png',                      w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Hourglass glyph for Finley restock countdown' },
+  { name: 'DanosImageOrnament',     rel: '01-ui-frames-panels/花纹与分隔线/uiDanosProjectImageOrnament.png',                w: 192, h: 192, mode: 'contain',        rgba: true, desc: 'Antique-gold runic ring (Radar Compass + Finley countdown halo)' },
+  { name: 'WhisperToastOrnament',   rel: '01-ui-frames-panels/花纹与分隔线/uiWhisperToastBackgroundOrnament.png',           w: 480, h: 69,  mode: 'fitInside',      rgba: true, desc: 'Horizontal filigree divider for Command Palette / Whisper card' },
+  { name: 'MapAtmosphereBackdrop',  rel: '04-maps-minimap/地图界面/uiUnkownMapBackground.png',                              w: 512, h: 288, mode: 'fitInside',      rgba: false, quality: 88, desc: 'Dark atmospheric slate-fog backing behind Isola Sacra world map' },
+  {
+    name: 'MapIsolaSacra',
+    rel: 'mosaic:isolaSacra_ortho_4x4',
+    w: 1024,
+    h: 1024,
+    mode: 'mosaic',
+    cols: 4,
+    rows: 4,
+    tileSize: 256,
+    bg: { r: 0, g: 0, b: 0, alpha: 1 },
+    rgba: false,
+    quality: 90,
+    desc: 'Stitched 4x4 official Isola Sacra top-down rendered world map',
+    // The 15 unsuffixed tiles match isolaSacra_ortho.zip. Leave (4, 0) black:
+    // adding a _New or regional variant there would reveal unreleased terrain.
+    tiles: [
+      [1, 3], [2, 3], [3, 3], [4, 3],
+      [1, 2], [2, 2], [3, 2], [4, 2],
+      [1, 1], [2, 1], [3, 1], [4, 1],
+      [1, 0], [2, 0], [3, 0],
+    ].map(([col, row]) => ({
+      col, row,
+      rel: `04-maps-minimap/圣地岛其他图层/isolaSacra_ortho_${col}_${row}.png`,
+    })),
+  },
 ];
 
 // Fallback icon files for items whose icon column in items.tsv is blank (or added in Build 27503322) but a real texture exists.
@@ -196,6 +264,41 @@ function parsePlayableClassIds(hppPath) {
 }
 
 async function encodeUiSprite(spec) {
+  if (spec.mode === 'mosaic') {
+    const tileSize = spec.tileSize;
+    const cols = spec.cols;
+    const rows = spec.rows;
+    const composites = [];
+    for (const tile of spec.tiles) {
+      const tilePath = path.join(uiKitRoot, tile.rel);
+      if (!fs.existsSync(tilePath)) {
+        throw new Error(`Missing mosaic tile: ${tilePath}`);
+      }
+      const input = await sharp(tilePath)
+        .ensureAlpha()
+        .resize(tileSize, tileSize, { fit: 'fill', kernel: sharp.kernel.lanczos3 })
+        .png()
+        .toBuffer();
+      const left = (tile.col - 1) * tileSize;
+      const top = (rows - 1 - tile.row) * tileSize;
+      composites.push({ input, left, top });
+    }
+    const pngOpts = spec.rgba
+      ? { compressionLevel: 9, adaptiveFiltering: true }
+      : { compressionLevel: 9, palette: true, quality: spec.quality ?? 90, effort: 8, dither: 0.4 };
+    const { data, info } = await sharp({
+      create: {
+        width: cols * tileSize,
+        height: rows * tileSize,
+        channels: 4,
+        background: spec.bg ?? { r: 0x13, g: 0x12, b: 0x11, alpha: 1 },
+      },
+    })
+      .composite(composites)
+      .png(pngOpts)
+      .toBuffer({ resolveWithObject: true });
+    return { data, width: info.width, height: info.height, srcPath: spec.rel };
+  }
   const srcPath = path.join(uiKitRoot, spec.rel);
   if (!fs.existsSync(srcPath)) {
     throw new Error(`Missing UI kit sprite: ${srcPath}`);

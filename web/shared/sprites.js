@@ -73,6 +73,69 @@ const DEFAULT_UI_SPRITES = {
   IconSearch: 58,
   IconIchor: 59,
   IconPlagueSkull: 60,
+  CanvasWashUmber: 61,
+  CanvasWashMist: 62,
+  NavTabShortcuts: 63,
+  IconShortcutDoor: 64,
+  IconWhisperSwirl: 65,
+  IconLanOnline: 66,
+  IconLanOffline: 67,
+  IconRealmGlobe: 68,
+  TabActiveWash: 69,
+  RowSelectedLines: 70,
+  HeaderBannerEmber: 71,
+  DividerFiligreeGold: 72,
+  DividerTitleDiamond: 73,
+  OrnamentTabFleur: 74,
+  ToggleDiamondOff: 75,
+  ToggleDiamondOn: 76,
+  PipDiamondOff: 77,
+  PipDiamondOn: 78,
+  IconArrowChevron: 79,
+  IconVitalHealth: 80,
+  IconVitalStamina: 81,
+  IconVitalFocus: 82,
+  FinleyPortrait: 83,
+  FinleyMapPin: 84,
+  FinleyPortraitPin: 85,
+  DanosPortrait: 86,
+  NavTabFinley: 87,
+  VendorSmithy: 88,
+  VendorEnchanter: 89,
+  VendorAlchemist: 90,
+  VendorBuilder: 91,
+  VendorCook: 92,
+  VendorTailor: 93,
+  VendorWoodcrafter: 94,
+  VendorFarmer: 95,
+  VendorInnkeeper: 96,
+  VendorCaptain: 97,
+  VendorWatcher: 98,
+  VendorIrmgard: 99,
+  VendorIlaria: 100,
+  WhisperUnlockedIcon: 101,
+  WhisperLockedIcon: 102,
+  PlagueZoneIcon: 103,
+  PlagueHeartIcon: 104,
+  PlagueEnchantGlyph: 105,
+  MapPinBonfire: 106,
+  MapPinChest: 107,
+  MapPinBoss: 108,
+  MapPinHouse: 109,
+  MapPinDeath: 110,
+  MapPinStar: 111,
+  MapPinSword: 112,
+  MapPinShield: 113,
+  TimeDawn: 114,
+  TimeDay: 115,
+  TimeDusk: 116,
+  TimeNight: 117,
+  TimeDiamondBack: 118,
+  TimeClockGlyph: 119,
+  DanosImageOrnament: 120,
+  WhisperToastOrnament: 121,
+  MapAtmosphereBackdrop: 122,
+  MapIsolaSacra: 123,
 };
 
 let _apiBase = '';
@@ -166,6 +229,14 @@ export function assetUrl(index) {
 export function spriteUrl(name) {
   const idx = getSpriteIndex(name);
   return idx >= 0 ? assetUrl(idx) : '';
+}
+
+// Public named asset route backed by remote_server.cpp GET /api/asset/<spriteName>
+export function namedAssetUrl(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return '';
+  const base = _assetBase || resolveDefaultAssetBase() || _apiBase;
+  return `${base}/api/asset/${encodeURIComponent(clean)}`;
 }
 
 export function itemIconUrl(iconIndex) {
