@@ -31,36 +31,38 @@ struct ItemIconMapping {
 struct ClassIconMapping {
     int32_t  classId;
     uint32_t assetIndex;
+    int32_t  badgeIndex;
+    int32_t  portraitIndex;
 };
 
-constexpr uint32_t kTotalPackedAssets = 1785u;
+constexpr uint32_t kTotalPackedAssets = 1841u;
 
 constexpr ClassIconMapping kClassIconTable[25] = {
-    {  1, 124u },
-    {  2, 125u },
-    {  3, 126u },
-    {  4, 127u },
-    {  7, 128u },
-    {  8, 129u },
-    {  9, 130u },
-    { 10, 131u },
-    { 11, 132u },
-    { 12, 133u },
-    { 15, 134u },
-    { 16, 135u },
-    { 17, 136u },
-    { 21, 137u },
-    { 22, 138u },
-    { 24, 139u },
-    { 25, 140u },
-    { 27, 141u },
-    { 29, 142u },
-    { 30, 143u },
-    { 31, 144u },
-    { 34, 145u },
-    { 37, 146u },
-    { 40, 147u },
-    { 42, 148u },
+    {  1, 124u, 1793, 1794 },
+    {  2, 125u, 1795, 1796 },
+    {  3, 126u, 1797, 1798 },
+    {  4, 127u, 1799, 1800 },
+    {  7, 128u, 1801, 1802 },
+    {  8, 129u, 1803, 1804 },
+    {  9, 130u, 1805, 1806 },
+    { 10, 131u, 1807, 1808 },
+    { 11, 132u, 1809, 1810 },
+    { 12, 133u, 1811, 1812 },
+    { 15, 134u, 1813, 1814 },
+    { 16, 135u, 1815, 1816 },
+    { 17, 136u, 1817, 1818 },
+    { 21, 137u, 1819, 1820 },
+    { 22, 138u, 1821, 1822 },
+    { 24, 139u, 1823, 1824 },
+    { 25, 140u, 1825, 1826 },
+    { 27, 141u, 1827, 1828 },
+    { 29, 142u, 1829, 1830 },
+    { 30, 143u, 1831, 1832 },
+    { 31, 144u, 1833, 1834 },
+    { 34, 145u, 1835, 1836 },
+    { 37, 146u, 1837, 1838 },
+    { 40, 147u, 1839, 1840 },
+    { 42, 148u, -1, -1 },
 };
 
 constexpr ItemIconMapping kItemIconTable[2234] = {
@@ -2310,13 +2312,26 @@ uint32_t GetUiSpriteAssetIndex(UiSprite s) noexcept {
     return static_cast<uint32_t>(idx);
 }
 
-int32_t FindClassIconAssetIndex(int32_t classId) noexcept {
+static const ClassIconMapping* FindClassArt(int32_t classId) noexcept {
     for (const auto& entry : kClassIconTable) {
-        if (entry.classId == classId) {
-            return static_cast<int32_t>(entry.assetIndex);
-        }
+        if (entry.classId == classId) return &entry;
     }
-    return -1;
+    return nullptr;
+}
+
+int32_t FindClassIconAssetIndex(int32_t classId) noexcept {
+    const auto* entry = FindClassArt(classId);
+    return entry ? static_cast<int32_t>(entry->assetIndex) : -1;
+}
+
+int32_t FindClassBadgeAssetIndex(int32_t classId) noexcept {
+    const auto* entry = FindClassArt(classId);
+    return entry ? entry->badgeIndex : -1;
+}
+
+int32_t FindClassPortraitAssetIndex(int32_t classId) noexcept {
+    const auto* entry = FindClassArt(classId);
+    return entry ? entry->portraitIndex : -1;
 }
 
 int32_t FindItemIconAssetIndex(int64_t itemGuid) noexcept {

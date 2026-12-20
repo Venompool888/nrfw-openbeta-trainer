@@ -117,7 +117,7 @@ The filenames below match this source revision. Check the download page for the 
 | 实时状态 | 原版手绘 HP / 体力 / 专注条 | 20Hz 实时监控当前值与上限 |
 | 实时保护开关 | `F1` 实时锁血 / `F2` 实时锁体力 / `F3` 无限专注 / `F4` 无敌防死 / `F5` 隐身模式 / `F6` 无限耐久 | `F6` 实时将已装备装备、工具、火把、鱼竿及背包内受损物品保持满耐久，使所有 `*ScalesWithDurability` 词条始终保持最高加成（开启 `F6` 前已归 `0` 损坏的物品如需恢复词条加成请卸下重装） |
 | 角色等级与塞利姆核心 | 等级修改（1–60）与核心货币（0–99,999） | 实时显示当前等级、经验与未花费塞利姆核心，支持手动输入或等级（`-1` / `+1` / `+5` / `设为 60`）与核心（`-1` / `+1` / `+5` / `+10`）（双帧写入，重开核心界面刷新显示，联机存档另待核对） |
-| 职业洞察编辑 | 当前装备职业快捷栏 + 全部 24 职业完整列表 | 含实景职业徽章，上限 `60000`，支持单项修改、`全部职业 +10000 洞察`、`解锁全部职业发现` |
+| 职业洞察编辑 | 当前装备职业快捷栏 + 6 列 × 4 行职业徽章 | 按游戏中的阵营顺序排列。未发现的徽章呈灰色，职业名下显示当前洞察（1–99 橙红色，100 起浅蓝色，0 或无数据时留空）。点击徽章或用方向键选择编辑目标，金圈标出选择，右侧显示对应立绘、发现状态和当前／累计洞察。单项上限 `60000`，支持 `全部职业 +10000 洞察` 和 `解锁全部职业发现` |
 
 #### 2. 物品栏与词条页签 (`Inventory & Affixes`)
 | 模块 | 功能 | 说明 |
@@ -165,6 +165,8 @@ Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Tr
 Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestToggles` to exercise the F1–F6 lifecycle in isolated test processes. This test works without the game and leaves the desktop build untouched.
 
 Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestShortcuts` for the isolated radar, native bridge, Win32 selection, LAN handler and web client tests. The shortcut client test requires Node.js. You can combine the switch with `-TestToggles -TestUpgradeCosts`.
+
+Run `.\build.ps1 -TestClassGrid` to check the 24 desktop class buttons, per-class Insight values, embedded artwork, keyboard navigation and layout across window sizes and DPI settings using demo data.
 
 The LAN API accepts `POST /api/shortcuts/trigger` with a nonzero signed `instanceGuid` and an optional `action` of `open` (default) or `close`. Return the radar row's `worldId`, `entityIndex` and `entityVersion` with each action. The host rejects stale selections even if the same gate appears in another realm. Requests without `worldId` use the world active when the request is queued. Clients use `POST /api/shortcuts/close` for Close so an older host cannot interpret it as Open. Check `canOpen` and `canClose` before enabling controls. A successful POST acknowledges queueing. The next snapshot or vitals event carries the result.
 

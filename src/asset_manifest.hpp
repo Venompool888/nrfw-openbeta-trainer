@@ -178,6 +178,19 @@ int32_t FindItemIconAssetIndex(int64_t itemGuid) noexcept;
 // Fast lookup for a class crest icon by Open Beta classId (all 24 playable classes + Cerim 42).
 // Returns -1 if no icon is packed.
 int32_t FindClassIconAssetIndex(int32_t classId) noexcept;
+int32_t FindClassBadgeAssetIndex(int32_t classId) noexcept;
+int32_t FindClassPortraitAssetIndex(int32_t classId) noexcept;
+
+namespace class_art {
+inline constexpr uint32_t BornGod = 1785u;
+inline constexpr uint32_t Hunters = 1786u;
+inline constexpr uint32_t Guards = 1787u;
+inline constexpr uint32_t Scuttlers = 1788u;
+inline constexpr uint32_t SeveredHand = 1789u;
+inline constexpr uint32_t Unspoken = 1790u;
+inline constexpr uint32_t Board = 1791u;
+inline constexpr uint32_t Selection = 1792u;
+} // namespace class_art
 
 inline constexpr const char* kMoonKnightVenompoolManifestOwner = moonknight_venompool::provenance::kAuthorDisplayA;
 

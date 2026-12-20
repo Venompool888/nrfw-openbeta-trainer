@@ -352,7 +352,8 @@ enum ControlId : int {
     ID_BTN_ACTIVE_ADD10K,
     ID_BTN_ACTIVE_MAX,
 
-    ID_LIST_CLASSES,
+    ID_CLASS_TILE_FIRST,
+    ID_CLASS_TILE_LAST = ID_CLASS_TILE_FIRST + static_cast<int>(kPlayableClassCount) - 1,
     ID_EDIT_CLASS_INSIGHT,
     ID_BTN_CLASS_SET,
     ID_BTN_CLASS_ADD1K,
@@ -483,6 +484,34 @@ enum ControlId : int {
     ID_LAN_BTN_MDNS_ANNOUNCE,
 };
 
+// Game order, top to bottom in each faction. Keep catalog/API order independent.
+constexpr int kClassColumns = 6;
+constexpr int kClassRows = 4;
+struct ClassColumn {
+    uint32_t banner;
+    std::array<int32_t, kClassRows> ids;
+};
+constexpr std::array<ClassColumn, kClassColumns> kClassGrid{{
+    { nrfw::class_art::BornGod,     {  4, 31, 37, 12 } },
+    { nrfw::class_art::Hunters,     { 24, 22, 21,  1 } },
+    { nrfw::class_art::Guards,      { 17, 11, 30, 27 } },
+    { nrfw::class_art::Scuttlers,   { 10,  2,  3, 29 } },
+    { nrfw::class_art::SeveredHand, { 15, 34, 25, 16 } },
+    { nrfw::class_art::Unspoken,    {  8, 40,  7,  9 } },
+}};
+constexpr const ClassCatalogEntry& GridClass(size_t index) noexcept {
+    return *FindPlayableClass(kClassGrid[index / kClassRows].ids[index % kClassRows]);
+}
+static_assert(kClassColumns * kClassRows == kPlayableClassCount);
+static_assert([] {
+    for (const auto& cls : kPlayableClasses) {
+        int matches = 0;
+        for (const auto& col : kClassGrid) matches += std::count(col.ids.begin(), col.ids.end(), cls.classId);
+        if (matches != 1) return false;
+    }
+    return true;
+}(), "Every playable class must have exactly one grid tile");
+
 enum class ButtonStyle {
     Normal,
     PrimaryGold,
@@ -493,6 +522,7 @@ enum class ButtonStyle {
     LanPill,
     SearchPill,
     ToggleTile,
+    ClassTile,
     NavTab,
     SubTab,
     InvCatTab,
@@ -550,8 +580,10 @@ struct UiLayout {
     RECT focusBarTrack{};
 
     RECT activeBanner{};
-    RECT classColHeader{};
-    RECT listFrame{};
+    RECT classBoard{};
+    std::array<RECT, kClassColumns> factionHeaders{};
+    std::array<RECT, kPlayableClassCount> classTiles{};
+    RECT classDetails{};
     RECT levelEditFrame{};
     RECT cerimDivider{};
     RECT cerimHeaderRc{};
@@ -869,6 +901,27 @@ LRESULT CALLBACK HoverButtonSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     auto* meta = reinterpret_cast<ButtonMeta*>(GetPropW(hwnd, kPropBtnMeta));
 
     switch (msg) {
+        case WM_KEYDOWN: {
+            if (!meta || meta->style != ButtonStyle::ClassTile) break;
+            const int id = GetDlgCtrlID(hwnd);
+            const int row = (id - ID_CLASS_TILE_FIRST) % kClassRows;
+            int target = id;
+            switch (wParam) {
+                case VK_LEFT:  target -= kClassRows; break;
+                case VK_RIGHT: target += kClassRows; break;
+                case VK_UP:    if (row > 0) --target; break;
+                case VK_DOWN:  if (row + 1 < kClassRows) ++target; break;
+                case VK_HOME:  target = ID_CLASS_TILE_FIRST; break;
+                case VK_END:   target = ID_CLASS_TILE_LAST; break;
+                default: return CallWindowProcW(origProc, hwnd, msg, wParam, lParam);
+            }
+            if (target != id && target >= ID_CLASS_TILE_FIRST && target <= ID_CLASS_TILE_LAST) {
+                HWND tile = GetDlgItem(GetParent(hwnd), target);
+                SetFocus(tile);
+                SendMessageW(tile, BM_CLICK, 0, 0);
+            }
+            return 0;
+        }
         case WM_MOUSEMOVE: {
             if (meta && !meta->hovered) {
                 meta->hovered = true;
@@ -1880,7 +1933,11 @@ private:
         SyncUpdaterButtons();
 
         InvalidateRect(hwnd_, nullptr, FALSE);
-        if (hListClasses_)        InvalidateRect(hListClasses_, nullptr, FALSE);
+        for (size_t i = 0; i < hClassTiles_.size(); ++i) {
+            const auto& cls = GridClass(i);
+            SetWindowTextW(hClassTiles_[i], isEn_ ? cls.nameEn : cls.nameZh);
+            InvalidateRect(hClassTiles_[i], nullptr, FALSE);
+        }
         if (hInvGrid_)            InvalidateRect(hInvGrid_, nullptr, FALSE);
         if (hListCatalogItems_)   InvalidateRect(hListCatalogItems_, nullptr, FALSE);
         if (hListCurAffixes_)     InvalidateRect(hListCurAffixes_, nullptr, FALSE);
@@ -1945,17 +2002,7 @@ private:
         hBtnActiveAdd10k_   = CreateCustomButton(hwnd_, ID_BTN_ACTIVE_ADD10K, L"+10000", ButtonStyle::Normal);
         hBtnActiveMax_      = CreateCustomButton(hwnd_, ID_BTN_ACTIVE_MAX,    L"设满",   ButtonStyle::Normal);
 
-        hListClasses_ = CreateWindowExW(
-            0, L"LISTBOX", L"",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
-            LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY,
-            0, 0, 10, 10,
-            hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(ID_LIST_CLASSES)), hInst_, nullptr);
-        ApplyDarkControlTheme(hListClasses_);
-        for (size_t i = 0; i < kPlayableClassCount; ++i) {
-            SendMessageW(hListClasses_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(kPlayableClasses[i].nameZh));
-        }
-        SendMessageW(hListClasses_, LB_SETCURSEL, 0, 0);
+        CreateClassTiles();
 
         hEditClassInsight_ = CreateDarkEdit(hwnd_, ID_EDIT_CLASS_INSIGHT, L"10000", ID_BTN_CLASS_SET, true, 6);
         hBtnClassSet_      = CreateCustomButton(hwnd_, ID_BTN_CLASS_SET,     L"设为洞察", ButtonStyle::PrimaryGold);
@@ -1971,9 +2018,10 @@ private:
             hEditLevel_, hBtnLevelApply_, hBtnLevelDec1_, hBtnLevelInc1_, hBtnLevelInc5_, hBtnLevelMax_,
             hEditCerimCore_, hBtnCerimApply_, hBtnCerimDec1_, hBtnCerimInc1_, hBtnCerimInc5_, hBtnCerimInc10_,
             hEditActiveInsight_, hBtnActiveSet_, hBtnActiveAdd1k_, hBtnActiveAdd10k_, hBtnActiveMax_,
-            hListClasses_, hEditClassInsight_, hBtnClassSet_, hBtnClassAdd1k_, hBtnClassAdd10k_,
+            hEditClassInsight_, hBtnClassSet_, hBtnClassAdd1k_, hBtnClassAdd10k_,
             hBtnClassMax_, hBtnSelectActive_, hBtnAllAdd10k_, hBtnUnlockAll_
         };
+        coreControls_.insert(coreControls_.end(), hClassTiles_.begin(), hClassTiles_.end());
 
         // ---------------- Tab 1: Authentic Visual Inventory + Inspector/Spawner/Affix ----------------
         hEditGold_      = CreateDarkEdit(hwnd_, ID_EDIT_GOLD,   L"0", ID_BTN_GOLD_SET, true, 5);
@@ -2343,8 +2391,6 @@ private:
         SendMessageW(hEditCerimCore_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hEditActiveInsight_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hEditClassInsight_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
-        SendMessageW(hListClasses_,       WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.body),     TRUE);
-        SendMessageW(hListClasses_, LB_SETITEMHEIGHT, 0, S(28));
 
         SendMessageW(hEditBagSearch_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.small),    TRUE);
         SendMessageW(hEditGold_,          WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
@@ -3133,8 +3179,6 @@ private:
                 layout_.activeEditFrame = { arx - wEdit, abBtnY, arx, abBtnY + abBtnH };
                 MoveWindow(hEditActiveInsight_, layout_.activeEditFrame.left + S(3), abBtnY + S(5), wEdit - S(6), abBtnH - S(8), TRUE);
 
-                layout_.classColHeader = { innerL, layout_.activeBanner.bottom + S(8), innerR, layout_.activeBanner.bottom + S(26) };
-
                 const int rowH = S(26);
                 const int batchY = contentBottom - S(10) - rowH;
                 const int selY = batchY - S(7) - rowH;
@@ -3160,11 +3204,7 @@ private:
                 const int wLoc = S(62);
                 MoveWindow(hBtnSelectActive_, innerR - wLoc, selY, wLoc, rowH, TRUE);
 
-                layout_.listFrame = { innerL, layout_.classColHeader.bottom + S(2), innerR, std::max<LONG>(layout_.classColHeader.bottom + S(80), selY - S(8)) };
-                MoveWindow(hListClasses_,
-                           layout_.listFrame.left + 1, layout_.listFrame.top + 1,
-                           (layout_.listFrame.right - layout_.listFrame.left) - 2,
-                           (layout_.listFrame.bottom - layout_.listFrame.top) - 2, TRUE);
+                LayoutClassTiles({ innerL, layout_.activeBanner.bottom, innerR, selY });
             }
         }
 
@@ -4241,20 +4281,73 @@ private:
         }
     }
 
-    int32_t GetSelectedClassId() const {
-        LRESULT sel = SendMessageW(hListClasses_, LB_GETCURSEL, 0, 0);
-        if (sel < 0 || static_cast<size_t>(sel) >= kPlayableClassCount) return kPlayableClasses[0].classId;
-        return kPlayableClasses[static_cast<size_t>(sel)].classId;
+    // One tab stop for the whole grid. The arrow keys move within it.
+    void SetClassTabStop(size_t index, bool enabled) {
+        HWND tile = hClassTiles_[index];
+        const auto style = GetWindowLongPtrW(tile, GWL_STYLE);
+        SetWindowLongPtrW(tile, GWL_STYLE, enabled ? style | WS_TABSTOP : style & ~WS_TABSTOP);
     }
 
-    void SelectClassInList(int32_t classId) {
+    void CreateClassTiles() {
         for (size_t i = 0; i < kPlayableClassCount; ++i) {
-            if (kPlayableClasses[i].classId == classId) {
-                SendMessageW(hListClasses_, LB_SETCURSEL, static_cast<WPARAM>(i), 0);
-                InvalidateRect(hListClasses_, nullptr, FALSE);
-                break;
+            const auto& cls = GridClass(i);
+            hClassTiles_[i] = CreateCustomButton(hwnd_, ID_CLASS_TILE_FIRST + static_cast<int>(i),
+                                                 isEn_ ? cls.nameEn : cls.nameZh, ButtonStyle::ClassTile);
+            if (i != selectedClassIndex_) SetClassTabStop(i, false);
+        }
+    }
+
+    void LayoutClassTiles(const RECT& area) {
+        const int width = area.right - area.left;
+        const int height = area.bottom - area.top - S(16);
+        const int artWidth = std::min(width * 32 / 100, height * 2 / 3);
+        const int spanX = width - artWidth;
+        const int headerH = std::min(height / 4, spanX / kClassColumns * 4 / 5 + S(24));
+        const int top = area.top + S(8) + headerH;
+        const int spanY = height - headerH;
+        layout_.classBoard = { area.left, area.top + S(8), area.left + spanX, area.bottom - S(8) };
+        layout_.classDetails = { area.left + spanX, area.top + S(8), area.right, area.bottom - S(8) };
+        for (int col = 0; col < kClassColumns; ++col) {
+            const int x = area.left + col * spanX / kClassColumns;
+            const int right = area.left + (col + 1) * spanX / kClassColumns;
+            layout_.factionHeaders[col] = { x, layout_.classBoard.top, right, top };
+            for (int row = 0; row < kClassRows; ++row) {
+                const int index = col * kClassRows + row;
+                const int y = top + row * spanY / kClassRows;
+                const int bottom = top + (row + 1) * spanY / kClassRows;
+                layout_.classTiles[index] = { x, y, right, bottom };
+                MoveWindow(hClassTiles_[index], x, y, right - x, bottom - y, TRUE);
             }
         }
+    }
+
+    int32_t GetSelectedClassId() const {
+        return GridClass(selectedClassIndex_).classId;
+    }
+
+    void SelectClassTile(size_t index) {
+        if (index != selectedClassIndex_) {
+            SetClassTabStop(selectedClassIndex_, false);
+            InvalidateRect(hClassTiles_[selectedClassIndex_], nullptr, FALSE);
+            selectedClassIndex_ = index;
+            SetClassTabStop(index, true);
+            InvalidateRect(hClassTiles_[index], nullptr, FALSE);
+            InvalidateRect(hwnd_, &layout_.classDetails, FALSE);
+        }
+        classSelectionInitialized_ = snapshot_.inWorld;
+        const auto* entry = snapshot_.FindClassInsight(GetSelectedClassId());
+        const auto value = snapshot_.inWorld && entry && entry->valid
+            ? std::to_wstring(entry->currentPoints) : L"";
+        SetWindowTextW(hEditClassInsight_, value.c_str());
+    }
+
+    bool SelectActiveClass() {
+        for (size_t i = 0; i < kPlayableClassCount; ++i) {
+            if (GridClass(i).classId != snapshot_.activeClassId) continue;
+            SelectClassTile(i);
+            return true;
+        }
+        return false;
     }
 
     void SyncToggleButtonStates(const nrfw::LiveSnapshot& snap) {
@@ -4348,19 +4441,27 @@ private:
         LayoutUpdaterActionButtons();
     }
 
-    bool HasClassListChanged(const nrfw::LiveSnapshot& a, const nrfw::LiveSnapshot& b) const noexcept {
-        if (a.inWorld != b.inWorld || a.activeClassId != b.activeClassId) return true;
-        for (const auto& entry : kPlayableClasses) {
-            const auto* ca = a.FindClassInsight(entry.classId);
-            const auto* cb = b.FindClassInsight(entry.classId);
-            if (!ca && !cb) continue;
-            if (!ca || !cb) return true;
-            if (ca->valid != cb->valid || ca->discovered != cb->discovered ||
-                ca->currentPoints != cb->currentPoints || ca->totalPoints != cb->totalPoints) {
-                return true;
+    void RefreshClassGrid(const nrfw::LiveSnapshot& next) {
+        for (size_t i = 0; i < kPlayableClassCount; ++i) {
+            const int id = GridClass(i).classId;
+            const auto* prev = snapshot_.FindClassInsight(id);
+            const auto* curr = next.FindClassInsight(id);
+            const bool had = snapshot_.inWorld && prev && prev->valid;
+            const bool has = next.inWorld && curr && curr->valid;
+            const bool tileChanged = had != has || (had && has &&
+                (prev->discovered != curr->discovered || prev->currentPoints != curr->currentPoints));
+            if (tileChanged && activeTab_ == ActiveTab::Core) InvalidateRect(hClassTiles_[i], nullptr, FALSE);
+            if (i != selectedClassIndex_) continue;
+            if (!had && has && GetFocus() != hEditClassInsight_ && GetWindowTextLengthW(hEditClassInsight_) == 0) {
+                SetWindowTextW(hEditClassInsight_, std::to_wstring(curr->currentPoints).c_str());
+            }
+            const bool equippedChanged = (snapshot_.inWorld && snapshot_.activeClassId == id) !=
+                                         (next.inWorld && next.activeClassId == id);
+            if (activeTab_ == ActiveTab::Core && (tileChanged || equippedChanged ||
+                (had && has && prev->totalPoints != curr->totalPoints))) {
+                InvalidateRect(hwnd_, &layout_.classDetails, FALSE);
             }
         }
-        return false;
     }
 
     void PollAllSnapshots() {
@@ -4382,7 +4483,7 @@ private:
             selectedShortcutGuid_ = 0;
             selectedShortcutEntIdx_ = -1;
             lastSyncedGold_ = lastSyncedCrucible_ = lastSyncedCerimCore_ = -1;
-            levelAutoSynced_ = activeClassAutoSelected_ = false;
+            levelAutoSynced_ = classSelectionInitialized_ = false;
             // A focused editor must not retain a previous character's amount.
             for (HWND edit : {hEditLevel_, hEditCerimCore_, hEditActiveInsight_, hEditClassInsight_,
                               hEditGold_, hEditSilver_, hEditCopper_, hEditCrucible_}) {
@@ -4419,17 +4520,6 @@ private:
                     SetWindowTextW(hEditLevel_, std::to_wstring(next.level).c_str());
                     levelAutoSynced_ = true;
                 }
-                if (!activeClassAutoSelected_ && next.activeClassId > 0) {
-                    if (FindPlayableClass(next.activeClassId)) {
-                        SelectClassInList(next.activeClassId);
-                        if (const auto* entry = next.FindClassInsight(next.activeClassId); entry && entry->valid) {
-                            if (GetFocus() != hEditClassInsight_) {
-                                SetWindowTextW(hEditClassInsight_, std::to_wstring(entry->currentPoints).c_str());
-                            }
-                        }
-                        activeClassAutoSelected_ = true;
-                    }
-                }
             }
             HWND focused = GetFocus();
             const int32_t safeGold = std::max<int32_t>(0, next.gold);
@@ -4462,7 +4552,7 @@ private:
             }
         } else {
             levelAutoSynced_ = false;
-            activeClassAutoSelected_ = false;
+            classSelectionInitialized_ = false;
             lastSyncedGold_ = -1;
             lastSyncedCrucible_ = -1;
             lastSyncedCerimCore_ = -1;
@@ -4518,7 +4608,7 @@ private:
                                     prevAct->currentPoints != nextAct->currentPoints ||
                                     prevAct->totalPoints != nextAct->totalPoints));
 
-        const bool listChanged = HasClassListChanged(snapshot_, next);
+        RefreshClassGrid(next);
         const bool inWorldChanged = worldChanged || (next.inWorld != snapshot_.inWorld);
         const bool bagChanged  = (next.bagRevision != snapshot_.bagRevision) ||
                                  inWorldChanged ||
@@ -4540,6 +4630,9 @@ private:
         if (worldChanged || snapshot_.pendingToggleMask != next.pendingToggleMask)
             InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
         snapshot_ = std::move(next);
+        if (snapshot_.inWorld && !classSelectionInitialized_ && GetFocus() != hEditClassInsight_) {
+            SelectActiveClass();
+        }
         if (worldChanged) SyncEditPermissions();
 
         // One-time actionable attach-error toast (deduped until reconnect or error/PID changes)
@@ -4692,7 +4785,6 @@ private:
             InvalidateRect(hwnd_, &layout_.qolCard, FALSE);
             if (levelChanged)        InvalidateRect(hwnd_, &layout_.levelCard, FALSE);
             if (activeBannerChanged) InvalidateRect(hwnd_, &layout_.activeBanner, FALSE);
-            if (listChanged)         InvalidateRect(hListClasses_, nullptr, FALSE);
         } else if (activeTab_ == ActiveTab::Finley) {
             // Smooth pulsing beacon & countdown timer on Tab 1
             InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
@@ -4855,14 +4947,6 @@ private:
             return;
         }
         if (code == LBN_SELCHANGE) {
-            if (id == ID_LIST_CLASSES) {
-                int32_t clsId = GetSelectedClassId();
-                if (const auto* entry = snapshot_.FindClassInsight(clsId); entry && entry->valid) {
-                    SetWindowTextW(hEditClassInsight_, std::to_wstring(entry->currentPoints).c_str());
-                }
-                InvalidateRect(hListClasses_, nullptr, FALSE);
-                return;
-            }
             if (id == ID_LIST_CATALOG_ITEMS) {
                 UpdateSpawnerControlsForSelection();
                 InvalidateRect(hListCatalogItems_, nullptr, FALSE);
@@ -4893,6 +4977,10 @@ private:
         // Dismiss floating grid quantity popover on any main-window button click
         if (popoverVisible_) HideQuantityPopover();
 
+        if (id >= ID_CLASS_TILE_FIRST && id <= ID_CLASS_TILE_LAST) {
+            SelectClassTile(static_cast<size_t>(id - ID_CLASS_TILE_FIRST));
+            return;
+        }
         switch (id) {
             case ID_BTN_TOPMOST: {
                 alwaysOnTop_ = !alwaysOnTop_;
@@ -5102,15 +5190,14 @@ private:
                     SetToast(T(L"当前未检测到装备职业", L"No active class detected"), false);
                     return;
                 }
-                if (FindPlayableClass(snapshot_.activeClassId)) {
-                    SelectClassInList(snapshot_.activeClassId);
+                if (SelectActiveClass()) {
                     SetToast(isEn_
                         ? (std::wstring(L"Selected active class: ") + GetClassName(snapshot_.activeClassId, true))
-                        : (std::wstring(L"已在列表定位当前职业：") + GetClassNameZh(snapshot_.activeClassId)), true);
+                        : (std::wstring(L"已选中当前职业：") + GetClassNameZh(snapshot_.activeClassId)), true);
                 } else {
                     SetToast(isEn_
-                        ? (std::wstring(L"Active class [") + GetClassName(snapshot_.activeClassId, true) + L"] is not in the 24-class list")
-                        : (std::wstring(L"当前职业 [") + GetClassNameZh(snapshot_.activeClassId) + L"] 不在 24 个可玩职业列表中"), true);
+                        ? (std::wstring(L"Active class [") + GetClassName(snapshot_.activeClassId, true) + L"] is not a playable class")
+                        : (std::wstring(L"当前职业 [") + GetClassNameZh(snapshot_.activeClassId) + L"] 不属于 24 个可玩职业"), true);
                 }
                 break;
             }
@@ -6581,6 +6668,27 @@ private:
                        layout_.levelNoteRc, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
+    // Keep long labels inside their column even at the minimum window size.
+    void DrawClassLabel(HDC hdc, const wchar_t* text, RECT rc, HFONT font, COLORREF color, bool wrap = false) {
+        const int width = rc.right - rc.left;
+        const int available = width - S(4);
+        if (available <= 0) return;
+        const int measured = MeasureSingleLineWidth(hdc, text, font);
+        if (wrap && measured > available && std::wcschr(text, L' ')) {
+            DrawTextShadowed(hdc, text, rc, font, color, DT_CENTER | DT_WORDBREAK);
+            return;
+        }
+        const int saved = SaveDC(hdc);
+        if (measured > available && SetGraphicsMode(hdc, GM_ADVANCED)) {
+            const float sx = static_cast<float>(available) / measured;
+            const float center = (rc.left + rc.right) * 0.5f;
+            const XFORM scale{ sx, 0, 0, 1, center * (1 - sx), 0 };
+            if (SetWorldTransform(hdc, &scale)) InflateRect(&rc, (measured - width) / 2 + S(3), 0);
+        }
+        DrawTextShadowed(hdc, text, rc, font, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        RestoreDC(hdc, saved);
+    }
+
     void PaintInsightsCard(HDC hdc) {
         const RECT& rc = layout_.insightsCard;
         DrawPainterlyCardHeader(hdc, rc, T(L"职业洞察编辑 · 24 职业", L"Class Insights · 24"),
@@ -6607,9 +6715,8 @@ private:
         std::wstring activeTitle = T(L"当前职业：未进入世界", L"Active Class: Not in World");
         std::wstring activePts   = T(L"洞察 — / —", L"Insights — / —");
         if (snapshot_.inWorld && snapshot_.activeClassId > 0) {
-            activeTitle = isEn_
-                ? std::wstring(GetClassNameEn(snapshot_.activeClassId))
-                : (std::wstring(GetClassNameZh(snapshot_.activeClassId)) + L" · " + GetClassNameEn(snapshot_.activeClassId));
+            activeTitle = std::wstring(T(L"★ 已装备 · ", L"★ Equipped · ")) +
+                          GetClassName(snapshot_.activeClassId, isEn_);
             if (const auto* entry = snapshot_.FindClassInsight(snapshot_.activeClassId); entry && entry->valid) {
                 activePts = std::wstring(T(L"洞察 ", L"Insights ")) + std::to_wstring(entry->currentPoints) +
                             L" / " + std::to_wstring(entry->totalPoints);
@@ -6619,7 +6726,9 @@ private:
         const int textRight = layout_.activeEditFrame.left - S(6);
         RECT abTop = { crestRc.right + S(8), ab.top + S(8),  textRight, ab.top + S(30) };
         RECT abBot = { crestRc.right + S(8), ab.top + S(30), textRight, ab.bottom - S(6) };
-        DrawTextStyled(hdc, activeTitle.c_str(), abTop, venompoolFonts_.bodyBold,
+        const auto titleFont = MeasureSingleLineWidth(hdc, activeTitle.c_str(), venompoolFonts_.bodyBold) > abTop.right - abTop.left
+            ? venompoolFonts_.smallBold : venompoolFonts_.bodyBold;
+        DrawTextStyled(hdc, activeTitle.c_str(), abTop, titleFont,
                        (snapshot_.inWorld && snapshot_.activeClassId > 0) ? kAccentGold : kTextMuted,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawTextStyled(hdc, activePts.c_str(), abBot, venompoolFonts_.mono,
@@ -6628,25 +6737,21 @@ private:
 
         DrawInputWell(hdc, layout_.activeEditFrame, S(4), GetFocus() == hEditActiveInsight_, true);
 
-        const RECT& ch = layout_.classColHeader;
-        RECT listClient{};
-        int listW = (ch.right - ch.left) - S(18);
-        if (hListClasses_ && GetClientRect(hListClasses_, &listClient) && listClient.right > 0) {
-            listW = listClient.right;
+        if (RectVisible(hdc, &layout_.classBoard)) {
+            moonknightAssets_.DrawSprite(hdc, nrfw::class_art::Board, layout_.classBoard, 255, false, true);
+            for (int col = 0; col < kClassColumns; ++col) {
+                const auto& first = GridClass(col * kClassRows);
+                const RECT& header = layout_.factionHeaders[col];
+                const wchar_t* faction = isEn_ ? first.factionEn : first.factionZh;
+                const int labelH = isEn_ ? S(34) : S(24);
+                const RECT flag{ header.left, header.top, header.right, header.bottom - labelH };
+                moonknightAssets_.DrawSprite(hdc, kClassGrid[col].banner, flag, 255, true, true);
+                const RECT label{ header.left, flag.bottom + S(2), header.right, header.bottom };
+                const auto zhFont = header.right - header.left < S(70) ? venompoolFonts_.smallBold : venompoolFonts_.bodyBold;
+                DrawClassLabel(hdc, faction, label, isEn_ ? venompoolFonts_.small : zhFont, kTextPrimary, isEn_);
+            }
         }
-        const int baseX = layout_.listFrame.left + 1;
-        const int col0 = baseX + S(10);
-        const int col1 = baseX + (listW * (isEn_ ? 33 : 44)) / 100;
-        const int col2 = baseX + (listW * (isEn_ ? 58 : 62)) / 100;
-        const int col3 = baseX + (listW * (isEn_ ? 76 : 75)) / 100;
-        const int col4 = baseX + listW - S(8);
-
-        DrawTextStyled(hdc, T(L"职业 (含徽章)", L"Class"),       { col0, ch.top, col1, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, T(L"阵营",          L"Faction"),     { col1, ch.top, col2, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, T(L"状态",          L"Status"),      { col2, ch.top, col3, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, T(L"当前 / 累计",   L"Cur / Total"), { col3, ch.top, col4, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-        DrawRoundRect(hdc, layout_.listFrame, S(6), kBgInput, CLR_INVALID, 0);
+        if (RectVisible(hdc, &layout_.classDetails)) PaintClassPortrait(hdc);
 
         RECT clsLblRc = { rc.left + S(14), layout_.classEditFrame.top, layout_.classEditFrame.left - S(4), layout_.classEditFrame.bottom };
         DrawTextStyled(hdc, T(L"洞察点数:", L"Insights:"), clsLblRc, venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -7343,7 +7448,6 @@ private:
     void OnDrawItem(const DRAWITEMSTRUCT* dis) {
         if (!dis) return;
         switch (dis->CtlID) {
-            case ID_LIST_CLASSES:         DrawClassListItem(dis);        return;
             case ID_LIST_CATALOG_ITEMS:   DrawCatalogItemListItem(dis);  return;
             case ID_LIST_CUR_AFFIXES:     DrawCurAffixListItem(dis);     return;
             case ID_LIST_CATALOG_AFFIXES: DrawCatalogAffixListItem(dis); return;
@@ -7449,7 +7553,9 @@ private:
             FillSolidRect(hdc, local, parentBg);
         }
 
-        if (meta.style == ButtonStyle::InvCatTab) {
+        if (meta.style == ButtonStyle::ClassTile) {
+            DrawClassTile(hdc, id - ID_CLASS_TILE_FIRST, w, h, meta.hovered ? 1.0f : 0.0f, pressed, focused);
+        } else if (meta.style == ButtonStyle::InvCatTab) {
             const int ringSz = std::min(w, S(44));
             RECT ringRc = { (w - ringSz) / 2, S(0), (w + ringSz) / 2, ringSz };
             if (meta.active) {
@@ -7670,7 +7776,7 @@ private:
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
-        if (focused && !disabled && meta.style != ButtonStyle::InvCatTab) {
+        if (focused && !disabled && meta.style != ButtonStyle::InvCatTab && meta.style != ButtonStyle::ClassTile) {
             RECT focusRc = { local.left + 1, local.top + 1, local.right - 1, local.bottom - 1 };
             DrawRoundRect(hdc, focusRc, S(5), CLR_INVALID, kBorderGold, 1);
         }
@@ -7681,83 +7787,101 @@ private:
         DeleteDC(hdc);
     }
 
-    void DrawClassListItem(const DRAWITEMSTRUCT* dis) {
-        if (dis->itemID == static_cast<UINT>(-1) || dis->itemID >= kPlayableClassCount) return;
-        const auto& cls = kPlayableClasses[dis->itemID];
+
+    void PaintClassPortrait(HDC hdc) {
+        const auto& cls = GridClass(selectedClassIndex_);
         const auto* live = snapshot_.FindClassInsight(cls.classId);
-        const bool selected = (dis->itemState & ODS_SELECTED) != 0;
-        const bool isActive = snapshot_.inWorld && (snapshot_.activeClassId == cls.classId);
-
-        const RECT& rc = dis->rcItem;
-        const int w = rc.right - rc.left;
+        const bool valid = snapshot_.inWorld && live && live->valid;
+        const RECT& rc = layout_.classDetails;
         const int h = rc.bottom - rc.top;
-        if (w <= 0 || h <= 0) return;
+        const UINT line = DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
 
-        HDC hdc = CreateCompatibleDC(dis->hDC);
-        HBITMAP hBmp = hdc ? CreateCompatibleBitmap(dis->hDC, w, h) : nullptr;
-        if (!hdc || !hBmp) {
-            if (hBmp) DeleteObject(hBmp);
-            if (hdc) DeleteDC(hdc);
-            return;
+        FillSolidRect(hdc, rc, RGB(14, 19, 29));
+        moonknightAssets_.DrawSpriteCover(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashMist), rc, 85);
+        const int titleY = rc.bottom - std::clamp(h / 3, S(128), S(184));
+        const RECT art{ rc.left, rc.top, rc.right, titleY };
+        const int portrait = nrfw::FindClassPortraitAssetIndex(cls.classId);
+        if (portrait < 0 || !moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(portrait), art)) {
+            const int crest = nrfw::FindClassIconAssetIndex(cls.classId);
+            if (crest >= 0) moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(crest), art);
         }
-        HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
 
-        FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
+        const int space = (rc.bottom - titleY) / 6;
+        auto row = [&](int n) -> RECT {
+            return { rc.left + S(3), titleY + space * n, rc.right - S(3), titleY + space * (n + 1) };
+        };
+        const bool active = snapshot_.inWorld && snapshot_.activeClassId == cls.classId;
+        DrawTextStyled(hdc, active ? T(L"★ 已装备", L"★ Equipped") : T(L"已选职业", L"Selected class"),
+                       row(0), venompoolFonts_.small, kTextSecondary, line);
+        DrawTextShadowed(hdc, isEn_ ? cls.nameEn : cls.nameZh, row(1), venompoolFonts_.title, kAccentGoldHover, line);
+        DrawTextStyled(hdc, isEn_ ? cls.factionEn : cls.nameEn, row(2), venompoolFonts_.body, kTextPrimary, line);
+        const wchar_t* state = !valid ? T(L"暂无数据", L"No data")
+                                      : live->discovered ? T(L"已发现", L"Discovered") : T(L"未发现", L"Locked");
+        DrawTextStyled(hdc, state, row(3), venompoolFonts_.smallBold,
+                       valid && live->discovered ? kStatusConnected : kTextSecondary, line);
+        DrawPainterlyDivider(hdc, { rc.left + S(10), row(4).top - S(3), rc.right - S(10), row(4).top + S(3) });
+        DrawTextStyled(hdc, T(L"当前 / 累计洞察", L"Current / Total"), row(4), venompoolFonts_.small, kTextSecondary, line);
+        const auto points = valid ? std::to_wstring(live->currentPoints) + L" / " + std::to_wstring(live->totalPoints) : L"— / —";
+        DrawTextStyled(hdc, points.c_str(), row(5), venompoolFonts_.monoBold, kAccentGoldHover, line);
+    }
+
+    void DrawClassTile(HDC hdc, size_t index, int w, int h, float hover, bool pressed, bool focused) {
+        const auto& cls = GridClass(index);
+        const auto* live = snapshot_.FindClassInsight(cls.classId);
+        const bool valid = snapshot_.inWorld && live && live->valid;
+        const bool locked = valid && !live->discovered;
+        const bool selected = selectedClassIndex_ == index;
+
+        // Draw the same continuous cloth behind the child button and its faction flag.
+        RECT backdrop = layout_.classBoard;
+        const auto& tile = layout_.classTiles[index];
+        OffsetRect(&backdrop, -tile.left, -tile.top);
+        const int saved = SaveDC(hdc);
+        IntersectClipRect(hdc, 0, 0, w, h);
+        moonknightAssets_.DrawSprite(hdc, nrfw::class_art::Board, backdrop, 255, false, true);
+        RestoreDC(hdc, saved);
+
+        // Reserve the points line even when empty so all six badges stay aligned.
+        const bool compact = h < S(86) || w < S(65);
+        const int lineH = compact ? S(15) : S(18);
+        const int size = std::min({ S(80), w * 3 / 5, h - 2 * lineH - S(10) });
+        if (size <= 0) return;
+        const int x = (w - size) / 2;
+        const int y = (h - size - 2 * lineH) / 2;
+        const RECT medal{ x, y, x + size, y + size };
+        if (selected) DrawAlphaGlowDisc(hdc, w / 2, y + size / 2, size * 0.71f, kAccentGold, 110);
+        const int badge = nrfw::FindClassBadgeAssetIndex(cls.classId);
+        if (badge < 0 || !moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(badge), medal,
+                                                      locked ? 120 : 255, true, true)) {
+            DrawUiSprite(hdc, nrfw::UiSprite::NavTabClasses, medal, 155, true);
+        }
+        if (selected || hover > 0 || pressed) {
+            RECT halo = medal;
+            InflateRect(&halo, size / 8, size / 8);
+            const BYTE opacity = selected || pressed ? 255 : static_cast<BYTE>(hover * 130);
+            moonknightAssets_.DrawSprite(hdc, nrfw::class_art::Selection, halo, opacity, true, true);
+            if (selected) DrawAlphaRing(hdc, w / 2, y + size / 2, size * 0.47f, S(2), RGB(255, 249, 213), 215);
+        }
+
+        const wchar_t* name = isEn_ ? cls.nameEn : cls.nameZh;
+        HFONT font = compact ? venompoolFonts_.small : venompoolFonts_.body;
+        if (isEn_ && MeasureSingleLineWidth(hdc, name, font) > w - S(6)) font = venompoolFonts_.small;
+        const RECT label{ 0, medal.bottom, w, medal.bottom + lineH };
+        DrawClassLabel(hdc, name, label, font, selected ? RGB(255, 247, 213) : RGB(246, 246, 246));
         if (selected) {
-            DrawUiSprite(hdc, nrfw::UiSprite::RowSelectedLines, { 0, 0, w, h }, 95, false);
-            FillSolidRect(hdc, { 0, S(3), S(3), h - S(3) }, kAccentGold);
-        } else if (isActive) {
-            FillSolidRect(hdc, { 0, S(5), S(3), h - S(5) }, kStatusConnected);
+            const int base = label.bottom;
+            const int inset = S(8);
+            const auto gold = focused ? RGB(255, 250, 220) : RGB(227, 208, 154);
+            DrawHLine(hdc, inset, w - inset, base, gold);
+            DrawDiamond(hdc, inset, base, S(2), gold);
+            DrawDiamond(hdc, w - inset, base, S(2), gold);
         }
-
-        // Real embedded 22x22 Class Crest Icon (pinned in cache)
-        const int icoSz = S(22);
-        RECT icoRc = { S(8), (h - icoSz) / 2, S(8) + icoSz, (h + icoSz) / 2 };
-        int32_t crestIdx = nrfw::FindClassIconAssetIndex(cls.classId);
-        if (crestIdx >= 0 && moonknightAssets_.IsLoaded()) {
-            moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(crestIdx), icoRc, 255, true, true);
+        if (valid && live->currentPoints > 0) {
+            const RECT points{ 0, label.bottom + S(1), w, label.bottom + S(1) + lineH };
+            const auto color = live->currentPoints < 100 ? RGB(255, 82, 36) : RGB(89, 221, 255);
+            DrawClassLabel(hdc, std::to_wstring(live->currentPoints).c_str(), points,
+                           compact ? venompoolFonts_.monoBold : venompoolFonts_.countBold, color);
         }
-
-        const int col0 = icoRc.right + S(6);
-        const int col1 = (w * (isEn_ ? 33 : 44)) / 100;
-        const int col2 = (w * (isEn_ ? 58 : 62)) / 100;
-        const int col3 = (w * (isEn_ ? 76 : 75)) / 100;
-        const int col4 = w - S(8);
-
-        std::wstring nameText;
-        if (isEn_) {
-            nameText = isActive ? (std::wstring(L"★ ") + cls.nameEn) : std::wstring(cls.nameEn);
-        } else {
-            nameText = isActive
-                ? (std::wstring(L"★ ") + cls.nameZh + L" " + cls.nameEn)
-                : (std::wstring(cls.nameZh) + L" " + cls.nameEn);
-        }
-        DrawTextStyled(hdc, nameText.c_str(), { col0, 0, col1 - S(4), h },
-                       isActive ? venompoolFonts_.bodyBold : venompoolFonts_.body,
-                       isActive ? kAccentGold : kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        DrawTextStyled(hdc, isEn_ ? cls.factionEn : cls.factionZh, { col1, 0, col2 - S(4), h },
-                       venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-        const wchar_t* discText = L"—";
-        COLORREF discCol = kTextMuted;
-        if (snapshot_.inWorld && live && live->valid) {
-            discText = live->discovered ? T(L"已发现", L"Discovered") : T(L"未发现", L"Locked");
-            discCol = live->discovered ? kStatusConnected : kTextMuted;
-        }
-        DrawTextStyled(hdc, discText, { col2, 0, col3 - S(4), h }, venompoolFonts_.small, discCol, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-        std::wstring ptsText = L"— / —";
-        COLORREF ptsCol = kTextMuted;
-        if (snapshot_.inWorld && live && live->valid) {
-            ptsText = std::to_wstring(live->currentPoints) + L" / " + std::to_wstring(live->totalPoints);
-            ptsCol = (live->currentPoints > 0) ? kAccentGold : kTextPrimary;
-        }
-        DrawTextStyled(hdc, ptsText.c_str(), { col3, 0, col4, h }, venompoolFonts_.mono, ptsCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-        BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
-        SelectObject(hdc, oldBmp);
-        DeleteObject(hBmp);
-        DeleteDC(hdc);
     }
 
     void DrawCatalogItemListItem(const DRAWITEMSTRUCT* dis) {
@@ -8920,7 +9044,6 @@ private:
                 auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
                 if (mis) {
                     switch (mis->CtlID) {
-                        case ID_LIST_CLASSES:         mis->itemHeight = static_cast<UINT>(S(28)); return TRUE;
                         case ID_LIST_CATALOG_ITEMS:   mis->itemHeight = static_cast<UINT>(S(30)); return TRUE;
                         case ID_LIST_CUR_AFFIXES:
                         case ID_LIST_CATALOG_AFFIXES: mis->itemHeight = static_cast<UINT>(S(24)); return TRUE;
@@ -9120,7 +9243,7 @@ private:
     bool shutdownDone_ = false;
     bool levelAutoSynced_ = false;
     int32_t lastSyncedCerimCore_ = -1;
-    bool activeClassAutoSelected_ = false;
+    bool classSelectionInitialized_ = false;
     int32_t lastSyncedGold_ = -1;
     int32_t lastSyncedCrucible_ = -1;
     bool lastSpawnerItemStackable_ = true;
@@ -9283,7 +9406,8 @@ private:
     HWND hBtnActiveAdd10k_   = nullptr;
     HWND hBtnActiveMax_      = nullptr;
 
-    HWND hListClasses_      = nullptr;
+    std::array<HWND, kPlayableClassCount> hClassTiles_{};
+    size_t selectedClassIndex_ = 0;
     HWND hEditClassInsight_ = nullptr;
     HWND hBtnClassSet_      = nullptr;
     HWND hBtnClassAdd1k_    = nullptr;

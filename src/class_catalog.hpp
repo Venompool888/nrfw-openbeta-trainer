@@ -72,7 +72,7 @@ inline constexpr const char* kMoonKnightVenompoolClassCatalogOwner = moonknight_
 
 inline constexpr size_t kPlayableClassCount = kPlayableClasses.size();
 
-inline const ClassCatalogEntry* FindPlayableClass(int32_t classId) noexcept {
+inline constexpr const ClassCatalogEntry* FindPlayableClass(int32_t classId) noexcept {
     for (const auto& entry : kPlayableClasses) {
         if (entry.classId == classId) {
             return &entry;
