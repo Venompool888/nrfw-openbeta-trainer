@@ -17,11 +17,14 @@
 #include "moonknight_venompool_provenance.hpp"
 #include "theme.hpp"
 #include "trainer_api.hpp"
+#include "whisper_catalog.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -46,6 +49,49 @@ public:
         std::wstring zone;
     };
 
+    RadarWidget() = default;
+    ~RadarWidget() { InvalidateCache(); }
+    RadarWidget(const RadarWidget&) = delete;
+    RadarWidget& operator=(const RadarWidget&) = delete;
+
+    void InvalidateCache() noexcept {
+        if (staticBgDc_ && staticBgOldBmp_) {
+            SelectObject(staticBgDc_, staticBgOldBmp_);
+            staticBgOldBmp_ = nullptr;
+        }
+        if (staticBgBmp_) {
+            DeleteObject(staticBgBmp_);
+            staticBgBmp_ = nullptr;
+        }
+        if (staticBgDc_) {
+            DeleteDC(staticBgDc_);
+            staticBgDc_ = nullptr;
+        }
+        staticBgW_ = staticBgH_ = 0;
+        staticBgKeyValid_ = false;
+        if (mapSrcDc_) DeleteDC(mapSrcDc_);
+        mapSrcDc_ = nullptr;
+        mapCached_ = false;
+
+        if (sweepDc_ && sweepOldBmp_) {
+            SelectObject(sweepDc_, sweepOldBmp_);
+            sweepOldBmp_ = nullptr;
+        }
+        if (sweepBmp_) {
+            DeleteObject(sweepBmp_);
+            sweepBmp_ = nullptr;
+        }
+        if (sweepDc_) {
+            DeleteDC(sweepDc_);
+            sweepDc_ = nullptr;
+        }
+        sweepBits_ = nullptr;
+        sweepRadius_ = 0;
+        sweepDim_ = 0;
+        sweepAngleLut_.clear();
+        sweepPrevDirtyValid_ = false;
+    }
+
     void SetBounds(const RECT& rc) noexcept { bounds_ = rc; }
     const RECT& GetBounds() const noexcept { return bounds_; }
 
@@ -68,15 +114,28 @@ public:
     }
 
     bool OnMouseMove(int mx, int my) noexcept {
+        pointer_ = {mx, my};
+        const bool wasOverToggle = hoverMapToggle_;
+        hoverMapToggle_ = PtInRect(&mapToggleRc_, pointer_);
         const int nextHover = HitTest(mx, my);
-        if (nextHover != hoveredBlip_) {
+        if (nextHover != hoveredBlip_ || wasOverToggle != hoverMapToggle_) {
             hoveredBlip_ = nextHover;
             return true;
         }
         return false;
     }
 
-    void ClearHover() noexcept { hoveredBlip_ = -1; }
+    void ClearHover() noexcept {
+        pointer_ = {-1, -1};
+        hoveredBlip_ = -1;
+        hoverMapToggle_ = false;
+    }
+
+    bool OnMapToggle(int mx, int my) noexcept {
+        if (!PtInRect(&mapToggleRc_, {mx, my})) return false;
+        showMap_ = !showMap_;
+        return true;
+    }
 
     // Returns filteredRow if a blip was clicked, or -1 if none.
     int OnClick(int mx, int my) const noexcept {
@@ -85,6 +144,51 @@ public:
             return static_cast<int>(blips_[static_cast<size_t>(idx)].filteredRow);
         }
         return -1;
+    }
+
+    struct FinleyRoute {
+        const nrfw::FinleySpotEntry* spot = nullptr;
+        const nrfw::WhisperCatalogEntry* via = nullptr;
+        bool confirmed = false, canPoint = false;
+        float x = 0, z = 0, distance = 0;
+    };
+
+    // -1 follows the confirmed live state only. Manual previews are opt-in.
+    static FinleyRoute FindFinley(const nrfw::LiveSnapshot& snap, int selected) {
+        FinleyRoute route;
+        size_t count = 0;
+        const auto* spots = nrfw::GetFinleySpots(&count);
+        const auto& f = snap.finley;
+        const bool valid = snap.inWorld && snap.heroPosValid &&
+                           std::isfinite(snap.heroPosX) && std::isfinite(snap.heroPosZ);
+        float u, v;
+        nrfw::ProjectWorldToMapUv(snap.heroPosX, snap.heroPosZ, u, v);
+        const bool surface = nrfw::IsMapUvOnSurface(u, v);
+        auto distance = [&](float x, float z) { return std::hypot(x - snap.heroPosX, z - snap.heroPosZ); };
+        const int liveIndex = snap.inWorld ? f.LocationIndex() : -1;
+        const int target = selected < 0 ? liveIndex : selected;
+        if (target < 0 || size_t(target) >= count || spots[target].kind == nrfw::FinleySpotKind::SacramentSign)
+            return route;
+        route.spot = &spots[target];
+        route.confirmed = target == liveIndex;
+        if (!valid) return route;
+        const auto& sp = *route.spot;
+        const bool useLive = route.confirmed &&
+                             std::isfinite(f.x) && std::isfinite(f.z) && (f.x || f.z);
+        route.x = useLive ? f.x : sp.x;
+        route.z = useLive ? f.z : sp.z;
+        const bool inside = sp.isInterior || sp.isUnderground;
+        if (inside && surface) {
+            // Different scenes do not share a navigable coordinate space.
+            const auto* w = nrfw::FindWhisperById(sp.nearestWhisperId);
+            if (!w || w->isInterior || w->isUnderground || !nrfw::IsMapUvOnSurface(w->mapU, w->mapV)) return route;
+            route.via = w;
+            route.x = w->x;
+            route.z = w->z;
+        } else if (!surface && (!inside || distance(route.x, route.z) > 250)) return route;
+        route.distance = distance(route.x, route.z);
+        route.canPoint = std::isfinite(route.distance);
+        return route;
     }
 
     void Paint(HDC hdc,
@@ -96,33 +200,23 @@ public:
                bool isEn,
                UINT dpi,
                const theme::FontSet& fonts,
-               AssetLoader& assets) {
+               AssetLoader& assets,
+               bool showShortcuts = true,
+               const FinleyRoute* find = nullptr) {
         using namespace theme;
         auto S = [dpi](int px) { return Scale(px, dpi); };
 
         blips_.clear();
+        mapToggleRc_ = {};
+        UpdatePose(snap, animSeconds);
         const RECT& rc = bounds_;
         const int w = rc.right - rc.left;
         const int h = rc.bottom - rc.top;
         if (w < 60 || h < 60) return;
 
-        // Soft tonal card backdrop
-        DrawRoundRect(hdc, rc, S(10), kBgCard, CLR_INVALID, 0);
-        if (assets.IsLoaded()) {
-            assets.DrawSpriteRoundedCover(
-                hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashMist), rc, S(10), 42, true);
-        }
-
-        // Mini header
-        const int padX = S(12);
-        const int hdrY = rc.top + S(8);
-        RECT titleRc = { rc.left + padX, hdrY, rc.right - padX - S(64), hdrY + S(18) };
-        DrawTextStyled(hdc, isEn ? L"PROXIMITY RADAR" : L"近距离雷达罗盘",
-                       titleRc, fonts.smallBold, kAccentGold,
-                       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
         // Compute effective display radius
         float maxRad = filterRadiusMeters;
+        if (find) maxRad = find->canPoint ? std::max(60.f, 20.f * std::ceil(find->distance * 1.2f / 20.f)) : 60.f;
         if (maxRad <= 0.0f) {
             maxRad = 60.0f;
             if (snap.shortcuts) {
@@ -134,13 +228,8 @@ public:
             }
             maxRad = std::clamp(maxRad, 30.0f, 300.0f);
         }
-        wchar_t radBuf[32]{};
-        std::swprintf(radBuf, 32, L"%.0fm", static_cast<double>(maxRad));
-        RECT radRc = { rc.right - padX - S(62), hdrY, rc.right - padX, hdrY + S(18) };
-        DrawTextStyled(hdc, radBuf, radRc, fonts.monoBold, kTextMutedLift,
-                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-        // Reserve bottom legend height
+        const int hdrY = rc.top + S(8);
         const int legendH = S(42);
         const int availTop = hdrY + S(22);
         const int availBot = rc.bottom - legendH - S(4);
@@ -151,90 +240,58 @@ public:
         const int cx = (rc.left + rc.right) / 2;
         const int cy = (availTop + availBot) / 2;
 
-        // Deep obsidian radar well disc + subtle warm vignette
-        DrawCircle(hdc, cx, cy, dialR + S(6), RGB(0x14, 0x12, 0x0F), RGB(0x2E, 0x28, 0x20));
-        DrawCircle(hdc, cx, cy, dialR + S(2), RGB(0x0E, 0x0D, 0x0B), CLR_INVALID);
-        DrawAlphaGlowDisc(hdc, cx, cy, static_cast<float>(dialR), RGB(0x32, 0x28, 0x18), 48);
-
-        // Concentric distance rings with explicit meter units
-        const float ringFracs[3] = { 0.333f, 0.666f, 1.0f };
-        for (int i = 0; i < 3; ++i) {
-            const float rr = static_cast<float>(dialR) * ringFracs[i];
-            DrawAlphaRing(hdc, cx, cy, rr, (i == 2) ? 1.8f : 1.0f,
-                          (i == 2) ? kBorderGold : RGB(0x52, 0x47, 0x37),
-                          (i == 2) ? 195 : 95);
-            if (i < 2) {
-                wchar_t rLbl[24]{};
-                std::swprintf(rLbl, 24, L"%.0fm", static_cast<double>(maxRad * ringFracs[i]));
-                RECT rLblRc = { cx + S(4), cy - static_cast<int>(rr) + S(2), cx + S(42), cy - static_cast<int>(rr) + S(15) };
-                DrawTextStyled(hdc, rLbl, rLblRc, fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        // North stays up. Use one scale and one interpolated origin for all layers.
+        const float pxPerMeter = dialR / maxRad;
+        float u = 0, v = 0;
+        nrfw::ProjectWorldToMapUv(pose_.x, pose_.z, u, v);
+        const bool onSurface = pose_.valid && nrfw::IsMapUvOnSurface(u, v);
+        const auto* terrain = showMap_ && onSurface
+            ? assets.GetSprite(nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::MapIsolaSacra), true) : nullptr;
+        // The map replaces only the inside of the cached dial. Restore the original
+        // range rings and crosshairs on leaving the surface or hiding the layer.
+        if ((!terrain && mapCached_) || staticBgFinley_ != bool(find) || staticBgMarkers_ != showShortcuts)
+            staticBgKeyValid_ = false;
+        staticBgFinley_ = bool(find);
+        staticBgMarkers_ = showShortcuts;
+        bool mapped = false;
+        const int maxRadInt = static_cast<int>(std::lround(maxRad));
+        const bool assetsReady = assets.IsLoaded();
+        if (EnsureStaticBg(hdc, w, h, dpi, isEn, maxRadInt, assetsReady, fonts, assets)) {
+            if (terrain) {
+                mapped = PaintTerrain(*terrain, cx - rc.left, cy - rc.top, dialR, u, v, pxPerMeter);
+                if (!mapped) {
+                    staticBgKeyValid_ = false;
+                    EnsureStaticBg(hdc, w, h, dpi, isEn, maxRadInt, assetsReady, fonts, assets);
+                }
             }
+            BitBlt(hdc, rc.left, rc.top, w, h, staticBgDc_, 0, 0, SRCCOPY);
+        } else {
+            DrawRoundRect(hdc, rc, S(10), kBgCard, CLR_INVALID, 0);
+        }
+        mapToggleRc_ = {rc.right - S(78), hdrY - S(2), rc.right - S(12), hdrY + S(20)};
+        DrawRoundRect(hdc, mapToggleRc_, S(5), showMap_ ? kAccentGoldDim : (hoverMapToggle_ ? kBtnHover : kBgInput),
+                      hoverMapToggle_ ? kAccentGoldHover : (showMap_ ? kBorderGold : kBorderHover), 1);
+        DrawCircle(hdc, mapToggleRc_.left + S(10), hdrY + S(9), S(3), showMap_ ? kAccentGold : kTextMuted);
+        DrawTextStyled(hdc, isEn ? L"Map" : L"显示地图",
+                       {mapToggleRc_.left + S(14), mapToggleRc_.top, mapToggleRc_.right - S(3), mapToggleRc_.bottom},
+                       fonts.smallBold, showMap_ ? kAccentGoldHover : kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (mapped && (!find || maxRad <= 120.0f)) {
+            DrawMapPins(hdc, snap, assets, cx, cy, dialR, pxPerMeter, dpi);
+        } else if (showMap_ && pose_.valid && !onSurface) {
+            const int y = cy + dialR / 2;
+            DrawPillBadge(hdc, {cx - S(46), y - S(9), cx + S(46), y + S(9)},
+                          isEn ? L"Underground" : L"地下 / 室内", fonts.small, kBgPopover, kTextMutedLift);
         }
 
-        // Crosshairs (subtle dashed feel via thin muted ink)
-        {
-            HPEN crossPen = CreatePen(PS_SOLID, 1, RGB(0x2D, 0x27, 0x20));
-            HGDIOBJ oldPen = SelectObject(hdc, crossPen);
-            MoveToEx(hdc, cx - dialR + S(2), cy, nullptr);
-            LineTo(hdc, cx + dialR - S(2), cy);
-            MoveToEx(hdc, cx, cy - dialR + S(2), nullptr);
-            LineTo(hdc, cx, cy + dialR - S(2));
-            SelectObject(hdc, oldPen);
-            DeleteObject(crossPen);
-        }
-
-        // Faint rotating warm-brass sweep wedge (1 rev / 6.0s)
+        // Faint rotating warm-brass sweep wedge (1 rev / 6.0s) via LUT + reusable scratch DIB
         constexpr double kTwoPi = 6.28318530717958647692;
         const float sweepAngle = static_cast<float>(std::fmod(animSeconds / 6.0, 1.0) * kTwoPi);
-        if (snap.inWorld && dialR >= 36) {
+        if (!mapped && snap.inWorld && dialR >= 36) {
             DrawSweepWedge(hdc, cx, cy, dialR - 1, sweepAngle, 0.42f, kAccentGold, 32);
         }
 
-        // Crisp anti-aliased vector double-bezel compass ring + radial ticks (zero bitmap pixelation!)
-        DrawAlphaRing(hdc, cx, cy, static_cast<float>(dialR + S(5)), 1.2f, kAccentGold, 95);
-        DrawAlphaRing(hdc, cx, cy, static_cast<float>(dialR + S(8)), 0.9f, RGB(0x63, 0x52, 0x39), 65);
-        {
-            HPEN majorPen = CreatePen(PS_SOLID, 1, kAccentGold);
-            HPEN minorPen = CreatePen(PS_SOLID, 1, RGB(0x52, 0x46, 0x35));
-            HGDIOBJ oldPen = SelectObject(hdc, minorPen);
-            for (int deg = 0; deg < 360; deg += 15) {
-                const double rad = static_cast<double>(deg) * 0.017453292519943295;
-                const bool isCard = (deg % 90 == 0);
-                const bool isMaj = (deg % 45 == 0);
-                const float rIn = static_cast<float>(dialR + (isCard ? -S(2) : (isMaj ? S(1) : S(2))));
-                const float rOut = static_cast<float>(dialR + (isCard ? S(7) : (isMaj ? S(6) : S(5))));
-                const int x0 = cx + static_cast<int>(std::sin(rad) * rIn + 0.5);
-                const int y0 = cy - static_cast<int>(std::cos(rad) * rIn + 0.5);
-                const int x1 = cx + static_cast<int>(std::sin(rad) * rOut + 0.5);
-                const int y1 = cy - static_cast<int>(std::cos(rad) * rOut + 0.5);
-                SelectObject(hdc, isMaj ? majorPen : minorPen);
-                MoveToEx(hdc, x0, y0, nullptr);
-                LineTo(hdc, x1, y1);
-            }
-            SelectObject(hdc, oldPen);
-            DeleteObject(majorPen);
-            DeleteObject(minorPen);
-        }
-
-        // Tiny gold diamond finials at cardinal compass points
-        DrawDiamond(hdc, cx, cy - dialR - S(5), S(2), kAccentGold);
-        DrawDiamond(hdc, cx, cy + dialR + S(5), S(2), kBorderGold);
-        DrawDiamond(hdc, cx - dialR - S(5), cy, S(2), kBorderGold);
-        DrawDiamond(hdc, cx + dialR + S(5), cy, S(2), kBorderGold);
-
-        // Cardinal labels (N / E / S / W) cleanly OUTSIDE outer bezel ring
-        const int cardOff = dialR + S(17);
-        DrawTextStyled(hdc, isEn ? L"N" : L"北", { cx - S(12), cy - cardOff - S(7), cx + S(12), cy - cardOff + S(7) },
-                       fonts.smallBold, kAccentGold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, isEn ? L"S" : L"南", { cx - S(12), cy + cardOff - S(7), cx + S(12), cy + cardOff + S(7) },
-                       fonts.smallBold, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, isEn ? L"W" : L"西", { cx - cardOff - S(12), cy - S(7), cx - cardOff + S(12), cy + S(7) },
-                       fonts.smallBold, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, isEn ? L"E" : L"东", { cx + cardOff - S(12), cy - S(7), cx + cardOff + S(12), cy + S(7) },
-                       fonts.smallBold, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
         // Plot shortcut blips relative to Hero (dx = +East, dz = +North -> screen +x, -y)
-        if (snap.inWorld && snap.shortcuts) {
+        if (showShortcuts && !find && snap.inWorld && snap.shortcuts) {
             blips_.reserve(filteredRows.size());
             const float pulsePhase = static_cast<float>(std::fmod(animSeconds / 1.8, 1.0));
             for (size_t i = 0; i < filteredRows.size(); ++i) {
@@ -242,29 +299,28 @@ public:
                 if (row >= snap.shortcuts->size()) continue;
                 const auto& sc = (*snap.shortcuts)[row];
 
-                const float horiz = std::sqrt(sc.dx * sc.dx + sc.dz * sc.dz);
-                const float normDist = std::min(1.0f, horiz / std::max(1.0f, maxRad));
-                const float pxDist = normDist * static_cast<float>(dialR - S(6));
-                float bx = static_cast<float>(cx);
-                float by = static_cast<float>(cy);
-                if (horiz > 0.01f) {
-                    bx += (sc.dx / horiz) * pxDist;
-                    by -= (sc.dz / horiz) * pxDist;
-                }
+                // Shortcut scans are slower than pose updates. Reproject between scans.
+                const bool absolute = pose_.valid && (sc.x != 0 || sc.z != 0);
+                const float dx = absolute ? sc.x - pose_.x : sc.dx;
+                const float dy = absolute ? sc.y - pose_.y : sc.dy;
+                const float dz = absolute ? sc.z - pose_.z : sc.dz;
+                const float horiz = std::hypot(dx, dz);
+                if (!std::isfinite(horiz) || !std::isfinite(dy)) continue;
+                const float scale = horiz > 0 ? std::min(pxPerMeter, (dialR - S(6)) / horiz) : pxPerMeter;
 
                 const bool isSel = (selectedGuid != 0 && sc.instanceGuid == selectedGuid);
                 BlipHit hit;
                 hit.filteredRow = i;
                 hit.instanceGuid = sc.instanceGuid;
-                hit.cx = static_cast<int>(bx + 0.5f);
-                hit.cy = static_cast<int>(by + 0.5f);
+                hit.cx = cx + std::lround(dx * scale);
+                hit.cy = cy - std::lround(dz * scale);
                 hit.hitR = S(10);
                 hit.isOpen = sc.isOpen;
                 hit.isReusable = sc.isReusable;
                 hit.isDisabled = sc.isDisabled;
                 hit.isSelected = isSel;
-                hit.distance = sc.distance;
-                hit.dx = sc.dx; hit.dy = sc.dy; hit.dz = sc.dz;
+                hit.distance = std::hypot(horiz, dy);
+                hit.dx = dx; hit.dy = dy; hit.dz = dz;
                 hit.kind = sc.kind;
                 hit.label = isEn ? (sc.descEn.empty() ? sc.descZh : sc.descEn)
                                  : (sc.descZh.empty() ? sc.descEn : sc.descZh);
@@ -273,6 +329,7 @@ public:
                 blips_.push_back(std::move(hit));
             }
 
+            hoveredBlip_ = HitTest(pointer_.x, pointer_.y);
             // Draw unselected blips first, then hovered/selected on top
             auto drawOneBlip = [&](const BlipHit& b, bool isHovered) {
                 COLORREF col = kAccentGold; // Closed
@@ -294,13 +351,14 @@ public:
                 if (bAng < 0.0f) bAng += static_cast<float>(kTwoPi);
                 float diff = sweepAngle - bAng;
                 if (diff < 0.0f) diff += static_cast<float>(kTwoPi);
-                if (diff < 0.65f) {
+                if (!mapped && diff < 0.65f) {
                     const float fade = 1.0f - diff / 0.65f;
                     DrawAlphaGlowDisc(hdc, b.cx, b.cy, static_cast<float>(S(8)), col, static_cast<BYTE>(fade * 80.0f));
                 }
 
                 const int r = b.isSelected ? S(5) : (isHovered ? S(5) : S(4));
                 if (!b.isOpen && !b.isDisabled) {
+                    if (mapped) DrawDiamond(hdc, b.cx, b.cy, r + S(2), kBgWindow);
                     DrawDiamond(hdc, b.cx, b.cy, r + 1, col);
                     DrawDiamond(hdc, b.cx, b.cy, std::max(1, r - 2), RGB(0xFF, 0xF5, 0xDE));
                 } else {
@@ -320,30 +378,43 @@ public:
             }
         }
 
-        // Center Hero marker (IconWhisperSwirl)
-        const float heroPulse = 0.5f + 0.5f * static_cast<float>(std::sin(animSeconds * 3.0));
-        DrawAlphaGlowDisc(hdc, cx, cy, static_cast<float>(S(11) + heroPulse * S(4)), kTextPrimary, 48);
-        if (assets.IsLoaded()) {
-            const int hs = S(16);
-            assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::IconWhisperSwirl),
-                              { cx - hs / 2, cy - hs / 2, cx + hs / 2, cy + hs / 2 }, 240, true, true);
-        } else {
-            DrawDiamond(hdc, cx, cy, S(5), kTextPrimary);
+        // A target in a separate scene cannot be projected onto the player's map.
+        // Keep the confirmed destination visible without inventing a bearing.
+        if (find && pose_.valid && find->confirmed && !find->canPoint && find->spot) {
+            const auto& sp = *find->spot;
+            const int half = std::min(dialR * 3 / 4, S(123));
+            const int top = cy - dialR / 2;
+            DrawPillBadge(hdc, {cx - half, top, cx + half, top + S(24)},
+                          isEn ? sp.nameEn : sp.nameZh, fonts.smallBold, kBgPopover, kAccentGoldHover);
+        }
+        if (find && pose_.valid && find->canPoint) {
+            const int tx = cx + std::lround((find->x - pose_.x) * pxPerMeter);
+            const int ty = cy - std::lround((find->z - pose_.z) * pxPerMeter);
+            const COLORREF color = find->confirmed ? kAccentGoldHover : kAccentCyan;
+            const int steps = static_cast<int>(std::hypot(tx - cx, ty - cy)) / S(9);
+            for (int i = 2; i < steps - 1; ++i)
+                DrawCircle(hdc, cx + (tx-cx)*i/steps, cy + (ty-cy)*i/steps, S(2), color, kBgWindow);
+            if (steps >= 2) {
+                const int r = S(14);
+                DrawCircle(hdc, tx, ty, r, kBgPopover, color);
+                const auto sprite = find->via ? nrfw::UiSprite::IconWhisperSwirl :
+                    find->confirmed ? nrfw::UiSprite::FinleyPortraitPin : nrfw::UiSprite::FinleyMapPin;
+                if (!assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(sprite),
+                                       {tx-r, ty-r, tx+r, ty+r}, 255, true, true))
+                    DrawDiamond(hdc, tx, ty, S(6), color);
+            } else {
+                DrawAlphaRing(hdc, cx, cy, S(16), 2, color, 220);
+            }
         }
 
-        // Bottom color legend (2x2 clean grid)
-        const int legY0 = rc.bottom - legendH + S(4);
-        const int legMidX = (rc.left + rc.right) / 2;
-        auto drawLegendItem = [&](int x, int y, COLORREF col, bool diamond, const wchar_t* txt) {
-            if (diamond) DrawDiamond(hdc, x + S(5), y + S(7), S(4), col);
-            else DrawCircle(hdc, x + S(5), y + S(7), S(4), col);
-            DrawTextStyled(hdc, txt, { x + S(14), y, x + (w / 2) - S(16), y + S(15) },
-                           fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        };
-        drawLegendItem(rc.left + S(14), legY0,           kAccentGold,    true,  isEn ? L"Closed"   : L"未开启");
-        drawLegendItem(legMidX + S(4),  legY0,           kAccentSage,    false, isEn ? L"Open"     : L"已开启");
-        drawLegendItem(rc.left + S(14), legY0 + S(17),   kAccentCyan,    false, isEn ? L"Reusable" : L"可重复");
-        drawLegendItem(legMidX + S(4),  legY0 + S(17),   kTextMutedLift, false, isEn ? L"Locked"   : L"已锁定");
+        const float heroPulse = 0.5f + 0.5f * static_cast<float>(std::sin(animSeconds * 3.0));
+        if (pose_.hasYaw) {
+            DrawAlphaGlowDisc(hdc, cx, cy, S(17) + heroPulse * S(3), RGB(0, 0, 0), 225);
+            DrawPlayerArrow(hdc, assets, cx, cy, S(12), pose_.yaw);
+        } else {
+            DrawAlphaGlowDisc(hdc, cx, cy, S(11) + heroPulse * S(4), kTextPrimary, 48);
+            DrawCircle(hdc, cx, cy, S(5), RGB(248, 216, 78), kBgWindow);
+        }
 
         // Floating Hover Tooltip
         if (hoveredBlip_ >= 0 && static_cast<size_t>(hoveredBlip_) < blips_.size()) {
@@ -371,76 +442,508 @@ public:
     }
 
 private:
-    static void DrawSweepWedge(HDC hdc, int cx, int cy, int radius, float sweepAngleRad,
-                               float wedgeWidthRad, COLORREF color, BYTE peakAlpha) noexcept {
-        if (radius <= 8 || peakAlpha == 0) return;
-        const int dim = radius * 2 + 1;
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth       = dim;
-        bmi.bmiHeader.biHeight      = -dim;
-        bmi.bmiHeader.biPlanes      = 1;
-        bmi.bmiHeader.biBitCount    = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
+    struct HeroPose {
+        bool valid = false, hasYaw = false;
+        uint64_t world = 0;
+        double time = 0;
+        float x = 0, y = 0, z = 0, yaw = 0;
+        float sampleX = 0, sampleZ = 0, targetYaw = 0;
+    } pose_;
 
-        uint32_t* bits = nullptr;
-        HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
-        if (!bmp || !bits) {
-            if (bmp) DeleteObject(bmp);
+    void UpdatePose(const nrfw::LiveSnapshot& snap, double now) noexcept {
+        const float x = snap.heroPosX, y = snap.heroPosY, z = snap.heroPosZ;
+        if (!snap.inWorld || !snap.heroPosValid ||
+            !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+            pose_ = {};
             return;
         }
+        auto& p = pose_;
+        const double dt = now - p.time;
+        const float dx = x - p.sampleX, dz = z - p.sampleZ;
+        const float moved = std::hypot(dx, dz);
+        const bool reset = !p.valid || p.world != snap.worldRevision || dt < 0 || dt > 0.5 || moved > 15.0f;
+        const float alpha = reset ? 1.0f : 1.0f - std::exp(-20.0f * static_cast<float>(std::min(dt, 0.1)));
+        p.valid = true;
+        p.world = snap.worldRevision;
+        p.time = now;
+        p.x = std::lerp(p.x, x, alpha);
+        p.y = std::lerp(p.y, y, alpha);
+        p.z = std::lerp(p.z, z, alpha);
+
+        // Match the companion's movement fallback and interpolate across +/- pi
+        // along the shorter arc. A teleport is not a direction sample.
+        const bool hadYaw = p.hasYaw && !reset;
+        const bool liveYaw = snap.heroYawValid && std::isfinite(snap.heroYaw);
+        const bool infer = !reset && moved > 0.22f;
+        if (reset || liveYaw || infer) {
+            p.sampleX = x;
+            p.sampleZ = z;
+        }
+        p.hasYaw = hadYaw || liveYaw || infer;
+        if (liveYaw) p.targetYaw = snap.heroYaw;
+        else if (infer) p.targetYaw = std::atan2(dx, dz);
+        else if (reset) p.targetYaw = 0;
+        constexpr float turn = 6.28318530718f;
+        p.yaw = hadYaw ? std::remainder(p.yaw + std::remainder(p.targetYaw - p.yaw, turn) * alpha, turn)
+                       : p.targetYaw;
+    }
+
+    static void DrawPlayerArrow(HDC hdc, AssetLoader& assets, int cx, int cy, int half, float yaw) {
+        const float c = std::cos(yaw), s = std::sin(yaw);
+        const XFORM rot{c, s, -s, c, static_cast<float>(cx), static_cast<float>(cy)};
+        const int saved = SaveDC(hdc);
+        const bool drawn = saved && SetGraphicsMode(hdc, GM_ADVANCED) && SetWorldTransform(hdc, &rot) &&
+            assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::MapPlayerArrow),
+                              {-half, -half, half, half}, 255, true, true);
+        if (saved) RestoreDC(hdc, saved);
+        if (drawn) return;
+
+        auto pt = [&](float x, float y) -> POINT {
+            return {cx + std::lround(half * (x * c - y * s)), cy + std::lround(half * (x * s + y * c))};
+        };
+        const POINT arrow[] = {pt(0, -1), pt(0.72f, 0.72f), pt(0, 0.34f), pt(-0.72f, 0.72f)};
+        const auto brush = SelectObject(hdc, GetStockObject(DC_BRUSH));
+        const auto pen = SelectObject(hdc, GetStockObject(BLACK_PEN));
+        const auto color = SetDCBrushColor(hdc, RGB(248, 216, 78));
+        Polygon(hdc, arrow, 4);
+        SetDCBrushColor(hdc, color);
+        SelectObject(hdc, pen);
+        SelectObject(hdc, brush);
+    }
+
+    // Scale only the visible source rectangle. Turning in place reuses the terrain
+    // already in the card bitmap, even when the UI is repainting at monitor rate.
+    bool PaintTerrain(const DecodedSprite& map, int cx, int cy, int radius,
+                      float u, float v, float pxPerMeter) {
+        const float side = pxPerMeter / nrfw::kIsolaMapScale;
+        const int left = cx - std::lround(u * side), top = cy - std::lround(v * side);
+        if (mapCached_ && mapLeft_ == left && mapTop_ == top && mapSide_ == side) return true;
+        if (!mapSrcDc_) mapSrcDc_ = CreateCompatibleDC(staticBgDc_);
+        if (!mapSrcDc_) return false;
+
+        const int r = radius - 1;
+        const RECT disc{cx - r, cy - r, cx + r + 1, cy + r + 1};
+        const float sx = side / map.width, sy = side / map.height;
+        const int x0 = std::max(0, int(std::floor((disc.left - left) / sx)));
+        const int y0 = std::max(0, int(std::floor((disc.top - top) / sy)));
+        const int x1 = std::min(map.width, int(std::ceil((disc.right - left) / sx)));
+        const int y1 = std::min(map.height, int(std::ceil((disc.bottom - top) / sy)));
+        const int dx = left + std::lround(x0 * sx), dy = top + std::lround(y0 * sy);
+        const int dw = left + std::lround(x1 * sx) - dx, dh = top + std::lround(y1 * sy) - dy;
+        HDC dc = staticBgDc_;
+        HRGN clip = CreateEllipticRgn(disc.left, disc.top, disc.right, disc.bottom);
+        if (!clip) return false;
+        const int saved = SaveDC(dc);
+        bool ok = saved && SelectClipRgn(dc, clip) != ERROR;
+        DeleteObject(clip);
+        if (ok) {
+            theme::FillSolidRect(dc, disc, RGB(0x0F, 0x0E, 0x0D));
+            SetStretchBltMode(dc, HALFTONE);
+            SetBrushOrgEx(dc, 0, 0, nullptr);
+            const auto old = SelectObject(mapSrcDc_, map.hBitmap);
+            ok = old && StretchBlt(dc, dx, dy, dw, dh, mapSrcDc_, x0, y0, x1 - x0, y1 - y0, SRCCOPY);
+            if (old) SelectObject(mapSrcDc_, old);
+            theme::DrawAlphaRing(dc, cx, cy, radius * 0.5f, 1.0f, theme::kAccentGold, 70);
+        }
+        if (saved) RestoreDC(dc, saved);
+        mapLeft_ = left;
+        mapTop_ = top;
+        mapSide_ = side;
+        mapCached_ = ok;
+        return ok;
+    }
+
+    void DrawMapPins(HDC hdc, const nrfw::LiveSnapshot& snap, AssetLoader& assets, int cx, int cy,
+                     int radius, float pxPerMeter, UINT dpi) const {
+        auto drawPin = [&](float x, float z, nrfw::UiSprite icon, int half, bool glow) {
+            const float dx = (x - pose_.x) * pxPerMeter, dy = (pose_.z - z) * pxPerMeter;
+            const float distance = std::hypot(dx, dy);
+            if (!std::isfinite(distance) || distance > radius) return;
+            // Keep pins visible up to the range limit without painting over the bezel.
+            int saved = 0;
+            if (distance + half + theme::Scale(4, dpi) >= radius) {
+                HRGN clip = CreateEllipticRgn(cx - radius, cy - radius, cx + radius + 1, cy + radius + 1);
+                if (!clip) return;
+                saved = SaveDC(hdc);
+                if (saved) ExtSelectClipRgn(hdc, clip, RGN_AND);
+                DeleteObject(clip);
+            }
+            const int px = cx + std::lround(dx), py = cy + std::lround(dy);
+            theme::DrawAlphaGlowDisc(hdc, px, py, static_cast<float>(half + theme::Scale(3, dpi)),
+                                     glow ? theme::kAccentGold : RGB(0, 0, 0), 190);
+            assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(icon),
+                              {px - half, py - half, px + half, py + half}, glow ? 255 : 220, true, true);
+            if (saved) RestoreDC(hdc, saved);
+        };
+        size_t count = 0;
+        const auto* catalog = nrfw::GetWhispers(&count);
+        for (size_t i = 0; i < count; ++i) {
+            const auto& w = catalog[i];
+            if (w.isUnderground || w.isInterior || !nrfw::IsMapUvOnSurface(w.mapU, w.mapV)) continue;
+            const bool unlocked = snap.whispers && std::any_of(snap.whispers->begin(), snap.whispers->end(),
+                [i](const auto& entry) { return entry.catalogIndex == static_cast<int32_t>(i) && entry.unlocked; });
+            drawPin(w.x, w.z, nrfw::UiSprite::IconWhisperSwirl, theme::Scale(unlocked ? 9 : 7, dpi), unlocked);
+        }
+    }
+
+    bool EnsureStaticBg(HDC refHdc, int w, int h, UINT dpi, bool isEn, int maxRadInt, bool assetsReady,
+                        const theme::FontSet& fonts, AssetLoader& assets) {
+        if (w <= 0 || h <= 0) return false;
+        if (staticBgDc_ && staticBgBmp_ && staticBgKeyValid_ &&
+            staticBgW_ == w && staticBgH_ == h && staticBgDpi_ == dpi &&
+            staticBgEn_ == isEn && staticBgMaxRad_ == maxRadInt && staticBgAssetsReady_ == assetsReady) {
+            return true;
+        }
+
+        mapCached_ = false;
+        if (!staticBgDc_ || !staticBgBmp_ || staticBgW_ != w || staticBgH_ != h) {
+            if (staticBgDc_ && staticBgOldBmp_) { SelectObject(staticBgDc_, staticBgOldBmp_); staticBgOldBmp_ = nullptr; }
+            if (staticBgBmp_) { DeleteObject(staticBgBmp_); staticBgBmp_ = nullptr; }
+            if (staticBgDc_)  { DeleteDC(staticBgDc_); staticBgDc_ = nullptr; }
+            staticBgDc_ = CreateCompatibleDC(refHdc);
+            staticBgBmp_ = staticBgDc_ ? CreateCompatibleBitmap(refHdc, w, h) : nullptr;
+            if (!staticBgDc_ || !staticBgBmp_) {
+                if (staticBgBmp_) { DeleteObject(staticBgBmp_); staticBgBmp_ = nullptr; }
+                if (staticBgDc_)  { DeleteDC(staticBgDc_); staticBgDc_ = nullptr; }
+                staticBgW_ = staticBgH_ = 0;
+                staticBgKeyValid_ = false;
+                return false;
+            }
+            staticBgOldBmp_ = SelectObject(staticBgDc_, staticBgBmp_);
+            staticBgW_ = w;
+            staticBgH_ = h;
+        }
+
+        using namespace theme;
+        auto S = [dpi](int px) { return Scale(px, dpi); };
+        HDC dc = staticBgDc_;
+        RECT local = { 0, 0, w, h };
+
+        // Fill exterior corner pixels with window canvas background before drawing rounded card
+        FillSolidRect(dc, local, kBgWindow);
+        DrawRoundRect(dc, local, S(10), kBgCard, CLR_INVALID, 0);
+        if (assets.IsLoaded()) {
+            assets.DrawSpriteRoundedCover(
+                dc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashMist), local, S(10), 42, true);
+        }
+
+        const int padX = S(12);
+        const int hdrY = S(8);
+        RECT titleRc = { padX, hdrY, w - S(138), hdrY + S(18) };
+        DrawTextStyled(dc, staticBgFinley_ ? (isEn ? L"Find Finley" : L"芬利查找") :
+                       (isEn ? L"Minimap" : L"小地图"),
+                       titleRc, fonts.smallBold, kAccentGold,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        wchar_t radBuf[32]{};
+        std::swprintf(radBuf, 32, L"%dm", maxRadInt);
+        RECT radRc = { w - S(138), hdrY, w - S(88), hdrY + S(18) };
+        DrawTextStyled(dc, radBuf, radRc, fonts.monoBold, kTextMutedLift,
+                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+        const int legendH = S(42);
+        const int availTop = hdrY + S(22);
+        const int availBot = h - legendH - S(4);
+        const int availW = w - S(24);
+        const int availH = std::max(40, availBot - availTop);
+        const int dialDia = std::min(availW, availH);
+        const int dialR = std::max(28, dialDia / 2 - S(22));
+        const int cx = w / 2;
+        const int cy = (availTop + availBot) / 2;
+
+        // Deep obsidian radar well disc + subtle warm vignette
+        DrawCircle(dc, cx, cy, dialR + S(6), RGB(0x14, 0x12, 0x0F), RGB(0x2E, 0x28, 0x20));
+        DrawCircle(dc, cx, cy, dialR + S(2), RGB(0x0E, 0x0D, 0x0B), CLR_INVALID);
+        DrawAlphaGlowDisc(dc, cx, cy, static_cast<float>(dialR), RGB(0x32, 0x28, 0x18), 48);
+
+        // Concentric distance rings with explicit meter units
+        const float ringFracs[3] = { 0.333f, 0.666f, 1.0f };
+        for (int i = 0; i < 3; ++i) {
+            const float rr = static_cast<float>(dialR) * ringFracs[i];
+            DrawAlphaRing(dc, cx, cy, rr, (i == 2) ? 1.8f : 1.0f,
+                          (i == 2) ? kBorderGold : RGB(0x52, 0x47, 0x37),
+                          (i == 2) ? 195 : 95);
+            if (i < 2) {
+                wchar_t rLbl[24]{};
+                std::swprintf(rLbl, 24, L"%.0fm", static_cast<double>(static_cast<float>(maxRadInt) * ringFracs[i]));
+                RECT rLblRc = { cx + S(4), cy - static_cast<int>(rr) + S(2), cx + S(42), cy - static_cast<int>(rr) + S(15) };
+                DrawTextStyled(dc, rLbl, rLblRc, fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
+        }
+
+        // Crosshairs (stock DC_PEN, zero kernel pen alloc)
+        {
+            HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCPenColor(dc, RGB(0x2D, 0x27, 0x20));
+            MoveToEx(dc, cx - dialR + S(2), cy, nullptr);
+            LineTo(dc, cx + dialR - S(2), cy);
+            MoveToEx(dc, cx, cy - dialR + S(2), nullptr);
+            LineTo(dc, cx, cy + dialR - S(2));
+            SelectObject(dc, oldPen);
+        }
+
+        // Crisp anti-aliased vector double-bezel compass ring + radial ticks
+        DrawAlphaRing(dc, cx, cy, static_cast<float>(dialR + S(5)), 1.2f, kAccentGold, 95);
+        DrawAlphaRing(dc, cx, cy, static_cast<float>(dialR + S(8)), 0.9f, RGB(0x63, 0x52, 0x39), 65);
+        {
+            HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
+            for (int deg = 0; deg < 360; deg += 15) {
+                const double rad = static_cast<double>(deg) * 0.017453292519943295;
+                const bool isCard = (deg % 90 == 0);
+                const bool isMaj = (deg % 45 == 0);
+                const float rIn = static_cast<float>(dialR + (isCard ? -S(2) : (isMaj ? S(1) : S(2))));
+                const float rOut = static_cast<float>(dialR + (isCard ? S(7) : (isMaj ? S(6) : S(5))));
+                const int x0 = cx + static_cast<int>(std::sin(rad) * rIn + 0.5);
+                const int y0 = cy - static_cast<int>(std::cos(rad) * rIn + 0.5);
+                const int x1 = cx + static_cast<int>(std::sin(rad) * rOut + 0.5);
+                const int y1 = cy - static_cast<int>(std::cos(rad) * rOut + 0.5);
+                SetDCPenColor(dc, isMaj ? kAccentGold : RGB(0x52, 0x46, 0x35));
+                MoveToEx(dc, x0, y0, nullptr);
+                LineTo(dc, x1, y1);
+            }
+            SelectObject(dc, oldPen);
+        }
+
+        // Tiny gold diamond finials at cardinal compass points
+        DrawDiamond(dc, cx, cy - dialR - S(5), S(2), kAccentGold);
+        DrawDiamond(dc, cx, cy + dialR + S(5), S(2), kBorderGold);
+        DrawDiamond(dc, cx - dialR - S(5), cy, S(2), kBorderGold);
+        DrawDiamond(dc, cx + dialR + S(5), cy, S(2), kBorderGold);
+
+        // Cardinal labels (N / E / S / W)
+        const int cardOff = dialR + S(17);
+        DrawTextStyled(dc, isEn ? L"N" : L"北", { cx - S(12), cy - cardOff - S(7), cx + S(12), cy - cardOff + S(7) },
+                       fonts.smallBold, kAccentGold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(dc, isEn ? L"S" : L"南", { cx - S(12), cy + cardOff - S(7), cx + S(12), cy + cardOff + S(7) },
+                       fonts.smallBold, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(dc, isEn ? L"W" : L"西", { cx - cardOff - S(12), cy - S(7), cx - cardOff + S(12), cy + S(7) },
+                       fonts.smallBold, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(dc, isEn ? L"E" : L"东", { cx + cardOff - S(12), cy - S(7), cx + cardOff + S(12), cy + S(7) },
+                       fonts.smallBold, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        // Bottom color legend (2x2 clean grid)
+        const int legY0 = h - legendH + S(4);
+        const int legMidX = w / 2;
+        auto drawLegendItem = [&](int x, int y, COLORREF col, bool diamond, const wchar_t* txt) {
+            if (diamond) DrawDiamond(dc, x + S(5), y + S(7), S(4), col);
+            else DrawCircle(dc, x + S(5), y + S(7), S(4), col);
+            DrawTextStyled(dc, txt, { x + S(14), y, x + (w / 2) - S(16), y + S(15) },
+                           fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        };
+        if (staticBgFinley_) {
+            drawLegendItem(S(14), legY0, kAccentGoldHover, false, isEn ? L"Confirmed" : L"确认位置");
+            drawLegendItem(legMidX + S(4), legY0, kAccentCyan, false, isEn ? L"Candidate" : L"候选点位");
+            DrawTextStyled(dc, isEn ? L"Straight-line bearing · Auto range" : L"虚线指示直线方向 · 自动量程",
+                           {S(14), legY0 + S(17), w - S(12), legY0 + S(32)}, fonts.small, kTextMutedLift,
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        } else if (!staticBgMarkers_) {
+            DrawTextStyled(dc, isEn ? L"Shortcut markers hidden" : L"捷径标记已隐藏",
+                           {S(14), legY0, w - S(12), h - S(8)}, fonts.small, kTextMutedLift,
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        } else {
+            drawLegendItem(S(14),         legY0,         kAccentGold,    true,  isEn ? L"Closed"   : L"未开启");
+            drawLegendItem(legMidX + S(4), legY0,        kAccentSage,    false, isEn ? L"Open"     : L"已开启");
+            drawLegendItem(S(14),         legY0 + S(17), kAccentCyan,    false, isEn ? L"Reusable" : L"可重复");
+            drawLegendItem(legMidX + S(4), legY0 + S(17), kTextMutedLift, false, isEn ? L"Locked"  : L"已锁定");
+        }
+        staticBgDpi_ = dpi;
+        staticBgEn_ = isEn;
+        staticBgMaxRad_ = maxRadInt;
+        staticBgAssetsReady_ = assetsReady;
+        staticBgKeyValid_ = true;
+        return true;
+    }
+
+    bool EnsureSweepScratch(HDC refHdc, int radius, COLORREF color, BYTE peakAlpha) noexcept {
+        if (radius <= 8 || radius > 320) return false;
+        const int dim = radius * 2 + 1;
+        if (sweepRadius_ != radius || !sweepDc_ || !sweepBmp_ || !sweepBits_) {
+            if (sweepDc_ && sweepOldBmp_) { SelectObject(sweepDc_, sweepOldBmp_); sweepOldBmp_ = nullptr; }
+            if (sweepBmp_) { DeleteObject(sweepBmp_); sweepBmp_ = nullptr; }
+            if (sweepDc_)  { DeleteDC(sweepDc_); sweepDc_ = nullptr; }
+            sweepBits_ = nullptr;
+
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth       = dim;
+            bmi.bmiHeader.biHeight      = -dim;
+            bmi.bmiHeader.biPlanes      = 1;
+            bmi.bmiHeader.biBitCount    = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            sweepDc_ = CreateCompatibleDC(refHdc);
+            sweepBmp_ = sweepDc_ ? CreateDIBSection(refHdc, &bmi, DIB_RGB_COLORS,
+                                                    reinterpret_cast<void**>(&sweepBits_), nullptr, 0)
+                                 : nullptr;
+            if (!sweepDc_ || !sweepBmp_ || !sweepBits_) {
+                if (sweepBmp_) { DeleteObject(sweepBmp_); sweepBmp_ = nullptr; }
+                if (sweepDc_)  { DeleteDC(sweepDc_); sweepDc_ = nullptr; }
+                sweepBits_ = nullptr;
+                sweepRadius_ = 0;
+                sweepDim_ = 0;
+                return false;
+            }
+            sweepOldBmp_ = SelectObject(sweepDc_, sweepBmp_);
+            std::memset(sweepBits_, 0, static_cast<size_t>(dim) * static_cast<size_t>(dim) * sizeof(uint32_t));
+
+            // Precompute per-pixel polar angle LUT (0..65534, 0xFFFF = outside circle) ONCE per radius
+            sweepAngleLut_.assign(static_cast<size_t>(dim) * static_cast<size_t>(dim), 0xFFFFu);
+            constexpr float kTwoPi = 6.28318530717958647692f;
+            constexpr float kToU16 = 65535.0f / kTwoPi;
+            const float rSq = static_cast<float>(radius * radius);
+            for (int y = 0; y < dim; ++y) {
+                const float dy = static_cast<float>(y - radius);
+                const float dySq = dy * dy;
+                uint16_t* lutRow = sweepAngleLut_.data() + static_cast<size_t>(y) * static_cast<size_t>(dim);
+                for (int x = 0; x < dim; ++x) {
+                    const float dx = static_cast<float>(x - radius);
+                    const float dSq = dx * dx + dySq;
+                    if (dSq <= rSq && dSq > 4.0f) {
+                        float ang = std::atan2(dx, -dy);
+                        if (ang < 0.0f) ang += kTwoPi;
+                        uint32_t q = static_cast<uint32_t>(ang * kToU16 + 0.5f);
+                        if (q >= 65535u) q = 0u;
+                        lutRow[x] = static_cast<uint16_t>(q);
+                    }
+                }
+            }
+            sweepRadius_ = radius;
+            sweepDim_ = dim;
+            sweepPrevDirtyValid_ = false;
+        }
+
+        if (!sweepRampValid_ || sweepRampColor_ != color || sweepRampAlpha_ != peakAlpha) {
+            const float cr = static_cast<float>(GetRValue(color));
+            const float cg = static_cast<float>(GetGValue(color));
+            const float cb = static_cast<float>(GetBValue(color));
+            const float baseA = static_cast<float>(peakAlpha) / 255.0f;
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(i) / 255.0f;
+                const float a = t * t * baseA;
+                const uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
+                const uint32_t ri = static_cast<uint32_t>(cr * a + 0.5f);
+                const uint32_t gi = static_cast<uint32_t>(cg * a + 0.5f);
+                const uint32_t bi = static_cast<uint32_t>(cb * a + 0.5f);
+                sweepRamp_[static_cast<size_t>(i)] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
+            }
+            sweepRampColor_ = color;
+            sweepRampAlpha_ = peakAlpha;
+            sweepRampValid_ = true;
+        }
+        return true;
+    }
+
+    void DrawSweepWedge(HDC hdc, int cx, int cy, int radius, float sweepAngleRad,
+                        float wedgeWidthRad, COLORREF color, BYTE peakAlpha) noexcept {
+        if (radius <= 8 || peakAlpha == 0) return;
+        if (!EnsureSweepScratch(hdc, radius, color, peakAlpha)) return;
+
+        const int dim = sweepDim_;
+        // Clear only the previously written wedge bounding box
+        if (sweepPrevDirtyValid_) {
+            const int cy0 = std::clamp(sweepPrevMinY_, 0, dim - 1);
+            const int cy1 = std::clamp(sweepPrevMaxY_, 0, dim - 1);
+            const int cx0 = std::clamp(sweepPrevMinX_, 0, dim - 1);
+            const int cx1 = std::clamp(sweepPrevMaxX_, 0, dim - 1);
+            const size_t spanBytes = static_cast<size_t>(cx1 - cx0 + 1) * sizeof(uint32_t);
+            for (int y = cy0; y <= cy1; ++y) {
+                std::memset(sweepBits_ + static_cast<size_t>(y) * static_cast<size_t>(dim) + cx0, 0, spanBytes);
+            }
+        }
+
+        // Compute tight bounding box of the circular sector (center + arc sample points)
+        int minX = radius, maxX = radius;
+        int minY = radius, maxY = radius;
+        const float rF = static_cast<float>(radius);
+        for (int s = 0; s <= 4; ++s) {
+            const float a = sweepAngleRad - (wedgeWidthRad * static_cast<float>(s) * 0.25f);
+            const int px = radius + static_cast<int>(std::sin(a) * rF);
+            const int py = radius - static_cast<int>(std::cos(a) * rF);
+            minX = std::min(minX, px);
+            maxX = std::max(maxX, px);
+            minY = std::min(minY, py);
+            maxY = std::max(maxY, py);
+        }
+        minX = std::clamp(minX - 2, 0, dim - 1);
+        maxX = std::clamp(maxX + 2, 0, dim - 1);
+        minY = std::clamp(minY - 2, 0, dim - 1);
+        maxY = std::clamp(maxY + 2, 0, dim - 1);
 
         constexpr float kTwoPi = 6.28318530717958647692f;
-        const float cr = static_cast<float>(GetRValue(color));
-        const float cg = static_cast<float>(GetGValue(color));
-        const float cb = static_cast<float>(GetBValue(color));
-        const float rSq = static_cast<float>(radius * radius);
-        const float baseA = static_cast<float>(peakAlpha) / 255.0f;
-        const float invW = 1.0f / std::max(0.05f, wedgeWidthRad);
+        constexpr uint32_t kMod = 65535u;
+        float normSweep = std::fmod(sweepAngleRad, kTwoPi);
+        if (normSweep < 0.0f) normSweep += kTwoPi;
+        const uint32_t sweepU16 = static_cast<uint32_t>(normSweep * (65535.0f / kTwoPi) + 0.5f) % kMod;
+        const uint32_t wedgeU16 = std::max<uint32_t>(1u, static_cast<uint32_t>(wedgeWidthRad * (65535.0f / kTwoPi) + 0.5f));
+        const uint32_t invWedgeFix = (255u << 16) / wedgeU16;
 
-        for (int y = 0; y < dim; ++y) {
-            const float dy = static_cast<float>(y - radius);
-            const float dySq = dy * dy;
-            uint32_t* row = bits + y * dim;
-            for (int x = 0; x < dim; ++x) {
-                const float dx = static_cast<float>(x - radius);
-                const float dSq = dx * dx + dySq;
-                if (dSq <= rSq && dSq > 4.0f) {
-                    float ang = std::atan2(dx, -dy);
-                    if (ang < 0.0f) ang += kTwoPi;
-                    float diff = sweepAngleRad - ang;
-                    if (diff < 0.0f) diff += kTwoPi;
-                    if (diff <= wedgeWidthRad) {
-                        const float t = 1.0f - diff * invW;
-                        const float a = t * t * baseA;
-                        uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
-                        uint32_t ri = static_cast<uint32_t>(cr * a + 0.5f);
-                        uint32_t gi = static_cast<uint32_t>(cg * a + 0.5f);
-                        uint32_t bi = static_cast<uint32_t>(cb * a + 0.5f);
-                        row[x] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
-                    } else {
-                        row[x] = 0;
-                    }
-                } else {
-                    row[x] = 0;
+        for (int y = minY; y <= maxY; ++y) {
+            const uint16_t* lutRow = sweepAngleLut_.data() + static_cast<size_t>(y) * static_cast<size_t>(dim);
+            uint32_t* row = sweepBits_ + static_cast<size_t>(y) * static_cast<size_t>(dim);
+            for (int x = minX; x <= maxX; ++x) {
+                const uint16_t ang = lutRow[x];
+                if (ang == 0xFFFFu) continue;
+                uint32_t diff = (sweepU16 >= ang) ? (sweepU16 - ang) : (sweepU16 + kMod - ang);
+                if (diff <= wedgeU16) {
+                    const uint32_t tIdx = 255u - std::min<uint32_t>(255u, (diff * invWedgeFix) >> 16);
+                    row[x] = sweepRamp_[tIdx];
                 }
             }
         }
 
-        HDC srcDc = CreateCompatibleDC(hdc);
-        if (srcDc) {
-            HGDIOBJ old = SelectObject(srcDc, bmp);
-            BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-            AlphaBlend(hdc, cx - radius, cy - radius, dim, dim, srcDc, 0, 0, dim, dim, bf);
-            SelectObject(srcDc, old);
-            DeleteDC(srcDc);
-        }
-        DeleteObject(bmp);
+        sweepPrevMinX_ = minX;
+        sweepPrevMaxX_ = maxX;
+        sweepPrevMinY_ = minY;
+        sweepPrevMaxY_ = maxY;
+        sweepPrevDirtyValid_ = true;
+
+        const int bw = maxX - minX + 1;
+        const int bh = maxY - minY + 1;
+        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        AlphaBlend(hdc, cx - radius + minX, cy - radius + minY, bw, bh,
+                   sweepDc_, minX, minY, bw, bh, bf);
     }
 
     RECT bounds_{};
     std::vector<BlipHit> blips_;
     int hoveredBlip_ = -1;
+    POINT pointer_{-1, -1};
+    RECT mapToggleRc_{};
+    bool showMap_ = true;
+    bool hoverMapToggle_ = false;
+    HDC mapSrcDc_ = nullptr;
+    bool mapCached_ = false;
+    int mapLeft_ = 0, mapTop_ = 0;
+    float mapSide_ = 0;
+
+    // Static radar backdrop cache
+    HDC staticBgDc_ = nullptr;
+    HBITMAP staticBgBmp_ = nullptr;
+    HGDIOBJ staticBgOldBmp_ = nullptr;
+    int staticBgW_ = 0;
+    int staticBgH_ = 0;
+    UINT staticBgDpi_ = 0;
+    bool staticBgEn_ = false;
+    bool staticBgFinley_ = false, staticBgMarkers_ = true;
+    int staticBgMaxRad_ = 0;
+    bool staticBgAssetsReady_ = false;
+    bool staticBgKeyValid_ = false;
+
+    // Reusable LUT-accelerated sweep wedge scratch DIB
+    HDC sweepDc_ = nullptr;
+    HBITMAP sweepBmp_ = nullptr;
+    HGDIOBJ sweepOldBmp_ = nullptr;
+    uint32_t* sweepBits_ = nullptr;
+    int sweepRadius_ = 0;
+    int sweepDim_ = 0;
+    std::vector<uint16_t> sweepAngleLut_;
+    std::array<uint32_t, 256> sweepRamp_{};
+    COLORREF sweepRampColor_ = 0;
+    BYTE sweepRampAlpha_ = 0;
+    bool sweepRampValid_ = false;
+    int sweepPrevMinX_ = 0, sweepPrevMaxX_ = 0;
+    int sweepPrevMinY_ = 0, sweepPrevMaxY_ = 0;
+    bool sweepPrevDirtyValid_ = false;
 };
 
 } // namespace trainer

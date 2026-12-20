@@ -52,3 +52,44 @@ test('missing or empty input cannot be reported as a log with zero anomalies', (
     assert.ok(!result.stderr.includes('MissingUserDirectory'));
   }
 });
+
+test('incident timeline separates one desync from its reconnect, rejected items and a later quit', () => {
+  const row = (time, message) => `2026-12-20T${time}|I|23456||${message}`;
+  const sample = [
+    row('11:45:09.794', 'TransferCommunityChestItemPlayerCommand: rejected from player 1: count 4 of item Item[26:2] is outside 1..2, the total its container holds (E.01627.005).'),
+    row('12:06:05.742', '[SaveCycle] Cycle 192 completed successfully (utcTicks=100)'),
+    row('12:06:27.468', 'Disconnected: [Desync]'),
+    row('12:06:27.492', '[SessionHandlerOnline] [4]: Disconnected from server. Cause: DisconnectByClientLogic'),
+    row('12:06:27.537', '[Session] Reconnecting due to Desync | Counts: Desync=1 ChecksumTimeout=0'),
+    row('12:06:44.014', 'RequestDiscardItem: rejected discard from player 0: item Item[888:1] does not exist or is not in an inventory. Item Item[888:1], count 18.'),
+    row('12:09:27.754', 'Starting online quit client saving process.'),
+    row('12:09:30.458', '[SaveCycle] BackendSaveResult: cycle=197, success=True, utcTicks=639333653626585156'),
+    row('12:09:30.524', '[SessionHandlerOnline] [5]: Disconnected from server. Cause: DisconnectByClientLogic'),
+    row('12:09:33.000', 'PrivateName: Disconnected: [Desync]'),
+    '  at PrivateName.RequestDiscardItem (player 0)',
+  ];
+  const result = run('\ufeff' + sample.join('\r\n'), '--events');
+  assert.equal(result.status, 0);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.events.map(e => e.type), [
+    'chestQuantityRejected', 'desyncDisconnect', 'desyncReconnect', 'discardMissingItem', 'onlineQuit',
+  ]);
+  assert.equal(report.desyncDisconnects, 1);
+  assert.deepEqual(report.events[0], { time: '2026-12-20T11:45:09.794', type: 'chestQuantityRejected', requested: 4, available: 2 });
+  assert.equal(report.events[3].quantity, 18);
+  assert.equal(report.lastBackendSaveSuccess, '2026-12-20T12:09:30.458');
+  assert.doesNotMatch(result.stdout, /PrivateName|888:1|01627|23456|utcTicks|player 0/);
+});
+
+test('reconnect-only evidence, other disconnects and failed saves cannot prove a desync disconnect or save', () => {
+  const result = run([
+    '2026-12-20T12:06:27.537Z|I|10||[Session] Reconnecting due to Desync | Counts: Desync=2',
+    '2026-12-20T12:08:00.000Z|E|12||Disconnected: [Timeout]',
+    '2026-12-20T12:09:30.458Z|I|1||[SaveCycle] BackendSaveResult: cycle=197, success=False',
+  ].join('\n'), '--events');
+  assert.equal(result.status, 0);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.desyncDisconnects, 0);
+  assert.deepEqual(report.events, [{ time: '2026-12-20T12:06:27.537Z', type: 'desyncReconnect' }]);
+  assert.equal(report.lastBackendSaveSuccess, null);
+});

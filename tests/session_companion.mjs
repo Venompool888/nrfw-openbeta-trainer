@@ -25,6 +25,14 @@ for (const route of ['inventory/refresh', 'shortcuts/scan', 'shortcuts/refresh',
   await api._postAction('/api/' + route);
 }
 assert.equal(sent.length, 6);
+api._handleSnapshot({ inWorld: true, worldRevision: 8, writeAllowed: true, realmWriteAllowed: false,
+  coopAvailable: true, localPlayer: 1, playerCount: 1, isSoloRealm: true });
+for (const route of ['qol', 'finley/restock', 'finley/relocate', 'finley/teleport', 'world/restock-vendors',
+  'world/time', 'world/weather', 'world/danos-finish', 'whispers/unlock-all', 'whispers/teleport']) {
+  await assert.rejects(api._postAction('/api/' + route, {}), { status: 409 });
+}
+await assert.rejects(api.setToggles({ lockHp: true, infinitePoise: false }), { status: 409 });
+assert.equal(sent.length, 6);
 api._handleSnapshot({ worldRevision: 8, writeAllowed: true, bagItems: [{}], shortcuts: [{}] });
 await assert.rejects(api.editItemStats({ worldRevision: 7, refIndex: 22 }), { status: 409 });
 const selected = itemTarget({ refIndex: 22, refVersion: 4, itemGuid: '4447920109930538643', worldRevision: 8 });

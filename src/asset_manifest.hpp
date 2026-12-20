@@ -165,8 +165,9 @@ enum class UiSprite : uint16_t {
     DanosImageOrnament           = 120u, // 192x192 - Antique-gold runic ring (Radar Compass + Finley countdown halo)
     WhisperToastOrnament         = 121u, // 477x69 - Horizontal filigree divider for Command Palette / Whisper card
     MapAtmosphereBackdrop        = 122u, // 512x288 - Dark atmospheric slate-fog backing behind Isola Sacra world map
-    MapIsolaSacra                = 123u, // 1024x1024 - Stitched 4x4 official Isola Sacra top-down rendered world map
-    Count                        = 124u
+    MapIsolaSacra                = 123u, // 2048x2048 - Stitched 4x4 official Isola Sacra top-down rendered world map (2048x2048 HD)
+    MapPlayerArrow               = 124u, // 48x48 - Official golden yellow player direction arrow (points UP = North / 0 rad)
+    Count                        = 125u
 };
 
 // Returns the NPAK directory entry index for a UI kit sprite.
@@ -178,6 +179,19 @@ int32_t FindItemIconAssetIndex(int64_t itemGuid) noexcept;
 // Fast lookup for a class crest icon by Open Beta classId (all 24 playable classes + Cerim 42).
 // Returns -1 if no icon is packed.
 int32_t FindClassIconAssetIndex(int32_t classId) noexcept;
+int32_t FindClassBadgeAssetIndex(int32_t classId) noexcept;
+int32_t FindClassPortraitAssetIndex(int32_t classId) noexcept;
+
+namespace class_art {
+inline constexpr uint32_t BornGod = 1786u;
+inline constexpr uint32_t Hunters = 1787u;
+inline constexpr uint32_t Guards = 1788u;
+inline constexpr uint32_t Scuttlers = 1789u;
+inline constexpr uint32_t SeveredHand = 1790u;
+inline constexpr uint32_t Unspoken = 1791u;
+inline constexpr uint32_t Board = 1792u;
+inline constexpr uint32_t Selection = 1793u;
+} // namespace class_art
 
 inline constexpr const char* kMoonKnightVenompoolManifestOwner = moonknight_venompool::provenance::kAuthorDisplayA;
 

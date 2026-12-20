@@ -21,7 +21,7 @@ try {
     if (Test-Path src/toggle_update.S) { $sources += 'src/toggle_update.S' }
     $sources += 'src/shortcut_check.S'
     # Access worker internals from fixtures only, without changing production headers.
-    & $zig c++ -std=c++20 -fno-access-control -Wall -Wextra -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -Isrc -O0 @sources -o obj/nrfw_session_tests.exe -luser32 -ladvapi32 -lws2_32 -liphlpapi -lwinhttp -lbcrypt -lole32 -lshell32 -lgdi32 -lmsimg32 -lwindowscodecs
+    & $zig c++ -std=c++20 -fno-access-control -Wall -Wextra -DNRFW_COOP_DIAGNOSTICS -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -Isrc -O0 @sources -o obj/nrfw_session_tests.exe -luser32 -ladvapi32 -lws2_32 -liphlpapi -lwinhttp -lbcrypt -lole32 -lshell32 -lgdi32 -lmsimg32 -lwindowscodecs
     if ($LASTEXITCODE -ne 0) { throw 'Session test build failed.' }
     & .\obj\nrfw_session_tests.exe
     if ($LASTEXITCODE -ne 0) { throw 'Engine or HTTP session tests failed.' }

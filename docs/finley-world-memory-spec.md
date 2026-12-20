@@ -16,7 +16,7 @@
 > **Target Build**: Steam Open Beta **Build `27503322` / BuildID `36823` / SVN `184862`** (`GameAssembly.dll` `119,484,416` bytes, `global-metadata.dat` `28,789,116` bytes, IL2CPP metadata v39, `moon.quantum.forsaken.dll` = `43,700` methods).
 > **Data Cross-Reference**: `nrfw-encyclopedia/open beta` (`scenes/finley.tsv`, `atlas/whispers.tsv`, `quantum/beta-catalog.tsv`, `quantum/beta-all.jsonl`, `qdata/beta-fields.jsonl`, `qdata/beta-resolved.tsv`) — strictly read-only — plus direct static analysis of Build `36823` `GameAssembly.dll` (`Il2CppMetadataRegistration` @ `.rdata+0x4EEDB50`, `CodeGenModule(moon.quantum.forsaken.dll)` @ `.rdata+0x6254380`).
 > **Runtime Policy**: **ZERO hardcoded game RVAs or `ComponentTypeId` integers in trainer code.** All RVAs cited below are *disassembly proofs* for Build `36823`; trainer code MUST resolve classes, fields, method pointers, and `ComponentTypeId`s dynamically via `Il2CppResolver` (see [quantum-memory-spec.md](quantum-memory-spec.md)).
-> **Live Probe Status**: **STATIC + ASSET VERIFIED (no live game process launched during this research pass).** Pointer chains, struct layouts, unboxed offsets, enum values, and method call graphs are verified directly from Build `36823` metadata + native code. Any container layout or runtime side-effect that still requires a live `ReadProcessMemory` / in-game test is explicitly tagged **`DEFER`** below.
+> **Live position check, 2026-12-20** — A read-only check on Build 36823 found all seven Finley activities on the verified frame. The observed realm had no opened-cell event, six hidden activities and one inactive activity. The resulting destination was the prison cell. The seven active variants and released-without-spawn were exercised using local fixtures.
 
 ---
 
@@ -25,7 +25,7 @@
 | Capability | Status | Summary |
 |---|---|---|
 | **Static Spot Catalog (7 roaming + Trapped + Freed + Sacrament lore sign)** | **`VERIFIED`** | All GUIDs, 3D `(X,Y,Z)` coords, bucket bounds, discovery triggers, and nearest Whispers extracted cleanly. |
-| **Live Finley State (Trapped / Active Spot / Absent / Found flag)** | **`READ_ONLY`** | Entirely local in Quantum `Frame` memory (zero encryption, zero server-only secret in solo realms). Inner `Dictionary` layout of `ActivitySystemBase.m_activities` needs 1 live probe before shipping reader (`DEFER` on container walk details). |
+| **Live Finley State (Trapped / Active Spot / Absent / Found flag)** | **`READ_ONLY`** | The minimap reads the current activity and rescue state from the verified frame. The discovery flag remains outside this reader. |
 | **Live Countdown Timer (Next Daily Move / Restock)** | **`VERIFIED`** (formula) / **`READ_ONLY`** | Computed locally from `Frame._globals.PersistentClock` + `RuntimeConfig.User.SessionStartRealTime` / `RealmLocalTimeZoneOffset` + `quantumSimulationConfig.Activity.DailyContentResetHour` (`7`, i.e., **07:00 realm local time**). |
 | **Live Shop Inventory & Rotating Barter Offers (39 offers / 12 groups)** | **`READ_ONLY`** (`DEFER` live probe) | Stored locally in `Frame.m_qtnVerifiedData (+0x198) -> TradeOfferStockDirectorState (+0x18)`. Exact inner collection layout needs 1 live read-only probe. |
 | **Instant Restock Finley + All Sacrament/Marin Village Vendors** | **`VERIFIED`** (SimBridge v7) | Native 1-arg static method **`Quantum.VendorAPI::ForceRestockAllVendorInventories(Frame*)`** (Build `36823` RVA `0x39EC7E4`) bypasses gold cost & cooldown and calls **both** `TradeOfferStockDirector::RestockVendorStock` and `VendorInventoryRestockDirector::TryRestockVendor`. |
@@ -191,6 +191,14 @@ Reuse the verified `ViewFrame -> SessionHandler -> Session -> MoonQuantumGame ->
 - Unboxed `+0x38`: `_positionTeleportFrame` (`int32_t`)
 - Unboxed `+0x3C`: `_rotationTeleportFrame` (`int32_t`)
 
+#### Live minimap selection in v0.3.9
+
+The reader resolves `ActivityAttachments` from the component ID map. It reads the dense blocks for a single verified tick, matches type 40 to the seven known activity GUIDs and accepts exactly one `Active` entry. An inactive assignment may exist before rescue. Partial sets, duplicates and conflicting activations leave the position unknown.
+
+With no active assignment, the reader follows `QtnVerifiedData` to `RealmContents` at +0x1E8, then `PrimeStates` at +0x28 and `Values` at +0x10. The list contains 16-byte pairs of event GUID and mask. A missing Finley event in a valid populated collection defaults to zero. An unreadable collection leaves the result unknown. Bit 13 distinguishes a rescued merchant with no current stop from a prisoner.
+
+The engine samples every 400 ms, resets the cached result on realm changes and updates the player-relative distance on each snapshot. The destination is the catalogued NPC spawn for the confirmed activity or prison. It remains available across streamed-out areas. The general map and minimap share this state. Auto tracking never substitutes a nearby candidate.
+
 ### 2.5 Exact Live Countdown Timer Formula (Zero Guessing — Disassembly Verified!)
 
 Verified directly from `PersistentClockSystem::GetCurrentTime` (`0x0875E5C` + running branch `0x1785116`), `GetCurrentRealTime` (`0x37C5198`), `GetCurrentLocalRealTime` (`0x37C5158`), and `VendorInventoryRestockActivitySystem::GetNextResetHourFromTime` (`0x1455DEC`):
@@ -335,12 +343,10 @@ remainingSeconds = remainingTicks / 10000000.0;
 
 ## 4. Implementation Blockers & Next Live-Probe Checklist
 
-Before enabling live Finley dashboard readouts & SimBridge v7 writes in Wave 2:
+Remaining research for stock and world actions is independent of the minimap location reader.
 
 1. **One live read-only probe (`PROCESS_VM_READ`)** to confirm exact inner managed collection offsets for:
-   - `ActivitySystemGroup (+0x290) -> RareItemMerchantActivitySystem (+0x58) -> m_activities (+0x48)` (list/dictionary entry stride & key/value offsets)
    - `Frame.m_qtnVerifiedData (+0x198) -> TradeOfferStockDirectorState (+0x18)` (dictionary mapping `activityGuid` -> `List<TradeOfferStockEntry>`)
-   - Exact `ComponentTypeId` names registered for `ActivityAttachments` and `ActivitySystemAttachments` in `_reverseStringLookup`
    - Live sanity check of `RuntimeConfigUserData.SessionStartRealTime (+0xA8)` and `RealmLocalTimeZoneOffset (+0xB0)` unit (confirm .NET ticks = `10^7/s` vs `FP`)
 2. **One live SimBridge v7 test** (with backup & solo realm) for `VendorAPI::ForceRestockAllVendorInventories(Frame*)` verifying:
    - All Sacrament vendors restock cleanly with 0 gold spent and no `ForceRestockCount` increment

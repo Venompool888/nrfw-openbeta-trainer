@@ -26,7 +26,7 @@ $ResDir = Join-Path $AndroidDir "app\src\main\res"
 $PakPath = Join-Path $RepoRoot "src\nrfw_assets.pak"
 $WebDir = Join-Path $RepoRoot "web"
 $DistDir = Join-Path $RepoRoot "dist"
-$TrainerVersion = "0.3.8"
+$TrainerVersion = "0.3.9"
 $UpdaterApiPath = Join-Path $RepoRoot "src\updater_api.hpp"
 if (Test-Path $UpdaterApiPath) {
     $apiText = Get-Content -LiteralPath $UpdaterApiPath -Raw -Encoding UTF8

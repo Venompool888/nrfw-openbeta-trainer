@@ -136,6 +136,7 @@ const DEFAULT_UI_SPRITES = {
   WhisperToastOrnament: 121,
   MapAtmosphereBackdrop: 122,
   MapIsolaSacra: 123,
+  MapPlayerArrow: 124,
 };
 
 let _apiBase = '';

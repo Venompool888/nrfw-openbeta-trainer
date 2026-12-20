@@ -46,6 +46,8 @@ void CheckHttp(TrainerEngine& engine) {
         const auto json = SerializeSnapshot(snap, full);
         assert(json.find("\"worldRevision\":" + std::to_string(snap.worldRevision)) != std::string::npos);
         assert(json.find(snap.coopAvailable ? "\"coopAvailable\":true" : "\"coopAvailable\":false") != std::string::npos);
+        assert(json.find(snap.isSoloRealm ? "\"isSoloRealm\":true" : "\"isSoloRealm\":false") != std::string::npos);
+        assert(json.find("\"predictionLead\":" + (snap.predictionLead ? std::to_string(*snap.predictionLead) : "null")) != std::string::npos);
         assert(json.find(snap.writeAllowed ? "\"writeAllowed\":true" : "\"writeAllowed\":false") != std::string::npos);
     }
     if (!snap.writeAllowed) {
@@ -56,7 +58,7 @@ void CheckHttp(TrainerEngine& engine) {
             post(path, R"({"lockHp":true,"level":42,"instanceGuid":1,"worldRevision":)" +
                        std::to_string(snap.worldRevision) + "}", 409);
         }
-        for (auto path : {"/api/inventory/refresh", "/api/shortcuts/scan", "/api/shortcuts/refresh"})
+        for (auto path : {"/api/inventory/refresh", "/api/shortcuts/scan", "/api/shortcuts/refresh", "/api/whispers/refresh"})
             post(path, "{}", 200);
     } else if (snap.coopAvailable) {
         const std::string rev = std::to_string(snap.worldRevision);
@@ -72,6 +74,12 @@ void CheckHttp(TrainerEngine& engine) {
             post("/api/inventory/edit-affixes", target + invalid, 400);
         post("/api/inventory/edit-stats", "{\"worldRevision\":" + rev +
             R"(,"refIndex":5,"refVersion":1,"count":4})", 409);
+        post("/api/inventory/forge", "{\"worldRevision\":" + rev +
+            R"(,"refIndex":5,"refVersion":1})", 409);
+        post("/api/inventory/forge", "{\"worldRevision\":" + rev +
+            R"(,"refIndex":5,"refVersion":1,"expectedGuid":"100"})", 409);
+        post("/api/inventory/forge", target + R"(,"affixes":null})", 400);
+        post("/api/inventory/forge", target + R"(,"affixes":[{"guid":"bad"}]})", 400);
         post("/api/inventory/edit-stats", target + R"(,"count":4})", 200);
         request("", 400);
         request(R"(,"lockHp":true,"bogus":false)", 400);
@@ -79,7 +87,12 @@ void CheckHttp(TrainerEngine& engine) {
         request(R"(,"lockHp":true,"lockHp":false)", 400);
         request(R"(,"lockHp":true,"freeUpgrades":false)", 409);
         request(R"(,"lockHp":true,"freeUpgrades":true)", 409);
-        for (auto route : {"/api/shortcuts/trigger", "/api/shortcuts/close"})
+        request(R"(,"lockHp":true,"infinitePoise":false)", 409);
+        request(R"(,"lockHp":true,"losslessFishing":true)", 409);
+        assert(!engine.GetSnapshot().lockHp && engine.GetSnapshot().toggleRevision == snap.toggleRevision);
+        for (auto route : {"/api/shortcuts/trigger", "/api/shortcuts/close", "/api/finley/restock",
+                "/api/whispers/unlock-all", "/api/whispers/teleport", "/api/world/time", "/api/world/weather",
+                "/api/world/restock-vendors", "/api/world/danos-finish", "/api/qol"})
             post(route, R"({"instanceGuid":3,"worldRevision":)" + rev + "}", 409);
         request(R"(,"lockHp":true,"lockStamina":true,"infiniteFocus":true,"invincible":true,"invisible":true,"infiniteDurability":true)", 200);
         const auto waiting = engine.GetSnapshot();
@@ -97,6 +110,11 @@ void CheckHttp(TrainerEngine& engine) {
         assert(!cancelled.lockHp && !cancelled.invincible && !cancelled.infiniteDurability);
         post("/api/level", R"({"level":12,"worldRevision":0})", 409);
     } else {
+        const auto rev = std::to_string(snap.worldRevision);
+        post("/api/qol", R"({"infinitePoise":false,"worldRevision":)" + rev + "}", 200);
+        post("/api/qol", R"({"infinitePoise":false,"infinitePoise":true,"worldRevision":)" + rev + "}", 400);
+        post("/api/toggles", R"({"lockHp":true,"weightless":true,"worldRevision":)" + rev + "}", 409);
+        assert(!engine.GetSnapshot().lockHp);
         post("/api/level", R"({"level":42})", 409);
         post("/api/level", R"({"level":42,"worldRevision":0})", 409);
         post("/api/level", R"({"level":42,"worldRevision":"bad"})", 409);

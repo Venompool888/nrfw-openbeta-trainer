@@ -185,16 +185,16 @@ const UI_SPRITES = [
   {
     name: 'MapIsolaSacra',
     rel: 'mosaic:isolaSacra_ortho_4x4',
-    w: 1024,
-    h: 1024,
+    w: 2048,
+    h: 2048,
     mode: 'mosaic',
     cols: 4,
     rows: 4,
-    tileSize: 256,
+    tileSize: 512,
     bg: { r: 0, g: 0, b: 0, alpha: 1 },
     rgba: false,
-    quality: 90,
-    desc: 'Stitched 4x4 official Isola Sacra top-down rendered world map',
+    quality: 86,
+    desc: 'Stitched 4x4 official Isola Sacra top-down rendered world map (2048x2048 HD)',
     // The 15 unsuffixed tiles match isolaSacra_ortho.zip. Leave (4, 0) black:
     // adding a _New or regional variant there would reveal unreleased terrain.
     tiles: [
@@ -206,6 +206,17 @@ const UI_SPRITES = [
       col, row,
       rel: `04-maps-minimap/圣地岛其他图层/isolaSacra_ortho_${col}_${row}.png`,
     })),
+  },
+  {
+    name: 'MapPlayerArrow',
+    rel: '07-icons-hud-input-glyphs/界面标记/uiArrow.png',
+    w: 48,
+    h: 48,
+    mode: 'iconPad',
+    pad: 4,
+    rgba: true,
+    tint: { r: 248, g: 216, b: 78 },
+    desc: 'Official golden yellow player direction arrow (points UP = North / 0 rad)',
   },
 ];
 
@@ -335,12 +346,75 @@ async function encodeUiSprite(spec) {
     throw new Error(`Unknown resize mode: ${spec.mode}`);
   }
 
+  if (spec.tint) {
+    const raw = await pipe.raw().toBuffer({ resolveWithObject: true });
+    const px = raw.data;
+    const tr = spec.tint.r;
+    const tg = spec.tint.g;
+    const tb = spec.tint.b;
+    for (let i = 0; i < px.length; i += raw.info.channels) {
+      const a = raw.info.channels >= 4 ? px[i + 3] : 255;
+      if (a === 0) continue;
+      const lum = (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) / 255.0;
+      const boost = Math.min(1.0, lum * 1.35 + 0.22);
+      px[i] = Math.round(tr * boost);
+      px[i + 1] = Math.round(tg * boost);
+      px[i + 2] = Math.round(tb * boost);
+    }
+    pipe = sharp(px, { raw: { width: raw.info.width, height: raw.info.height, channels: raw.info.channels } });
+  }
+
   const pngOpts = spec.rgba
     ? { compressionLevel: 9, adaptiveFiltering: true }
     : { compressionLevel: 9, palette: true, quality: spec.quality ?? 92, effort: 8, dither: 0.4 };
 
   const { data, info } = await pipe.png(pngOpts).toBuffer({ resolveWithObject: true });
   return { data, width: info.width, height: info.height, srcPath };
+}
+
+// Bake the cloth and neutral badge once. Keep flags, badges and portraits
+// separate so the desktop can lay them out at the current DPI.
+async function encodeClassBoard() {
+  const frames = '01-ui-frames-panels';
+  const kit = (rel) => sharp(path.join(uiKitRoot, rel)).ensureAlpha();
+  const columns = [
+    ['BornGod',     [0x68, 0x30, 0x3b]],
+    ['Hunters',     [0x38, 0x43, 0x1d]],
+    ['Guards',      [0x36, 0x51, 0x31]],
+    ['Scuttlers',   [0x33, 0x3d, 0x51]],
+    ['SeveredHand', [0x4d, 0x3b, 0x47]],
+    ['Unspoken',    [0x2a, 0x44, 0x51]],
+  ];
+  const layers = [];
+  const sprites = {};
+  for (const [i, [name, color]] of columns.entries()) {
+    const cloth = await kit(`${frames}/界面底板/uiClassesFactionBannerBAckground.png`)
+      .resize(160, 1120, { fit: 'fill' }).linear([0, 0, 0, 0.46], [...color, 0]).png().toBuffer();
+    const wash = await kit(`${frames}/界面底板/uiClassesFactionBannerBAckgroundTop.png`)
+      .resize(160, 1120, { fit: 'fill' }).linear([0, 0, 0, 0.34], [...color, 0]).png().toBuffer();
+    layers.push({ input: cloth, left: i * 160, top: 0 }, { input: wash, left: i * 160, top: 0 });
+    sprites[name] = await encodeUiSprite({
+      rel: `03-compendium-illustrations-portraits/阵营旗帜/ui${name}Banner.png`,
+      mode: 'trimFitInside', w: 144, h: 156, quality: 95,
+    });
+  }
+  const board = await kit('02-backgrounds-loading-realms/界面背景/uiStatsBg2.png')
+    .resize(960, 1120, { fit: 'cover' }).flatten({ background: '#0e1422' })
+    .composite(layers).png({ palette: true, quality: 95 }).toBuffer();
+  sprites.Board = { data: board, width: 960, height: 1120 };
+
+  // Leave the centre dark. Boost the faint ornament before downscaling so
+  // the narrow white strokes survive even at the smallest desktop size.
+  const rim = await kit(`${frames}/花纹与分隔线/uiClassLevelFillOrnament01.png`)
+    .linear([1, 1, 1, 6], [0, 0, 0, 0]).png().toBuffer();
+  const medal = await kit(`${frames}/界面底板/uiClassLevelBackground01.png`)
+    .linear([2, 2, 2, 1], [0, 0, 0, 0]).composite([{ input: rim }]).png().toBuffer();
+  // The game's additive effect has very low source alpha. Restore its
+  // visibility for ordinary source-over blending on the desktop.
+  const ring = await kit(`${frames}/按钮与槽位/uiCircleSelected.png`)
+    .resize(160, 160).linear([1, 1, 1, 9], [0, 0, 0, 0]).png().toBuffer();
+  sprites.Selection = { data: ring, width: 160, height: 160 };
+  return { sprites, medal };
 }
 
 async function encodeClassIcon(srcPath) {
@@ -532,6 +606,36 @@ async function main() {
     }
   }
 
+  // Append the desktop artwork after existing entries to preserve every
+  // previously assigned sprite and item index in the shared asset pack.
+  const classArtLines = [];
+  const { sprites, medal } = await encodeClassBoard();
+  for (const [name, sprite] of Object.entries(sprites)) {
+    classArtLines.push(`inline constexpr uint32_t ${name} = ${entries.length}u;`);
+    entries.push({ ...sprite, tag: `classArt:${name}` });
+  }
+  for (const cls of classMap) {
+    if (cls.classId === 42) continue;
+    const row = classTsvById.get(cls.classId);
+    if (!row?.avatar) throw new Error(`Missing portrait for class ${cls.classId}`);
+    const glyph = await encodeUiSprite({
+      rel: path.relative(uiKitRoot, path.join(openBetaRoot, row.icon)),
+      mode: 'iconPad', w: 128, h: 128, pad: 12, rgba: true,
+    });
+    const badge = await sharp(medal).composite([{ input: glyph.data }]).png().toBuffer();
+    cls.badgeIndex = entries.length;
+    entries.push({ data: badge, width: 128, height: 128, tag: `classBadge:${cls.classId}` });
+    const sprite = await encodeUiSprite({
+      rel: path.relative(uiKitRoot, path.join(openBetaRoot, row.avatar)),
+      mode: 'trimFitInside', w: 400, h: 464, quality: 96,
+    });
+    cls.portraitIndex = entries.length;
+    entries.push({ ...sprite, tag: `classPortrait:${cls.classId}` });
+  }
+  if (classMap.filter(c => c.portraitIndex != null).length !== playableClassIds.length) {
+    throw new Error('Incomplete playable class artwork');
+  }
+
   // 5. Write binary NPAK archive
   // Header (16B): magic "NPAK" (4B), version (u32=1), entryCount (u32), reserved (u32=0)
   // Directory (entryCount * 12B): { uint32_t offset; uint32_t size; uint16_t width; uint16_t height; }
@@ -628,6 +732,12 @@ int32_t FindItemIconAssetIndex(int64_t itemGuid) noexcept;
 // Fast lookup for a class crest icon by Open Beta classId (all 24 playable classes + Cerim 42).
 // Returns -1 if no icon is packed.
 int32_t FindClassIconAssetIndex(int32_t classId) noexcept;
+int32_t FindClassBadgeAssetIndex(int32_t classId) noexcept;
+int32_t FindClassPortraitAssetIndex(int32_t classId) noexcept;
+
+namespace class_art {
+${classArtLines.join('\n')}
+} // namespace class_art
 
 inline constexpr const char* kMoonKnightVenompoolManifestOwner = moonknight_venompool::provenance::kAuthorDisplayA;
 
@@ -639,7 +749,7 @@ uint32_t GetTotalPackedAssetCount() noexcept;
 
   // 7. Generate C++20 implementation (src/asset_manifest.cpp)
   const classTableLines = classMap
-    .map((c) => `    { ${String(c.classId).padStart(2)}, ${c.assetIndex}u },`)
+    .map((c) => `    { ${String(c.classId).padStart(2)}, ${c.assetIndex}u, ${c.badgeIndex ?? -1}, ${c.portraitIndex ?? -1} },`)
     .join('\n');
 
   const itemTableLines = itemMap
@@ -679,6 +789,8 @@ struct ItemIconMapping {
 struct ClassIconMapping {
     int32_t  classId;
     uint32_t assetIndex;
+    int32_t  badgeIndex;
+    int32_t  portraitIndex;
 };
 
 constexpr uint32_t kTotalPackedAssets = ${entries.length}u;
@@ -701,13 +813,26 @@ uint32_t GetUiSpriteAssetIndex(UiSprite s) noexcept {
     return static_cast<uint32_t>(idx);
 }
 
-int32_t FindClassIconAssetIndex(int32_t classId) noexcept {
+static const ClassIconMapping* FindClassArt(int32_t classId) noexcept {
     for (const auto& entry : kClassIconTable) {
-        if (entry.classId == classId) {
-            return static_cast<int32_t>(entry.assetIndex);
-        }
+        if (entry.classId == classId) return &entry;
     }
-    return -1;
+    return nullptr;
+}
+
+int32_t FindClassIconAssetIndex(int32_t classId) noexcept {
+    const auto* entry = FindClassArt(classId);
+    return entry ? static_cast<int32_t>(entry->assetIndex) : -1;
+}
+
+int32_t FindClassBadgeAssetIndex(int32_t classId) noexcept {
+    const auto* entry = FindClassArt(classId);
+    return entry ? entry->badgeIndex : -1;
+}
+
+int32_t FindClassPortraitAssetIndex(int32_t classId) noexcept {
+    const auto* entry = FindClassArt(classId);
+    return entry ? entry->portraitIndex : -1;
 }
 
 int32_t FindItemIconAssetIndex(int64_t itemGuid) noexcept {
@@ -741,6 +866,7 @@ uint32_t GetTotalPackedAssetCount() noexcept {
   console.log(`Total entries  : ${entries.length}`);
   console.log(`  UI sprites   : ${uiEncoded.length} (${(uiBytes / 1024).toFixed(1)} KB)`);
   console.log(`  Class icons  : ${classEncoded.length} (${(classBytes / 1024).toFixed(1)} KB) [24/24 playable + Cerim(42)]`);
+  console.log(`  Class board  : ${Object.keys(sprites).length} textures, ${playableClassIds.length} badges and portraits`);
   console.log(`  Item icons   : ${itemEncoded.length} unique PNGs (${(itemBytes / 1024 / 1024).toFixed(2)} MB)`);
   console.log(`  Item coverage: ${itemMap.length} / ${catalogGuids.length} (${((itemMap.length / catalogGuids.length) * 100).toFixed(2)}%)`);
   console.log(`  Header + dir : ${(headerSize + dirSize).toLocaleString()} bytes`);

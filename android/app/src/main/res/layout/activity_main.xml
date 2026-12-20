@@ -140,7 +140,9 @@
                     android:layout_weight="1"
                     android:text="@string/action_scan_qr"
                     app:icon="@drawable/ic_qr_scan"
-                    app:iconGravity="textStart" />
+                    app:iconGravity="textStart"
+                    app:iconPadding="8dp"
+                    app:iconSize="18dp" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnRescan"
@@ -151,7 +153,9 @@
                     android:layout_weight="1"
                     android:text="@string/action_rescan"
                     app:icon="@drawable/ic_refresh"
-                    app:iconGravity="textStart" />
+                    app:iconGravity="textStart"
+                    app:iconPadding="8dp"
+                    app:iconSize="18dp" />
             </LinearLayout>
 
             <!-- Discovered PCs Header -->

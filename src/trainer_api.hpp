@@ -240,7 +240,7 @@ struct FinleyShopOffer {
 
 struct FinleySnapshot {
     bool dataReady = false;
-    bool liveStateResolved = false;   // true only when managed ActivitySystem dict walk succeeded
+    bool liveStateResolved = false;   // verified activity set, plus prison event when no stop is active
     bool liveStockReadOnly = true;    // live stock collection is read-only
     bool canRelocate = false;         // DEFER until streaming-node live verification
     bool canRestock = false;          // VERIFIED (SimBridge v7 ForceRestockAllVendorInventories)
@@ -258,6 +258,14 @@ struct FinleySnapshot {
     int32_t rotationGroup = -1;
     std::wstring statusNoteZh, statusNoteEn;
     std::vector<FinleyShopOffer> offers;
+
+    // The prison is catalog entry 7, outside the rotating activity indices.
+    int32_t LocationIndex() const noexcept {
+        if (!liveStateResolved) return -1;
+        if (state == FinleyState::Trapped) return 7;
+        return state == FinleyState::ActiveAtSpot && activeSpotIndex >= 0 && activeSpotIndex < 7
+            ? activeSpotIndex : -1;
+    }
 };
 
 // --- Wave 2: Whispers (31 active Open Beta Whispers) ---
@@ -442,9 +450,19 @@ enum class AttachError : uint8_t {
     WaitingForWorld = 8,
 };
 
+// Group solo-only controls with the originating toggle request so scope and
+// availability are checked before changing any part of a mixed request.
+struct QolPatch {
+    std::optional<bool> infinitePoise, ignoreItemReqs, ignoreTraitReqs, keepItemsOnDeath;
+    std::optional<bool> forceTornDrops, losslessFishing, rareOnlyFishing, instagib;
+    std::optional<bool> weightless, speedMultEnabled, noFallDamage;
+    std::optional<float> speedMultiplier;
+};
+
 // F1 through F7 in UI order. Unspecified controls keep their current value.
 struct TogglePatch {
     std::optional<bool> lockHp, lockStamina, infiniteFocus, invincible, invisible, infiniteDurability, freeUpgrades;
+    std::optional<QolPatch> qol;
 };
 
 struct LiveSnapshot {
@@ -454,6 +472,8 @@ struct LiveSnapshot {
     bool coopAvailable = false;
     int32_t localPlayer = 0;
     int32_t playerCount = 0;
+    bool rosterPending = false; // Local verified and predicted player sets differ
+    std::optional<int32_t> predictionLead; // Local frame difference, never network latency
     bool writeAllowed = false; // Personal edits on a positively identified local hero
     bool realmWriteAllowed = false; // World triggers and process-wide changes need a solo realm
     uint64_t worldRevision = 0; // Bind edits to the snapshot that populated the controls
@@ -502,14 +522,22 @@ struct LiveSnapshot {
     bool itemTablesReady = false;
     bool simBridgeReady = false;
     uint64_t bagRevision = 0;
+#ifdef NRFW_COOP_DIAGNOSTICS
+    uint64_t traceGiveRequests = 0; // Accepted into this trainer's queue, not a game acknowledgement
+    int32_t traceLastQuantity = 0;
+#endif
     SharedBagList bagItems;
 
     // Live Hero Position & Nearby Shortcuts Radar (Phase 3)
     bool heroPosValid = false;
     float heroPosX = 0.0f, heroPosY = 0.0f, heroPosZ = 0.0f;
+    bool heroYawValid = false;
+    float heroYaw = 0.0f; // radians: 0=+Z (North), +PI/2=+X (East)
     bool shortcutBridgeReady = false;
     SharedShortcutList shortcuts;
     uint64_t shortcutsRevision = 0;
+    bool shortcutsRefreshing = false;
+    uint64_t shortcutsScanSeq = 0;
 
     // Active toggle states
     uint64_t toggleRevision = 0; // Monotonic F1-F6 intent, independent of local readback
@@ -537,7 +565,7 @@ struct LiveSnapshot {
     SharedDanosList danosProjects;
     bool danosCanInstantFinish = false;
     bool vendorsCanRestock = false;
-    bool isSoloRealm = true;
+    bool isSoloRealm = false;
     PestilenceSnapshot pestilence;
     RealmTimeSnapshot realmTime;
     WeatherSnapshot weather;
@@ -594,6 +622,14 @@ public:
     // Thread-safe snapshot copy for UI rendering (~20Hz)
     LiveSnapshot GetSnapshot() const;
 
+    // Lock-free monotonic sequence incremented on every committed snapshot.
+    // High-Hz UI loops can compare this before calling GetSnapshot().
+    uint64_t GetSnapshotSeq() const noexcept;
+
+    // Blocks until GetSnapshotSeq() != lastSeq, Stop() is requested, or timeoutMs elapses.
+    // Returns the latest sequence number.
+    uint64_t WaitForSnapshotSeq(uint64_t lastSeq, uint32_t timeoutMs) const noexcept;
+
     // Pass the originating snapshot's worldRevision to all mutations. False
     // rejects stale or read-only submissions before queueing anything.
     // Real-time toggles (applied continuously on Verified + Predicted frames;
@@ -643,40 +679,28 @@ public:
         uint64_t worldId = 0);
 
     // Wave 2: Finley World Dashboard & Vendors
-    bool RequestRelocateFinley(int32_t spotIndex); // 0..6, rejected unless finley.canRelocate
-    bool RequestRestockFinley();
-    bool RequestTeleportToFinley();
-    bool RequestRestockAllVendors();
+    bool RequestRelocateFinley(uint64_t revision, int32_t spotIndex); // 0..6, rejected unless finley.canRelocate
+    bool RequestRestockFinley(uint64_t revision);
+    bool RequestTeleportToFinley(uint64_t revision);
+    bool RequestRestockAllVendors(uint64_t revision);
 
     // Wave 2: Whispers
     void RequestRefreshWhispers();
-    bool RequestUnlockAllWhispers();
-    bool RequestTeleportToWhisper(int32_t catalogIndex);
+    bool RequestUnlockAllWhispers(uint64_t revision);
+    bool RequestTeleportToWhisper(uint64_t revision, int32_t catalogIndex);
 
     // Wave 2: World Systems (Danos, Time-of-Day, Dynamic Weather)
-    bool RequestFinishDanosProjects();
-    bool RequestSetTimeOfDay(float normalizedTime); // 0.0..1.0
-    bool RequestSetTimeOfDayHour(float hourOfDay);  // 0.0..24.0
-    bool RequestSetClockPaused(bool paused);
-    bool RequestSetWeather(const WeatherSnapshot& target);
-    bool RequestSetWeatherPreset(int32_t presetId); // 0=Auto, 1=Clear, 2=LightRain, 3=HeavyStorm, 4=DenseFog, 5=PlagueSky
-    bool RequestSetWeatherEnabled(bool enabled);
-
-    // Wave 2: Safe Restorable QoL Toggles (NO F8/F9 hotkeys!)
-    void SetInfinitePoise(bool enabled);
-    void SetIgnoreItemReqs(bool enabled);
-    void SetIgnoreTraitReqs(bool enabled);
-    void SetKeepItemsOnDeath(bool enabled);
-    void SetForceTornDrops(bool enabled);
-    void SetLosslessFishing(bool enabled);
-    void SetRareOnlyFishing(bool enabled);
-    void SetInstagib(bool enabled);
-    void SetWeightless(bool enabled);
-    void SetSpeedMultiplier(bool enabled, float multiplier);
-    void SetNoFallDamage(bool enabled);
+    bool RequestFinishDanosProjects(uint64_t revision);
+    bool RequestSetTimeOfDay(uint64_t revision, float normalizedTime); // 0.0..1.0
+    bool RequestSetTimeOfDayHour(uint64_t revision, float hourOfDay);  // 0.0..24.0
+    bool RequestSetClockPaused(uint64_t revision, bool paused);
+    bool RequestSetWeather(uint64_t revision, const WeatherSnapshot& target);
+    bool RequestSetWeatherPreset(uint64_t revision, int32_t presetId); // 0=Auto, 1=Clear, 2=LightRain, 3=HeavyStorm, 4=DenseFog, 5=PlagueSky
+    bool RequestSetWeatherEnabled(uint64_t revision, bool enabled);
 
     // Wave 2: God-Roll Forge helper (batches EditBagItemStats + SetBagItemAffixes)
-    bool RequestForgeGodRoll(const ItemRefHandle& ref, uint8_t targetLevel,
+    bool RequestForgeGodRoll(uint64_t revision, const ItemRefHandle& ref, int64_t expectedGuid,
+                             uint8_t targetLevel,
                              uint8_t targetRarity, uint8_t potentialGemSlots,
                              uint8_t fusionLinks, const std::vector<EditAffixSpec>& affixes);
 

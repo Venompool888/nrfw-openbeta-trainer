@@ -94,19 +94,101 @@ public:
         std::wstring tip;
     };
 
+    FinleyWorldView() = default;
+    ~FinleyWorldView() { InvalidateCache(); }
+    FinleyWorldView(const FinleyWorldView&) = delete;
+    FinleyWorldView& operator=(const FinleyWorldView&) = delete;
+
+    void InvalidateCache() noexcept {
+        if (mapCacheDc_ && mapCacheOldBmp_) {
+            SelectObject(mapCacheDc_, mapCacheOldBmp_);
+            mapCacheOldBmp_ = nullptr;
+        }
+        if (mapCacheBmp_) {
+            DeleteObject(mapCacheBmp_);
+            mapCacheBmp_ = nullptr;
+        }
+        if (mapCacheDc_) {
+            DeleteDC(mapCacheDc_);
+            mapCacheDc_ = nullptr;
+        }
+        if (mapSrcDc_) {
+            DeleteDC(mapSrcDc_);
+            mapSrcDc_ = nullptr;
+        }
+        if (routeDashPen_) {
+            DeleteObject(routeDashPen_);
+            routeDashPen_ = nullptr;
+        }
+        mapCacheW_ = mapCacheH_ = 0;
+        mapCacheValid_ = false;
+    }
+
     void SetBounds(const RECT& areaRc) noexcept { area_ = areaRc; }
+    const RECT& GetMapCanvasRect() const noexcept { return mapCanvasRc_; }
+    const RECT& GetOffersListRect() const noexcept { return offersListRc_; }
     void SelectFinleySpot(int32_t idx) noexcept { inspectedSpot_ = std::clamp(idx, -1, 6); }
     void SelectWhisperId(int32_t id) noexcept { selectedWhisperId_ = id; }
-    void ResetMapView() noexcept { mapZoom_ = 1.0f; mapPanX_ = -0.02f; mapPanY_ = 0.04f; ClampMapPan(); }
+    void ResetMapView() noexcept {
+        targetZoom_ = 1.0f;
+        targetPanX_ = -0.02f;
+        targetPanY_ = 0.04f;
+        ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
+    }
 
     void FocusWorldPoint(float wx, float wz, float zoom = 1.9f) noexcept {
         float u = 0.5f, v = 0.5f;
         nrfw::ProjectWorldToMapUv(wx, wz, u, v);
         if (!nrfw::IsMapUvOnSurface(u, v)) return;
-        mapZoom_ = std::clamp(zoom, 1.0f, 4.0f);
-        mapPanX_ = 0.5f - u;
-        mapPanY_ = 0.5f - v;
-        ClampMapPan();
+        targetZoom_ = std::clamp(zoom, 1.0f, 4.0f);
+        targetPanX_ = 0.5f - u;
+        targetPanY_ = 0.5f - v;
+        ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
+    }
+
+    bool IsMapMotionActive() const noexcept {
+        return std::fabs(targetZoom_ - mapZoom_) > 0.001f ||
+               std::fabs(targetPanX_ - mapPanX_) > 0.0004f ||
+               std::fabs(targetPanY_ - mapPanY_) > 0.0004f;
+    }
+
+    bool IsOffersScrollActive() const noexcept {
+        return std::fabs(static_cast<float>(targetOffersScrollY_) - offersScrollYf_) > 0.4f;
+    }
+
+    bool StepAnimation(float dt, bool& outMapDirty, bool& outOffersDirty) noexcept {
+        outMapDirty = false;
+        outOffersDirty = false;
+        dt = std::clamp(dt, 0.0005f, 0.05f);
+
+        if (IsMapMotionActive()) {
+            const float k = 1.0f - std::exp(-16.0f * dt);
+            mapZoom_ += (targetZoom_ - mapZoom_) * k;
+            mapPanX_ += (targetPanX_ - mapPanX_) * k;
+            mapPanY_ += (targetPanY_ - mapPanY_) * k;
+            if (!IsMapMotionActive()) {
+                mapZoom_ = targetZoom_;
+                mapPanX_ = targetPanX_;
+                mapPanY_ = targetPanY_;
+            }
+            ClampMapPan();
+            outMapDirty = true;
+        }
+
+        if (IsOffersScrollActive()) {
+            const float ks = 1.0f - std::exp(-18.0f * dt);
+            offersScrollYf_ += (static_cast<float>(targetOffersScrollY_) - offersScrollYf_) * ks;
+            if (!IsOffersScrollActive()) {
+                offersScrollYf_ = static_cast<float>(targetOffersScrollY_);
+            }
+            const int nextScroll = std::clamp(static_cast<int>(std::lround(offersScrollYf_)), 0, offersMaxScroll_);
+            if (nextScroll != offersScrollY_) {
+                offersScrollY_ = nextScroll;
+            }
+            outOffersDirty = true;
+        }
+
+        return outMapDirty || outOffersDirty;
     }
 
     bool OnMouseMove(int mx, int my, const nrfw::LiveSnapshot& snap, bool isEn) noexcept {
@@ -119,6 +201,9 @@ public:
             mapPanX_ = dragStartPanX_ + dx;
             mapPanY_ = dragStartPanY_ + dy;
             ClampMapPan();
+            targetPanX_ = mapPanX_;
+            targetPanY_ = mapPanY_;
+            targetZoom_ = mapZoom_;
             return true;
         }
 
@@ -128,9 +213,9 @@ public:
             return true;
         }
 
-        const int prevHit = hoveredHitIdx_;
-        hoveredHitIdx_ = FindHit(mx, my);
-        if (hoveredHitIdx_ != prevHit) dirty = true;
+        const HitId prevHit = hoveredHit_;
+        hoveredHit_ = FindHit(mx, my);
+        if (hoveredHit_ != prevHit) dirty = true;
 
         // Check pin hover inside map canvas
         const int prevPin = hoveredPinIdx_;
@@ -155,8 +240,8 @@ public:
     }
 
     bool OnMouseLeave() noexcept {
-        bool dirty = (hoveredHitIdx_ != -1 || hoveredPinIdx_ != -1);
-        hoveredHitIdx_ = -1;
+        bool dirty = (hoveredHit_.kind != HitRect::None || hoveredPinIdx_ != -1);
+        hoveredHit_ = {};
         hoveredPinIdx_ = -1;
         draggingMap_ = false;
         draggingTimeSlider_ = false;
@@ -165,28 +250,28 @@ public:
 
     bool OnMouseWheel(int mx, int my, int delta) noexcept {
         if (PtInRect(&offersListRc_, { mx, my })) {
-            const int step = (delta > 0) ? -54 : 54;
-            const int next = std::clamp(offersScrollY_ + step, 0, offersMaxScroll_);
-            if (next != offersScrollY_) {
-                offersScrollY_ = next;
+            const int step = -static_cast<int>(std::lround(static_cast<double>(delta) / 120.0 * 64.0));
+            const int next = std::clamp(targetOffersScrollY_ + step, 0, offersMaxScroll_);
+            if (next != targetOffersScrollY_) {
+                targetOffersScrollY_ = next;
                 return true;
             }
             return false;
         }
         if (PtInRect(&mapCanvasRc_, { mx, my })) {
-            const float factor = (delta > 0) ? 1.22f : (1.0f / 1.22f);
-            const float newZoom = std::clamp(mapZoom_ * factor, 1.0f, 4.0f);
-            if (std::fabs(newZoom - mapZoom_) < 0.001f) return false;
+            const float factor = (delta > 0) ? 1.24f : (1.0f / 1.24f);
+            const float newZoom = std::clamp(targetZoom_ * factor, 1.0f, 4.0f);
+            if (std::fabs(newZoom - targetZoom_) < 0.001f) return false;
             // Zoom centered slightly toward mouse cursor
             const float mw = std::max(1.0f, static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left));
             const float mh = std::max(1.0f, static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top));
             const float nx = (static_cast<float>(mx - mapCanvasRc_.left) / mw) - 0.5f;
             const float ny = (static_cast<float>(my - mapCanvasRc_.top) / mh) - 0.5f;
-            const float ratio = 1.0f / mapZoom_ - 1.0f / newZoom;
-            mapPanX_ -= nx * ratio;
-            mapPanY_ -= ny * ratio;
-            mapZoom_ = newZoom;
-            ClampMapPan();
+            const float ratio = 1.0f / targetZoom_ - 1.0f / newZoom;
+            targetPanX_ -= nx * ratio;
+            targetPanY_ -= ny * ratio;
+            targetZoom_ = newZoom;
+            ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
             return true;
         }
         return false;
@@ -196,7 +281,7 @@ public:
         ActionEvent ev;
 
         // Check Time slider first
-        if (PtInRect(&timeSliderRc_, { mx, my }) && snap.realmTime.available) {
+        if (PtInRect(&timeSliderRc_, { mx, my }) && snap.realmWriteAllowed && snap.realmTime.writable) {
             draggingTimeSlider_ = true;
             hoverTimePreview_ = ComputeTimeSliderValue(mx);
             ev.kind = ActionKind::SetTimeNormalized;
@@ -204,9 +289,23 @@ public:
             return ev;
         }
 
-        // Check non-map buttons / chips first
-        for (const auto& h : hits_) {
-            if (!PtInRect(&h.rc, { mx, my })) continue;
+        // Check non-map buttons / chips first across all three panels
+        const HitRect* matchedHit = nullptr;
+        auto scanHits = [&](const std::vector<HitRect>& list) {
+            if (matchedHit) return;
+            for (const auto& h : list) {
+                if (PtInRect(&h.rc, { mx, my })) {
+                    matchedHit = &h;
+                    return;
+                }
+            }
+        };
+        scanHits(leftHits_);
+        scanHits(rightHits_);
+        scanHits(stripHits_);
+
+        if (matchedHit) {
+            const auto& h = *matchedHit;
             switch (h.kind) {
                 case HitRect::BtnRestock:
                 case HitRect::StripRestock:
@@ -230,13 +329,15 @@ public:
                     inspectedSpot_ = h.id;
                     if (const auto* spots = nrfw::GetFinleySpots(); spots && h.id >= 0 && h.id < 7) {
                         if (!spots[h.id].isUnderground && !spots[h.id].isInterior) {
-                            FocusWorldPoint(spots[h.id].x, spots[h.id].z, std::max(1.5f, mapZoom_));
+                            FocusWorldPoint(spots[h.id].x, spots[h.id].z, std::max(1.5f, targetZoom_));
                         }
                     }
                     return ev;
                 case HitRect::OfferFilter:
                     offerFilter_ = h.id;
                     offersScrollY_ = 0;
+                    targetOffersScrollY_ = 0;
+                    offersScrollYf_ = 0.0f;
                     return ev;
                 case HitRect::LayerWhispers:
                     showWhispers_ = !showWhispers_;
@@ -248,12 +349,12 @@ public:
                     showPlague_ = !showPlague_;
                     return ev;
                 case HitRect::MapZoomIn:
-                    mapZoom_ = std::clamp(mapZoom_ * 1.28f, 1.0f, 4.0f);
-                    ClampMapPan();
+                    targetZoom_ = std::clamp(targetZoom_ * 1.28f, 1.0f, 4.0f);
+                    ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
                     return ev;
                 case HitRect::MapZoomOut:
-                    mapZoom_ = std::clamp(mapZoom_ / 1.28f, 1.0f, 4.0f);
-                    ClampMapPan();
+                    targetZoom_ = std::clamp(targetZoom_ / 1.28f, 1.0f, 4.0f);
+                    ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
                     return ev;
                 case HitRect::MapZoomReset:
                     ResetMapView();
@@ -325,6 +426,15 @@ public:
         return ev;
     }
 
+    void ResetSessionControls() noexcept {
+        OnMouseLeave();
+        pins_.clear();
+        rightHits_.clear();
+        timeSliderRc_ = {};
+        leftHits_.clear();
+        stripHits_.clear();
+    }
+
     bool IsDragging() const noexcept { return draggingMap_ || draggingTimeSlider_; }
 
     void Paint(HDC hdc,
@@ -333,12 +443,10 @@ public:
                bool isEn,
                UINT dpi,
                const theme::FontSet& fonts,
-               AssetLoader& assets) {
+               AssetLoader& assets,
+               const RECT* dirtyRc = nullptr) {
         using namespace theme;
         auto S = [dpi](int px) { return Scale(px, dpi); };
-
-        hits_.clear();
-        pins_.clear();
 
         const int totalW = area_.right - area_.left;
         const int totalH = area_.bottom - area_.top;
@@ -353,33 +461,66 @@ public:
         RECT rightRc = { leftRc.right + gap, area_.top, area_.right, area_.top + mainH };
         RECT stripRc = { area_.left, leftRc.bottom + gap, area_.right, area_.bottom };
 
-        PaintFinleyCommandCenter(hdc, leftRc, snap, animSeconds, isEn, dpi, fonts, assets);
-        PaintWorldMap(hdc, rightRc, snap, animSeconds, isEn, dpi, fonts, assets);
-        PaintWorldControlStrip(hdc, stripRc, snap, isEn, dpi, fonts, assets);
+        auto overlapsDirty = [&](const RECT& rc) -> bool {
+            if (!dirtyRc) return true;
+            RECT hit{};
+            return IntersectRect(&hit, &rc, dirtyRc) != FALSE;
+        };
+
+        if (overlapsDirty(leftRc)) {
+            leftHits_.clear();
+            activeHits_ = &leftHits_;
+            PaintFinleyCommandCenter(hdc, leftRc, snap, animSeconds, isEn, dpi, fonts, assets);
+        }
+        if (overlapsDirty(rightRc)) {
+            rightHits_.clear();
+            pins_.clear();
+            activeHits_ = &rightHits_;
+            PaintWorldMap(hdc, rightRc, snap, animSeconds, isEn, dpi, fonts, assets);
+        }
+        if (overlapsDirty(stripRc)) {
+            stripHits_.clear();
+            activeHits_ = &stripHits_;
+            PaintWorldControlStrip(hdc, stripRc, snap, isEn, dpi, fonts, assets);
+        }
+        activeHits_ = nullptr;
     }
 
 private:
-    int FindHit(int mx, int my) const noexcept {
-        for (size_t i = 0; i < hits_.size(); ++i) {
-            if (PtInRect(&hits_[i].rc, { mx, my })) return static_cast<int>(i);
+    struct HitId {
+        HitRect::Kind kind = HitRect::None;
+        int32_t id = 0;
+        bool operator==(const HitId& o) const noexcept { return kind == o.kind && id == o.id; }
+        bool operator!=(const HitId& o) const noexcept { return !(*this == o); }
+    };
+
+    HitId FindHit(int mx, int my) const noexcept {
+        for (const auto* list : { &leftHits_, &rightHits_, &stripHits_ }) {
+            for (const auto& h : *list) {
+                if (PtInRect(&h.rc, { mx, my })) return { h.kind, h.id };
+            }
         }
-        return -1;
+        return {};
     }
 
     bool IsHitHovered(HitRect::Kind kind, int32_t id = 0) const noexcept {
-        if (hoveredHitIdx_ < 0 || static_cast<size_t>(hoveredHitIdx_) >= hits_.size()) return false;
-        const auto& h = hits_[static_cast<size_t>(hoveredHitIdx_)];
-        return h.kind == kind && h.id == id;
+        return hoveredHit_.kind == kind && hoveredHit_.id == id;
     }
 
     void AddHit(HitRect::Kind kind, const RECT& rc, int32_t id = 0) {
-        hits_.push_back({ kind, rc, id });
+        if (activeHits_) {
+            activeHits_->push_back({ kind, rc, id });
+        }
+    }
+
+    static void ClampPanForZoom(float& panX, float& panY, float zoom) noexcept {
+        const float maxPan = std::max(0.0f, 0.5f - 0.5f / (1.18f * std::max(1.0f, zoom)));
+        panX = std::clamp(panX, -maxPan, maxPan);
+        panY = std::clamp(panY, -maxPan, maxPan);
     }
 
     void ClampMapPan() noexcept {
-        const float maxPan = std::max(0.0f, 0.5f - 0.5f / (1.18f * std::max(1.0f, mapZoom_)));
-        mapPanX_ = std::clamp(mapPanX_, -maxPan, maxPan);
-        mapPanY_ = std::clamp(mapPanY_, -maxPan, maxPan);
+        ClampPanForZoom(mapPanX_, mapPanY_, mapZoom_);
     }
 
     float ComputeTimeSliderValue(int mx) const noexcept {
@@ -510,22 +651,21 @@ private:
         const auto* spots = nrfw::GetFinleySpots(&spotCount);
         const int32_t displaySpotIdx = (inspectedSpot_ >= 0 && inspectedSpot_ < 7)
             ? inspectedSpot_
-            : (snap.finley.activeSpotIndex >= 0 && snap.finley.activeSpotIndex < 7 ? snap.finley.activeSpotIndex : 0);
+            : snap.finley.LocationIndex();
         const auto* curSpot = (spots && displaySpotIdx >= 0 && static_cast<size_t>(displaySpotIdx) < spotCount)
             ? &spots[static_cast<size_t>(displaySpotIdx)]
             : nullptr;
 
         const int tx = inL + ringSize + S(12);
-        std::wstring spotTitle = isEn ? L"Finley Spot" : L"芬利轮换点";
+        std::wstring spotTitle = isEn ? L"Finley" : L"芬利";
         std::wstring spotRegion;
-        std::wstring spotTip;
+        std::wstring spotTip = isEn ? snap.finley.statusNoteEn : snap.finley.statusNoteZh;
         if (curSpot) {
             spotTitle = isEn ? curSpot->nameEn : curSpot->nameZh;
             spotRegion = isEn ? curSpot->regionEn : curSpot->regionZh;
             spotTip = isEn ? curSpot->landmarkTipEn : curSpot->landmarkTipZh;
         }
-        const bool isLiveHere = (snap.finley.state == nrfw::FinleyState::ActiveAtSpot &&
-                                 snap.finley.activeSpotIndex == displaySpotIdx);
+        const bool isLiveHere = curSpot && snap.finley.LocationIndex() == displaySpotIdx;
 
         std::wstring titleLine = spotTitle;
         if (isLiveHere) titleLine += isEn ? L"  ★" : L"  ★当前";
@@ -620,12 +760,13 @@ private:
         // Action CTAs (Restock Brass Primary + honest DEFER pills for Relocate/Teleport)
         const int ctaY = spotsY + spotChipH + S(8);
         const int ctaH = S(30);
-        const bool canRestock = snap.vendorsCanRestock || snap.finley.canRestock;
+        const bool canRestock = snap.realmWriteAllowed && (snap.vendorsCanRestock || snap.finley.canRestock);
         RECT restockRc = { inL, ctaY, inR, ctaY + ctaH };
         DrawBurnishedBrassButton(hdc, restockRc, S(6), IsHitHovered(HitRect::BtnRestock), false, !canRestock);
         DrawTextStyled(hdc,
                        canRestock
                            ? (isEn ? L"Restock Finley & All Vendors" : L"立即补货 · 芬利与全部商人")
+                           : snap.inWorld && !snap.realmWriteAllowed ? (isEn ? L"Restock · Solo only" : L"商人补货 · 仅限单人王国")
                            : (isEn ? L"Restock (Enter World / Sim Ready)" : L"补货（进入世界且原生桥就绪后可用）"),
                        restockRc, fonts.smallBold, canRestock ? kTextDark : kTextMuted,
                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -690,6 +831,8 @@ private:
         const int totalContentH = static_cast<int>(visible.size()) * (itemH + itemGap);
         offersMaxScroll_ = std::max(0, totalContentH - listInnerH);
         offersScrollY_ = std::clamp(offersScrollY_, 0, offersMaxScroll_);
+        targetOffersScrollY_ = std::clamp(targetOffersScrollY_, 0, offersMaxScroll_);
+        offersScrollYf_ = std::clamp(offersScrollYf_, 0.0f, static_cast<float>(offersMaxScroll_));
 
         int saved = SaveDC(hdc);
         IntersectClipRect(hdc, offersListRc_.left + S(3), offersListRc_.top + S(3),
@@ -827,15 +970,65 @@ private:
         if (assets.IsLoaded()) {
             const auto* mapSp = assets.GetSprite(nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::MapIsolaSacra), true);
             if (mapSp && mapSp->hBitmap && mapSp->width > 0 && mapSp->height > 0) {
-                HDC srcDc = CreateCompatibleDC(hdc);
-                if (srcDc) {
-                    HGDIOBJ old = SelectObject(srcDc, mapSp->hBitmap);
-                    int oldMode = SetStretchBltMode(hdc, HALFTONE);
-                    SetBrushOrgEx(hdc, 0, 0, nullptr);
-                    StretchBlt(hdc, dstL, dstT, dstW, dstH, srcDc, 0, 0, mapSp->width, mapSp->height, SRCCOPY);
-                    SetStretchBltMode(hdc, oldMode);
-                    SelectObject(srcDc, old);
-                    DeleteDC(srcDc);
+                const int mapW = std::max(1, static_cast<int>(mapCanvasRc_.right - mapCanvasRc_.left));
+                const int mapH = std::max(1, static_cast<int>(mapCanvasRc_.bottom - mapCanvasRc_.top));
+                const int relL = dstL - mapCanvasRc_.left;
+                const int relT = dstT - mapCanvasRc_.top;
+                const bool interactiveMotion = draggingMap_ || IsMapMotionActive();
+
+                if (!interactiveMotion) {
+                    // Static or settled view: cache crisp HALFTONE-scaled map canvas so pulsing beacons do 1 fast BitBlt!
+                    const bool cacheHit = mapCacheDc_ && mapCacheBmp_ && mapCacheValid_ &&
+                                          mapCacheW_ == mapW && mapCacheH_ == mapH &&
+                                          mapCacheRelL_ == relL && mapCacheRelT_ == relT &&
+                                          mapCacheDstW_ == dstW && mapCacheDstH_ == dstH;
+                    if (!cacheHit) {
+                        if (!mapCacheDc_ || !mapCacheBmp_ || mapCacheW_ != mapW || mapCacheH_ != mapH) {
+                            if (mapCacheDc_ && mapCacheOldBmp_) { SelectObject(mapCacheDc_, mapCacheOldBmp_); mapCacheOldBmp_ = nullptr; }
+                            if (mapCacheBmp_) { DeleteObject(mapCacheBmp_); mapCacheBmp_ = nullptr; }
+                            if (mapCacheDc_)  { DeleteDC(mapCacheDc_); mapCacheDc_ = nullptr; }
+                            mapCacheDc_ = CreateCompatibleDC(hdc);
+                            mapCacheBmp_ = mapCacheDc_ ? CreateCompatibleBitmap(hdc, mapW, mapH) : nullptr;
+                            if (mapCacheDc_ && mapCacheBmp_) {
+                                mapCacheOldBmp_ = SelectObject(mapCacheDc_, mapCacheBmp_);
+                                mapCacheW_ = mapW;
+                                mapCacheH_ = mapH;
+                            } else {
+                                mapCacheW_ = mapCacheH_ = 0;
+                            }
+                        }
+                        if (!mapSrcDc_) mapSrcDc_ = CreateCompatibleDC(hdc);
+                        if (mapCacheDc_ && mapCacheBmp_ && mapSrcDc_) {
+                            FillSolidRect(mapCacheDc_, { 0, 0, mapW, mapH }, RGB(0x02, 0x03, 0x03));
+                            HGDIOBJ old = SelectObject(mapSrcDc_, mapSp->hBitmap);
+                            int oldMode = SetStretchBltMode(mapCacheDc_, HALFTONE);
+                            SetBrushOrgEx(mapCacheDc_, 0, 0, nullptr);
+                            StretchBlt(mapCacheDc_, relL, relT, dstW, dstH,
+                                       mapSrcDc_, 0, 0, mapSp->width, mapSp->height, SRCCOPY);
+                            SetStretchBltMode(mapCacheDc_, oldMode);
+                            SelectObject(mapSrcDc_, old);
+                            mapCacheRelL_ = relL;
+                            mapCacheRelT_ = relT;
+                            mapCacheDstW_ = dstW;
+                            mapCacheDstH_ = dstH;
+                            mapCacheValid_ = true;
+                        }
+                    }
+                    if (mapCacheDc_ && mapCacheBmp_ && mapCacheValid_) {
+                        BitBlt(hdc, mapCanvasRc_.left, mapCanvasRc_.top, mapW, mapH, mapCacheDc_, 0, 0, SRCCOPY);
+                    }
+                } else {
+                    // Active drag or smooth zoom/pan: fast COLORONCOLOR StretchBlt via persistent DC (locks 144-360Hz!)
+                    if (!mapSrcDc_) mapSrcDc_ = CreateCompatibleDC(hdc);
+                    if (mapSrcDc_) {
+                        HGDIOBJ old = SelectObject(mapSrcDc_, mapSp->hBitmap);
+                        int oldMode = SetStretchBltMode(hdc, COLORONCOLOR);
+                        StretchBlt(hdc, dstL, dstT, dstW, dstH,
+                                   mapSrcDc_, 0, 0, mapSp->width, mapSp->height, SRCCOPY);
+                        SetStretchBltMode(hdc, oldMode);
+                        SelectObject(mapSrcDc_, old);
+                    }
+                    mapCacheValid_ = false;
                 }
             }
         } else {
@@ -929,23 +1122,22 @@ private:
         const auto* spots = nrfw::GetFinleySpots(&fCount);
         const int32_t routeSpotIdx = (inspectedSpot_ >= 0 && inspectedSpot_ < 7)
             ? inspectedSpot_
-            : (snap.finley.activeSpotIndex >= 0 && snap.finley.activeSpotIndex < 7 ? snap.finley.activeSpotIndex : -1);
+            : snap.finley.LocationIndex();
         if (showFinley_ && spots && routeSpotIdx >= 0 && static_cast<size_t>(routeSpotIdx) < fCount) {
             const auto& rsp = spots[static_cast<size_t>(routeSpotIdx)];
-            if (!rsp.isUnderground && !rsp.isInterior && rsp.nearestWhisperId > 0) {
+            if (!rsp.isUnderground && !rsp.isInterior && rsp.nearestWhisperId != 0) {
                 if (const auto* nw = nrfw::FindWhisperById(rsp.nearestWhisperId);
                     nw && !nw->isUnderground && !nw->isInterior && nrfw::IsMapUvOnSurface(nw->mapU, nw->mapV)) {
                     int fx = 0, fy = 0, wx = 0, wy = 0;
                     WorldToMapScreen(rsp.x, rsp.z, fx, fy);
                     WorldToMapScreen(nw->x, nw->z, wx, wy);
-                    HPEN dashPen = CreatePen(PS_DASH, 2, kAccentGold);
-                    HGDIOBJ oldPen = SelectObject(hdc, dashPen);
+                    if (!routeDashPen_) routeDashPen_ = CreatePen(PS_DASH, 2, kAccentGold);
+                    HGDIOBJ oldPen = SelectObject(hdc, routeDashPen_);
                     int oldBk = SetBkMode(hdc, TRANSPARENT);
                     MoveToEx(hdc, fx, fy, nullptr);
                     LineTo(hdc, wx, wy);
                     SetBkMode(hdc, oldBk);
                     SelectObject(hdc, oldPen);
-                    DeleteObject(dashPen);
                     DrawAlphaRing(hdc, wx, wy, static_cast<float>(S(11)), 1.6f, kAccentCyan, 220);
                 }
             }
@@ -955,8 +1147,9 @@ private:
         std::vector<const nrfw::FinleySpotEntry*> undergroundFinley;
         if (spots) {
             const float beaconPhase = static_cast<float>(std::fmod(animSeconds / 2.2, 1.0));
-            for (size_t i = 0; i < std::min<size_t>(fCount, 7); ++i) {
+            for (size_t i = 0; i < fCount; ++i) {
                 const auto& sp = spots[i];
+                if (sp.kind != nrfw::FinleySpotKind::Roaming && snap.finley.LocationIndex() != sp.index) continue;
                 if (sp.isUnderground || sp.isInterior || !nrfw::IsMapUvOnSurface(sp.mapU, sp.mapV)) {
                     undergroundFinley.push_back(&sp);
                     continue;
@@ -964,8 +1157,7 @@ private:
                 if (!showFinley_) continue;
                 int sx = 0, sy = 0;
                 WorldToMapScreen(sp.x, sp.z, sx, sy);
-                const bool isActive = (snap.finley.state == nrfw::FinleyState::ActiveAtSpot &&
-                                       snap.finley.activeSpotIndex == static_cast<int32_t>(i));
+                const bool isActive = snap.finley.LocationIndex() == sp.index;
                 const bool isInsp = (inspectedSpot_ == static_cast<int32_t>(i));
 
                 MapPinInfo pin;
@@ -1151,6 +1343,8 @@ private:
         const int midY = (innerY0 + innerY1) / 2;
         int x = rc.left + padX;
 
+        const bool canSetTime = snap.realmWriteAllowed && snap.realmTime.writable;
+        const bool canSetWeather = snap.realmWriteAllowed && snap.weather.writable;
         // 1. Time-of-Day Block (Dawn/Noon/Dusk/Night + 24h slider + Pause)
         {
             const int todW = std::min(S(266), static_cast<int>((rc.right - rc.left) * 26 / 100));
@@ -1191,16 +1385,16 @@ private:
                                    fonts.smallBold, act ? kAccentGold : kTextSecondary,
                                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
-                AddHit(HitRect::TimeChip, cRc, i);
+                if (canSetTime) AddHit(HitRect::TimeChip, cRc, i);
             }
             RECT pRc = { x + 4 * (cW + cGap), row0Y, x + todW, row0Y + chipH };
             DrawPillBadge(hdc, pRc,
-                          snap.realmTime.paused ? (isEn ? L"Resume" : L"恢复") : (isEn ? L"Pause" : L"暂停"),
+                          !canSetTime ? (isEn ? L"View" : L"只读") : snap.realmTime.paused ? (isEn ? L"Resume" : L"恢复") : (isEn ? L"Pause" : L"暂停"),
                           fonts.smallBold,
                           snap.realmTime.paused ? RGB(0x2B, 0x1D, 0x1B) : kBgInput,
                           snap.realmTime.paused ? kTextAlert : kTextMutedLift,
                           snap.realmTime.paused ? kBtnDangerBorder : CLR_INVALID, S(5));
-            AddHit(HitRect::ClockPause, pRc);
+            if (canSetTime) AddHit(HitRect::ClockPause, pRc);
 
             // 24h scrub slider
             const int sY = row0Y + chipH + S(12);
@@ -1218,7 +1412,7 @@ private:
                 DrawRoundRect(hdc, { timeSliderRc_.left, timeSliderRc_.top, fillX, timeSliderRc_.bottom },
                               S(3), kAccentGold, CLR_INVALID, 0);
             }
-            DrawCircle(hdc, fillX, (timeSliderRc_.top + timeSliderRc_.bottom) / 2, S(5), kSwitchKnob, kBorderGold);
+            if (canSetTime) DrawCircle(hdc, fillX, (timeSliderRc_.top + timeSliderRc_.bottom) / 2, S(5), kSwitchKnob, kBorderGold);
 
             x += todW + S(14);
             FillSolidRect(hdc, { x - S(7), innerY0 + S(4), x - S(6), innerY1 - S(4) }, RGB(0x2B, 0x26, 0x20));
@@ -1229,7 +1423,7 @@ private:
             const int wW = std::min(S(292), static_cast<int>((rc.right - rc.left) * 28 / 100));
             const int chipH = S(24);
             RECT hdrRc = { x, innerY0, x + S(96), innerY0 + chipH };
-            DrawTextStyled(hdc, isEn ? L"WEATHER" : L"动态天气", hdrRc, fonts.smallBold, kTextSection,
+            DrawTextStyled(hdc, canSetWeather ? (isEn ? L"WEATHER" : L"动态天气") : (isEn ? L"View only" : L"天气 · 只读"), hdrRc, fonts.smallBold, kTextSection,
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             RECT autoRc = { x + wW - S(72), innerY0, x + wW, innerY0 + chipH };
             DrawPillBadge(hdc, autoRc,
@@ -1238,7 +1432,7 @@ private:
                           snap.weather.dynamicEnabled ? RGB(0x18, 0x26, 0x1C) : kAccentGoldDim,
                           snap.weather.dynamicEnabled ? kAccentSage : kAccentGold,
                           CLR_INVALID, S(5));
-            AddHit(HitRect::WeatherAuto, autoRc);
+            if (canSetWeather) AddHit(HitRect::WeatherAuto, autoRc);
 
             const wchar_t* wZh[5] = { L"晴朗", L"小雨", L"雷暴", L"浓雾", L"瘟疫" };
             const wchar_t* wEn[5] = { L"Clear", L"Rain", L"Storm", L"Fog", L"Plague" };
@@ -1251,9 +1445,9 @@ private:
                 const bool hov = IsHitHovered(HitRect::WeatherChip, presetId);
                 DrawPillBadge(hdc, cRc, isEn ? wEn[i] : wZh[i], fonts.smallBold,
                               hov ? kBtnHover : kBgInput,
-                              (i == 4) ? kAccentPlague : kTextSecondary,
+                              !canSetWeather ? kTextMuted : (i == 4) ? kAccentPlague : kTextSecondary,
                               hov ? kBorderHover : CLR_INVALID, S(5));
-                AddHit(HitRect::WeatherChip, cRc, presetId);
+                if (canSetWeather) AddHit(HitRect::WeatherChip, cRc, presetId);
             }
             x += wW + S(12);
             FillSolidRect(hdc, { x - S(6), innerY0 + S(4), x - S(5), innerY1 - S(4) }, RGB(0x2B, 0x26, 0x20));
@@ -1316,7 +1510,7 @@ private:
 
         // 5. Right Restock All CTA
         RECT btnRc = { rc.right - padX - restockBtnW, midY - S(16), rc.right - padX, midY + S(16) };
-        const bool canRestock = snap.vendorsCanRestock || snap.finley.canRestock;
+        const bool canRestock = snap.realmWriteAllowed && (snap.vendorsCanRestock || snap.finley.canRestock);
         DrawBurnishedBrassButton(hdc, btnRc, S(6), IsHitHovered(HitRect::StripRestock), false, !canRestock);
         DrawTextStyled(hdc, isEn ? L"Restock All" : L"全部补货",
                        btnRc, fonts.smallBold, canRestock ? kTextDark : kTextMuted,
@@ -1329,15 +1523,20 @@ private:
     RECT offersListRc_{};
     RECT timeSliderRc_{};
 
-    std::vector<HitRect> hits_;
+    std::vector<HitRect> leftHits_;
+    std::vector<HitRect> rightHits_;
+    std::vector<HitRect> stripHits_;
+    std::vector<HitRect>* activeHits_ = nullptr;
     std::vector<MapPinInfo> pins_;
 
-    int hoveredHitIdx_ = -1;
+    HitId hoveredHit_{};
     int hoveredPinIdx_ = -1;
     int32_t inspectedSpot_ = -1;
     int32_t selectedWhisperId_ = 0;
     int offerFilter_ = 0; // 0=all, 1=fixed, 2=rotating
     int offersScrollY_ = 0;
+    int targetOffersScrollY_ = 0;
+    float offersScrollYf_ = 0.0f;
     int offersMaxScroll_ = 0;
 
     bool showWhispers_ = true;
@@ -1347,12 +1546,26 @@ private:
     float mapZoom_ = 1.0f;
     float mapPanX_ = -0.02f;
     float mapPanY_ = 0.04f;
+    float targetZoom_ = 1.0f;
+    float targetPanX_ = -0.02f;
+    float targetPanY_ = 0.04f;
     bool draggingMap_ = false;
     int dragStartX_ = 0, dragStartY_ = 0;
     float dragStartPanX_ = 0.0f, dragStartPanY_ = 0.0f;
 
     bool draggingTimeSlider_ = false;
     float hoverTimePreview_ = 0.0f;
+
+    // Cached HALFTONE-scaled map canvas + persistent stretch DC & route pen
+    HDC mapCacheDc_ = nullptr;
+    HBITMAP mapCacheBmp_ = nullptr;
+    HGDIOBJ mapCacheOldBmp_ = nullptr;
+    HDC mapSrcDc_ = nullptr;
+    HPEN routeDashPen_ = nullptr;
+    int mapCacheW_ = 0, mapCacheH_ = 0;
+    int mapCacheRelL_ = 0, mapCacheRelT_ = 0;
+    int mapCacheDstW_ = 0, mapCacheDstH_ = 0;
+    bool mapCacheValid_ = false;
 };
 
 } // namespace trainer

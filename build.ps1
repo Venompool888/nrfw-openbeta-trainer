@@ -11,12 +11,14 @@
 # ============================================================================
 param(
     [switch]$Debug,
+    [switch]$CoopDiagnostics,
     [switch]$RebuildAssets,
     [switch]$RebuildWeb,
     [switch]$TestUpgradeCosts,
     [string]$OutputPath = "",
     [switch]$TestToggles,
-    [switch]$TestShortcuts
+    [switch]$TestShortcuts,
+    [switch]$TestClassGrid
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,7 +29,7 @@ $ScriptsDir = Join-Path $RootDir "scripts"
 $ObjDir     = Join-Path $RootDir "obj"
 $DistDir    = Join-Path $RootDir "dist"
 
-$TrainerVersion = "0.3.8"
+$TrainerVersion = "0.3.9"
 $UpdaterApiPath = Join-Path $SrcDir "updater_api.hpp"
 if (Test-Path $UpdaterApiPath) {
     $apiText = Get-Content -LiteralPath $UpdaterApiPath -Raw -Encoding UTF8
@@ -36,6 +38,9 @@ if (Test-Path $UpdaterApiPath) {
     }
 }
 $ExeName    = "NRFW_OpenBeta_Trainer_v$TrainerVersion.exe"
+if ($CoopDiagnostics) {
+    $ExeName = "NRFW_OpenBeta_Trainer_v${TrainerVersion}_coop_trace.exe"
+}
 $OutExe     = if ($OutputPath -ne "") { $OutputPath } else { Join-Path $DistDir $ExeName }
 $StageExe   = Join-Path $ObjDir "NRFW_OpenBeta_Trainer.stage.exe"
 
@@ -107,12 +112,16 @@ function Invoke-TrainerFixture([string]$FixtureName) {
             $TestSources += $optPath
         }
     }
-    if ($FixtureName -eq "shortcut_ui") {
-        $TestSources += @((Join-Path $SrcDir "remote_server.cpp"), (Join-Path $SrcDir "asset_loader.cpp"),
+    $isUiFixture = $FixtureName -in @("shortcut_ui", "class_grid_ui")
+    if ($isUiFixture) {
+        # Test with the same packaged artwork as the desktop app.
+        $UiRes = Join-Path $ObjDir "$FixtureName.res"
+        & $ZigExe rc "/I$SrcDir" "/fo" $UiRes (Join-Path $SrcDir "app.rc")
+        if ($LASTEXITCODE -ne 0) { throw "$FixtureName resource compilation failed ($LASTEXITCODE)" }
+        $TestSources += @($UiRes, (Join-Path $SrcDir "remote_server.cpp"), (Join-Path $SrcDir "asset_loader.cpp"),
                           "-lgdi32", "-lcomctl32", "-ldwmapi", "-luxtheme", "-lmsimg32", "-lwindowscodecs")
     }
-    if ($FixtureName -in @("shortcuts", "shortcut_ui")) {
-        # Both shortcut fixtures link the LAN request handler.
+    if ($isUiFixture -or $FixtureName -eq "shortcuts") {
         $TestSources += @((Join-Path $SrcDir "updater.cpp"), (Join-Path $SrcDir "asset_manifest.cpp"),
                           "-lwinhttp", "-lshell32", "-lws2_32", "-liphlpapi", "-lbcrypt", "-lole32")
     }
@@ -124,7 +133,8 @@ function Invoke-TrainerFixture([string]$FixtureName) {
     if ($LASTEXITCODE -ne 0) { throw "$FixtureName failed ($LASTEXITCODE)" }
 }
 
-if ($TestUpgradeCosts -or $TestToggles -or $TestShortcuts) {
+if ($TestUpgradeCosts -or $TestToggles -or $TestShortcuts -or $TestClassGrid) {
+    if ($TestClassGrid) { Invoke-TrainerFixture "class_grid_ui" }
     if ($TestUpgradeCosts) { Invoke-TrainerFixture "upgrade_costs" }
     if ($TestToggles) { Invoke-TrainerFixture "toggle_lifetime" }
     if ($TestShortcuts) {
@@ -212,6 +222,7 @@ foreach ($optional in @(
 }
 
 $OptFlags = if ($Debug) { @("-O0", "-g") } else { @("-O2", "-s") }
+if ($CoopDiagnostics) { $OptFlags += "-DNRFW_COOP_DIAGNOSTICS" }
 
 $CompileArgs = @(
     "c++",

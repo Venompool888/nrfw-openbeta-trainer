@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-import { TrainerApiClient, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
+import { TrainerApiClient, canEditRealm, frameLabel, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
   ISOLA_MAP_PROJECTION,
@@ -494,7 +494,7 @@ function applyStaticI18n() {
     'NRFW Open Beta Trainer [100% FREE] — MoonKnight (Venompool888)'
   );
   $('appTitle').textContent = t('恶意不息 Open Beta 修改器', 'NRFW Open Beta Trainer');
-  const ver = state.info?.version || state.snapshot?.version || '0.3.8';
+  const ver = state.info?.version || state.snapshot?.version || '0.3.9';
   $('appSubtitle').textContent = t(`LAN Web Studio · v${ver}`, `LAN Web Studio · v${ver}`);
   $('btnLang').textContent = lang === 'en' ? '中文' : 'EN';
   syncSfxButton();
@@ -621,7 +621,7 @@ function renderConnectionPill() {
         ? t('实验性联机', 'Experimental co-op') + ' · P' + s.localPlayer
         : s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
     if (!s.demoMode && !s.writeAllowed && s.statusMessage) tags.unshift(s.statusMessage);
-    if (s.coopAvailable) tags.unshift(s.playerCount + t(' 人', ' active'));
+    if (s.coopAvailable) tags.unshift(s.rosterPending ? t('成员变化中', 'Updating roster') : s.playerCount + t(' 人', ' active'));
     else if (s.pid) tags.unshift(`PID ${s.pid}`);
     if (s.hasVerifiedFrame && s.hasPredictedFrame) tags.push('V+P');
     else if (s.hasVerifiedFrame) tags.push('V');
@@ -760,11 +760,11 @@ function renderQolToggles() {
   if (!grid) return;
   const s = state.snapshot;
   const qol = s?.qol || {};
-  const isSolo = s?.isSoloRealm !== false;
+  const isSolo = canEditRealm(s);
   const soloBadge = $('soloRealmBadge');
   if (soloBadge) {
     soloBadge.textContent = s?.inWorld
-      ? (isSolo ? t('单人离线王国', 'Solo Offline') : t('联机王国 (受限)', 'Online Realm'))
+      ? (isSolo ? t('单人离线王国', 'Solo Offline') : t('世界只读', 'World read only'))
       : '—';
     soloBadge.className = `badge ${s?.inWorld ? (isSolo ? 'badge-green' : 'badge-amber') : 'badge-muted'}`;
   }
@@ -772,9 +772,7 @@ function renderQolToggles() {
   const frag = document.createDocumentFragment();
   for (const def of QOL_TOGGLE_DEFS) {
     const on = Boolean(qol[def.key] ?? s?.toggles?.[def.key]);
-    const avail = qol[def.availKey] !== undefined ? Boolean(qol[def.availKey]) : Boolean(s?.connected && s?.inWorld);
-    const blockedSolo = def.soloOnly && s?.inWorld && !isSolo;
-    const disabled = !on && (!avail || blockedSolo);
+    const disabled = !isSolo || (!on && !qol[def.availKey]);
     const btn = el('button', {
       type: 'button',
       className: `toggle-tile${def.danger ? ' is-danger' : ''}`,
@@ -785,7 +783,7 @@ function renderQolToggles() {
         const next = !on;
         btn.setAttribute('aria-pressed', next ? 'true' : 'false');
         playSfx(next ? 'toggleOn' : 'toggleOff');
-        api.setQol({ [def.key]: next }).catch(() => {});
+        api.setQol({ [def.key]: next, worldRevision: s.worldRevision }).catch(() => {});
       },
     }, [
       el('span', { className: 'toggle-text' }, [
@@ -806,8 +804,9 @@ function renderQolToggles() {
   if (spdBtn) {
     const spdOn = Boolean(qol.speedMultEnabled);
     spdBtn.setAttribute('aria-pressed', spdOn ? 'true' : 'false');
-    spdBtn.disabled = !spdOn && qol.speedMultAvailable === false;
+    spdBtn.disabled = !isSolo || (!spdOn && !qol.speedMultAvailable);
   }
+  if (spdRange) spdRange.disabled = !isSolo || !qol.speedMultAvailable;
   if (spdRange && !state.dirtyInputs.has('rangeSpeedMult') && Number.isFinite(qol.speedMultiplier)) {
     const m = clamp(qol.speedMultiplier, 1.0, 2.5);
     spdRange.value = m.toFixed(1);
@@ -882,7 +881,7 @@ function renderVitalsAndToggles() {
 
   const fb = $('frameBadge');
   if (fb) {
-    if (s.hasVerifiedFrame && s.hasPredictedFrame) { fb.textContent = 'V+P'; fb.className = 'badge badge-green'; }
+    if (s.hasVerifiedFrame && s.hasPredictedFrame) { fb.textContent = frameLabel(s, 'V+P'); fb.className = s.rosterPending ? 'badge badge-amber' : 'badge badge-green'; }
     else if (s.hasVerifiedFrame) { fb.textContent = 'Verified'; fb.className = 'badge badge-amber'; }
     else { fb.textContent = s.inWorld ? 'No Frame' : t('未入世界', 'Not In World'); fb.className = 'badge badge-muted'; }
   }
@@ -1089,11 +1088,18 @@ function renderTimeAndWeatherChips() {
   }
 }
 
+function isCurrentFinleySpot(snapshot, spot) {
+  const f = snapshot?.finley;
+  return snapshot?.inWorld && f?.liveStateResolved &&
+    ((f.state === 1 && spot.kind === 'trapped') ||
+     (f.state === 2 && spot.kind === 'roaming' && spot.index === f.activeSpotIndex));
+}
+
 function renderFinleyAndWorld() {
   const s = state.snapshot;
   const f = s?.finley || {};
   const catSpots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
-  const activeSpot = catSpots.find((sp) => Number(sp.index) === Number(f.activeSpotIndex)) || null;
+  const activeSpot = catSpots.find((sp) => isCurrentFinleySpot(s, sp));
 
   const stInfo = finleyStateLabel(f.state);
   const stBadge = $('finleyStateBadge');
@@ -1124,14 +1130,19 @@ function renderFinleyAndWorld() {
   updateFinleyCountdownVisual();
 
   const btnRestock = $('btnFinleyRestock');
-  if (btnRestock) btnRestock.disabled = !(f.canRestock || s?.vendorsCanRestock || s?.inWorld);
+  const realm = canEditRealm(s);
+  const restock = realm && (f.canRestock || s?.vendorsCanRestock);
+  if (btnRestock) btnRestock.disabled = !restock;
+  $('btnRestockAllWorld').disabled = !restock;
+  $('btnUnlockAllWhispers').disabled = !realm || !s?.whispersCanUnlockAll;
   const btnTp = $('btnFinleyTeleport');
-  if (btnTp) btnTp.disabled = !f.canTeleportTo;
+  if (btnTp) btnTp.disabled = !realm || !f.canTeleportTo;
   const btnRel = $('btnFinleyRelocate');
-  if (btnRel) btnRel.disabled = !f.canRelocate;
+  if (btnRel) btnRel.disabled = !realm || !f.canRelocate;
   const capHint = $('finleyCapHint');
   if (capHint) {
     const notes = [];
+    if (!realm) notes.push(t('世界只读', 'World read only'));
     if (!f.canRelocate) notes.push(t('切点受限', 'Relocate N/A'));
     if (!f.canTeleportTo) notes.push(t('传送受限', 'Teleport N/A'));
     if (f.liveStockReadOnly) notes.push(t('库存只读', 'Stock read-only'));
@@ -1150,12 +1161,13 @@ function renderFinleyAndWorld() {
   $('valRealmTime').textContent = rt.available ? formatHourHHMM(hour) : '--:--';
   $('valTimePhase').textContent = (getLang() === 'en' ? rt.phaseEn : rt.phaseZh) || '—';
   const rHour = $('rangeRealmHour');
+  if (rHour) rHour.disabled = !realm || !rt.writable;
   if (rHour && !state.dirtyInputs.has('rangeRealmHour')) rHour.value = String(hour);
   const pBtn = $('btnTimePause');
   if (pBtn) {
     pBtn.setAttribute('aria-pressed', rt.paused ? 'true' : 'false');
     pBtn.textContent = rt.paused ? t('恢复', 'Resume') : t('暂停', 'Pause');
-    pBtn.disabled = !rt.writable;
+    pBtn.disabled = !realm || !rt.writable;
   }
   for (const ch of document.querySelectorAll('#timePresetChips .time-chip')) {
     const pid = ch.dataset.preset;
@@ -1164,7 +1176,7 @@ function renderFinleyAndWorld() {
                    (pid === 'dusk' && hour >= 16 && hour < 20) ||
                    (pid === 'night' && (hour >= 20 || hour < 4));
     ch.setAttribute('aria-pressed', isNear ? 'true' : 'false');
-    ch.disabled = !rt.writable && s?.inWorld && !s?.demoMode;
+    ch.disabled = !realm || !rt.writable;
   }
 
   const w = s?.weather || {};
@@ -1172,7 +1184,7 @@ function renderFinleyAndWorld() {
   const wDyn = $('btnWeatherDynamic');
   if (wDyn) {
     wDyn.setAttribute('aria-pressed', w.dynamicEnabled ? 'true' : 'false');
-    wDyn.disabled = !w.writable && s?.inWorld && !s?.demoMode;
+    wDyn.disabled = !realm || !w.writable;
   }
   for (const ch of document.querySelectorAll('#weatherPresetChips .weather-chip')) {
     const wp = WEATHER_PRESETS[Number(ch.dataset.wpreset)];
@@ -1181,7 +1193,7 @@ function renderFinleyAndWorld() {
       (w.presetNameZh || '').includes(wp.labelZh.slice(0, 2))
     );
     ch.setAttribute('aria-pressed', active ? 'true' : 'false');
-    ch.disabled = !w.writable && s?.inWorld && !s?.demoMode;
+    ch.disabled = !realm || !w.writable;
   }
 
   const plague = s?.pestilence || {};
@@ -1199,7 +1211,7 @@ function renderFinleyAndWorld() {
   $('danosStatusText').textContent = activeDanos.length > 0
     ? `${activeDanos.length} ${t('项进行中', 'in progress')}: ${getLang() === 'en' ? activeDanos[0].nameEn : activeDanos[0].nameZh}`
     : (danos.length > 0 ? t('全部工程已完成', 'All projects complete') : t('暂无建造工程', 'No active projects'));
-  $('btnDanosFinish').disabled = !s?.danosCanInstantFinish && activeDanos.length === 0;
+  $('btnDanosFinish').disabled = !realm || !s?.danosCanInstantFinish || activeDanos.length === 0;
 }
 
 function renderFinleyOffers() {
@@ -1258,7 +1270,7 @@ function renderMapInsetChips() {
   const fSpots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
   for (const sp of fSpots) {
     if (sp.isUnderground || sp.isInterior || !isOnSurfaceMap(sp.mapU, sp.mapV)) {
-      const active = Number(state.snapshot?.finley?.activeSpotIndex) === Number(sp.index);
+      const active = isCurrentFinleySpot(state.snapshot, sp);
       chips.push(el('button', {
         type: 'button',
         className: `inset-chip is-finley`,
@@ -1316,7 +1328,7 @@ function openMapDetail(pin) {
   } else {
     actions.appendChild(el('button', {
       type: 'button', className: 'btn btn-xs btn-primary', textContent: t('传送低语', 'Warp Here'),
-      disabled: !state.snapshot?.whispersCanTeleport,
+      disabled: !canEditRealm(state.snapshot) || !state.snapshot?.whispersCanTeleport,
       onclick: () => api.teleportWhisper(d.catalogIndex).catch(() => {}),
     }));
   }
@@ -1462,11 +1474,10 @@ function drawIsolaMap(now) {
   // Finley 7 spots + active pulsing beacon
   if (state.mapLayers.finley) {
     const fSpots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
-    const activeIdx = Number(state.snapshot?.finley?.activeSpotIndex);
     for (const sp of fSpots) {
-      if (sp.isUnderground || sp.isInterior || !isOnSurfaceMap(sp.mapU, sp.mapV)) continue;
+      if (sp.kind === 'sacrament_sign' || sp.isUnderground || sp.isInterior || !isOnSurfaceMap(sp.mapU, sp.mapV)) continue;
       const { sx, sy } = toXY(sp.mapU, sp.mapV);
-      const isActive = Number(sp.index) === activeIdx;
+      const isActive = isCurrentFinleySpot(state.snapshot, sp);
       const isHover = state.mapHoveredPin?.type === 'finley' && state.mapHoveredPin?.data?.index === sp.index;
 
       if (isActive) {
@@ -1912,17 +1923,17 @@ function renderPresetsList() {
             const bi = getSelectedBagItem();
             if (!bi) { showToast(t('请先从左侧选择一件装备', 'Select a bag item first'), false); return; }
             try {
-              await api.applyPreset({ id: p.id, refIndex: bi.refIndex, refVersion: bi.refVersion });
+              await api.applyPreset({ id: p.id, ...itemTarget(bi) });
               $('inspectorCard')?.classList.remove('shimmer');
               void $('inspectorCard')?.offsetWidth;
               $('inspectorCard')?.classList.add('shimmer');
-              showToast(t('预设锻造成功', 'Preset forged!'), true);
+              showToast(t('已提交锻造预设，请核对物品', 'Preset requested. Check the item.'), true);
             } catch { /* toast from api */ }
           },
         }),
         el('button', {
           type: 'button', className: 'btn btn-xs btn-tonal-gold', textContent: t('直接刷入', 'Grant New'),
-          onclick: () => api.applyPreset({ id: p.id }).then(() => showToast(t('已发放预设物品', 'Preset granted'), true)).catch(() => {}),
+          onclick: () => api.applyPreset({ id: p.id }).then(() => showToast(t('已请求发放预设物品', 'Preset requested'), true)).catch(() => {}),
         }),
         !p.isBuiltin ? el('button', {
           type: 'button', className: 'btn btn-xs btn-danger', textContent: t('删除', 'Delete'),
@@ -2172,7 +2183,7 @@ function renderUpdatesAndLan() {
   const upd = state.updaterStatus;
   if (upd) {
     const tr = upd.trainer || {}, zh = upd.zhPatch || {};
-    $('trainerVerBadge').textContent = `v${tr.localVersion || state.info?.version || '0.3.8'}`;
+    $('trainerVerBadge').textContent = `v${tr.localVersion || state.info?.version || '0.3.9'}`;
     $('updTrainerLocal').textContent = tr.localVersion || '—';
     $('updTrainerRemote').textContent = tr.remoteVersion || '—';
     $('updTrainerStatus').textContent = tr.statusMessage || (tr.updateAvailable ? t('有新版本可用', 'Update available') : t('已是最新', 'Up to date'));
@@ -2194,18 +2205,21 @@ function renderUpdatesAndLan() {
     const matrix = $('capsMatrix');
     if (matrix) {
       clearEl(matrix);
+      const live = state.snapshot || {};
+      const realm = canEditRealm(live);
       const flags = [
-        [t('F7 免费升级', 'F7 Free Upgrades'), caps.freeUpgradesAvailable],
-        [t('芬利/商人补货', 'Finley Restock'), caps.vendorsCanRestock || caps.finleyCanRestock],
-        [t('芬利换位', 'Finley Relocate'), caps.finleyCanRelocate],
-        [t('传送至芬利', 'Finley Warp'), caps.finleyCanTeleport],
-        [t('解锁低语', 'Whispers Unlock'), caps.whispersCanUnlockAll],
-        [t('低语传送', 'Whispers Warp'), caps.whispersCanTeleport],
-        [t('达诺斯完工', 'Danos Finish'), caps.danosCanInstantFinish],
-        [t('昼夜时间', 'Realm Time'), caps.realmTimeWritable],
-        [t('动态天气', 'Weather'), caps.weatherWritable],
+        [t('F7 免费升级', 'F7 Free Upgrades'), live.freeUpgradesAvailable],
+        [t('芬利/商人补货', 'Finley Restock'), live.vendorsCanRestock || live.finley?.canRestock],
+        [t('芬利换位', 'Finley Relocate'), live.finley?.canRelocate],
+        [t('传送至芬利', 'Finley Warp'), live.finley?.canTeleportTo],
+        [t('解锁低语', 'Whispers Unlock'), live.whispersCanUnlockAll],
+        [t('低语传送', 'Whispers Warp'), live.whispersCanTeleport],
+        [t('达诺斯完工', 'Danos Finish'), live.danosCanInstantFinish],
+        [t('昼夜时间', 'Realm Time'), live.realmTime?.writable],
+        [t('动态天气', 'Weather'), live.weather?.writable],
       ];
-      for (const [label, ok] of flags) {
+      for (const [label, available] of flags) {
+        const ok = realm && available;
         matrix.appendChild(el('span', { className: `badge ${ok ? 'badge-green' : 'badge-muted'}`, textContent: `${ok ? '●' : '○'} ${label}` }));
       }
     }
@@ -2247,16 +2261,17 @@ function buildCommandList() {
   add(gTabs, t('升级与伴侣', 'Updates & Companion'), 'Ctrl+5', 'TAB 5', 'updates lan pin zh 升级 连接 汉化', () => switchTab('updates'));
 
   // Quick Actions
+  const realm = canEditRealm(state.snapshot);
   const gAct = t('常用指令', 'Quick Actions');
-  add(gAct, t('全部商人立即补货 (芬利)', 'Restock Finley & All Vendors'), t('立即刷新芬利与全城商人库存', 'Refresh Finley & town vendor stock now'), 'ACTION', 'restock finley vendor 补货', () => api.restockVendors().catch(() => {}));
-  add(gAct, t('完成达诺斯建造工程', 'Finish Danos Projects'), t('立即完成进行中的达诺斯建造项目', 'Complete active Danos build projects'), 'ACTION', 'danos build 完成 工程', () => api.finishDanos().catch(() => {}));
-  add(gAct, t('解锁全部低语传送点', 'Unlock All Whispers'), t('批量解锁全部活跃低语传送点', 'Unlock all active Whisper fast-travel nodes'), 'ACTION', 'unlock whisper 低语 全开', () => api.unlockAllWhispers().catch(() => {}));
+  if (realm) add(gAct, t('全部商人立即补货 (芬利)', 'Restock Finley & All Vendors'), t('立即刷新芬利与全城商人库存', 'Refresh Finley & town vendor stock now'), 'ACTION', 'restock finley vendor 补货', () => api.restockVendors().catch(() => {}));
+  if (realm) add(gAct, t('完成达诺斯建造工程', 'Finish Danos Projects'), t('立即完成进行中的达诺斯建造项目', 'Complete active Danos build projects'), 'ACTION', 'danos build 完成 工程', () => api.finishDanos().catch(() => {}));
+  if (realm) add(gAct, t('解锁全部低语传送点', 'Unlock All Whispers'), t('批量解锁全部活跃低语传送点', 'Unlock all active Whisper fast-travel nodes'), 'ACTION', 'unlock whisper 低语 全开', () => api.unlockAllWhispers().catch(() => {}));
   add(gAct, t('F9 汉化补丁热重载', 'F9 Hot-Reload Zh-Patch'), t('向运行中的游戏发送 F9 热重载', 'Send F9 hot-reload to running game'), 'F9', 'zh patch reload 汉化 热重载', () => api.hotReloadZhPatch().catch(() => {}));
   add(gAct, t('切换界面语言 (中文 / EN)', 'Toggle Language (ZH / EN)'), '', 'LANG', 'lang english chinese 语言 中英文', () => $('btnLang').click());
-  for (const tp of TIME_PRESETS) {
+  if (realm) for (const tp of TIME_PRESETS) {
     add(gAct, `${t('时间', 'Time')} → ${getLang() === 'en' ? tp.labelEn : tp.labelZh}`, `${tp.hour}:00`, 'TIME', `time ${tp.id} ${tp.labelZh} 时间 昼夜`, () => api.setWorldTime({ preset: tp.id }).catch(() => {}));
   }
-  for (const wp of WEATHER_PRESETS) {
+  if (realm) for (const wp of WEATHER_PRESETS) {
     add(gAct, `${t('天气', 'Weather')} → ${getLang() === 'en' ? wp.labelEn : wp.labelZh}`, wp.key, 'WEATHER', `weather ${wp.key} ${wp.labelZh} 天气`, () => api.setWorldWeather({ preset: wp.id }).catch(() => {}));
   }
 
@@ -2274,7 +2289,7 @@ function buildCommandList() {
     const on = Boolean(state.snapshot?.toggles?.[k]);
     add(gTg, `${lbl} (${on ? 'ON' : 'OFF'})`, hk, hk, `${k} ${lbl} ${hk}`, () => api.setToggles({ [k]: !on }).catch(() => {}));
   }
-  for (const def of QOL_TOGGLE_DEFS) {
+  if (realm) for (const def of QOL_TOGGLE_DEFS) {
     const on = Boolean(state.snapshot?.qol?.[def.key]);
     add(gTg, `${getLang() === 'en' ? def.labelEn : def.labelZh} (${on ? 'ON' : 'OFF'})`, def.hintEn, 'QoL', `${def.key} ${def.labelZh} ${def.labelEn}`, () => api.setQol({ [def.key]: !on }).catch(() => {}));
   }
@@ -2786,8 +2801,7 @@ function bindEvents() {
     if (!bi) return showToast(t('请先从左侧选择一件装备', 'Select a bag item first'), false);
     try {
       await api.forgeItem({
-        refIndex: bi.refIndex,
-        refVersion: bi.refVersion,
+        ...itemTarget(bi),
         level: clamp($('inputForgeLvl').value, 1, 40),
         rarity: clamp($('selectForgeRar').value, 0, 3),
         potentialGemSlots: clamp($('selectForgeSlots').value, 0, 4),
@@ -2797,7 +2811,7 @@ function bindEvents() {
       $('inspectorCard')?.classList.remove('shimmer');
       void $('inspectorCard')?.offsetWidth;
       $('inspectorCard')?.classList.add('shimmer');
-      showToast(t('极品神装锻造完成!', 'God-Roll forged!'), true);
+      showToast(t('已提交锻造请求，请核对物品', 'Forge requested. Check the item.'), true);
     } catch { /* api toast */ }
   });
   $('btnPresetSaveCurrent').addEventListener('click', async () => {
@@ -2932,6 +2946,7 @@ function wireApiEvents() {
   api.on('snapshot', (snap) => {
     if (!state.snapshot || snap.worldRevision !== state.snapshot.worldRevision) {
       closeQtyPopover();
+      if ($('cmdPalette')?.open) $('cmdPalette').close();
       state.selectedBagRef = state.selectedShortcutKey = state.draftForBagRef = null;
       state.draftAffixes = [];
       state.draftFacet = null;
@@ -2945,7 +2960,7 @@ function wireApiEvents() {
         '#btnLevelApply', '#btnLevelMax', '[data-level-delta]', '#btnCerimApply', '[data-cerim-delta]',
         '#btnActiveSet', '#btnActiveMax', '[data-active-delta]', '#btnClassSet', '#btnClassMax',
         '[data-class-delta]', '#btnAllAdd10k', '#btnUnlockAllClasses', '#btnGoldSet', '[data-gold-delta]',
-        '#btnCrucibleSet', '#btnGiveItem', '#btnTransformItem', '#btnAffixApply',
+        '#btnCrucibleSet', '#btnGiveItem', '#btnTransformItem', '#btnAffixApply', '#btnForgeGodRoll',
       ].join(','))) control.disabled = !snap.writeAllowed;
       $('btnScCloseSel').disabled = $('btnScTriggerSel').disabled = $('btnScTriggerNearest').disabled = true;
     }
@@ -2956,6 +2971,7 @@ function wireApiEvents() {
     }
     recordHeroTrail(snap);
     renderConnectionPill();
+    if (state.activeTab === 'updates') renderUpdatesAndLan();
     renderVitalsAndToggles();
     renderClasses();
     renderCurrencyAndRecipes();

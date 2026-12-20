@@ -30,13 +30,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
 #include <limits>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -53,6 +56,9 @@
 #include "shortcut_catalog.hpp"
 #include "theme.hpp"
 #include "trainer_api.hpp"
+#ifdef NRFW_COOP_DIAGNOSTICS
+#include "coop_trace.hpp"
+#endif
 #include "ui_command_palette.hpp"
 #include "ui_finley_world.hpp"
 #include "ui_radar_widget.hpp"
@@ -82,6 +88,217 @@ constexpr wchar_t kActivateExistingMsgName[]     = L"NRFW_OpenBeta_Trainer_Activ
 constexpr wchar_t kQuitForElevationMsgName[]     = L"NRFW_OpenBeta_Trainer_QuitForElevation_v1";
 constexpr UINT    kAppIconResourceId             = 101;
 constexpr UINT    kMsgRemoteLangChanged          = WM_APP + 42;
+constexpr UINT    kMsgRenderFrame                = WM_APP + 43;
+constexpr UINT    kMsgWakeAnim                   = WM_APP + 44;
+
+template <typename EngineT>
+inline uint64_t QueryEngineSnapshotSeq(const EngineT& engine, bool& outSupported) noexcept {
+    if constexpr (requires(const EngineT& e) { { e.GetSnapshotSeq() } -> std::convertible_to<uint64_t>; }) {
+        outSupported = true;
+        return static_cast<uint64_t>(engine.GetSnapshotSeq());
+    } else {
+        outSupported = false;
+        return 0;
+    }
+}
+
+template <typename SnapT>
+inline bool QueryShortcutsRefreshing(const SnapT& snap) noexcept {
+    if constexpr (requires(const SnapT& s) { { s.shortcutsRefreshing } -> std::convertible_to<bool>; }) {
+        return static_cast<bool>(snap.shortcutsRefreshing);
+    } else {
+        return false;
+    }
+}
+
+template <typename SnapT>
+inline uint64_t QueryShortcutsScanSeq(const SnapT& snap) noexcept {
+    if constexpr (requires(const SnapT& s) { { s.shortcutsScanSeq } -> std::convertible_to<uint64_t>; }) {
+        return static_cast<uint64_t>(snap.shortcutsScanSeq);
+    } else {
+        return 0;
+    }
+}
+
+// Lightweight adaptive monitor refresh-rate pacing thread.
+// Locks directly to DWM VSync via DwmFlush() when DWM matches the active monitor's Hz,
+// or uses a drift-compensated CREATE_WAITABLE_TIMER_HIGH_RESOLUTION timer for heterogeneous
+// multi-monitor / RDP / DWM-disabled environments (supports 60/120/144/165/240/360Hz+).
+// Sleeps at low power when idle or minimized and wakes with 0ms latency on UI interaction.
+class AdaptiveFramePacer {
+public:
+    AdaptiveFramePacer() = default;
+    ~AdaptiveFramePacer() { Stop(); }
+    AdaptiveFramePacer(const AdaptiveFramePacer&) = delete;
+    AdaptiveFramePacer& operator=(const AdaptiveFramePacer&) = delete;
+
+    void Start(HWND hwnd, UINT msgId, const DisplayRefreshInfo& info) {
+        Stop();
+        if (!hwnd) return;
+        targetHwnd_ = hwnd;
+        msgId_ = msgId;
+
+        LARGE_INTEGER freq{};
+        if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
+            qpcFreq_ = freq.QuadPart;
+            qpcInvFreq_ = 1.0 / static_cast<double>(freq.QuadPart);
+        } else {
+            qpcFreq_ = 10000000LL;
+            qpcInvFreq_ = 1e-7;
+        }
+
+        wakeEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        constexpr DWORD kHighResFlag = 0x00000002u; // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+        highResTimer_ = CreateWaitableTimerExW(nullptr, nullptr, kHighResFlag, TIMER_ALL_ACCESS);
+        if (!highResTimer_) {
+            highResTimer_ = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+        }
+
+        targetHz_.store(std::clamp(info.hz, 30.0, 500.0), std::memory_order_relaxed);
+        dwmMatchesMonitor_.store(info.dwmMatchesMonitor, std::memory_order_relaxed);
+        framePosted_.store(false, std::memory_order_release);
+        running_.store(true, std::memory_order_release);
+        thread_ = std::thread([this]() { ThreadMain(); });
+    }
+
+    void Stop() {
+        if (running_.exchange(false, std::memory_order_acq_rel)) {
+            if (wakeEvent_) SetEvent(wakeEvent_);
+            if (thread_.joinable()) thread_.join();
+        }
+        if (highResTimer_) {
+            CloseHandle(highResTimer_);
+            highResTimer_ = nullptr;
+        }
+        if (wakeEvent_) {
+            CloseHandle(wakeEvent_);
+            wakeEvent_ = nullptr;
+        }
+        targetHwnd_ = nullptr;
+        framePosted_.store(false, std::memory_order_release);
+    }
+
+    bool IsRunning() const noexcept {
+        return running_.load(std::memory_order_acquire);
+    }
+
+    void UpdateDisplayRefresh(const DisplayRefreshInfo& info) noexcept {
+        targetHz_.store(std::clamp(info.hz, 30.0, 500.0), std::memory_order_relaxed);
+        dwmMatchesMonitor_.store(info.dwmMatchesMonitor, std::memory_order_relaxed);
+        if (wakeEvent_) SetEvent(wakeEvent_);
+    }
+
+    void SetState(bool highHzActive, bool minimized) noexcept {
+        const bool prevHigh = highHzActive_.exchange(highHzActive, std::memory_order_relaxed);
+        const bool prevMin  = minimized_.exchange(minimized, std::memory_order_relaxed);
+        if ((highHzActive && !prevHigh) || (!minimized && prevMin)) {
+            if (wakeEvent_) SetEvent(wakeEvent_);
+        }
+    }
+
+    void WakeNow() noexcept {
+        if (wakeEvent_) SetEvent(wakeEvent_);
+    }
+
+    void AckFrame() noexcept {
+        framePosted_.store(false, std::memory_order_release);
+    }
+
+private:
+    static int64_t QueryQpcNow() noexcept {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        return now.QuadPart;
+    }
+
+    void WaitHighResTicks(int64_t& nextFrameQpc, double hz) noexcept {
+        const int64_t periodQpc = std::max<int64_t>(1, static_cast<int64_t>(std::llround(static_cast<double>(qpcFreq_) / hz)));
+        const int64_t nowQpc = QueryQpcNow();
+        if (nextFrameQpc == 0 || nowQpc > nextFrameQpc + periodQpc * 2) {
+            nextFrameQpc = nowQpc + periodQpc;
+        } else {
+            nextFrameQpc += periodQpc;
+        }
+
+        const int64_t remainQpc = nextFrameQpc - nowQpc;
+        if (remainQpc <= 0) return;
+
+        if (highResTimer_ && wakeEvent_) {
+            const int64_t wait100ns = std::max<int64_t>(1000LL, static_cast<int64_t>(
+                static_cast<double>(remainQpc) * qpcInvFreq_ * 1e7));
+            LARGE_INTEGER due{};
+            due.QuadPart = -wait100ns;
+            if (SetWaitableTimer(highResTimer_, &due, 0, nullptr, nullptr, FALSE)) {
+                HANDLE handles[2] = { wakeEvent_, highResTimer_ };
+                WaitForMultipleObjects(2, handles, FALSE, 50);
+                return;
+            }
+        }
+        const DWORD waitMs = std::max<DWORD>(1u, static_cast<DWORD>(static_cast<double>(remainQpc) * qpcInvFreq_ * 1000.0));
+        if (wakeEvent_) WaitForSingleObject(wakeEvent_, waitMs);
+        else Sleep(waitMs);
+    }
+
+    void ThreadMain() {
+        bool dwmFlushHealthy = true;
+        int dwmFastStreak = 0;
+        int64_t nextFrameQpc = 0;
+
+        while (running_.load(std::memory_order_acquire)) {
+            const bool isMin = minimized_.load(std::memory_order_relaxed);
+            const bool isHigh = !isMin && highHzActive_.load(std::memory_order_relaxed);
+
+            if (!isHigh) {
+                nextFrameQpc = 0;
+                const DWORD idleMs = isMin ? 250u : 50u;
+                if (wakeEvent_) WaitForSingleObject(wakeEvent_, idleMs);
+                else Sleep(idleMs);
+            } else {
+                const double hz = std::clamp(targetHz_.load(std::memory_order_relaxed), 30.0, 500.0);
+                const bool useDwm = dwmFlushHealthy && dwmMatchesMonitor_.load(std::memory_order_relaxed);
+                if (useDwm) {
+                    const int64_t t0 = QueryQpcNow();
+                    const bool ok = DwmFlushSafe();
+                    const int64_t t1 = QueryQpcNow();
+                    const double elapsedMs = static_cast<double>(t1 - t0) * qpcInvFreq_ * 1000.0;
+                    if (!ok || elapsedMs < 0.75) {
+                        if (++dwmFastStreak >= 4) {
+                            dwmFlushHealthy = false;
+                        }
+                        WaitHighResTicks(nextFrameQpc, hz);
+                    } else {
+                        dwmFastStreak = 0;
+                        nextFrameQpc = 0;
+                    }
+                } else {
+                    WaitHighResTicks(nextFrameQpc, hz);
+                }
+            }
+
+            if (!running_.load(std::memory_order_acquire)) break;
+
+            if (!framePosted_.exchange(true, std::memory_order_acq_rel)) {
+                if (!PostMessageW(targetHwnd_, msgId_, 0, 0)) {
+                    framePosted_.store(false, std::memory_order_release);
+                }
+            }
+        }
+    }
+
+    HWND targetHwnd_ = nullptr;
+    UINT msgId_ = kMsgRenderFrame;
+    HANDLE wakeEvent_ = nullptr;
+    HANDLE highResTimer_ = nullptr;
+    std::thread thread_;
+    std::atomic<bool> running_{false};
+    std::atomic<bool> framePosted_{false};
+    std::atomic<bool> highHzActive_{false};
+    std::atomic<bool> minimized_{false};
+    std::atomic<bool> dwmMatchesMonitor_{false};
+    std::atomic<double> targetHz_{60.0};
+    int64_t qpcFreq_ = 10000000LL;
+    double qpcInvFreq_ = 1e-7;
+};
 
 struct CliOptions {
     bool hasEnableRemote = false;
@@ -275,7 +492,7 @@ UINT ClampEffectiveDpiForWorkArea(UINT rawDpi, const RECT& workArea, DWORD style
 }
 
 constexpr UINT_PTR kRefreshTimerId = 1;
-constexpr UINT kRefreshIntervalMs  = 50; // ~20Hz UI sync
+constexpr UINT kWatchdogTimerMs    = 250; // Lightweight modal-loop / fallback watchdog (real pacing is adaptive native Hz)
 
 // Global Hotkey IDs (F1-F7; avoids F8/F9 used by nrfw_zh)
 enum HotkeyId : int {
@@ -286,13 +503,14 @@ enum HotkeyId : int {
     HK_INVISIBLE           = 105,
     HK_INFINITE_DURABILITY = 106,
     HK_FREE_UPGRADES       = 107,
+    HK_QOL_FIRST           = 108,
 };
 
 enum class ActiveTab : int {
     Core      = 0, // 核心与职业
     Finley    = 1, // 芬利与世界
     Items     = 2, // 物品与锻造
-    Shortcuts = 3, // 捷径与雷达
+    Shortcuts = 3, // 小地图
     Updates   = 4, // 升级与伴侣
 };
 
@@ -352,7 +570,8 @@ enum ControlId : int {
     ID_BTN_ACTIVE_ADD10K,
     ID_BTN_ACTIVE_MAX,
 
-    ID_LIST_CLASSES,
+    ID_CLASS_TILE_FIRST,
+    ID_CLASS_TILE_LAST = ID_CLASS_TILE_FIRST + static_cast<int>(kPlayableClassCount) - 1,
     ID_EDIT_CLASS_INSIGHT,
     ID_BTN_CLASS_SET,
     ID_BTN_CLASS_ADD1K,
@@ -481,7 +700,43 @@ enum ControlId : int {
     ID_LAN_BTN_FW_ALLOW,
     ID_LAN_BTN_FW_REMOVE,
     ID_LAN_BTN_MDNS_ANNOUNCE,
+    ID_CORE_BASIC, ID_CORE_EXTRA,
+    ID_MAP_SHORTCUTS, ID_MAP_FINLEY, ID_MAP_MARKERS,
+    ID_MAP_SPOT_FIRST,
+    ID_QOL_FIRST = ID_MAP_SPOT_FIRST + 9,
 };
+
+constexpr std::array<const wchar_t*, 8> kQolKeys{
+    L"Num 1", L"Num 2", L"Num 3", L"Num 4", L"Num 5", L"Num 6", L"Num 7", L"Num 8"
+};
+
+// Game order, top to bottom in each faction. Keep catalog/API order independent.
+constexpr int kClassColumns = 6;
+constexpr int kClassRows = 4;
+struct ClassColumn {
+    uint32_t banner;
+    std::array<int32_t, kClassRows> ids;
+};
+constexpr std::array<ClassColumn, kClassColumns> kClassGrid{{
+    { nrfw::class_art::BornGod,     {  4, 31, 37, 12 } },
+    { nrfw::class_art::Hunters,     { 24, 22, 21,  1 } },
+    { nrfw::class_art::Guards,      { 17, 11, 30, 27 } },
+    { nrfw::class_art::Scuttlers,   { 10,  2,  3, 29 } },
+    { nrfw::class_art::SeveredHand, { 15, 34, 25, 16 } },
+    { nrfw::class_art::Unspoken,    {  8, 40,  7,  9 } },
+}};
+constexpr const ClassCatalogEntry& GridClass(size_t index) noexcept {
+    return *FindPlayableClass(kClassGrid[index / kClassRows].ids[index % kClassRows]);
+}
+static_assert(kClassColumns * kClassRows == kPlayableClassCount);
+static_assert([] {
+    for (const auto& cls : kPlayableClasses) {
+        int matches = 0;
+        for (const auto& col : kClassGrid) matches += std::count(col.ids.begin(), col.ids.end(), cls.classId);
+        if (matches != 1) return false;
+    }
+    return true;
+}(), "Every playable class must have exactly one grid tile");
 
 enum class ButtonStyle {
     Normal,
@@ -493,6 +748,7 @@ enum class ButtonStyle {
     LanPill,
     SearchPill,
     ToggleTile,
+    ClassTile,
     NavTab,
     SubTab,
     InvCatTab,
@@ -504,11 +760,15 @@ struct ButtonMeta {
     std::wstring title;
     nrfw::UiSprite iconNormal = nrfw::UiSprite::Count;
     nrfw::UiSprite iconSelected = nrfw::UiSprite::Count;
+    HWND hwnd = nullptr;
     bool hovered = false;
     bool active = false;
     bool pending = false;
     bool badgeDot = false;
     bool disabled = false;
+    float hoverProgress = 0.0f;
+    float toggleProgress = 0.0f;
+    bool toggleProgressInit = false;
 };
 
 struct UiLayout {
@@ -528,8 +788,6 @@ struct UiLayout {
     RECT vitalsCard{};
     RECT combatStripCard{};
     RECT togglesCard{};
-    RECT qolCard{};
-    std::array<RECT, 8> qolTileRects{};
     RECT levelCard{};
     RECT insightsCard{};
 
@@ -543,15 +801,17 @@ struct UiLayout {
     RECT favStarRc{};
 
     // Tab 3 (2D Radar Compass)
-    RECT radarCardRc{};
+    RECT radarCardRc{}, finderRc{};
 
     RECT hpBarTrack{};
     RECT staminaBarTrack{};
     RECT focusBarTrack{};
 
     RECT activeBanner{};
-    RECT classColHeader{};
-    RECT listFrame{};
+    RECT classBoard{};
+    std::array<RECT, kClassColumns> factionHeaders{};
+    std::array<RECT, kPlayableClassCount> classTiles{};
+    RECT classDetails{};
     RECT levelEditFrame{};
     RECT cerimDivider{};
     RECT cerimHeaderRc{};
@@ -869,6 +1129,27 @@ LRESULT CALLBACK HoverButtonSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     auto* meta = reinterpret_cast<ButtonMeta*>(GetPropW(hwnd, kPropBtnMeta));
 
     switch (msg) {
+        case WM_KEYDOWN: {
+            if (!meta || meta->style != ButtonStyle::ClassTile) break;
+            const int id = GetDlgCtrlID(hwnd);
+            const int row = (id - ID_CLASS_TILE_FIRST) % kClassRows;
+            int target = id;
+            switch (wParam) {
+                case VK_LEFT:  target -= kClassRows; break;
+                case VK_RIGHT: target += kClassRows; break;
+                case VK_UP:    if (row > 0) --target; break;
+                case VK_DOWN:  if (row + 1 < kClassRows) ++target; break;
+                case VK_HOME:  target = ID_CLASS_TILE_FIRST; break;
+                case VK_END:   target = ID_CLASS_TILE_LAST; break;
+                default: return CallWindowProcW(origProc, hwnd, msg, wParam, lParam);
+            }
+            if (target != id && target >= ID_CLASS_TILE_FIRST && target <= ID_CLASS_TILE_LAST) {
+                HWND tile = GetDlgItem(GetParent(hwnd), target);
+                SetFocus(tile);
+                SendMessageW(tile, BM_CLICK, 0, 0);
+            }
+            return 0;
+        }
         case WM_MOUSEMOVE: {
             if (meta && !meta->hovered) {
                 meta->hovered = true;
@@ -878,6 +1159,9 @@ LRESULT CALLBACK HoverButtonSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 tme.hwndTrack = hwnd;
                 TrackMouseEvent(&tme);
                 InvalidateRect(hwnd, nullptr, FALSE);
+                if (HWND root = GetAncestor(hwnd, GA_ROOT)) {
+                    PostMessageW(root, kMsgWakeAnim, 0, 0);
+                }
             }
             break;
         }
@@ -885,6 +1169,9 @@ LRESULT CALLBACK HoverButtonSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (meta && meta->hovered) {
                 meta->hovered = false;
                 InvalidateRect(hwnd, nullptr, FALSE);
+                if (HWND root = GetAncestor(hwnd, GA_ROOT)) {
+                    PostMessageW(root, kMsgWakeAnim, 0, 0);
+                }
             }
             break;
         }
@@ -1235,10 +1522,8 @@ private:
             return;
         }
 
-        HDC hdc = CreateCompatibleDC(targetDc);
-        HBITMAP hBmp = hdc ? CreateCompatibleBitmap(targetDc, w, h) : nullptr;
-        HGDIOBJ oldBmp = (hdc && hBmp) ? SelectObject(hdc, hBmp) : nullptr;
-        HDC drawDc = (hdc && hBmp) ? hdc : targetDc;
+        HDC scratchDc = EnsureItemScratch(targetDc, w, h);
+        HDC drawDc = scratchDc ? scratchDc : targetDc;
 
         RECT local = { 0, 0, w, h };
         FillSolidRect(drawDc, local, kBgCard);
@@ -1302,14 +1587,8 @@ private:
         SelectObject(drawDc, oldBr);
         SelectObject(drawDc, oldPen);
 
-        if (hdc && hBmp) {
-            BitBlt(targetDc, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
-            SelectObject(hdc, oldBmp);
-            DeleteObject(hBmp);
-            DeleteDC(hdc);
-        } else {
-            if (hBmp) DeleteObject(hBmp);
-            if (hdc) DeleteDC(hdc);
+        if (scratchDc) {
+            BitBlt(targetDc, 0, 0, w, h, scratchDc, 0, 0, SRCCOPY);
         }
         EndPaint(hwnd, &ps);
     }
@@ -1470,6 +1749,38 @@ private:
         freeBuf(mainBgDc_,   mainBgBmp_,   mainBgOldBmp_,   mainBgW_,  mainBgH_);
         freeBuf(gridBackDc_, gridBackBmp_, gridBackOldBmp_, gridBufW_, gridBufH_);
         freeBuf(gridBgDc_,   gridBgBmp_,   gridBgOldBmp_,   gridBgW_,  gridBgH_);
+        freeBuf(itemScratchDc_, itemScratchBmp_, itemScratchOldBmp_, itemScratchW_, itemScratchH_);
+        finleyWorldView_.InvalidateCache();
+        radarWidget_.InvalidateCache();
+    }
+
+    HDC EnsureItemScratch(HDC refHdc, int w, int h) noexcept {
+        if (w <= 0 || h <= 0) return nullptr;
+        if (!itemScratchDc_) {
+            itemScratchDc_ = CreateCompatibleDC(refHdc);
+            if (!itemScratchDc_) return nullptr;
+        }
+        if (!itemScratchBmp_ || w > itemScratchW_ || h > itemScratchH_) {
+            const int newW = std::max(w, itemScratchW_);
+            const int newH = std::max(h, itemScratchH_);
+            if (itemScratchOldBmp_) {
+                SelectObject(itemScratchDc_, itemScratchOldBmp_);
+                itemScratchOldBmp_ = nullptr;
+            }
+            if (itemScratchBmp_) {
+                DeleteObject(itemScratchBmp_);
+                itemScratchBmp_ = nullptr;
+            }
+            itemScratchBmp_ = CreateCompatibleBitmap(refHdc, newW, newH);
+            if (!itemScratchBmp_) {
+                itemScratchW_ = itemScratchH_ = 0;
+                return nullptr;
+            }
+            itemScratchOldBmp_ = SelectObject(itemScratchDc_, itemScratchBmp_);
+            itemScratchW_ = newW;
+            itemScratchH_ = newH;
+        }
+        return itemScratchDc_;
     }
 
     bool EnsureMainBuffers(HDC refHdc, int cw, int ch) {
@@ -1547,10 +1858,14 @@ private:
         meta.title = text ? text : L"";
         meta.iconNormal = iconNorm;
         meta.iconSelected = (iconSel != nrfw::UiSprite::Count) ? iconSel : iconNorm;
+        meta.hwnd = btn;
         meta.hovered = false;
         meta.active = false;
         meta.badgeDot = false;
         meta.disabled = false;
+        meta.hoverProgress = 0.0f;
+        meta.toggleProgress = 0.0f;
+        meta.toggleProgressInit = false;
 
         WNDPROC orig = reinterpret_cast<WNDPROC>(
             SetWindowLongPtrW(btn, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(HoverButtonSubclassProc)));
@@ -1715,6 +2030,9 @@ private:
         }
         title += L" v";
         title += nrfw::kTrainerVersion;
+#ifdef NRFW_COOP_DIAGNOSTICS
+        if (!cliOpts_.demoMode) title += T(L" · 联机诊断版", L" · Co-op diagnostics");
+#endif
         if (updaterSnap_.trainer.updateAvailable) {
             title += T(L"（有更新）", L" (Update available)");
         }
@@ -1755,7 +2073,7 @@ private:
         setBtn(ID_TAB_CORE,        hTabCore_,        T(L"核心与职业", L"Core"));
         setBtn(ID_TAB_FINLEY,      hTabFinley_,      T(L"芬利与世界", L"World"));
         setBtn(ID_TAB_ITEMS,       hTabItems_,       T(L"物品与锻造", L"Items"));
-        setBtn(ID_TAB_SHORTCUTS,   hTabShortcuts_,   T(L"捷径与雷达", L"Radar"));
+        setBtn(ID_TAB_SHORTCUTS,   hTabShortcuts_,   T(L"小地图", L"Minimap"));
         setBtn(ID_TAB_UPDATES,     hTabUpdates_,     T(L"升级与伴侣", L"Updates"));
         setBtn(ID_BTN_PRESET_FORGE, hBtnPresetForge_, T(L"锻造选中", L"Forge"));
         setBtn(ID_BTN_PRESET_GIVE,  hBtnPresetGive_,  T(L"生成新件", L"Grant"));
@@ -1765,6 +2083,9 @@ private:
         RefreshPresetsCombo();
 
         // Tab 0
+        setBtn(ID_CORE_BASIC, hCoreBasic_, T(L"生存与锻造 · F1–F7", L"Survival · F1–F7"));
+        setBtn(ID_CORE_EXTRA, hCoreExtra_, T(L"风云 · 小键盘 1–8", L"Extras · Num 1–8"));
+        SyncExtraButtons();
         setBtn(ID_TOGGLE_HP,         hToggleHp_,         T(L"实时锁血",   L"Lock HP"));
         setBtn(ID_TOGGLE_STAMINA,    hToggleStamina_,    T(L"实时锁体力", L"Lock Stamina"));
         setBtn(ID_TOGGLE_FOCUS,      hToggleFocus_,      T(L"无限专注",   L"Infinite Focus"));
@@ -1833,6 +2154,7 @@ private:
         setBtn(ID_BTN_AFFIX_REPLACE,  hBtnAffixReplace_,  T(L"替换上方选中条", L"Replace Selected"));
 
         // Tab 2: Nearby Shortcuts
+        SyncMapButtons();
         setBtn(ID_BTN_SC_REFRESH, hBtnScRefresh_, T(L"立即扫描", L"Scan Now"));
 
         // Tab 3: Updates
@@ -1880,7 +2202,11 @@ private:
         SyncUpdaterButtons();
 
         InvalidateRect(hwnd_, nullptr, FALSE);
-        if (hListClasses_)        InvalidateRect(hListClasses_, nullptr, FALSE);
+        for (size_t i = 0; i < hClassTiles_.size(); ++i) {
+            const auto& cls = GridClass(i);
+            SetWindowTextW(hClassTiles_[i], isEn_ ? cls.nameEn : cls.nameZh);
+            InvalidateRect(hClassTiles_[i], nullptr, FALSE);
+        }
         if (hInvGrid_)            InvalidateRect(hInvGrid_, nullptr, FALSE);
         if (hListCatalogItems_)   InvalidateRect(hListCatalogItems_, nullptr, FALSE);
         if (hListCurAffixes_)     InvalidateRect(hListCurAffixes_, nullptr, FALSE);
@@ -1912,7 +2238,7 @@ private:
         hTabCore_       = CreateCustomButton(hwnd_, ID_TAB_CORE,        L"核心与职业", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabStats);
         hTabFinley_     = CreateCustomButton(hwnd_, ID_TAB_FINLEY,      L"芬利与世界", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabFinley);
         hTabItems_      = CreateCustomButton(hwnd_, ID_TAB_ITEMS,       L"物品与锻造", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabInventory);
-        hTabShortcuts_  = CreateCustomButton(hwnd_, ID_TAB_SHORTCUTS,   L"捷径与雷达", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabShortcuts);
+        hTabShortcuts_  = CreateCustomButton(hwnd_, ID_TAB_SHORTCUTS,   L"小地图", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabShortcuts);
         hTabUpdates_    = CreateCustomButton(hwnd_, ID_TAB_UPDATES,     L"升级与伴侣", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabSettings);
         buttonMeta_[ID_TAB_CORE].active = true;
 
@@ -1945,17 +2271,7 @@ private:
         hBtnActiveAdd10k_   = CreateCustomButton(hwnd_, ID_BTN_ACTIVE_ADD10K, L"+10000", ButtonStyle::Normal);
         hBtnActiveMax_      = CreateCustomButton(hwnd_, ID_BTN_ACTIVE_MAX,    L"设满",   ButtonStyle::Normal);
 
-        hListClasses_ = CreateWindowExW(
-            0, L"LISTBOX", L"",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
-            LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY,
-            0, 0, 10, 10,
-            hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(ID_LIST_CLASSES)), hInst_, nullptr);
-        ApplyDarkControlTheme(hListClasses_);
-        for (size_t i = 0; i < kPlayableClassCount; ++i) {
-            SendMessageW(hListClasses_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(kPlayableClasses[i].nameZh));
-        }
-        SendMessageW(hListClasses_, LB_SETCURSEL, 0, 0);
+        CreateClassTiles();
 
         hEditClassInsight_ = CreateDarkEdit(hwnd_, ID_EDIT_CLASS_INSIGHT, L"10000", ID_BTN_CLASS_SET, true, 6);
         hBtnClassSet_      = CreateCustomButton(hwnd_, ID_BTN_CLASS_SET,     L"设为洞察", ButtonStyle::PrimaryGold);
@@ -1966,14 +2282,19 @@ private:
         hBtnAllAdd10k_     = CreateCustomButton(hwnd_, ID_BTN_ALL_ADD10K,    L"全部职业 +10000 洞察", ButtonStyle::Normal);
         hBtnUnlockAll_     = CreateCustomButton(hwnd_, ID_BTN_UNLOCK_ALL,    L"解锁全部职业发现",     ButtonStyle::Normal);
 
+        hCoreBasic_ = CreateCustomButton(hwnd_, ID_CORE_BASIC, L"生存与锻造 · F1–F7", ButtonStyle::SubTab);
+        hCoreExtra_ = CreateCustomButton(hwnd_, ID_CORE_EXTRA, L"风云 · 小键盘 1–8", ButtonStyle::SubTab);
+        for (int i = 0; i < 8; ++i)
+            hQol_[i] = CreateCustomButton(hwnd_, ID_QOL_FIRST + i, L"", ButtonStyle::ToggleTile, kQolKeys[i]);
         coreControls_ = {
-            hToggleHp_, hToggleStamina_, hToggleFocus_, hToggleInvincible_, hToggleInvisible_, hToggleDurability_, hToggleFreeUpgrades_,
+            hCoreBasic_, hCoreExtra_,
             hEditLevel_, hBtnLevelApply_, hBtnLevelDec1_, hBtnLevelInc1_, hBtnLevelInc5_, hBtnLevelMax_,
             hEditCerimCore_, hBtnCerimApply_, hBtnCerimDec1_, hBtnCerimInc1_, hBtnCerimInc5_, hBtnCerimInc10_,
             hEditActiveInsight_, hBtnActiveSet_, hBtnActiveAdd1k_, hBtnActiveAdd10k_, hBtnActiveMax_,
-            hListClasses_, hEditClassInsight_, hBtnClassSet_, hBtnClassAdd1k_, hBtnClassAdd10k_,
+            hEditClassInsight_, hBtnClassSet_, hBtnClassAdd1k_, hBtnClassAdd10k_,
             hBtnClassMax_, hBtnSelectActive_, hBtnAllAdd10k_, hBtnUnlockAll_
         };
+        coreControls_.insert(coreControls_.end(), hClassTiles_.begin(), hClassTiles_.end());
 
         // ---------------- Tab 1: Authentic Visual Inventory + Inspector/Spawner/Affix ----------------
         hEditGold_      = CreateDarkEdit(hwnd_, ID_EDIT_GOLD,   L"0", ID_BTN_GOLD_SET, true, 5);
@@ -2123,6 +2444,11 @@ private:
         RebuildCatalogAffixFilter();
 
         // ---------------- Tab 2: Nearby Shortcuts Radar ----------------
+        hMapShortcuts_ = CreateCustomButton(hwnd_, ID_MAP_SHORTCUTS, L"捷径", ButtonStyle::SubTab);
+        hMapFinley_ = CreateCustomButton(hwnd_, ID_MAP_FINLEY, L"芬利查找", ButtonStyle::SubTab);
+        hMapMarkers_ = CreateCustomButton(hwnd_, ID_MAP_MARKERS, L"显示捷径", ButtonStyle::SubTab);
+        for (int i = 0; i < 9; ++i)
+            hMapSpots_[i] = CreateCustomButton(hwnd_, ID_MAP_SPOT_FIRST + i, L"", ButtonStyle::SubTab);
         hBtnScCoreOnly_   = CreateCustomButton(hwnd_, ID_BTN_SC_CORE_ONLY,   L"✓ 仅核心捷径", ButtonStyle::SubTab);
         hBtnScClosedOnly_ = CreateCustomButton(hwnd_, ID_BTN_SC_CLOSED_ONLY, L"仅未开启",     ButtonStyle::SubTab);
         buttonMeta_[ID_BTN_SC_CORE_ONLY].active = shortcutCoreOnly_;
@@ -2232,6 +2558,13 @@ private:
             const std::wstring startupBase =
                 moonknight_venompool::provenance::ResolveVerifiedStartupToast(isEn_);
             std::wstring extra;
+#ifdef NRFW_COOP_DIAGNOSTICS
+            if (!cliOpts_.demoMode) {
+                extra += coopTrace_.Start(moonknightEngine_)
+                    ? T(L" | 联机时在本机记录血量与背包变化", L" | Logging local co-op HP and bag changes")
+                    : T(L" | 未能创建联机诊断记录", L" | Could not open co-op diagnostics");
+            }
+#endif
             if (!failedKeys.empty()) {
                 extra += isEn_ ? (L" | Hotkeys in use: " + failedKeys) : (L" | 热键被占用: " + failedKeys);
             }
@@ -2244,16 +2577,20 @@ private:
                 SetToast(startupBase + extra, ownersOk);
             } else {
                 SetToast(startupBase + Tr(isEn_,
-                    L"（热键 F1–F7 · 堆叠物品点击格子改数量）",
-                    L" (Hotkeys F1–F7 · Click stackable tiles to edit qty)"), ownersOk);
+                    L"（热键 F1–F7 · 小键盘 1–8）",
+                    L" (F1–F7 · Num 1–8)"), ownersOk);
             }
         } else {
             SetToast(T(L"内存引擎启动失败，请尝试以与游戏相同的权限运行",
                        L"Failed to start memory engine — try running with the same elevation as the game"), false);
         }
 
-        SetTimer(hwnd_, kRefreshTimerId, kRefreshIntervalMs, nullptr);
+        InitQpcClock();
+        RefreshDisplayRefreshRate(false);
+        framePacer_.Start(hwnd_, kMsgRenderFrame, displayRefresh_);
+        SetTimer(hwnd_, kRefreshTimerId, kWatchdogTimerMs, nullptr);
         PollAllSnapshots();
+        NotifyUiInteraction(0.6);
     }
 
     void SwitchTab(ActiveTab tab) {
@@ -2272,17 +2609,14 @@ private:
         const int showItems = (tab == ActiveTab::Items)     ? SW_SHOW : SW_HIDE;
         const int showSpawn = (tab == ActiveTab::Items && rightMode_ == RightItemsMode::Spawn) ? SW_SHOW : SW_HIDE;
         const int showAffix = (tab == ActiveTab::Items && rightMode_ == RightItemsMode::Affix) ? SW_SHOW : SW_HIDE;
-        const int showSc    = (tab == ActiveTab::Shortcuts) ? SW_SHOW : SW_HIDE;
         const int showUpd   = (tab == ActiveTab::Updates)   ? SW_SHOW : SW_HIDE;
 
         for (HWND h : coreControls_)      if (h) ShowWindow(h, showCore);
+        ShowCorePage(extraPage_);
         for (HWND h : itemBaseControls_)  if (h) ShowWindow(h, showItems);
         for (HWND h : itemSpawnControls_) if (h) ShowWindow(h, showSpawn);
         for (HWND h : itemAffixControls_) if (h) ShowWindow(h, showAffix);
-        for (HWND h : shortcutControls_)  if (h) ShowWindow(h, showSc);
-        if (tab == ActiveTab::Shortcuts && hListShortcuts_ && filteredShortcuts_.empty()) {
-            ShowWindow(hListShortcuts_, SW_HIDE);
-        }
+        SyncMapButtons();
         for (HWND h : updateControls_)    if (h) ShowWindow(h, showUpd);
         if (tab != ActiveTab::Updates) {
             if (hBtnLinkTrainer_) ShowWindow(hBtnLinkTrainer_, SW_HIDE);
@@ -2294,7 +2628,7 @@ private:
         if (tab == ActiveTab::Items) {
             moonknightEngine_.RequestRefreshBag();
             RefreshPresetsCombo();
-        } else if (tab == ActiveTab::Shortcuts) {
+        } else if (tab == ActiveTab::Shortcuts && !findFinley_) {
             moonknightEngine_.RequestRefreshShortcuts();
             RebuildShortcutFilter();
         } else if (tab == ActiveTab::Updates) {
@@ -2309,6 +2643,7 @@ private:
         if (hTabShortcuts_) InvalidateRect(hTabShortcuts_, nullptr, FALSE);
         if (hTabUpdates_)   InvalidateRect(hTabUpdates_, nullptr, FALSE);
         InvalidateRect(hwnd_, nullptr, FALSE);
+        NotifyUiInteraction(0.6);
     }
 
     void SwitchRightItemsMode(RightItemsMode mode) {
@@ -2335,6 +2670,8 @@ private:
             InvalidateRect(hBagCatBtns_[i], nullptr, FALSE);
         }
         gridScrollY_ = 0;
+        gridTargetScrollY_ = 0;
+        gridScrollYf_ = 0.0f;
         RebuildBagFilter();
     }
 
@@ -2343,8 +2680,6 @@ private:
         SendMessageW(hEditCerimCore_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hEditActiveInsight_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hEditClassInsight_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
-        SendMessageW(hListClasses_,       WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.body),     TRUE);
-        SendMessageW(hListClasses_, LB_SETITEMHEIGHT, 0, S(28));
 
         SendMessageW(hEditBagSearch_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.small),    TRUE);
         SendMessageW(hEditGold_,          WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
@@ -2405,8 +2740,37 @@ private:
         return failed;
     }
 
+    // Leave the numeric keypad available to editors and unrelated applications.
+    void SyncNumpad(bool enable) {
+        if (enable == numpadActive_) return;
+        numpadActive_ = enable;
+        std::wstring failed;
+        for (int i = 0; i < 8; ++i) {
+            if (!enable) UnregisterHotKey(hwnd_, HK_QOL_FIRST + i);
+            else if (!RegisterHotKey(hwnd_, HK_QOL_FIRST + i, MOD_NOREPEAT, VK_NUMPAD1 + i)) {
+                if (!failed.empty()) failed += L", ";
+                failed += kQolKeys[i];
+            }
+        }
+        if (!failed.empty()) SetToast(std::wstring(T(L"热键已占用 ", L"Hotkeys in use ")) + failed, false);
+    }
+
+    bool WantsNumpad() const {
+        if (!snapshot_.inWorld || !snapshot_.realmWriteAllowed || !hotkeysRegistered_) return false;
+        HWND fg = GetForegroundWindow();
+        if (fg == hwnd_) {
+            wchar_t cls[32]{};
+            GetClassNameW(GetFocus(), cls, 32);
+            return lstrcmpiW(cls, L"Edit") != 0;
+        }
+        DWORD pid = 0;
+        GetWindowThreadProcessId(fg, &pid);
+        return pid && pid == snapshot_.pid;
+    }
+
     void UnregisterGlobalHotkeys() {
         if (!hotkeysRegistered_ || !hwnd_) return;
+        SyncNumpad(false);
         UnregisterHotKey(hwnd_, HK_LOCK_HP);
         UnregisterHotKey(hwnd_, HK_LOCK_STAMINA);
         UnregisterHotKey(hwnd_, HK_INFINITE_FOCUS);
@@ -2421,6 +2785,9 @@ private:
         if (shutdownDone_) return;
         shutdownDone_ = true;
         cmdPalette_.Destroy();
+#ifdef NRFW_COOP_DIAGNOSTICS
+        coopTrace_.Stop();
+#endif
         moonknightEngine_.RequestStop();
         if (hLanDlg_) {
             DestroyWindow(hLanDlg_);
@@ -2428,6 +2795,7 @@ private:
         }
         remoteServer_.SetLangCallback(nullptr);
         remoteServer_.Stop();
+        framePacer_.Stop();
         if (hwnd_) {
             KillTimer(hwnd_, kRefreshTimerId);
             UnregisterGlobalHotkeys();
@@ -2590,6 +2958,8 @@ private:
 
         int maxScroll = std::max(0, totalH - gh);
         gridScrollY_ = std::clamp(gridScrollY_, 0, maxScroll);
+        gridTargetScrollY_ = std::clamp(gridTargetScrollY_, 0, maxScroll);
+        gridScrollYf_ = std::clamp(gridScrollYf_, 0.0f, static_cast<float>(maxScroll));
 
         SCROLLINFO si{};
         si.cbSize = sizeof(si);
@@ -2772,6 +3142,8 @@ private:
                 }
                 int maxPos = std::max(0, si.nMax - static_cast<int>(si.nPage) + 1);
                 gridScrollY_ = std::clamp(si.nPos, 0, maxPos);
+                gridTargetScrollY_ = gridScrollY_;
+                gridScrollYf_ = static_cast<float>(gridScrollY_);
                 if (gridScrollY_ != oldPos) {
                     HideQuantityPopover();
                     SetScrollPos(hwnd, SB_VERT, gridScrollY_, TRUE);
@@ -2782,18 +3154,17 @@ private:
 
             case WM_MOUSEWHEEL: {
                 int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-                int step = (delta / WHEEL_DELTA) * S(54);
+                int step = static_cast<int>(std::lround(static_cast<double>(delta) / static_cast<double>(WHEEL_DELTA) * static_cast<double>(S(72))));
                 SCROLLINFO si{};
                 si.cbSize = sizeof(si);
                 si.fMask = SIF_ALL;
                 GetScrollInfo(hwnd, SB_VERT, &si);
                 int maxPos = std::max(0, si.nMax - static_cast<int>(si.nPage) + 1);
-                int nextPos = std::clamp(gridScrollY_ - step, 0, maxPos);
-                if (nextPos != gridScrollY_) {
-                    gridScrollY_ = nextPos;
+                int nextTarget = std::clamp(gridTargetScrollY_ - step, 0, maxPos);
+                if (nextTarget != gridTargetScrollY_ || nextTarget != gridScrollY_) {
+                    gridTargetScrollY_ = nextTarget;
                     HideQuantityPopover();
-                    SetScrollPos(hwnd, SB_VERT, gridScrollY_, TRUE);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    NotifyUiInteraction(0.6);
                 }
                 return 0;
             }
@@ -3012,45 +3383,31 @@ private:
             layout_.combatStripCard = { lx, ly, lx + leftW, ly + combatH };
             ly += combatH + vGap;
 
-            const int togglesH = compactH ? S(162) : S(190);
+            // Both pages share one area. Reserve the level editor before sizing rows.
+            const int levelH = contentH >= S(640) ? S(214) : S(178);
+            const int togglesH = contentBottom - ly - vGap - levelH;
             layout_.togglesCard = { lx, ly, lx + leftW, ly + togglesH };
             {
-                const int padX = S(14);
-                const int tileW = leftW - 2 * padX;
-                const std::array tiles{hToggleHp_, hToggleStamina_, hToggleFocus_, hToggleInvincible_,
-                                       hToggleInvisible_, hToggleDurability_, hToggleFreeUpgrades_};
-                const int rows = static_cast<int>(tiles.size());
-                const int rowGap = S(1);
-                const int top = ly + (compactH ? S(28) : S(32));
-                const int span = ly + togglesH - (compactH ? S(16) : S(19)) - top + rowGap;
-                for (int i = 0; i < rows; ++i) {
-                    const int y = top + span * i / rows;
-                    const int bottom = top + span * (i + 1) / rows - rowGap;
-                    MoveWindow(tiles[i], lx + padX, y, tileW, bottom - y, TRUE);
-                }
+                const int pad = S(12), gap = S(6), tabH = S(30);
+                const int tileW = leftW - pad * 2;
+                const int half = (tileW - gap) / 2;
+                MoveWindow(hCoreBasic_, lx + pad, ly + S(8), half, tabH, TRUE);
+                MoveWindow(hCoreExtra_, lx + pad + half + gap, ly + S(8), tileW - half - gap, tabH, TRUE);
+                const int top = ly + S(44);
+                const int span = togglesH - S(68);
+                auto arrange = [&](const auto& tiles) {
+                    const int count = static_cast<int>(tiles.size());
+                    for (int i = 0; i < count; ++i) {
+                        const int y = top + span * i / count;
+                        MoveWindow(tiles[i], lx + pad, y, tileW, top + span * (i+1) / count - S(2) - y, TRUE);
+                    }
+                };
+                arrange(BasicTiles());
+                arrange(hQol_);
             }
             ly += togglesH + vGap;
 
-            // Safe Restorable QoL Toggles Card (2x4 compact owner-draw grid — zero F8/F9!)
-            const int qolH = compactH ? S(88) : S(104);
-            layout_.qolCard = { lx, ly, lx + leftW, ly + qolH };
-            {
-                const int padX = S(12);
-                const int gTop = ly + (compactH ? S(23) : S(26));
-                const int gGap = S(3);
-                const int gColW = (leftW - 2 * padX - gGap) / 2;
-                const int gRowH = (qolH - (compactH ? S(27) : S(31)) - 3 * gGap) / 4;
-                for (int i = 0; i < 8; ++i) {
-                    const int row = i / 2;
-                    const int col = i % 2;
-                    const int tx = lx + padX + col * (gColW + gGap);
-                    const int ty = gTop + row * (gRowH + gGap);
-                    layout_.qolTileRects[static_cast<size_t>(i)] = { tx, ty, tx + gColW, ty + gRowH };
-                }
-            }
-            ly += qolH + vGap;
-
-            layout_.levelCard = { lx, ly, lx + leftW, std::max<LONG>(ly + S(170), contentBottom) };
+            layout_.levelCard = { lx, ly, lx + leftW, contentBottom };
             {
                 const int padX = S(14);
                 const int cardH = static_cast<int>(layout_.levelCard.bottom - layout_.levelCard.top);
@@ -3133,8 +3490,6 @@ private:
                 layout_.activeEditFrame = { arx - wEdit, abBtnY, arx, abBtnY + abBtnH };
                 MoveWindow(hEditActiveInsight_, layout_.activeEditFrame.left + S(3), abBtnY + S(5), wEdit - S(6), abBtnH - S(8), TRUE);
 
-                layout_.classColHeader = { innerL, layout_.activeBanner.bottom + S(8), innerR, layout_.activeBanner.bottom + S(26) };
-
                 const int rowH = S(26);
                 const int batchY = contentBottom - S(10) - rowH;
                 const int selY = batchY - S(7) - rowH;
@@ -3160,11 +3515,7 @@ private:
                 const int wLoc = S(62);
                 MoveWindow(hBtnSelectActive_, innerR - wLoc, selY, wLoc, rowH, TRUE);
 
-                layout_.listFrame = { innerL, layout_.classColHeader.bottom + S(2), innerR, std::max<LONG>(layout_.classColHeader.bottom + S(80), selY - S(8)) };
-                MoveWindow(hListClasses_,
-                           layout_.listFrame.left + 1, layout_.listFrame.top + 1,
-                           (layout_.listFrame.right - layout_.listFrame.left) - 2,
-                           (layout_.listFrame.bottom - layout_.listFrame.top) - 2, TRUE);
+                LayoutClassTiles({ innerL, layout_.activeBanner.bottom, innerR, selY });
             }
         }
 
@@ -3477,7 +3828,11 @@ private:
         {
             const int radarW = std::clamp(totalW * 35 / 100, S(280), S(390));
             const int rGap = S(12);
-            layout_.radarCardRc = { M, contentTop, M + radarW, contentBottom };
+            const int modeW = (radarW - S(12)) / 3;
+            MoveWindow(hMapShortcuts_, M, contentTop, modeW, S(32), TRUE);
+            MoveWindow(hMapFinley_, M + modeW + S(6), contentTop, modeW, S(32), TRUE);
+            MoveWindow(hMapMarkers_, M + 2*(modeW + S(6)), contentTop, modeW, S(32), TRUE);
+            layout_.radarCardRc = { M, contentTop + S(40), M + radarW, contentBottom };
             radarWidget_.SetBounds(layout_.radarCardRc);
 
             const int scL = layout_.radarCardRc.right + rGap;
@@ -3487,6 +3842,15 @@ private:
             const int inR = scR - padX;
             const int rowH = S(26);
 
+            layout_.finderRc = {scL, contentTop, scR, contentBottom};
+            const int spotGap = S(8);
+            const int spotW = (inR - inL - spotGap) / 2;
+            const int spotH = std::clamp((contentBottom - contentTop - S(262)) / 5, S(36), S(62));
+            const int spotTop = contentBottom - S(14) - 5 * spotH - 4 * spotGap;
+            MoveWindow(hMapSpots_[0], inL, spotTop, inR - inL, spotH, TRUE);
+            for (int i = 0; i < 8; ++i)
+                MoveWindow(hMapSpots_[i+1], inL + (i%2)*(spotW + spotGap),
+                           spotTop + (1+i/2)*(spotH + spotGap), spotW, spotH, TRUE);
             const int filterH = S(106);
             layout_.shortcutFilterCard = { scL, contentTop, scR, contentTop + filterH };
             {
@@ -4134,6 +4498,19 @@ private:
             nearLabel += distBuf;
         }
         SetButtonTitleAndEnabled(ID_BTN_SC_TRIGGER_NEAREST, hBtnScTriggerNearest_, nearLabel, nearestClosed != nullptr);
+
+        if (hBtnScRefresh_) {
+            const bool scRefreshing = QueryShortcutsRefreshing(snapshot_);
+            auto itRef = buttonMeta_.find(ID_BTN_SC_REFRESH);
+            if (itRef != buttonMeta_.end() && itRef->second.pending != scRefreshing) {
+                itRef->second.pending = scRefreshing;
+                InvalidateRect(hBtnScRefresh_, nullptr, FALSE);
+            }
+            SetButtonTitleAndEnabled(
+                ID_BTN_SC_REFRESH, hBtnScRefresh_,
+                scRefreshing ? T(L"扫描中...", L"Scanning...") : T(L"立即扫描", L"Scan Now"),
+                true);
+        }
     }
 
     void RememberShortcutSelection() {
@@ -4205,12 +4582,25 @@ private:
             }
         }
         if (selectFirst && keepSel < 0 && !filteredShortcuts_.empty()) keepSel = 0;
-        SendMessageW(hListShortcuts_, LB_SETCOUNT, static_cast<WPARAM>(filteredShortcuts_.size()), 0);
-        SendMessageW(hListShortcuts_, LB_SETCURSEL, static_cast<WPARAM>(keepSel), 0);
+        if (hListShortcuts_) {
+            const LRESULT prevCount = SendMessageW(hListShortcuts_, LB_GETCOUNT, 0, 0);
+            const LRESULT prevSel   = SendMessageW(hListShortcuts_, LB_GETCURSEL, 0, 0);
+            const WPARAM newCount = static_cast<WPARAM>(filteredShortcuts_.size());
+            if (prevCount != static_cast<LRESULT>(newCount)) {
+                SendMessageW(hListShortcuts_, LB_SETCOUNT, newCount, 0);
+                SendMessageW(hListShortcuts_, LB_SETCURSEL, static_cast<WPARAM>(keepSel), 0);
+            } else if (prevSel != keepSel) {
+                SendMessageW(hListShortcuts_, LB_SETCURSEL, static_cast<WPARAM>(keepSel), 0);
+            }
+        }
         RememberShortcutSelection();
 
-        if (activeTab_ == ActiveTab::Shortcuts && hListShortcuts_) {
-            ShowWindow(hListShortcuts_, filteredShortcuts_.empty() ? SW_HIDE : SW_SHOW);
+        if (activeTab_ == ActiveTab::Shortcuts && !findFinley_ && hListShortcuts_) {
+            const bool wantShow = !filteredShortcuts_.empty();
+            const bool curShow = (IsWindowVisible(hListShortcuts_) != FALSE);
+            if (wantShow != curShow) {
+                ShowWindow(hListShortcuts_, wantShow ? SW_SHOW : SW_HIDE);
+            }
         }
         SyncShortcutButtons();
         if (activeTab_ == ActiveTab::Shortcuts) {
@@ -4241,20 +4631,73 @@ private:
         }
     }
 
-    int32_t GetSelectedClassId() const {
-        LRESULT sel = SendMessageW(hListClasses_, LB_GETCURSEL, 0, 0);
-        if (sel < 0 || static_cast<size_t>(sel) >= kPlayableClassCount) return kPlayableClasses[0].classId;
-        return kPlayableClasses[static_cast<size_t>(sel)].classId;
+    // One tab stop for the whole grid. The arrow keys move within it.
+    void SetClassTabStop(size_t index, bool enabled) {
+        HWND tile = hClassTiles_[index];
+        const auto style = GetWindowLongPtrW(tile, GWL_STYLE);
+        SetWindowLongPtrW(tile, GWL_STYLE, enabled ? style | WS_TABSTOP : style & ~WS_TABSTOP);
     }
 
-    void SelectClassInList(int32_t classId) {
+    void CreateClassTiles() {
         for (size_t i = 0; i < kPlayableClassCount; ++i) {
-            if (kPlayableClasses[i].classId == classId) {
-                SendMessageW(hListClasses_, LB_SETCURSEL, static_cast<WPARAM>(i), 0);
-                InvalidateRect(hListClasses_, nullptr, FALSE);
-                break;
+            const auto& cls = GridClass(i);
+            hClassTiles_[i] = CreateCustomButton(hwnd_, ID_CLASS_TILE_FIRST + static_cast<int>(i),
+                                                 isEn_ ? cls.nameEn : cls.nameZh, ButtonStyle::ClassTile);
+            if (i != selectedClassIndex_) SetClassTabStop(i, false);
+        }
+    }
+
+    void LayoutClassTiles(const RECT& area) {
+        const int width = area.right - area.left;
+        const int height = area.bottom - area.top - S(16);
+        const int artWidth = std::min(width * 32 / 100, height * 2 / 3);
+        const int spanX = width - artWidth;
+        const int headerH = std::min(height / 4, spanX / kClassColumns * 4 / 5 + S(24));
+        const int top = area.top + S(8) + headerH;
+        const int spanY = height - headerH;
+        layout_.classBoard = { area.left, area.top + S(8), area.left + spanX, area.bottom - S(8) };
+        layout_.classDetails = { area.left + spanX, area.top + S(8), area.right, area.bottom - S(8) };
+        for (int col = 0; col < kClassColumns; ++col) {
+            const int x = area.left + col * spanX / kClassColumns;
+            const int right = area.left + (col + 1) * spanX / kClassColumns;
+            layout_.factionHeaders[col] = { x, layout_.classBoard.top, right, top };
+            for (int row = 0; row < kClassRows; ++row) {
+                const int index = col * kClassRows + row;
+                const int y = top + row * spanY / kClassRows;
+                const int bottom = top + (row + 1) * spanY / kClassRows;
+                layout_.classTiles[index] = { x, y, right, bottom };
+                MoveWindow(hClassTiles_[index], x, y, right - x, bottom - y, TRUE);
             }
         }
+    }
+
+    int32_t GetSelectedClassId() const {
+        return GridClass(selectedClassIndex_).classId;
+    }
+
+    void SelectClassTile(size_t index) {
+        if (index != selectedClassIndex_) {
+            SetClassTabStop(selectedClassIndex_, false);
+            InvalidateRect(hClassTiles_[selectedClassIndex_], nullptr, FALSE);
+            selectedClassIndex_ = index;
+            SetClassTabStop(index, true);
+            InvalidateRect(hClassTiles_[index], nullptr, FALSE);
+            InvalidateRect(hwnd_, &layout_.classDetails, FALSE);
+        }
+        classSelectionInitialized_ = snapshot_.inWorld;
+        const auto* entry = snapshot_.FindClassInsight(GetSelectedClassId());
+        const auto value = snapshot_.inWorld && entry && entry->valid
+            ? std::to_wstring(entry->currentPoints) : L"";
+        SetWindowTextW(hEditClassInsight_, value.c_str());
+    }
+
+    bool SelectActiveClass() {
+        for (size_t i = 0; i < kPlayableClassCount; ++i) {
+            if (GridClass(i).classId != snapshot_.activeClassId) continue;
+            SelectClassTile(i);
+            return true;
+        }
+        return false;
     }
 
     void SyncToggleButtonStates(const nrfw::LiveSnapshot& snap) {
@@ -4281,7 +4724,7 @@ private:
                 ? T(L"正在核验，再按一次取消", L"Checking realm. Press to cancel.")
                 : T(L"装备升级、附魔与达诺斯建造免费", L"Free upgrades, enchants & projects");
         SetButtonTitleAndEnabled(ID_TOGGLE_FREE_UPGRADES, hToggleFreeUpgrades_, costTitle,
-                                 snap.freeUpgradesAvailable || snap.freeUpgrades || snap.freeUpgradesStarting);
+                                 snap.realmWriteAllowed && (snap.freeUpgradesAvailable || snap.freeUpgrades || snap.freeUpgradesStarting));
     }
 
     void SyncUpdaterButtons() {
@@ -4348,32 +4791,290 @@ private:
         LayoutUpdaterActionButtons();
     }
 
-    bool HasClassListChanged(const nrfw::LiveSnapshot& a, const nrfw::LiveSnapshot& b) const noexcept {
-        if (a.inWorld != b.inWorld || a.activeClassId != b.activeClassId) return true;
-        for (const auto& entry : kPlayableClasses) {
-            const auto* ca = a.FindClassInsight(entry.classId);
-            const auto* cb = b.FindClassInsight(entry.classId);
-            if (!ca && !cb) continue;
-            if (!ca || !cb) return true;
-            if (ca->valid != cb->valid || ca->discovered != cb->discovered ||
-                ca->currentPoints != cb->currentPoints || ca->totalPoints != cb->totalPoints) {
-                return true;
+    void RefreshClassGrid(const nrfw::LiveSnapshot& next) {
+        for (size_t i = 0; i < kPlayableClassCount; ++i) {
+            const int id = GridClass(i).classId;
+            const auto* prev = snapshot_.FindClassInsight(id);
+            const auto* curr = next.FindClassInsight(id);
+            const bool had = snapshot_.inWorld && prev && prev->valid;
+            const bool has = next.inWorld && curr && curr->valid;
+            const bool tileChanged = had != has || (had && has &&
+                (prev->discovered != curr->discovered || prev->currentPoints != curr->currentPoints));
+            if (tileChanged && activeTab_ == ActiveTab::Core) InvalidateRect(hClassTiles_[i], nullptr, FALSE);
+            if (i != selectedClassIndex_) continue;
+            if (!had && has && GetFocus() != hEditClassInsight_ && GetWindowTextLengthW(hEditClassInsight_) == 0) {
+                SetWindowTextW(hEditClassInsight_, std::to_wstring(curr->currentPoints).c_str());
+            }
+            const bool equippedChanged = (snapshot_.inWorld && snapshot_.activeClassId == id) !=
+                                         (next.inWorld && next.activeClassId == id);
+            if (activeTab_ == ActiveTab::Core && (tileChanged || equippedChanged ||
+                (had && has && prev->totalPoints != curr->totalPoints))) {
+                InvalidateRect(hwnd_, &layout_.classDetails, FALSE);
             }
         }
-        return false;
     }
 
-    void PollAllSnapshots() {
-        const bool minimized = (hwnd_ && IsIconic(hwnd_) != FALSE);
-        if (minimized) {
-            if ((++minimizedTickCounter_ & 3u) != 0u) {
-                return; // throttle to ~5Hz while minimized
+    void InitQpcClock() noexcept {
+        LARGE_INTEGER freq{};
+        if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
+            qpcInvFreq_ = 1.0 / static_cast<double>(freq.QuadPart);
+        } else {
+            qpcInvFreq_ = 1e-7;
+        }
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        qpcStart_ = now.QuadPart;
+        lastFrameQpcSec_ = 0.0;
+    }
+
+    double NowQpcSeconds() const noexcept {
+        if (qpcStart_ == 0) return 0.0;
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        return static_cast<double>(now.QuadPart - qpcStart_) * qpcInvFreq_;
+    }
+
+    void RefreshDisplayRefreshRate(bool invalidateVitals = true) noexcept {
+        const DisplayRefreshInfo next = QueryWindowRefreshRate(hwnd_);
+        const bool hzChanged = std::fabs(next.hz - displayRefresh_.hz) > 0.25 ||
+                               next.dwmMatchesMonitor != displayRefresh_.dwmMatchesMonitor;
+        displayRefresh_ = next;
+        lastMonitor_ = next.monitor;
+        if (hzChanged) {
+            framePacer_.UpdateDisplayRefresh(displayRefresh_);
+            if (invalidateVitals && hwnd_ && activeTab_ == ActiveTab::Core) {
+                InvalidateRect(hwnd_, &layout_.vitalsCard, FALSE);
             }
+        }
+    }
+
+    void NotifyUiInteraction(double burstSec = 0.55) noexcept {
+        const double nowSec = NowQpcSeconds();
+        animBurstUntilSec_ = std::max(animBurstUntilSec_, nowSec + burstSec);
+        UpdatePacerState(nowSec);
+    }
+
+    void UpdatePacerState(double nowSec) noexcept {
+        const bool minimized = (hwnd_ && IsIconic(hwnd_) != FALSE);
+        const bool liveVisual = snapshot_.inWorld || snapshot_.demoMode || cliOpts_.demoMode;
+        const bool finleyActive = (activeTab_ == ActiveTab::Finley) &&
+            (liveVisual || finleyWorldView_.IsMapMotionActive() ||
+             finleyWorldView_.IsOffersScrollActive() || finleyWorldView_.IsDragging());
+        const bool radarActive = (activeTab_ == ActiveTab::Shortcuts) && liveVisual;
+        const bool highHz = !minimized &&
+            (nowSec < animBurstUntilSec_ ||
+             finleyActive ||
+             radarActive ||
+             hasActiveTrailAnim_ ||
+             hasActiveGridScroll_ ||
+             hasActiveButtonAnim_);
+        framePacer_.SetState(highHz, minimized);
+    }
+
+    void StepAnimations(float dt, double nowSec) {
+        animSeconds_ += static_cast<double>(dt);
+
+        // 1. Frame-rate-independent vital damage-delta trail easing
+        auto updateTrail = [&](float cur, float maxVal, float& trail, float& holdSec) -> bool {
+            const float target = (snapshot_.inWorld && maxVal > 0.0f) ? std::clamp(cur / maxVal, 0.0f, 1.0f) : 0.0f;
+            if (target >= trail) {
+                const bool changed = (std::fabs(trail - target) > 0.001f);
+                trail = target;
+                holdSec = 0.0f;
+                return changed;
+            }
+            if (holdSec < 0.28f) {
+                holdSec += dt;
+                return true;
+            }
+            const float diff = trail - target;
+            if (diff < 0.002f) {
+                trail = target;
+                return true;
+            }
+            trail = target + diff * std::exp(-4.8f * dt);
+            return true;
+        };
+        const bool tHp  = updateTrail(snapshot_.hp, snapshot_.maxHp, hpTrailRatio_, hpTrailHoldSec_);
+        const bool tSta = updateTrail(snapshot_.stamina, snapshot_.maxStamina, staminaTrailRatio_, staminaTrailHoldSec_);
+        const bool tFoc = updateTrail(snapshot_.focus, snapshot_.maxFocus, focusTrailRatio_, focusTrailHoldSec_);
+        hasActiveTrailAnim_ = tHp || tSta || tFoc;
+        if (hasActiveTrailAnim_ && activeTab_ == ActiveTab::Core && hwnd_) {
+            InvalidateRect(hwnd_, &layout_.vitalsCard, FALSE);
+        }
+
+        // 2. Smooth high-Hz inventory grid scrolling
+        hasActiveGridScroll_ = false;
+        if (activeTab_ == ActiveTab::Items && hInvGrid_) {
+            const float diff = static_cast<float>(gridTargetScrollY_) - gridScrollYf_;
+            if (std::fabs(diff) > 0.35f) {
+                const float k = 1.0f - std::exp(-18.0f * dt);
+                gridScrollYf_ += diff * k;
+                hasActiveGridScroll_ = true;
+            } else if (std::fabs(diff) > 0.001f) {
+                gridScrollYf_ = static_cast<float>(gridTargetScrollY_);
+            }
+            const int nextScroll = static_cast<int>(std::lround(gridScrollYf_));
+            if (nextScroll != gridScrollY_) {
+                gridScrollY_ = nextScroll;
+                SetScrollPos(hInvGrid_, SB_VERT, gridScrollY_, TRUE);
+                InvalidateRect(hInvGrid_, nullptr, FALSE);
+            }
+        }
+
+        // 3. Smooth hover & toggle switch knob easing for visible buttons
+        hasActiveButtonAnim_ = false;
+        const float btnAlpha = 1.0f - std::exp(-18.0f * dt);
+        for (auto& kv : buttonMeta_) {
+            auto& meta = kv.second;
+            if (!meta.hwnd || !IsWindowVisible(meta.hwnd)) {
+                meta.hoverProgress = meta.hovered ? 1.0f : 0.0f;
+                meta.toggleProgress = meta.active ? 1.0f : 0.0f;
+                meta.toggleProgressInit = true;
+                continue;
+            }
+            bool btnDirty = false;
+            const float targetHover = (meta.hovered && !meta.disabled) ? 1.0f : 0.0f;
+            if (std::fabs(targetHover - meta.hoverProgress) > 0.008f) {
+                meta.hoverProgress += (targetHover - meta.hoverProgress) * btnAlpha;
+                if (std::fabs(targetHover - meta.hoverProgress) <= 0.008f) {
+                    meta.hoverProgress = targetHover;
+                } else {
+                    hasActiveButtonAnim_ = true;
+                }
+                btnDirty = true;
+            } else if (meta.hoverProgress != targetHover) {
+                meta.hoverProgress = targetHover;
+                btnDirty = true;
+            }
+
+            if (meta.style == ButtonStyle::ToggleTile) {
+                const float targetToggle = meta.active ? 1.0f : 0.0f;
+                if (!meta.toggleProgressInit) {
+                    meta.toggleProgress = targetToggle;
+                    meta.toggleProgressInit = true;
+                } else if (std::fabs(targetToggle - meta.toggleProgress) > 0.008f) {
+                    meta.toggleProgress += (targetToggle - meta.toggleProgress) * btnAlpha;
+                    if (std::fabs(targetToggle - meta.toggleProgress) <= 0.008f) {
+                        meta.toggleProgress = targetToggle;
+                    } else {
+                        hasActiveButtonAnim_ = true;
+                    }
+                    btnDirty = true;
+                } else if (meta.toggleProgress != targetToggle) {
+                    meta.toggleProgress = targetToggle;
+                    btnDirty = true;
+                }
+            }
+            if (btnDirty) {
+                InvalidateRect(meta.hwnd, nullptr, FALSE);
+            }
+        }
+
+        // 4. Tab-specific continuous high-Hz animations (strict sub-rect invalidation!)
+        const bool liveVisual = snapshot_.inWorld || snapshot_.demoMode || cliOpts_.demoMode;
+        if (activeTab_ == ActiveTab::Finley) {
+            bool mapDirty = false;
+            bool offersDirty = false;
+            finleyWorldView_.StepAnimation(dt, mapDirty, offersDirty);
+            const RECT& mapRc = finleyWorldView_.GetMapCanvasRect();
+            const bool mapRectReady = (mapRc.right > mapRc.left && mapRc.bottom > mapRc.top);
+            if (mapDirty || liveVisual) {
+                InvalidateRect(hwnd_, mapRectReady ? &mapRc : &layout_.finleyAreaRc, FALSE);
+            }
+            if (offersDirty) {
+                const RECT& offRc = finleyWorldView_.GetOffersListRect();
+                if (offRc.right > offRc.left && offRc.bottom > offRc.top) {
+                    InvalidateRect(hwnd_, &offRc, FALSE);
+                } else {
+                    InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
+                }
+            }
+        } else if (activeTab_ == ActiveTab::Shortcuts) {
+            if (liveVisual) {
+                InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
+            }
+        }
+
+        // 5. Status pill live breathing pulse (native Hz when active, low-power when idle)
+        if (liveVisual && hwnd_) {
+            if (nowSec - lastStatusPulseSec_ >= 0.032 || nowSec < animBurstUntilSec_ ||
+                activeTab_ == ActiveTab::Finley || activeTab_ == ActiveTab::Shortcuts) {
+                lastStatusPulseSec_ = nowSec;
+                InvalidateRect(hwnd_, &layout_.statusPill, FALSE);
+            }
+        }
+    }
+
+    void OnRenderFrame() {
+        if (!hwnd_ || shutdownDone_) return;
+        SyncNumpad(WantsNumpad());
+
+        const double nowSec = NowQpcSeconds();
+        const float dt = (lastFrameQpcSec_ > 0.0)
+            ? std::clamp(static_cast<float>(nowSec - lastFrameQpcSec_), 0.0005f, 0.05f)
+            : static_cast<float>(1.0 / std::max(30.0, displayRefresh_.hz));
+        lastFrameQpcSec_ = nowSec;
+
+        const bool minimized = (IsIconic(hwnd_) != FALSE);
+        if (minimized) {
+            if (nowSec - lastSnapshotPollSec_ >= 0.22) {
+                PollAllSnapshots(false);
+                lastSnapshotPollSec_ = nowSec;
+            }
+            UpdatePacerState(nowSec);
+            return;
+        }
+
+        // Decouple engine snapshot polling (worker runs at 60Hz) from high-Hz UI rendering (up to 360Hz+)
+        bool seqSupported = false;
+        const uint64_t curSeq = QueryEngineSnapshotSeq(moonknightEngine_, seqSupported);
+        const bool engineDirty = seqSupported
+            ? (curSeq != lastEngineSnapshotSeq_ && (nowSec - lastSnapshotPollSec_) >= 0.014)
+            : ((nowSec - lastSnapshotPollSec_) >= ((snapshot_.inWorld || activeTab_ == ActiveTab::Shortcuts) ? 0.016 : 0.050));
+        const bool updaterDue = (nowSec - lastUpdaterPollSec_) >= 0.20;
+        if (engineDirty || updaterDue) {
+            if (seqSupported && engineDirty) {
+                lastEngineSnapshotSeq_ = curSeq;
+            }
+            PollAllSnapshots(updaterDue);
+            if (engineDirty) lastSnapshotPollSec_ = nowSec;
+            if (updaterDue)  lastUpdaterPollSec_ = nowSec;
+        }
+
+        StepAnimations(dt, nowSec);
+        UpdatePacerState(nowSec);
+
+        // With WS_CLIPCHILDREN the parent cannot paint the space occupied by
+        // controls. Finish pending child paints before another radar/map tick
+        // can dirty the parent again. Do not invalidate clean controls.
+        RedrawWindow(hwnd_, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
+    }
+
+    void PollAllSnapshots(bool includeUpdater = true) {
+        const bool minimized = (hwnd_ && IsIconic(hwnd_) != FALSE);
+        if (minimized && includeUpdater) {
+            if ((++minimizedTickCounter_ & 3u) != 0u) {
+                return; // throttle while minimized
+            }
+        }
+
+        bool seqSupported = false;
+        const uint64_t curEngineSeq = QueryEngineSnapshotSeq(moonknightEngine_, seqSupported);
+        if (seqSupported) {
+            lastEngineSnapshotSeq_ = curEngineSeq;
         }
 
         nrfw::LiveSnapshot next = moonknightEngine_.GetSnapshot();
         const bool worldChanged = next.worldRevision != snapshot_.worldRevision;
         if (worldChanged) {
+            findSpot_ = -1;
+            lastObservedFinleySpot_ = -99;
+            finleyWorldView_.SelectFinleySpot(-1);
+            if (finleyWorldView_.IsDragging() && GetCapture() == hwnd_) ReleaseCapture();
+            finleyWorldView_.ResetSessionControls();
+            if (cmdPalette_.IsOpen()) cmdPalette_.Close();
+            SyncMapButtons();
             HideQuantityPopover();
             selectedBagRef_ = {};
             workingAffixes_.clear();
@@ -4382,7 +5083,7 @@ private:
             selectedShortcutGuid_ = 0;
             selectedShortcutEntIdx_ = -1;
             lastSyncedGold_ = lastSyncedCrucible_ = lastSyncedCerimCore_ = -1;
-            levelAutoSynced_ = activeClassAutoSelected_ = false;
+            levelAutoSynced_ = classSelectionInitialized_ = false;
             // A focused editor must not retain a previous character's amount.
             for (HWND edit : {hEditLevel_, hEditCerimCore_, hEditActiveInsight_, hEditClassInsight_,
                               hEditGold_, hEditSilver_, hEditCopper_, hEditCrucible_}) {
@@ -4419,17 +5120,6 @@ private:
                     SetWindowTextW(hEditLevel_, std::to_wstring(next.level).c_str());
                     levelAutoSynced_ = true;
                 }
-                if (!activeClassAutoSelected_ && next.activeClassId > 0) {
-                    if (FindPlayableClass(next.activeClassId)) {
-                        SelectClassInList(next.activeClassId);
-                        if (const auto* entry = next.FindClassInsight(next.activeClassId); entry && entry->valid) {
-                            if (GetFocus() != hEditClassInsight_) {
-                                SetWindowTextW(hEditClassInsight_, std::to_wstring(entry->currentPoints).c_str());
-                            }
-                        }
-                        activeClassAutoSelected_ = true;
-                    }
-                }
             }
             HWND focused = GetFocus();
             const int32_t safeGold = std::max<int32_t>(0, next.gold);
@@ -4462,7 +5152,7 @@ private:
             }
         } else {
             levelAutoSynced_ = false;
-            activeClassAutoSelected_ = false;
+            classSelectionInitialized_ = false;
             lastSyncedGold_ = -1;
             lastSyncedCrucible_ = -1;
             lastSyncedCerimCore_ = -1;
@@ -4501,6 +5191,52 @@ private:
             (q10(next.focus) != q10(snapshot_.focus)) ||
             (q10(next.maxFocus) != q10(snapshot_.maxFocus));
 
+        const bool combatChanged =
+            (next.inWorld != snapshot_.inWorld) ||
+            (next.combat.available != snapshot_.combat.available) ||
+            (q10(next.combat.armor) != q10(snapshot_.combat.armor)) ||
+            (q10(next.combat.damageReduction) != q10(snapshot_.combat.damageReduction)) ||
+            (q10(next.combat.poise) != q10(snapshot_.combat.poise)) ||
+            (q10(next.combat.maxPoise) != q10(snapshot_.combat.maxPoise)) ||
+            (q10(next.combat.equipLoadRatio * 100.0f) != q10(snapshot_.combat.equipLoadRatio * 100.0f)) ||
+            (next.combat.weightClass != snapshot_.combat.weightClass) ||
+            (next.combat.weightClassValid != snapshot_.combat.weightClassValid) ||
+            (q10(next.combat.critChancePct) != q10(snapshot_.combat.critChancePct)) ||
+            (q10(next.combat.critMultiplier * 10.0f) != q10(snapshot_.combat.critMultiplier * 10.0f)) ||
+            (next.qol.infinitePoise != snapshot_.qol.infinitePoise);
+
+        const bool qolChanged =
+            (next.qol.infinitePoise != snapshot_.qol.infinitePoise) ||
+            (next.qol.infinitePoiseAvailable != snapshot_.qol.infinitePoiseAvailable) ||
+            (next.qol.ignoreItemReqs != snapshot_.qol.ignoreItemReqs) ||
+            (next.qol.ignoreItemReqsAvailable != snapshot_.qol.ignoreItemReqsAvailable) ||
+            (next.qol.ignoreTraitReqs != snapshot_.qol.ignoreTraitReqs) ||
+            (next.qol.ignoreTraitReqsAvailable != snapshot_.qol.ignoreTraitReqsAvailable) ||
+            (next.qol.keepItemsOnDeath != snapshot_.qol.keepItemsOnDeath) ||
+            (next.qol.keepItemsOnDeathAvailable != snapshot_.qol.keepItemsOnDeathAvailable) ||
+            (next.qol.forceTornDrops != snapshot_.qol.forceTornDrops) ||
+            (next.qol.forceTornDropsAvailable != snapshot_.qol.forceTornDropsAvailable) ||
+            (next.qol.losslessFishing != snapshot_.qol.losslessFishing) ||
+            (next.qol.losslessFishingAvailable != snapshot_.qol.losslessFishingAvailable) ||
+            (next.qol.rareOnlyFishing != snapshot_.qol.rareOnlyFishing) ||
+            (next.qol.rareOnlyFishingAvailable != snapshot_.qol.rareOnlyFishingAvailable) ||
+            (next.qol.instagib != snapshot_.qol.instagib) ||
+            (next.qol.instagibAvailable != snapshot_.qol.instagibAvailable);
+
+        const bool finleyPanelChanged =
+            (next.inWorld != snapshot_.inWorld) ||
+            (next.finley.state != snapshot_.finley.state) ||
+            (next.finley.activeSpotIndex != snapshot_.finley.activeSpotIndex) ||
+            (next.finley.dailyResetSecondsRemaining != snapshot_.finley.dailyResetSecondsRemaining) ||
+            (next.finley.canRestock != snapshot_.finley.canRestock) ||
+            (next.vendorsCanRestock != snapshot_.vendorsCanRestock) ||
+            (next.realmTime.paused != snapshot_.realmTime.paused) ||
+            (q10(next.realmTime.normalizedTime * 100.0f) != q10(snapshot_.realmTime.normalizedTime * 100.0f)) ||
+            (next.weather.dynamicEnabled != snapshot_.weather.dynamicEnabled) ||
+            (next.pestilence.available != snapshot_.pestilence.available) ||
+            (next.pestilence.globalPlagueLevel != snapshot_.pestilence.globalPlagueLevel) ||
+            (next.whispersRevision != snapshot_.whispersRevision);
+
         const bool levelChanged =
             (next.inWorld != snapshot_.inWorld) ||
             (next.level != snapshot_.level) ||
@@ -4518,7 +5254,7 @@ private:
                                     prevAct->currentPoints != nextAct->currentPoints ||
                                     prevAct->totalPoints != nextAct->totalPoints));
 
-        const bool listChanged = HasClassListChanged(snapshot_, next);
+        RefreshClassGrid(next);
         const bool inWorldChanged = worldChanged || (next.inWorld != snapshot_.inWorld);
         const bool bagChanged  = (next.bagRevision != snapshot_.bagRevision) ||
                                  inWorldChanged ||
@@ -4528,18 +5264,28 @@ private:
             (q10(next.heroPosX) != q10(snapshot_.heroPosX)) ||
             (q10(next.heroPosY) != q10(snapshot_.heroPosY)) ||
             (q10(next.heroPosZ) != q10(snapshot_.heroPosZ));
-        const bool shortcutsChanged =
+        const bool shortcutsListChanged =
             (next.shortcutsRevision != snapshot_.shortcutsRevision) ||
             (next.shortcutBridgeReady != snapshot_.shortcutBridgeReady) ||
-            inWorldChanged || heroPosChanged;
+            (next.realmWriteAllowed != snapshot_.realmWriteAllowed) ||
+            inWorldChanged;
+        const bool shortcutsRefreshStateChanged =
+            (QueryShortcutsRefreshing(next) != QueryShortcutsRefreshing(snapshot_)) ||
+            (QueryShortcutsScanSeq(next) != QueryShortcutsScanSeq(snapshot_));
         const bool recipeBusyChanged = (next.unlockRecipesInFlight != snapshot_.unlockRecipesInFlight);
         const bool recipeChanged = inWorldChanged || recipeBusyChanged ||
                                    (next.hasRecipeProgress != snapshot_.hasRecipeProgress) ||
                                    (next.learnedRecipeCount != snapshot_.learnedRecipeCount) ||
                                    (next.totalScribeRecipeCount != snapshot_.totalScribeRecipeCount);
-        if (worldChanged || snapshot_.pendingToggleMask != next.pendingToggleMask)
+        if (worldChanged || snapshot_.pendingToggleMask != next.pendingToggleMask ||
+            snapshot_.predictionLead != next.predictionLead || snapshot_.rosterPending != next.rosterPending) {
             InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
+        }
         snapshot_ = std::move(next);
+        if (snapshot_.inWorld && !classSelectionInitialized_ && GetFocus() != hEditClassInsight_) {
+            SelectActiveClass();
+        }
+        if (qolChanged || worldChanged) SyncExtraButtons();
         if (worldChanged) SyncEditPermissions();
 
         // One-time actionable attach-error toast (deduped until reconnect or error/PID changes)
@@ -4585,41 +5331,49 @@ private:
             }
         }
         if (inWorldChanged) selectedShortcutGuid_ = 0;
-        if (shortcutsChanged && activeTab_ == ActiveTab::Shortcuts) {
+        if (shortcutsListChanged && activeTab_ == ActiveTab::Shortcuts) {
             RebuildShortcutFilter();
+        } else if (shortcutsRefreshStateChanged && activeTab_ == ActiveTab::Shortcuts) {
+            SyncShortcutButtons();
         }
         if (simBridgeChanged || inWorldChanged || recipeBusyChanged) {
             UpdateSpawnerControlsForSelection();
         }
 
-        nrfw::UpdaterSnapshot nextUpd = venompoolUpdater_.GetSnapshot();
-        if (nextUpd.trainer.statusSeq != lastTrainerUpdSeq_ && !nextUpd.trainer.statusMessage.empty()) {
-            lastTrainerUpdSeq_ = nextUpd.trainer.statusSeq;
-            SetToast(std::wstring(T(L"[修改器升级] ", L"[Trainer Update] ")) + nextUpd.trainer.statusMessage,
-                     nextUpd.trainer.lastSuccess);
-        }
-        if (nextUpd.zhPatch.statusSeq != lastZhUpdSeq_ && !nextUpd.zhPatch.statusMessage.empty()) {
-            lastZhUpdSeq_ = nextUpd.zhPatch.statusSeq;
-            SetToast(std::wstring(T(L"[汉化包升级] ", L"[ZH Patch] ")) + nextUpd.zhPatch.statusMessage,
-                     nextUpd.zhPatch.lastSuccess);
+        bool updChanged = false;
+        if (includeUpdater) {
+            nrfw::UpdaterSnapshot nextUpd = venompoolUpdater_.GetSnapshot();
+            if (nextUpd.trainer.statusSeq != lastTrainerUpdSeq_ && !nextUpd.trainer.statusMessage.empty()) {
+                lastTrainerUpdSeq_ = nextUpd.trainer.statusSeq;
+                SetToast(std::wstring(T(L"[修改器升级] ", L"[Trainer Update] ")) + nextUpd.trainer.statusMessage,
+                         nextUpd.trainer.lastSuccess);
+            }
+            if (nextUpd.zhPatch.statusSeq != lastZhUpdSeq_ && !nextUpd.zhPatch.statusMessage.empty()) {
+                lastZhUpdSeq_ = nextUpd.zhPatch.statusSeq;
+                SetToast(std::wstring(T(L"[汉化包升级] ", L"[ZH Patch] ")) + nextUpd.zhPatch.statusMessage,
+                         nextUpd.zhPatch.lastSuccess);
+            }
+
+            updChanged =
+                (nextUpd.trainer.statusSeq != updaterSnap_.trainer.statusSeq) ||
+                (nextUpd.trainer.phase != updaterSnap_.trainer.phase) ||
+                (nextUpd.trainer.githubReachable != updaterSnap_.trainer.githubReachable) ||
+                (nextUpd.trainer.updateAvailable != updaterSnap_.trainer.updateAvailable) ||
+                (nextUpd.zhPatch.statusSeq != updaterSnap_.zhPatch.statusSeq) ||
+                (nextUpd.zhPatch.phase != updaterSnap_.zhPatch.phase) ||
+                (nextUpd.zhPatch.githubReachable != updaterSnap_.zhPatch.githubReachable) ||
+                (nextUpd.zhPatch.updateAvailable != updaterSnap_.zhPatch.updateAvailable) ||
+                (nextUpd.gameRunning != updaterSnap_.gameRunning) ||
+                (nextUpd.detectedGameDir != updaterSnap_.detectedGameDir);
+            updaterSnap_ = std::move(nextUpd);
+            if (titleShowsUpdate_ != updaterSnap_.trainer.updateAvailable) {
+                RefreshWindowTitle();
+            }
+            if (updChanged || attachDiagChanged || statusChanged) {
+                SyncUpdaterButtons();
+            }
         }
 
-        const bool updChanged =
-            (nextUpd.trainer.statusSeq != updaterSnap_.trainer.statusSeq) ||
-            (nextUpd.trainer.phase != updaterSnap_.trainer.phase) ||
-            (nextUpd.trainer.githubReachable != updaterSnap_.trainer.githubReachable) ||
-            (nextUpd.trainer.updateAvailable != updaterSnap_.trainer.updateAvailable) ||
-            (nextUpd.zhPatch.statusSeq != updaterSnap_.zhPatch.statusSeq) ||
-            (nextUpd.zhPatch.phase != updaterSnap_.zhPatch.phase) ||
-            (nextUpd.zhPatch.githubReachable != updaterSnap_.zhPatch.githubReachable) ||
-            (nextUpd.zhPatch.updateAvailable != updaterSnap_.zhPatch.updateAvailable) ||
-            (nextUpd.gameRunning != updaterSnap_.gameRunning) ||
-            (nextUpd.detectedGameDir != updaterSnap_.detectedGameDir);
-        updaterSnap_ = std::move(nextUpd);
-        if (titleShowsUpdate_ != updaterSnap_.trainer.updateAvailable) {
-            RefreshWindowTitle();
-        }
-        SyncUpdaterButtons();
         UpdateShortcutsScanState();
         SyncLanStatusButton();
         if (hLanDlg_) {
@@ -4633,33 +5387,6 @@ private:
         }
 
         if (minimized) return;
-
-        // Smooth animation clock & trailing vital damage-delta easing (low CPU when idle)
-        animSeconds_ += static_cast<double>(kRefreshIntervalMs) * 0.001;
-        auto updateTrail = [&](float cur, float maxVal, float& trail, int& holdTicks) -> bool {
-            const float target = (snapshot_.inWorld && maxVal > 0.0f) ? std::clamp(cur / maxVal, 0.0f, 1.0f) : 0.0f;
-            if (target >= trail) {
-                const bool changed = (std::fabs(trail - target) > 0.001f);
-                trail = target;
-                holdTicks = 0;
-                return changed;
-            }
-            if (holdTicks < 6) {
-                ++holdTicks;
-                return true;
-            }
-            const float diff = trail - target;
-            if (diff < 0.003f) {
-                trail = target;
-                return true;
-            }
-            trail -= diff * 0.18f;
-            return true;
-        };
-        const bool tHp  = updateTrail(snapshot_.hp, snapshot_.maxHp, hpTrailRatio_, hpTrailHold_);
-        const bool tSta = updateTrail(snapshot_.stamina, snapshot_.maxStamina, staminaTrailRatio_, staminaTrailHold_);
-        const bool tFoc = updateTrail(snapshot_.focus, snapshot_.maxFocus, focusTrailRatio_, focusTrailHold_);
-        const bool trailAnim = tHp || tSta || tFoc;
 
         // Delight #2: Finley arrival celebratory toast when spot index changes
         if (lastObservedFinleySpot_ == -99 && snapshot_.inWorld) {
@@ -4677,27 +5404,33 @@ private:
             }
         }
 
-        // Keep live nav tab badge dots synced
-        buttonMeta_[ID_TAB_FINLEY].badgeDot = (snapshot_.finley.state == nrfw::FinleyState::ActiveAtSpot);
-        buttonMeta_[ID_TAB_SHORTCUTS].badgeDot = (shortcutClosedInRadius_ > 0);
-        if (hTabFinley_) InvalidateRect(hTabFinley_, nullptr, FALSE);
-        if (hTabShortcuts_) InvalidateRect(hTabShortcuts_, nullptr, FALSE);
+        // Keep live nav tab badge dots synced (only invalidate when badge state actually flips!)
+        const bool nextFinleyDot = (snapshot_.finley.state == nrfw::FinleyState::ActiveAtSpot);
+        const bool nextScDot = (shortcutClosedInRadius_ > 0);
+        if (buttonMeta_[ID_TAB_FINLEY].badgeDot != nextFinleyDot) {
+            buttonMeta_[ID_TAB_FINLEY].badgeDot = nextFinleyDot;
+            if (hTabFinley_) InvalidateRect(hTabFinley_, nullptr, FALSE);
+        }
+        if (buttonMeta_[ID_TAB_SHORTCUTS].badgeDot != nextScDot) {
+            buttonMeta_[ID_TAB_SHORTCUTS].badgeDot = nextScDot;
+            if (hTabShortcuts_) InvalidateRect(hTabShortcuts_, nullptr, FALSE);
+        }
 
-        if (statusChanged || ((static_cast<int>(animSeconds_ * 20.0) % 6) == 0 && snapshot_.inWorld)) {
+        if (statusChanged) {
             InvalidateRect(hwnd_, &layout_.statusPill, FALSE);
         }
         if (activeTab_ == ActiveTab::Core) {
-            if (vitalsChanged || trailAnim) InvalidateRect(hwnd_, &layout_.vitalsCard, FALSE);
-            InvalidateRect(hwnd_, &layout_.combatStripCard, FALSE);
-            InvalidateRect(hwnd_, &layout_.qolCard, FALSE);
+            if (vitalsChanged) {
+                InvalidateRect(hwnd_, &layout_.vitalsCard, FALSE);
+                NotifyUiInteraction(0.8);
+            }
+            if (combatChanged)       InvalidateRect(hwnd_, &layout_.combatStripCard, FALSE);
             if (levelChanged)        InvalidateRect(hwnd_, &layout_.levelCard, FALSE);
             if (activeBannerChanged) InvalidateRect(hwnd_, &layout_.activeBanner, FALSE);
-            if (listChanged)         InvalidateRect(hListClasses_, nullptr, FALSE);
         } else if (activeTab_ == ActiveTab::Finley) {
-            // Smooth pulsing beacon & countdown timer on Tab 1
-            InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
-        } else if (activeTab_ == ActiveTab::Shortcuts) {
-            InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
+            if (finleyPanelChanged || heroPosChanged) {
+                InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
+            }
         } else if (activeTab_ == ActiveTab::Items && (bagChanged || simBridgeChanged || recipeChanged)) {
             if (bagChanged) {
                 InvalidateRect(hInvGrid_, nullptr, FALSE);
@@ -4709,11 +5442,20 @@ private:
             if (bagChanged || simBridgeChanged) {
                 InvalidateRect(hwnd_, &layout_.rightDetailCard, FALSE);
             }
-        } else if (activeTab_ == ActiveTab::Shortcuts && shortcutsChanged) {
-            InvalidateRect(hwnd_, &layout_.shortcutFilterCard, FALSE);
-            InvalidateRect(hwnd_, &layout_.shortcutListCard, FALSE);
-            InvalidateRect(hListShortcuts_, nullptr, FALSE);
-            InvalidateRect(hwnd_, &layout_.shortcutActionCard, FALSE);
+        } else if (activeTab_ == ActiveTab::Shortcuts) {
+            if (findFinley_) {
+                if (heroPosChanged || finleyPanelChanged || inWorldChanged)
+                    InvalidateRect(hwnd_, &layout_.finderRc, FALSE);
+            } else if (shortcutsListChanged) {
+                InvalidateRect(hwnd_, &layout_.shortcutFilterCard, FALSE);
+                InvalidateRect(hwnd_, &layout_.shortcutListCard, FALSE);
+                InvalidateRect(hListShortcuts_, nullptr, FALSE);
+                InvalidateRect(hwnd_, &layout_.shortcutActionCard, FALSE);
+                InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
+            } else if (heroPosChanged) {
+                InvalidateRect(hwnd_, &layout_.shortcutFilterCard, FALSE);
+                InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
+            }
         } else if (activeTab_ == ActiveTab::Updates && updChanged) {
             InvalidateRect(hwnd_, &layout_.trainerUpdCard, FALSE);
             InvalidateRect(hwnd_, &layout_.zhUpdCard, FALSE);
@@ -4837,6 +5579,9 @@ private:
         const int id = LOWORD(wParam);
         const int code = HIWORD(wParam);
 
+        if (code == EN_SETFOCUS) SyncNumpad(false);
+        if (findFinley_ && (id == ID_LIST_SHORTCUTS || id == ID_BTN_SC_TRIGGER ||
+                             id == ID_BTN_SC_CLOSE || id == ID_BTN_SC_TRIGGER_NEAREST)) return;
         if (code == EN_CHANGE) {
             if (id == ID_EDIT_BAG_SEARCH)     { HideQuantityPopover(); RebuildBagFilter(); return; }
             if (id == ID_EDIT_CATALOG_SEARCH) { RebuildCatalogItemFilter(); return; }
@@ -4855,14 +5600,6 @@ private:
             return;
         }
         if (code == LBN_SELCHANGE) {
-            if (id == ID_LIST_CLASSES) {
-                int32_t clsId = GetSelectedClassId();
-                if (const auto* entry = snapshot_.FindClassInsight(clsId); entry && entry->valid) {
-                    SetWindowTextW(hEditClassInsight_, std::to_wstring(entry->currentPoints).c_str());
-                }
-                InvalidateRect(hListClasses_, nullptr, FALSE);
-                return;
-            }
             if (id == ID_LIST_CATALOG_ITEMS) {
                 UpdateSpawnerControlsForSelection();
                 InvalidateRect(hListCatalogItems_, nullptr, FALSE);
@@ -4893,7 +5630,34 @@ private:
         // Dismiss floating grid quantity popover on any main-window button click
         if (popoverVisible_) HideQuantityPopover();
 
+        if (id >= ID_CLASS_TILE_FIRST && id <= ID_CLASS_TILE_LAST) {
+            SelectClassTile(static_cast<size_t>(id - ID_CLASS_TILE_FIRST));
+            return;
+        }
+        if (id >= ID_MAP_SHORTCUTS && id < ID_QOL_FIRST) {
+            if (id == ID_MAP_MARKERS) showMarkers_ = !showMarkers_;
+            else if (id >= ID_MAP_SPOT_FIRST) findSpot_ = id - ID_MAP_SPOT_FIRST - 1;
+            else {
+                findFinley_ = id == ID_MAP_FINLEY;
+                if (findFinley_) findSpot_ = -1;
+            }
+            radarWidget_.ClearHover();
+            SyncMapButtons();
+            UpdateShortcutsScanState();
+            if (id == ID_MAP_SHORTCUTS) {
+                RebuildShortcutFilter();
+                moonknightEngine_.RequestRefreshShortcuts();
+            }
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (id >= ID_QOL_FIRST && id < ID_QOL_FIRST + 8) {
+            ToggleQolIndex(id - ID_QOL_FIRST);
+            return;
+        }
         switch (id) {
+            case ID_CORE_BASIC: ShowCorePage(false); break;
+            case ID_CORE_EXTRA: ShowCorePage(true); break;
             case ID_BTN_TOPMOST: {
                 alwaysOnTop_ = !alwaysOnTop_;
                 buttonMeta_[ID_BTN_TOPMOST].active = alwaysOnTop_;
@@ -4944,6 +5708,11 @@ private:
                 break;
             case ID_BTN_SC_REFRESH:
                 moonknightEngine_.RequestRefreshShortcuts();
+                if (hBtnScRefresh_) {
+                    buttonMeta_[ID_BTN_SC_REFRESH].pending = true;
+                    InvalidateRect(hBtnScRefresh_, nullptr, FALSE);
+                }
+                NotifyUiInteraction(0.6);
                 SetToast(T(L"已请求刷新附近捷径雷达", L"Requested nearby shortcuts scan"), true);
                 break;
             case ID_BTN_SC_TRIGGER:
@@ -5102,15 +5871,14 @@ private:
                     SetToast(T(L"当前未检测到装备职业", L"No active class detected"), false);
                     return;
                 }
-                if (FindPlayableClass(snapshot_.activeClassId)) {
-                    SelectClassInList(snapshot_.activeClassId);
+                if (SelectActiveClass()) {
                     SetToast(isEn_
                         ? (std::wstring(L"Selected active class: ") + GetClassName(snapshot_.activeClassId, true))
-                        : (std::wstring(L"已在列表定位当前职业：") + GetClassNameZh(snapshot_.activeClassId)), true);
+                        : (std::wstring(L"已选中当前职业：") + GetClassNameZh(snapshot_.activeClassId)), true);
                 } else {
                     SetToast(isEn_
-                        ? (std::wstring(L"Active class [") + GetClassName(snapshot_.activeClassId, true) + L"] is not in the 24-class list")
-                        : (std::wstring(L"当前职业 [") + GetClassNameZh(snapshot_.activeClassId) + L"] 不在 24 个可玩职业列表中"), true);
+                        ? (std::wstring(L"Active class [") + GetClassName(snapshot_.activeClassId, true) + L"] is not a playable class")
+                        : (std::wstring(L"当前职业 [") + GetClassNameZh(snapshot_.activeClassId) + L"] 不属于 24 个可玩职业"), true);
                 }
                 break;
             }
@@ -5718,6 +6486,10 @@ private:
     }
 
     void OnHotKey(WPARAM wParam) {
+        if (wParam >= HK_QOL_FIRST && wParam < HK_QOL_FIRST + 8) {
+            if (WantsNumpad()) ToggleQolIndex(static_cast<int>(wParam) - HK_QOL_FIRST);
+            return;
+        }
         switch (static_cast<int>(wParam)) {
             case HK_LOCK_HP:        ToggleFeature(ID_TOGGLE_HP); break;
             case HK_LOCK_STAMINA:   ToggleFeature(ID_TOGGLE_STAMINA); break;
@@ -5768,27 +6540,35 @@ private:
             if (overlaps(layout_.vitalsCard))      PaintVitalsCard(hdc);
             if (overlaps(layout_.combatStripCard)) PaintCombatStripCard(hdc);
             if (overlaps(layout_.togglesCard))     PaintTogglesCard(hdc);
-            if (overlaps(layout_.qolCard))         PaintQolCard(hdc);
             if (overlaps(layout_.levelCard))       PaintLevelCard(hdc);
             if (overlaps(layout_.insightsCard))    PaintInsightsCard(hdc);
         } else if (activeTab_ == ActiveTab::Finley) {
-            finleyWorldView_.Paint(hdc, snapshot_, animSeconds_, isEn_, dpi_, venompoolFonts_, moonknightAssets_);
+            if (overlaps(layout_.finleyAreaRc)) {
+                finleyWorldView_.Paint(hdc, snapshot_, animSeconds_, isEn_, dpi_, venompoolFonts_, moonknightAssets_, &paintRc);
+            }
         } else if (activeTab_ == ActiveTab::Items) {
-            PaintItemsTab(hdc);
+            PaintItemsTab(hdc, &paintRc);
             // Preset bar chrome
-            DrawRoundRect(hdc, layout_.presetBarRc, S(7), kBgCardElevated, CLR_INVALID, 0);
-            DrawTextStyled(hdc, T(L"极品预设:", L"Presets:"),
-                           { layout_.presetBarRc.left + S(8), layout_.presetBarRc.top,
-                             layout_.presetBarRc.left + S(64), layout_.presetBarRc.bottom },
-                           venompoolFonts_.smallBold, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            if (overlaps(layout_.presetBarRc)) {
+                DrawRoundRect(hdc, layout_.presetBarRc, S(7), kBgCardElevated, CLR_INVALID, 0);
+                DrawTextStyled(hdc, T(L"极品预设:", L"Presets:"),
+                               { layout_.presetBarRc.left + S(8), layout_.presetBarRc.top,
+                                 layout_.presetBarRc.left + S(64), layout_.presetBarRc.bottom },
+                               venompoolFonts_.smallBold, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
         } else if (activeTab_ == ActiveTab::Shortcuts) {
-            const float curRad = ShortcutRadiusMetersFromIndex(
-                hComboScRadius_ ? static_cast<int>(SendMessageW(hComboScRadius_, CB_GETCURSEL, 0, 0)) : 1);
-            radarWidget_.Paint(hdc, snapshot_, filteredShortcuts_, selectedShortcutGuid_,
-                               curRad, animSeconds_, isEn_, dpi_, venompoolFonts_, moonknightAssets_);
-            PaintShortcutsTab(hdc);
+            const auto route = findFinley_ ? RadarWidget::FindFinley(snapshot_, findSpot_) : RadarWidget::FinleyRoute{};
+            if (overlaps(layout_.radarCardRc)) {
+                const float curRad = ShortcutRadiusMetersFromIndex(
+                    hComboScRadius_ ? static_cast<int>(SendMessageW(hComboScRadius_, CB_GETCURSEL, 0, 0)) : 1);
+                radarWidget_.Paint(hdc, snapshot_, filteredShortcuts_, selectedShortcutGuid_,
+                                   curRad, animSeconds_, isEn_, dpi_, venompoolFonts_, moonknightAssets_,
+                                   showMarkers_, findFinley_ ? &route : nullptr);
+            }
+            if (!findFinley_) PaintShortcutsTab(hdc, &paintRc);
+            else if (overlaps(layout_.finderRc)) PaintFinleyFinder(hdc, route);
         } else {
-            PaintUpdatesTab(hdc);
+            PaintUpdatesTab(hdc, &paintRc);
         }
 
         if (overlaps(layout_.toastBar)) PaintToastBar(hdc);
@@ -5817,6 +6597,12 @@ private:
         } else if (snapshot_.connected && snapshot_.inWorld) {
             dotColor = snapshot_.writeAllowed || snapshot_.coopAvailable ? kStatusConnected : kStatusWaiting;
             statusStr = snapshot_.realmWriteAllowed ? T(L"单人", L"Solo") : snapshot_.statusMessage;
+            if (snapshot_.coopAvailable) {
+                // Keep the player's slot visible in the narrowest status pill.
+                statusStr = std::wstring(T(L"联机测试 P", L"Co-op P")) + std::to_wstring(snapshot_.localPlayer) +
+                    (snapshot_.rosterPending ? T(L" · 变化中", L" · …")
+                        : L" · " + std::to_wstring(snapshot_.playerCount) + T(L" 人", L" active"));
+            }
             if (snapshot_.realmWriteAllowed && snapshot_.pid > 0) {
                 statusStr += L" · PID " + std::to_wstring(snapshot_.pid);
                 if (snapshot_.simBridgeReady && snapshot_.hasVerifiedFrame && snapshot_.hasPredictedFrame) {
@@ -5925,7 +6711,9 @@ private:
         std::wstring vitalsSub;
         COLORREF vitalsSubCol = kTextMuted;
         if (snapshot_.inWorld) {
-            vitalsSub = std::wstring(T(L"20Hz 实时监控 · v", L"20Hz Live · v")) + nrfw::kTrainerVersion;
+            const int dispHz = std::max(30, static_cast<int>(std::lround(displayRefresh_.hz)));
+            vitalsSub = std::to_wstring(dispHz) +
+                        std::wstring(T(L"Hz 实时监控 · v", L"Hz Live · v")) + nrfw::kTrainerVersion;
             vitalsSubCol = kTextSecondary;
         } else if (snapshot_.connected && snapshot_.attachError == nrfw::AttachError::ModuleNotFound) {
             vitalsSub = std::wstring(T(L"等待 GameAssembly 加载 · v", L"Waiting for GameAssembly · v")) + nrfw::kTrainerVersion;
@@ -6035,15 +6823,21 @@ private:
 
     void PaintTogglesCard(HDC hdc) {
         const RECT& rc = layout_.togglesCard;
-        DrawPainterlyCardHeader(hdc, rc, T(L"实时开关 · 生存与锻造", L"Real-Time Toggles"),
-                                T(L"全局热键 F1–F7 · 避让 F8/F9", L"Hotkeys F1–F7 · Avoids F8/F9"),
-                                kTextMutedLift, venompoolFonts_.small);
-
+        DrawRoundRect(hdc, rc, S(10), kBgCard, CLR_INVALID, 0);
         RECT footRc = { rc.left + S(14), rc.bottom - S(19), rc.right - S(14), rc.bottom - S(3) };
-        DrawTextStyled(hdc, snapshot_.pendingToggleMask
+        std::wstring coop = T(L"仅本人 · 可能回滚或不同步", L"Self only · May roll back or desync");
+        if (snapshot_.rosterPending) {
+            coop = T(L"成员变化中 · 仅本人，可能回滚或不同步", L"Roster changing · Self only, rollback possible");
+        } else if (snapshot_.predictionLead) {
+            coop = std::wstring(T(L"本机预测 +", L"Local prediction +")) +
+                std::to_wstring(*snapshot_.predictionLead) + T(L" 帧 · ", L" frames · ") + coop;
+        }
+        DrawTextStyled(hdc, extraPage_
+            ? T(L"离线单人 · 开启 Num Lock 后使用小键盘 1–8", L"Offline solo · Enable Num Lock for Num 1–8")
+            : snapshot_.pendingToggleMask
             ? T(L"… 表示尚未在两帧确认，再按对应热键可取消", L"… Awaiting both frames. Press again to cancel.")
             : snapshot_.coopAvailable
-            ? T(L"实验性联机 · 仅本人，可能回滚或不同步", L"Experimental co-op · Self only. Rollback or desync possible.")
+            ? coop.c_str()
             : T(L"F7 仅限离线单人，免材料和金钱，关闭或退出后恢复原价",
                               L"F7 · Offline solo only · Includes Danos projects"),
                        footRc, venompoolFonts_.small, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -6111,92 +6905,83 @@ private:
         const wchar_t* en;
         bool on;
         bool avail;
-        bool warn;
     };
 
     std::array<QolItemDesc, 8> GetQolItems() const noexcept {
         const auto& q = snapshot_.qol;
         return {{
-            { L"无限韧性",   L"Infinite Poise",   q.infinitePoise,    q.infinitePoiseAvailable,    false },
-            { L"无视装备需求", L"Ignore Item Req", q.ignoreItemReqs,   q.ignoreItemReqsAvailable,   false },
-            { L"无视词条需求", L"Ignore Trait Req",q.ignoreTraitReqs,  q.ignoreTraitReqsAvailable,  false },
-            { L"死亡不掉物",  L"Keep On Death",   q.keepItemsOnDeath, q.keepItemsOnDeathAvailable, false },
-            { L"必掉撕裂物",  L"Force Torn Drop", q.forceTornDrops,   q.forceTornDropsAvailable,   false },
-            { L"无损钓鱼",   L"Lossless Fish",    q.losslessFishing,  q.losslessFishingAvailable,  false },
-            { L"仅钓稀有鱼",  L"Rare-Only Fish",  q.rareOnlyFishing,  q.rareOnlyFishingAvailable,  false },
-            { L"秒杀(单人慎用)", L"Instagib(Solo!)", q.instagib,       q.instagibAvailable,         true  },
+            { L"无限韧性",   L"Infinite Poise",   q.infinitePoise,    q.infinitePoiseAvailable },
+            { L"无视装备需求", L"Ignore Item Req", q.ignoreItemReqs,   q.ignoreItemReqsAvailable },
+            { L"无视词条需求", L"Ignore Trait Req",q.ignoreTraitReqs,  q.ignoreTraitReqsAvailable },
+            { L"死亡不掉物",  L"Keep On Death",   q.keepItemsOnDeath, q.keepItemsOnDeathAvailable },
+            { L"必掉撕裂物",  L"Force Torn Drop", q.forceTornDrops,   q.forceTornDropsAvailable },
+            { L"无损钓鱼",   L"Lossless Fish",    q.losslessFishing,  q.losslessFishingAvailable },
+            { L"仅钓稀有鱼",  L"Rare-Only Fish",  q.rareOnlyFishing,  q.rareOnlyFishingAvailable },
+            { L"秒杀(单人慎用)", L"Instagib(Solo!)", q.instagib,       q.instagibAvailable },
         }};
     }
 
-    void PaintQolCard(HDC hdc) {
-        const RECT& rc = layout_.qolCard;
-        if (rc.right <= rc.left || rc.bottom <= rc.top) return;
-        DrawRoundRect(hdc, rc, S(10), kBgCard, CLR_INVALID, 0);
+    std::array<HWND, 7> BasicTiles() const noexcept {
+        return {hToggleHp_, hToggleStamina_, hToggleFocus_, hToggleInvincible_,
+                hToggleInvisible_, hToggleDurability_, hToggleFreeUpgrades_};
+    }
 
+    void ShowCorePage(bool extra) {
+        extraPage_ = extra;
+        buttonMeta_[ID_CORE_BASIC].active = !extra;
+        buttonMeta_[ID_CORE_EXTRA].active = extra;
+        const bool core = activeTab_ == ActiveTab::Core;
+        for (HWND h : BasicTiles()) if (h) ShowWindow(h, core && !extra ? SW_SHOW : SW_HIDE);
+        for (HWND h : hQol_) if (h) ShowWindow(h, core && extra ? SW_SHOW : SW_HIDE);
+        if (core) {
+            InvalidateRect(hCoreBasic_, nullptr, FALSE);
+            InvalidateRect(hCoreExtra_, nullptr, FALSE);
+            InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
+        }
+    }
+
+    void SyncExtraButtons() {
         const auto items = GetQolItems();
-        int onCount = 0;
-        for (const auto& it : items) if (it.on) ++onCount;
-
-        wchar_t subBuf[48]{};
-        std::swprintf(subBuf, 48, isEn_ ? L"%d / 8 Active · Safe" : L"已开启 %d / 8 · 安全可还原", onCount);
-        const int padX = S(12);
-        DrawTextStyled(hdc, T(L"体验增强 · QoL 开关", L"Safe QoL Toggles"),
-                       { rc.left + padX, rc.top + S(6), rc.left + S(190), rc.top + S(25) },
-                       venompoolFonts_.smallBold, kTextSection, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, subBuf,
-                       { rc.left + S(190), rc.top + S(6), rc.right - padX, rc.top + S(25) },
-                       venompoolFonts_.small, onCount > 0 ? kAccentGold : kTextMutedLift,
-                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-        for (size_t i = 0; i < 8; ++i) {
-            const RECT& tr = layout_.qolTileRects[i];
+        for (int i = 0; i < 8; ++i) {
+            if (!hQol_[i]) continue;
             const auto& it = items[i];
-            const bool hov = (static_cast<int>(i) == hoveredQolIdx_);
-            COLORREF bg = it.on ? (it.warn ? RGB(0x2F, 0x1D, 0x1B) : kToggleOnBg)
-                                : (hov ? kToggleOffHover : kToggleOffBg);
-            COLORREF bd = it.on ? (it.warn ? kBtnDangerBorder : kBorderGold)
-                                : (hov ? kBorderHover : CLR_INVALID);
-            if (!it.avail) bg = RGB(0x16, 0x14, 0x12);
-            DrawRoundRect(hdc, tr, S(5), bg, bd, (bd != CLR_INVALID) ? 1 : 0);
-
-            const int cy = (tr.top + tr.bottom) / 2;
-            const COLORREF dotCol = !it.avail ? RGB(0x45, 0x40, 0x39)
-                                              : (it.on ? (it.warn ? kTextAlert : kAccentGold) : RGB(0x4A, 0x44, 0x3C));
-            DrawDiamond(hdc, tr.left + S(9), cy, S(3), dotCol);
-            DrawTextStyled(hdc, isEn_ ? it.en : it.zh,
-                           { tr.left + S(18), tr.top, tr.right - S(26), tr.bottom },
-                           it.on ? venompoolFonts_.smallBold : venompoolFonts_.small,
-                           !it.avail ? kTextMuted : (it.on ? (it.warn ? kTextAlert : kAccentGoldHover) : kTextSecondary),
-                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            DrawTextStyled(hdc, it.on ? L"ON" : (it.avail ? L"OFF" : L"—"),
-                           { tr.right - S(28), tr.top, tr.right - S(5), tr.bottom },
-                           venompoolFonts_.monoBold,
-                           it.on ? (it.warn ? kTextAlert : kAccentGold) : kTextMuted,
-                           DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            auto& meta = buttonMeta_[ID_QOL_FIRST + i];
+            if (meta.active != it.on) {
+                meta.active = it.on;
+                InvalidateRect(hQol_[i], nullptr, FALSE);
+            }
+            SetButtonTitleAndEnabled(ID_QOL_FIRST + i, hQol_[i], isEn_ ? it.en : it.zh, snapshot_.realmWriteAllowed && it.avail);
         }
     }
 
     void ToggleQolIndex(int idx) {
         const auto items = GetQolItems();
         if (idx < 0 || idx >= 8) return;
+        if (!snapshot_.realmWriteAllowed) {
+            SetToast(T(L"额外开关仅限单人王国", L"Extra toggles require a solo realm."), false);
+            return;
+        }
         if (!items[static_cast<size_t>(idx)].avail) {
             SetToast(T(L"请先进入游戏世界且等待引擎就绪后再开启此 QoL 开关",
                        L"Enter the game world first to toggle this QoL option"), false);
             return;
         }
         const bool next = !items[static_cast<size_t>(idx)].on;
+        nrfw::TogglePatch patch{};
+        auto& q = patch.qol.emplace();
         switch (idx) {
-            case 0: moonknightEngine_.SetInfinitePoise(next);    break;
-            case 1: moonknightEngine_.SetIgnoreItemReqs(next);   break;
-            case 2: moonknightEngine_.SetIgnoreTraitReqs(next);  break;
-            case 3: moonknightEngine_.SetKeepItemsOnDeath(next); break;
-            case 4: moonknightEngine_.SetForceTornDrops(next);   break;
-            case 5: moonknightEngine_.SetLosslessFishing(next);  break;
-            case 6: moonknightEngine_.SetRareOnlyFishing(next);  break;
-            case 7: moonknightEngine_.SetInstagib(next);         break;
-            default: break;
+            case 0: q.infinitePoise = next; break;
+            case 1: q.ignoreItemReqs = next; break;
+            case 2: q.ignoreTraitReqs = next; break;
+            case 3: q.keepItemsOnDeath = next; break;
+            case 4: q.forceTornDrops = next; break;
+            case 5: q.losslessFishing = next; break;
+            case 6: q.rareOnlyFishing = next; break;
+            case 7: q.instagib = next; break;
+            default: return;
         }
-        InvalidateRect(hwnd_, &layout_.qolCard, FALSE);
+        if (!moonknightEngine_.SetToggles(snapshot_.worldRevision, patch)) return;
+        NotifyUiInteraction(0.4);
     }
 
     void RefreshPresetsCombo() {
@@ -6234,8 +7019,8 @@ private:
             req.level = p.itemLevel;
             req.overrideRarity = true;
             req.rarity = p.rarity;
-            moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req);
-            SetToast((isEn_ ? L"Granted preset item: " : L"已发送预设物品: ") + (isEn_ ? p.nameEn : p.nameZh), true);
+            if (!moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req)) return;
+            SetToast((isEn_ ? L"Preset requested · " : L"已发送预设物品: ") + (isEn_ ? p.nameEn : p.nameZh), true);
             return;
         }
         const auto* bagItem = GetSelectedBagItem();
@@ -6243,9 +7028,12 @@ private:
             SetToast(T(L"请先在左侧物品栏选中一件可锻造装备", L"Select a gear tile on the left first"), false);
             return;
         }
-        moonknightEngine_.RequestForgeGodRoll(bagItem->itemRef, p.itemLevel, p.rarity,
-                                              p.potentialGemSlots, p.fusionLinks, p.affixes);
-        SetToast((isEn_ ? L"Forged God-Roll preset: " : L"已一键锻造预设: ") + (isEn_ ? p.nameEn : p.nameZh), true);
+        if (!moonknightEngine_.RequestForgeGodRoll(snapshot_.worldRevision, bagItem->itemRef, bagItem->itemGuid,
+                p.itemLevel, p.rarity, p.potentialGemSlots, p.fusionLinks, p.affixes)) {
+            SetToast(T(L"未提交预设，请重新确认角色和物品", L"Preset not submitted. Check the character and item."), false);
+            return;
+        }
+        SetToast((isEn_ ? L"Forge requested · " : L"已提交锻造预设 · ") + (isEn_ ? p.nameEn : p.nameZh), true);
     }
 
     void SaveCurrentItemAsPreset() {
@@ -6315,20 +7103,20 @@ private:
     void HandleFinleyAction(const FinleyWorldView::ActionEvent& ev) {
         switch (ev.kind) {
             case FinleyWorldView::ActionKind::RestockAll:
-                moonknightEngine_.RequestRestockAllVendors();
+                if (!moonknightEngine_.RequestRestockAllVendors(snapshot_.worldRevision)) break;
                 SetToast(T(L"已发送补货请求（芬利与全部商人）", L"Restock request sent for Finley & all vendors"), true);
                 break;
             case FinleyWorldView::ActionKind::SetTimeNormalized:
-                moonknightEngine_.RequestSetTimeOfDay(ev.floatVal);
+                moonknightEngine_.RequestSetTimeOfDay(snapshot_.worldRevision, ev.floatVal);
                 break;
             case FinleyWorldView::ActionKind::ToggleClockPause:
-                moonknightEngine_.RequestSetClockPaused(ev.boolVal);
+                moonknightEngine_.RequestSetClockPaused(snapshot_.worldRevision, ev.boolVal);
                 break;
             case FinleyWorldView::ActionKind::SetWeatherPreset:
-                moonknightEngine_.RequestSetWeatherPreset(ev.intVal);
+                moonknightEngine_.RequestSetWeatherPreset(snapshot_.worldRevision, ev.intVal);
                 break;
             case FinleyWorldView::ActionKind::ToggleDynamicWeather:
-                moonknightEngine_.RequestSetWeatherEnabled(ev.boolVal);
+                moonknightEngine_.RequestSetWeatherEnabled(snapshot_.worldRevision, ev.boolVal);
                 break;
             case FinleyWorldView::ActionKind::ShowInfoToast:
                 SetToast(ev.toastMsg, ev.toastOk);
@@ -6350,7 +7138,7 @@ private:
         addTab("tab_core",    L"核心与职业", L"Core & Combat",     L"core combat stats class f1 qol",     L"Ctrl+1", ActiveTab::Core);
         addTab("tab_finley",  L"芬利与世界", L"Finley & World",    L"finley world map whisper time weather fl", L"Ctrl+2", ActiveTab::Finley);
         addTab("tab_items",   L"物品与锻造", L"Inventory & Forge", L"items bag forge preset godroll",     L"Ctrl+3", ActiveTab::Items);
-        addTab("tab_radar",   L"捷径与雷达", L"Shortcuts & Radar", L"shortcut radar compass door lever",  L"Ctrl+4", ActiveTab::Shortcuts);
+        addTab("tab_radar",   L"小地图", L"Minimap", L"shortcut radar compass door lever finley 芬利 捷径",  L"Ctrl+4", ActiveTab::Shortcuts);
         addTab("tab_updates", L"升级与伴侣", L"Updates & Companion", L"update lan qr web studio zh",      L"Ctrl+5", ActiveTab::Updates);
 
         // 2. F1-F7 Toggles (never F8/F9!)
@@ -6363,45 +7151,47 @@ private:
         addHk("hk_inv",  L"无敌防死",   L"Invincible",      L"invincible god", L"F4", ID_TOGGLE_INVINCIBLE);
         addHk("hk_invs", L"隐身模式",   L"Invisibility",    L"invisible stealth", L"F5", ID_TOGGLE_INVISIBLE);
         addHk("hk_dur",  L"无限耐久",   L"Infinite Durability", L"durability repair", L"F6", ID_TOGGLE_DURABILITY);
-        addHk("hk_f7",   L"升级附魔建造免费", L"Free Upgrades & Danos", L"free upgrade enchant danos", L"F7", ID_TOGGLE_FREE_UPGRADES);
+        if (snapshot_.realmWriteAllowed) addHk("hk_f7",   L"升级附魔建造免费", L"Free Upgrades & Danos", L"free upgrade enchant danos", L"F7", ID_TOGGLE_FREE_UPGRADES);
 
-        // 3. QoL Toggles
-        const auto qols = GetQolItems();
-        for (int i = 0; i < 8; ++i) {
+        if (snapshot_.realmWriteAllowed) {
+            // 3. QoL Toggles
+            const auto qols = GetQolItems();
+            for (int i = 0; i < 8; ++i) {
+                cmds.push_back({
+                    "qol_" + std::to_string(i), L"风云", L"Extras",
+                    qols[static_cast<size_t>(i)].zh, qols[static_cast<size_t>(i)].en,
+                    L"离线单人", L"Offline solo", L"qol toggle numpad 小键盘 体验增强", kQolKeys[i],
+                    [this, i, revision = snapshot_.worldRevision]() { if (revision == snapshot_.worldRevision) ToggleQolIndex(i); }
+                });
+            }
+
+            // 4. Finley & World Actions
             cmds.push_back({
-                "qol_" + std::to_string(i), L"体验增强", L"QoL",
-                qols[static_cast<size_t>(i)].zh, qols[static_cast<size_t>(i)].en,
-                L"安全可还原", L"Safe restorable", L"qol toggle", L"QoL",
-                [this, i]() { ToggleQolIndex(i); }
+                "restock_all", L"世界指令", L"World",
+                L"补货芬利与全部商人", L"Restock Finley & All Vendors",
+                L"刷新所有商店库存", L"Force restock vendors", L"finley restock vendor shop", L"CTA",
+                [this, revision = snapshot_.worldRevision]() { moonknightEngine_.RequestRestockAllVendors(revision); }
+            });
+            cmds.push_back({ "tod_dawn",  L"时间", L"Time", L"切换至黎明 (06:00)", L"Time → Dawn",  L"06:00", L"06:00", L"time dawn morning",  L"06:00", [this, revision = snapshot_.worldRevision]() { moonknightEngine_.RequestSetTimeOfDay(revision, 0.25f); } });
+            cmds.push_back({ "tod_noon",  L"时间", L"Time", L"切换至正午 (12:00)", L"Time → Noon",  L"12:00", L"12:00", L"time noon day",      L"12:00", [this, revision = snapshot_.worldRevision]() { moonknightEngine_.RequestSetTimeOfDay(revision, 0.50f); } });
+            cmds.push_back({ "tod_dusk",  L"时间", L"Time", L"切换至黄昏 (18:00)", L"Time → Dusk",  L"18:00", L"18:00", L"time dusk evening",  L"18:00", [this, revision = snapshot_.worldRevision]() { moonknightEngine_.RequestSetTimeOfDay(revision, 0.75f); } });
+            cmds.push_back({ "tod_night", L"时间", L"Time", L"切换至深夜 (01:00)", L"Time → Night", L"01:00", L"01:00", L"time night dark",    L"01:00", [this, revision = snapshot_.worldRevision]() { moonknightEngine_.RequestSetTimeOfDay(revision, 0.04f); } });
+            cmds.push_back({
+                "wx_clear", L"天气", L"Weather", L"天气 → 晴朗", L"Weather → Clear",
+                L"关闭雨雾", L"Clear sky", L"weather clear sun", L"WX",
+                [this, revision = snapshot_.worldRevision]() { moonknightEngine_.RequestSetWeatherPreset(revision, 1); }
+            });
+            cmds.push_back({
+                "wx_rain", L"天气", L"Weather", L"天气 → 小雨", L"Weather → Rain",
+                L"开启细雨", L"Light rain", L"weather rain", L"WX",
+                [this, revision = snapshot_.worldRevision]() { moonknightEngine_.RequestSetWeatherPreset(revision, 2); }
+            });
+            cmds.push_back({
+                "wx_storm", L"天气", L"Weather", L"天气 → 暴风雨", L"Weather → Storm",
+                L"雷暴天气", L"Heavy storm", L"weather storm thunder", L"WX",
+                [this, revision = snapshot_.worldRevision]() { moonknightEngine_.RequestSetWeatherPreset(revision, 3); }
             });
         }
-
-        // 4. Finley & World Actions
-        cmds.push_back({
-            "restock_all", L"世界指令", L"World",
-            L"补货芬利与全部商人", L"Restock Finley & All Vendors",
-            L"刷新所有商店库存", L"Force restock vendors", L"finley restock vendor shop", L"CTA",
-            [this]() { moonknightEngine_.RequestRestockAllVendors(); }
-        });
-        cmds.push_back({ "tod_dawn",  L"时间", L"Time", L"切换至黎明 (06:00)", L"Time → Dawn",  L"06:00", L"06:00", L"time dawn morning",  L"06:00", [this]() { moonknightEngine_.RequestSetTimeOfDay(0.25f); } });
-        cmds.push_back({ "tod_noon",  L"时间", L"Time", L"切换至正午 (12:00)", L"Time → Noon",  L"12:00", L"12:00", L"time noon day",      L"12:00", [this]() { moonknightEngine_.RequestSetTimeOfDay(0.50f); } });
-        cmds.push_back({ "tod_dusk",  L"时间", L"Time", L"切换至黄昏 (18:00)", L"Time → Dusk",  L"18:00", L"18:00", L"time dusk evening",  L"18:00", [this]() { moonknightEngine_.RequestSetTimeOfDay(0.75f); } });
-        cmds.push_back({ "tod_night", L"时间", L"Time", L"切换至深夜 (01:00)", L"Time → Night", L"01:00", L"01:00", L"time night dark",    L"01:00", [this]() { moonknightEngine_.RequestSetTimeOfDay(0.04f); } });
-        cmds.push_back({
-            "wx_clear", L"天气", L"Weather", L"天气 → 晴朗", L"Weather → Clear",
-            L"关闭雨雾", L"Clear sky", L"weather clear sun", L"WX",
-            [this]() { moonknightEngine_.RequestSetWeatherPreset(1); }
-        });
-        cmds.push_back({
-            "wx_rain", L"天气", L"Weather", L"天气 → 小雨", L"Weather → Rain",
-            L"开启细雨", L"Light rain", L"weather rain", L"WX",
-            [this]() { moonknightEngine_.RequestSetWeatherPreset(2); }
-        });
-        cmds.push_back({
-            "wx_storm", L"天气", L"Weather", L"天气 → 暴风雨", L"Weather → Storm",
-            L"雷暴天气", L"Heavy storm", L"weather storm thunder", L"WX",
-            [this]() { moonknightEngine_.RequestSetWeatherPreset(3); }
-        });
 
         // 5. All 7 Finley Spots
         size_t fCnt = 0;
@@ -6536,8 +7326,8 @@ private:
         req.itemGuid = guid;
         req.category = cat->cat;
         req.count = 1;
-        moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req);
-        SetToast((isEn_ ? L"★ Quick-granted: " : L"★ 已快速发放: ") + std::wstring(ItemDisplayName(cat)), true);
+        if (!moonknightEngine_.RequestGiveItem(snapshot_.worldRevision, req)) return;
+        SetToast((isEn_ ? L"★ Item requested · " : L"★ 已请求发放 · ") + std::wstring(ItemDisplayName(cat)), true);
     }
 
     void ToggleCommandPalette() {
@@ -6581,6 +7371,27 @@ private:
                        layout_.levelNoteRc, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
+    // Keep long labels inside their column even at the minimum window size.
+    void DrawClassLabel(HDC hdc, const wchar_t* text, RECT rc, HFONT font, COLORREF color, bool wrap = false) {
+        const int width = rc.right - rc.left;
+        const int available = width - S(4);
+        if (available <= 0) return;
+        const int measured = MeasureSingleLineWidth(hdc, text, font);
+        if (wrap && measured > available && std::wcschr(text, L' ')) {
+            DrawTextShadowed(hdc, text, rc, font, color, DT_CENTER | DT_WORDBREAK);
+            return;
+        }
+        const int saved = SaveDC(hdc);
+        if (measured > available && SetGraphicsMode(hdc, GM_ADVANCED)) {
+            const float sx = static_cast<float>(available) / measured;
+            const float center = (rc.left + rc.right) * 0.5f;
+            const XFORM scale{ sx, 0, 0, 1, center * (1 - sx), 0 };
+            if (SetWorldTransform(hdc, &scale)) InflateRect(&rc, (measured - width) / 2 + S(3), 0);
+        }
+        DrawTextShadowed(hdc, text, rc, font, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        RestoreDC(hdc, saved);
+    }
+
     void PaintInsightsCard(HDC hdc) {
         const RECT& rc = layout_.insightsCard;
         DrawPainterlyCardHeader(hdc, rc, T(L"职业洞察编辑 · 24 职业", L"Class Insights · 24"),
@@ -6607,9 +7418,8 @@ private:
         std::wstring activeTitle = T(L"当前职业：未进入世界", L"Active Class: Not in World");
         std::wstring activePts   = T(L"洞察 — / —", L"Insights — / —");
         if (snapshot_.inWorld && snapshot_.activeClassId > 0) {
-            activeTitle = isEn_
-                ? std::wstring(GetClassNameEn(snapshot_.activeClassId))
-                : (std::wstring(GetClassNameZh(snapshot_.activeClassId)) + L" · " + GetClassNameEn(snapshot_.activeClassId));
+            activeTitle = std::wstring(T(L"★ 已装备 · ", L"★ Equipped · ")) +
+                          GetClassName(snapshot_.activeClassId, isEn_);
             if (const auto* entry = snapshot_.FindClassInsight(snapshot_.activeClassId); entry && entry->valid) {
                 activePts = std::wstring(T(L"洞察 ", L"Insights ")) + std::to_wstring(entry->currentPoints) +
                             L" / " + std::to_wstring(entry->totalPoints);
@@ -6619,7 +7429,9 @@ private:
         const int textRight = layout_.activeEditFrame.left - S(6);
         RECT abTop = { crestRc.right + S(8), ab.top + S(8),  textRight, ab.top + S(30) };
         RECT abBot = { crestRc.right + S(8), ab.top + S(30), textRight, ab.bottom - S(6) };
-        DrawTextStyled(hdc, activeTitle.c_str(), abTop, venompoolFonts_.bodyBold,
+        const auto titleFont = MeasureSingleLineWidth(hdc, activeTitle.c_str(), venompoolFonts_.bodyBold) > abTop.right - abTop.left
+            ? venompoolFonts_.smallBold : venompoolFonts_.bodyBold;
+        DrawTextStyled(hdc, activeTitle.c_str(), abTop, titleFont,
                        (snapshot_.inWorld && snapshot_.activeClassId > 0) ? kAccentGold : kTextMuted,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawTextStyled(hdc, activePts.c_str(), abBot, venompoolFonts_.mono,
@@ -6628,33 +7440,34 @@ private:
 
         DrawInputWell(hdc, layout_.activeEditFrame, S(4), GetFocus() == hEditActiveInsight_, true);
 
-        const RECT& ch = layout_.classColHeader;
-        RECT listClient{};
-        int listW = (ch.right - ch.left) - S(18);
-        if (hListClasses_ && GetClientRect(hListClasses_, &listClient) && listClient.right > 0) {
-            listW = listClient.right;
+        if (RectVisible(hdc, &layout_.classBoard)) {
+            moonknightAssets_.DrawSprite(hdc, nrfw::class_art::Board, layout_.classBoard, 255, false, true);
+            for (int col = 0; col < kClassColumns; ++col) {
+                const auto& first = GridClass(col * kClassRows);
+                const RECT& header = layout_.factionHeaders[col];
+                const wchar_t* faction = isEn_ ? first.factionEn : first.factionZh;
+                const int labelH = isEn_ ? S(34) : S(24);
+                const RECT flag{ header.left, header.top, header.right, header.bottom - labelH };
+                moonknightAssets_.DrawSprite(hdc, kClassGrid[col].banner, flag, 255, true, true);
+                const RECT label{ header.left, flag.bottom + S(2), header.right, header.bottom };
+                const auto zhFont = header.right - header.left < S(70) ? venompoolFonts_.smallBold : venompoolFonts_.bodyBold;
+                DrawClassLabel(hdc, faction, label, isEn_ ? venompoolFonts_.small : zhFont, kTextPrimary, isEn_);
+            }
         }
-        const int baseX = layout_.listFrame.left + 1;
-        const int col0 = baseX + S(10);
-        const int col1 = baseX + (listW * (isEn_ ? 33 : 44)) / 100;
-        const int col2 = baseX + (listW * (isEn_ ? 58 : 62)) / 100;
-        const int col3 = baseX + (listW * (isEn_ ? 76 : 75)) / 100;
-        const int col4 = baseX + listW - S(8);
-
-        DrawTextStyled(hdc, T(L"职业 (含徽章)", L"Class"),       { col0, ch.top, col1, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, T(L"阵营",          L"Faction"),     { col1, ch.top, col2, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, T(L"状态",          L"Status"),      { col2, ch.top, col3, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        DrawTextStyled(hdc, T(L"当前 / 累计",   L"Cur / Total"), { col3, ch.top, col4, ch.bottom }, venompoolFonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-        DrawRoundRect(hdc, layout_.listFrame, S(6), kBgInput, CLR_INVALID, 0);
+        if (RectVisible(hdc, &layout_.classDetails)) PaintClassPortrait(hdc);
 
         RECT clsLblRc = { rc.left + S(14), layout_.classEditFrame.top, layout_.classEditFrame.left - S(4), layout_.classEditFrame.bottom };
         DrawTextStyled(hdc, T(L"洞察点数:", L"Insights:"), clsLblRc, venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         DrawInputWell(hdc, layout_.classEditFrame, S(5), GetFocus() == hEditClassInsight_, true);
     }
 
-    void PaintItemsTab(HDC hdc) {
-        {
+    void PaintItemsTab(HDC hdc, const RECT* dirtyRc = nullptr) {
+        auto overlapsDirty = [&](const RECT& rc) -> bool {
+            if (!dirtyRc) return true;
+            RECT hit{};
+            return IntersectRect(&hit, &rc, dirtyRc) != FALSE;
+        };
+        if (overlapsDirty(layout_.invPanel)) {
             const RECT& rc = layout_.invPanel;
             DrawPainterlySurface(hdc, rc, S(10), kBgCard, true, 22);
 
@@ -6696,7 +7509,7 @@ private:
         }
 
         // Right Top Card: Selected Item Hero Inspector
-        {
+        if (overlapsDirty(layout_.heroCard)) {
             const RECT& rc = layout_.heroCard;
             std::wstring sub = snapshot_.inWorld
                 ? (isEn_
@@ -6828,6 +7641,7 @@ private:
         }
 
         // Right Bottom Card: Mode 0 (Item Spawner) or Mode 1 (Affix Editor)
+        if (!overlapsDirty(layout_.rightDetailCard)) return;
         const RECT& dc = layout_.rightDetailCard;
         if (rightMode_ == RightItemsMode::Spawn) {
             const wchar_t* spawnerSub = T(L"满格自动掉地 · 支持替换", L"Overflow drops · or replace");
@@ -6979,11 +7793,83 @@ private:
         }
     }
 
-    void PaintShortcutsTab(HDC hdc) {
+    void SyncMapButtons() {
+        const bool active = activeTab_ == ActiveTab::Shortcuts;
+        auto tab = [&](HWND h, int id, const std::wstring& label, bool selected, bool visible) {
+            if (!h) return;
+            buttonMeta_[id].active = selected;
+            SetButtonTitleAndEnabled(id, h, label, true);
+            ShowWindow(h, active && visible ? SW_SHOW : SW_HIDE);
+            InvalidateRect(h, nullptr, FALSE);
+        };
+        tab(hMapShortcuts_, ID_MAP_SHORTCUTS, T(L"捷径", L"Shortcuts"), !findFinley_, true);
+        tab(hMapFinley_, ID_MAP_FINLEY, T(L"芬利查找", L"Find Finley"), findFinley_, true);
+        tab(hMapMarkers_, ID_MAP_MARKERS, showMarkers_ ? T(L"✓ 显示捷径", L"✓ Markers") : T(L"显示捷径", L"Markers"),
+            showMarkers_, !findFinley_);
+        for (HWND h : shortcutControls_) if (h)
+            ShowWindow(h, active && !findFinley_ && (h != hListShortcuts_ || !filteredShortcuts_.empty()) ? SW_SHOW : SW_HIDE);
+        tab(hMapSpots_[0], ID_MAP_SPOT_FIRST, T(L"自动跟踪", L"Auto track"), findSpot_ < 0, findFinley_);
+        const auto* spots = nrfw::GetFinleySpots();
+        for (int i = 0; i < 8; ++i) {
+            const auto& sp = spots[i];
+            const std::wstring title = std::wstring(T(sp.regionZh, sp.regionEn)) + L" · " + T(sp.nameZh, sp.nameEn);
+            tab(hMapSpots_[i+1], ID_MAP_SPOT_FIRST+i+1, title, findSpot_ == i, findFinley_);
+        }
+    }
+
+    void PaintFinleyFinder(HDC dc, const RadarWidget::FinleyRoute& route) {
+        const auto& rc = layout_.finderRc;
+        const bool absent = snapshot_.finley.state == nrfw::FinleyState::Absent;
+        const auto status = !snapshot_.inWorld ? T(L"等待进入游戏", L"Waiting for game") :
+            route.confirmed && snapshot_.finley.state == nrfw::FinleyState::Trapped ? T(L"仍被困 · 已定位", L"Located · Trapped") :
+            route.confirmed ? T(L"已确认位置", L"Confirmed") :
+            !route.spot && absent ? T(L"本轮未出现", L"Absent") :
+            !route.spot ? T(L"正在确认位置", L"Locating") :
+                            T(L"手动查看 · 候选点", L"Manual · Candidate");
+        DrawPainterlyCardHeader(dc, rc, T(L"芬利查找", L"Find Finley"), status,
+                                route.confirmed ? kAccentGold : kAccentCyan);
+        const int x = rc.left + S(18), y = rc.top + S(50), right = rc.right - S(18);
+        DrawUiSprite(dc, nrfw::UiSprite::FinleyPortrait, {x, y, x+S(64), y+S(64)}, 255, true);
+        const auto* sp = route.spot;
+        std::wstring title = !snapshot_.inWorld ? T(L"等待进入游戏", L"Waiting for game") :
+            absent ? T(L"本轮暂未出现", L"No active stop") : T(L"正在读取芬利位置", L"Locating Finley");
+        if (sp) {
+            title = T(sp->nameZh, sp->nameEn);
+            if (sp->kind == nrfw::FinleySpotKind::Roaming)
+                title = std::wstring(T(sp->regionZh, sp->regionEn)) + L" · " + title;
+        }
+        DrawTextStyled(dc, title.c_str(), {x+S(78), y, right, y+S(28)}, venompoolFonts_.title, kTextPrimary,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        std::wstring bearing = T(L"等待角色坐标", L"Waiting for position");
+        if (route.canPoint) {
+            wchar_t buf[100]{};
+            std::swprintf(buf, 100, L"%ls · %.1f m", CompassDirection(route.x - snapshot_.heroPosX,
+                          route.z - snapshot_.heroPosZ, isEn_), double(route.distance));
+            bearing = route.distance < 2 ? T(L"已到达目标附近", L"Near destination") : buf;
+            if (route.via) bearing += std::wstring(T(L" · 先前往低语 ", L" · Via Whisper ")) +
+                                     T(route.via->nameZh, route.via->nameEn);
+        } else if (snapshot_.heroPosValid) {
+            bearing = sp ? T(L"不同场景 · 请按地标查找", L"Different scene · Use the landmark below")
+                         : T(L"自动跟踪中", L"Auto tracking");
+        }
+        DrawTextStyled(dc, bearing.c_str(), {x+S(78), y+S(30), right, y+S(62)}, venompoolFonts_.bodyBold,
+                       kAccentGoldHover, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        const auto tip = sp ? T(sp->landmarkTipZh, sp->landmarkTipEn)
+                            : T(snapshot_.finley.statusNoteZh.c_str(), snapshot_.finley.statusNoteEn.c_str());
+        DrawTextStyled(dc, tip, {x, y+S(78), right, y+S(156)}, venompoolFonts_.body, kTextSecondary,
+                       DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+    }
+
+    void PaintShortcutsTab(HDC hdc, const RECT* dirtyRc = nullptr) {
         const int padX = S(14);
+        auto overlapsDirty = [&](const RECT& rc) -> bool {
+            if (!dirtyRc) return true;
+            RECT hit{};
+            return IntersectRect(&hit, &rc, dirtyRc) != FALSE;
+        };
 
         // 1. Top Filter & Hero Status Card
-        {
+        if (overlapsDirty(layout_.shortcutFilterCard)) {
             const RECT& rc = layout_.shortcutFilterCard;
             std::wstring subText;
             COLORREF subCol = kTextMuted;
@@ -7037,7 +7923,7 @@ private:
         }
 
         // 2. Middle Proximity List Card
-        {
+        if (overlapsDirty(layout_.shortcutListCard)) {
             const RECT& rc = layout_.shortcutListCard;
             DrawPainterlyCardHeader(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Shortcuts"),
                                     !snapshot_.realmWriteAllowed ? T(L"按距离升序 · 请在游戏内靠近互动", L"Sorted by distance · Interact in game")
@@ -7070,7 +7956,7 @@ private:
         }
 
         // 3. Bottom Selected Shortcut Detail & Trigger Bar (borderless elevated tonal card + left gold accent)
-        {
+        if (overlapsDirty(layout_.shortcutActionCard)) {
             const RECT& rc = layout_.shortcutActionCard;
             DrawPainterlySurface(hdc, rc, S(10), kBgCardElevated, true, 28);
             RECT accentRc = { rc.left + S(1), rc.top + S(12), rc.left + S(4), rc.bottom - S(12) };
@@ -7239,37 +8125,47 @@ private:
                        DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
     }
 
-    void PaintUpdatesTab(HDC hdc) {
-        std::wstring trainerQuarkLine = std::wstring(T(L"夸克永久地址: ", L"Quark Link: ")) +
-                                        (!updaterSnap_.trainer.externalUrl.empty()
-                                             ? updaterSnap_.trainer.externalUrl
-                                             : L"https://pan.quark.cn/s/1815c6081126");
-        std::wstring trainerCardTitle =
-            std::wstring(T(L"修改器版本 · NRFW_OpenBeta_Trainer_v", L"Trainer · NRFW_OpenBeta_Trainer_v")) +
-            nrfw::kTrainerVersion + L".exe";
-        PaintUpdateChannelCard(hdc, layout_.trainerUpdCard, layout_.trainerProgTrack, layout_.trainerChangelogBox,
-                               trainerCardTitle.c_str(),
-                               updaterSnap_.trainer,
-                               trainerQuarkLine);
-
-        std::wstring zhExtra;
-        if (updaterSnap_.gameRunning) {
-            zhExtra = T(L"词库 JSON 支持游戏中 F9 实时热重载 · 更换 version.dll 需先关游戏",
-                        L"JSON supports live F9 hot-reload · Close game to update version.dll");
-        } else if (updaterSnap_.zhPatch.zhPatchDetected) {
-            zhExtra = T(L"✓ 已检测到本地汉化包 (version.dll + runtime_patch_delta.json)",
-                        L"✓ Local ZH patch detected in game folder");
-        } else if (!updaterSnap_.detectedGameDir.empty()) {
-            zhExtra = T(L"✓ 已定位游戏目录（尚未安装汉化包）",
-                        L"✓ Game folder detected (ZH patch not installed)");
-        } else {
-            zhExtra = T(L"未自动找到游戏目录，请在下方手动指定",
-                        L"Game folder not auto-detected — set it manually below");
+    void PaintUpdatesTab(HDC hdc, const RECT* dirtyRc = nullptr) {
+        auto overlapsDirty = [&](const RECT& rc) -> bool {
+            if (!dirtyRc) return true;
+            RECT hit{};
+            return IntersectRect(&hit, &rc, dirtyRc) != FALSE;
+        };
+        if (overlapsDirty(layout_.trainerUpdCard)) {
+            std::wstring trainerQuarkLine = std::wstring(T(L"夸克永久地址: ", L"Quark Link: ")) +
+                                            (!updaterSnap_.trainer.externalUrl.empty()
+                                                 ? updaterSnap_.trainer.externalUrl
+                                                 : L"https://pan.quark.cn/s/1815c6081126");
+            std::wstring trainerCardTitle =
+                std::wstring(T(L"修改器版本 · NRFW_OpenBeta_Trainer_v", L"Trainer · NRFW_OpenBeta_Trainer_v")) +
+                nrfw::kTrainerVersion + L".exe";
+            PaintUpdateChannelCard(hdc, layout_.trainerUpdCard, layout_.trainerProgTrack, layout_.trainerChangelogBox,
+                                   trainerCardTitle.c_str(),
+                                   updaterSnap_.trainer,
+                                   trainerQuarkLine);
         }
-        PaintUpdateChannelCard(hdc, layout_.zhUpdCard, layout_.zhProgTrack, layout_.zhChangelogBox,
-                               T(L"汉化包 · nrfw_zh (version.dll)", L"ZH Patch · nrfw_zh (version.dll)"),
-                               updaterSnap_.zhPatch, zhExtra);
 
+        if (overlapsDirty(layout_.zhUpdCard)) {
+            std::wstring zhExtra;
+            if (updaterSnap_.gameRunning) {
+                zhExtra = T(L"词库 JSON 支持游戏中 F9 实时热重载 · 更换 version.dll 需先关游戏",
+                            L"JSON supports live F9 hot-reload · Close game to update version.dll");
+            } else if (updaterSnap_.zhPatch.zhPatchDetected) {
+                zhExtra = T(L"✓ 已检测到本地汉化包 (version.dll + runtime_patch_delta.json)",
+                            L"✓ Local ZH patch detected in game folder");
+            } else if (!updaterSnap_.detectedGameDir.empty()) {
+                zhExtra = T(L"✓ 已定位游戏目录（尚未安装汉化包）",
+                            L"✓ Game folder detected (ZH patch not installed)");
+            } else {
+                zhExtra = T(L"未自动找到游戏目录，请在下方手动指定",
+                            L"Game folder not auto-detected — set it manually below");
+            }
+            PaintUpdateChannelCard(hdc, layout_.zhUpdCard, layout_.zhProgTrack, layout_.zhChangelogBox,
+                                   T(L"汉化包 · nrfw_zh (version.dll)", L"ZH Patch · nrfw_zh (version.dll)"),
+                                   updaterSnap_.zhPatch, zhExtra);
+        }
+
+        if (!overlapsDirty(layout_.configCard)) return;
         const RECT& cfg = layout_.configCard;
         DrawPainterlyCardHeader(hdc, cfg, T(L"游戏目录与夸克永久更新地址", L"Game Folder & Permanent Quark Drive Links"),
                                 T(L"纯单文件直连 GitHub 检测 · 国内始终保留夸克永久链接",
@@ -7343,7 +8239,6 @@ private:
     void OnDrawItem(const DRAWITEMSTRUCT* dis) {
         if (!dis) return;
         switch (dis->CtlID) {
-            case ID_LIST_CLASSES:         DrawClassListItem(dis);        return;
             case ID_LIST_CATALOG_ITEMS:   DrawCatalogItemListItem(dis);  return;
             case ID_LIST_CUR_AFFIXES:     DrawCurAffixListItem(dis);     return;
             case ID_LIST_CATALOG_AFFIXES: DrawCatalogAffixListItem(dis); return;
@@ -7404,14 +8299,8 @@ private:
         const int h = rc.bottom - rc.top;
         if (w <= 0 || h <= 0) return;
 
-        HDC hdc = CreateCompatibleDC(dis->hDC);
-        HBITMAP hBmp = hdc ? CreateCompatibleBitmap(dis->hDC, w, h) : nullptr;
-        if (!hdc || !hBmp) {
-            if (hBmp) DeleteObject(hBmp);
-            if (hdc) DeleteDC(hdc);
-            return;
-        }
-        HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
+        HDC hdc = EnsureItemScratch(dis->hDC, w, h);
+        if (!hdc) return;
 
         RECT local = { 0, 0, w, h };
         bool pressed = (dis->itemState & ODS_SELECTED) != 0;
@@ -7449,7 +8338,9 @@ private:
             FillSolidRect(hdc, local, parentBg);
         }
 
-        if (meta.style == ButtonStyle::InvCatTab) {
+        if (meta.style == ButtonStyle::ClassTile) {
+            DrawClassTile(hdc, id - ID_CLASS_TILE_FIRST, w, h, meta.hoverProgress, pressed, focused);
+        } else if (meta.style == ButtonStyle::InvCatTab) {
             const int ringSz = std::min(w, S(44));
             RECT ringRc = { (w - ringSz) / 2, S(0), (w + ringSz) / 2, ringSz };
             if (meta.active) {
@@ -7508,7 +8399,8 @@ private:
                 DrawCircle(hdc, w - S(9), S(8), S(3), kAccentGold);
             }
         } else if (meta.style == ButtonStyle::SubTab) {
-            const bool inCard = (id == ID_BTN_SC_CORE_ONLY || id == ID_BTN_SC_CLOSED_ONLY);
+            const bool spot = id >= ID_MAP_SPOT_FIRST && id < ID_QOL_FIRST;
+            const bool inCard = spot || id == ID_BTN_SC_CORE_ONLY || id == ID_BTN_SC_CLOSED_ONLY;
             COLORREF restBg = inCard ? kBtnBg : kBgCard;
             COLORREF fill = meta.active ? kToggleOnBg : (meta.hovered ? kBtnHover : restBg);
             DrawRoundRect(hdc, local, S(7), fill, CLR_INVALID, 0);
@@ -7522,23 +8414,29 @@ private:
             }
             RECT subTxtRc = { S(6), 0, w - S(6), h };
             DrawTextStyled(hdc, meta.title.c_str(), subTxtRc,
-                           meta.active ? venompoolFonts_.smallBold : venompoolFonts_.small,
+                           spot ? (meta.active ? venompoolFonts_.bodyBold : venompoolFonts_.body)
+                                : (meta.active ? venompoolFonts_.smallBold : venompoolFonts_.small),
                            meta.active ? kAccentGold : (meta.hovered ? kTextPrimary : kTextSecondary),
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else if (meta.style == ButtonStyle::ToggleTile) {
-            // Sleek borderless toggle row with official Open Beta diamond emblem & capsule switch
-            COLORREF fill = meta.active ? (meta.hovered ? kToggleOnHover : kToggleOnBg)
-                                        : (meta.hovered ? kToggleOffHover : kToggleOffBg);
+            // Sleek borderless toggle row with official Open Beta diamond emblem & smoothly animated capsule switch
+            const float ht = std::clamp(meta.hoverProgress, 0.0f, 1.0f);
+            const float tt = meta.toggleProgressInit ? std::clamp(meta.toggleProgress, 0.0f, 1.0f)
+                                                     : (meta.active ? 1.0f : 0.0f);
+            COLORREF offBg = LerpColor(kToggleOffBg, kToggleOffHover, ht);
+            COLORREF onBg  = LerpColor(kToggleOnBg, kToggleOnHover, ht);
+            COLORREF fill  = LerpColor(offBg, onBg, tt);
             if (disabled) fill = kBgInput;
             else if (pressed) fill = kBtnPressed;
             DrawRoundRect(hdc, local, S(7), fill, CLR_INVALID, 0);
-            if (meta.active) {
+            if (tt > 0.02f) {
                 if (moonknightAssets_.IsLoaded()) {
                     moonknightAssets_.DrawSpriteStretchRounded(
-                        hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::TabActiveWash), local, S(7), 52, true);
+                        hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::TabActiveWash), local, S(7),
+                        static_cast<BYTE>(52.0f * tt + 0.5f), true);
                 }
                 RECT accentBar = { S(1), S(4), S(4), h - S(4) };
-                FillSolidRect(hdc, accentBar, kAccentGold);
+                FillSolidRect(hdc, accentBar, LerpColor(fill, kAccentGold, tt));
             }
 
             // Official Open Beta diamond emblem (crisp hollow cream pip when OFF, burnished gold diamond when ON)
@@ -7553,21 +8451,24 @@ private:
 
             // Quiet borderless hotkey chip
             const int hkPadY = (h <= S(24)) ? S(3) : S(5);
-            RECT hkRc = { xCursor, hkPadY, xCursor + S(28), h - hkPadY };
-            DrawRoundRect(hdc, hkRc, S(4), meta.active ? kAccentGoldDim : RGB(0x1E, 0x1B, 0x18), CLR_INVALID, 0);
+            const bool extra = id >= ID_QOL_FIRST && id < ID_QOL_FIRST + 8;
+            RECT hkRc = { xCursor, hkPadY, xCursor + S(extra ? 48 : 28), h - hkPadY };
+            DrawRoundRect(hdc, hkRc, S(4), LerpColor(RGB(0x1E, 0x1B, 0x18), kAccentGoldDim, tt), CLR_INVALID, 0);
             DrawTextStyled(hdc, meta.pending ? L"..." : meta.hotkeyLabel ? meta.hotkeyLabel : L"", hkRc, venompoolFonts_.monoBold,
-                           meta.active ? kAccentGold : kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                           LerpColor(kTextMuted, kAccentGold, tt), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             const int swW = S(34), swH = S(17);
             RECT swRc = { w - S(10) - swW, (h - swH) / 2, w - S(10), (h + swH) / 2 };
             RECT lblRc = { hkRc.right + S(8), 0, swRc.left - S(6), h };
             DrawTextStyled(hdc, meta.title.c_str(), lblRc, meta.active ? venompoolFonts_.bodyBold : venompoolFonts_.body,
-                           disabled ? kTextMuted : (meta.active ? kTextPrimary : kTextSecondary),
+                           disabled ? kTextMuted : id == ID_QOL_FIRST + 7 ? kTextAlert : LerpColor(kTextSecondary, kTextPrimary, std::max(tt, ht * 0.6f)),
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-            DrawRoundRect(hdc, swRc, swH / 2, meta.active ? kSwitchTrackOn : kSwitchTrackOff, CLR_INVALID, 0);
+            DrawRoundRect(hdc, swRc, swH / 2, LerpColor(kSwitchTrackOff, kSwitchTrackOn, tt), CLR_INVALID, 0);
             const int knobR = (swH - S(5)) / 2;
-            const int knobX = meta.active ? (swRc.right - knobR - S(3)) : (swRc.left + knobR + S(3));
+            const int knobXOff = swRc.left + knobR + S(3);
+            const int knobXOn  = swRc.right - knobR - S(3);
+            const int knobX = knobXOff + static_cast<int>(static_cast<float>(knobXOn - knobXOff) * tt + 0.5f);
             DrawCircle(hdc, knobX, (swRc.top + swRc.bottom) / 2, knobR, disabled ? kTextMuted : kSwitchKnob);
         } else if (meta.style == ButtonStyle::TopmostPill) {
             COLORREF fill = meta.active ? (meta.hovered ? kToggleOnHover : kToggleOnBg)
@@ -7657,107 +8558,122 @@ private:
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else {
             const bool isAdminVerifiedBadge = (id == ID_BTN_RESTART_ADMIN && disabled);
+            const float ht = std::clamp(meta.hoverProgress, 0.0f, 1.0f);
             COLORREF fill = isAdminVerifiedBadge
                 ? RGB(0x18, 0x26, 0x1C)
-                : (disabled ? RGB(0x17, 0x15, 0x13) : (pressed ? kBtnPressed : (meta.hovered ? kBtnHover : kBtnBg)));
-            COLORREF border = (!disabled && meta.hovered && !pressed) ? kBorderHover : CLR_INVALID;
+                : (disabled ? RGB(0x17, 0x15, 0x13) : (pressed ? kBtnPressed : LerpColor(kBtnBg, kBtnHover, ht)));
+            COLORREF border = (!disabled && !pressed && ht > 0.05f) ? LerpColor(fill, kBorderHover, ht) : CLR_INVALID;
             COLORREF txtCol = isAdminVerifiedBadge
                 ? kStatusConnected
-                : (disabled ? kTextMuted : kTextPrimary);
+                : (disabled ? kTextMuted : (meta.pending ? kAccentGold : kTextPrimary));
             DrawRoundRect(hdc, local, S(6), fill, border, (border != CLR_INVALID) ? 1 : 0);
             DrawTextStyled(hdc, meta.title.c_str(), local,
                            isAdminVerifiedBadge ? venompoolFonts_.smallBold : venompoolFonts_.small, txtCol,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
-        if (focused && !disabled && meta.style != ButtonStyle::InvCatTab) {
+        if (focused && !disabled && meta.style != ButtonStyle::InvCatTab && meta.style != ButtonStyle::ClassTile) {
             RECT focusRc = { local.left + 1, local.top + 1, local.right - 1, local.bottom - 1 };
             DrawRoundRect(hdc, focusRc, S(5), CLR_INVALID, kBorderGold, 1);
         }
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
-        SelectObject(hdc, oldBmp);
-        DeleteObject(hBmp);
-        DeleteDC(hdc);
     }
 
-    void DrawClassListItem(const DRAWITEMSTRUCT* dis) {
-        if (dis->itemID == static_cast<UINT>(-1) || dis->itemID >= kPlayableClassCount) return;
-        const auto& cls = kPlayableClasses[dis->itemID];
+    void PaintClassPortrait(HDC hdc) {
+        const auto& cls = GridClass(selectedClassIndex_);
         const auto* live = snapshot_.FindClassInsight(cls.classId);
-        const bool selected = (dis->itemState & ODS_SELECTED) != 0;
-        const bool isActive = snapshot_.inWorld && (snapshot_.activeClassId == cls.classId);
-
-        const RECT& rc = dis->rcItem;
-        const int w = rc.right - rc.left;
+        const bool valid = snapshot_.inWorld && live && live->valid;
+        const RECT& rc = layout_.classDetails;
         const int h = rc.bottom - rc.top;
-        if (w <= 0 || h <= 0) return;
+        const UINT line = DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
 
-        HDC hdc = CreateCompatibleDC(dis->hDC);
-        HBITMAP hBmp = hdc ? CreateCompatibleBitmap(dis->hDC, w, h) : nullptr;
-        if (!hdc || !hBmp) {
-            if (hBmp) DeleteObject(hBmp);
-            if (hdc) DeleteDC(hdc);
-            return;
+        FillSolidRect(hdc, rc, RGB(14, 19, 29));
+        moonknightAssets_.DrawSpriteCover(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::CanvasWashMist), rc, 85);
+        const int titleY = rc.bottom - std::clamp(h / 3, S(128), S(184));
+        const RECT art{ rc.left, rc.top, rc.right, titleY };
+        const int portrait = nrfw::FindClassPortraitAssetIndex(cls.classId);
+        if (portrait < 0 || !moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(portrait), art)) {
+            const int crest = nrfw::FindClassIconAssetIndex(cls.classId);
+            if (crest >= 0) moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(crest), art);
         }
-        HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
 
-        FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
+        const int space = (rc.bottom - titleY) / 6;
+        auto row = [&](int n) -> RECT {
+            return { rc.left + S(3), titleY + space * n, rc.right - S(3), titleY + space * (n + 1) };
+        };
+        const bool active = snapshot_.inWorld && snapshot_.activeClassId == cls.classId;
+        DrawTextStyled(hdc, active ? T(L"★ 已装备", L"★ Equipped") : T(L"已选职业", L"Selected class"),
+                       row(0), venompoolFonts_.small, kTextSecondary, line);
+        DrawTextShadowed(hdc, isEn_ ? cls.nameEn : cls.nameZh, row(1), venompoolFonts_.title, kAccentGoldHover, line);
+        DrawTextStyled(hdc, isEn_ ? cls.factionEn : cls.nameEn, row(2), venompoolFonts_.body, kTextPrimary, line);
+        const wchar_t* state = !valid ? T(L"暂无数据", L"No data")
+                                      : live->discovered ? T(L"已发现", L"Discovered") : T(L"未发现", L"Locked");
+        DrawTextStyled(hdc, state, row(3), venompoolFonts_.smallBold,
+                       valid && live->discovered ? kStatusConnected : kTextSecondary, line);
+        DrawPainterlyDivider(hdc, { rc.left + S(10), row(4).top - S(3), rc.right - S(10), row(4).top + S(3) });
+        DrawTextStyled(hdc, T(L"当前 / 累计洞察", L"Current / Total"), row(4), venompoolFonts_.small, kTextSecondary, line);
+        const auto points = valid ? std::to_wstring(live->currentPoints) + L" / " + std::to_wstring(live->totalPoints) : L"— / —";
+        DrawTextStyled(hdc, points.c_str(), row(5), venompoolFonts_.monoBold, kAccentGoldHover, line);
+    }
+
+    void DrawClassTile(HDC hdc, size_t index, int w, int h, float hover, bool pressed, bool focused) {
+        const auto& cls = GridClass(index);
+        const auto* live = snapshot_.FindClassInsight(cls.classId);
+        const bool valid = snapshot_.inWorld && live && live->valid;
+        const bool locked = valid && !live->discovered;
+        const bool selected = selectedClassIndex_ == index;
+
+        // Draw the same continuous cloth behind the child button and its faction flag.
+        RECT backdrop = layout_.classBoard;
+        const auto& tile = layout_.classTiles[index];
+        OffsetRect(&backdrop, -tile.left, -tile.top);
+        const int saved = SaveDC(hdc);
+        IntersectClipRect(hdc, 0, 0, w, h);
+        moonknightAssets_.DrawSprite(hdc, nrfw::class_art::Board, backdrop, 255, false, true);
+        RestoreDC(hdc, saved);
+
+        // Reserve the points line even when empty so all six badges stay aligned.
+        const bool compact = h < S(86) || w < S(65);
+        const int lineH = compact ? S(15) : S(18);
+        const int size = std::min({ S(80), w * 3 / 5, h - 2 * lineH - S(10) });
+        if (size <= 0) return;
+        const int x = (w - size) / 2;
+        const int y = (h - size - 2 * lineH) / 2;
+        const RECT medal{ x, y, x + size, y + size };
+        if (selected) DrawAlphaGlowDisc(hdc, w / 2, y + size / 2, size * 0.71f, kAccentGold, 110);
+        const int badge = nrfw::FindClassBadgeAssetIndex(cls.classId);
+        if (badge < 0 || !moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(badge), medal,
+                                                      locked ? 120 : 255, true, true)) {
+            DrawUiSprite(hdc, nrfw::UiSprite::NavTabClasses, medal, 155, true);
+        }
+        if (selected || hover > 0 || pressed) {
+            RECT halo = medal;
+            InflateRect(&halo, size / 8, size / 8);
+            const BYTE opacity = selected || pressed ? 255 : static_cast<BYTE>(hover * 130);
+            moonknightAssets_.DrawSprite(hdc, nrfw::class_art::Selection, halo, opacity, true, true);
+            if (selected) DrawAlphaRing(hdc, w / 2, y + size / 2, size * 0.47f, S(2), RGB(255, 249, 213), 215);
+        }
+
+        const wchar_t* name = isEn_ ? cls.nameEn : cls.nameZh;
+        HFONT font = compact ? venompoolFonts_.small : venompoolFonts_.body;
+        if (isEn_ && MeasureSingleLineWidth(hdc, name, font) > w - S(6)) font = venompoolFonts_.small;
+        const RECT label{ 0, medal.bottom, w, medal.bottom + lineH };
+        DrawClassLabel(hdc, name, label, font, selected ? RGB(255, 247, 213) : RGB(246, 246, 246));
         if (selected) {
-            DrawUiSprite(hdc, nrfw::UiSprite::RowSelectedLines, { 0, 0, w, h }, 95, false);
-            FillSolidRect(hdc, { 0, S(3), S(3), h - S(3) }, kAccentGold);
-        } else if (isActive) {
-            FillSolidRect(hdc, { 0, S(5), S(3), h - S(5) }, kStatusConnected);
+            const int base = label.bottom;
+            const int inset = S(8);
+            const auto gold = focused ? RGB(255, 250, 220) : RGB(227, 208, 154);
+            DrawHLine(hdc, inset, w - inset, base, gold);
+            DrawDiamond(hdc, inset, base, S(2), gold);
+            DrawDiamond(hdc, w - inset, base, S(2), gold);
         }
-
-        // Real embedded 22x22 Class Crest Icon (pinned in cache)
-        const int icoSz = S(22);
-        RECT icoRc = { S(8), (h - icoSz) / 2, S(8) + icoSz, (h + icoSz) / 2 };
-        int32_t crestIdx = nrfw::FindClassIconAssetIndex(cls.classId);
-        if (crestIdx >= 0 && moonknightAssets_.IsLoaded()) {
-            moonknightAssets_.DrawSprite(hdc, static_cast<uint32_t>(crestIdx), icoRc, 255, true, true);
+        if (valid && live->currentPoints > 0) {
+            const RECT points{ 0, label.bottom + S(1), w, label.bottom + S(1) + lineH };
+            const auto color = live->currentPoints < 100 ? RGB(255, 82, 36) : RGB(89, 221, 255);
+            DrawClassLabel(hdc, std::to_wstring(live->currentPoints).c_str(), points,
+                           compact ? venompoolFonts_.monoBold : venompoolFonts_.countBold, color);
         }
-
-        const int col0 = icoRc.right + S(6);
-        const int col1 = (w * (isEn_ ? 33 : 44)) / 100;
-        const int col2 = (w * (isEn_ ? 58 : 62)) / 100;
-        const int col3 = (w * (isEn_ ? 76 : 75)) / 100;
-        const int col4 = w - S(8);
-
-        std::wstring nameText;
-        if (isEn_) {
-            nameText = isActive ? (std::wstring(L"★ ") + cls.nameEn) : std::wstring(cls.nameEn);
-        } else {
-            nameText = isActive
-                ? (std::wstring(L"★ ") + cls.nameZh + L" " + cls.nameEn)
-                : (std::wstring(cls.nameZh) + L" " + cls.nameEn);
-        }
-        DrawTextStyled(hdc, nameText.c_str(), { col0, 0, col1 - S(4), h },
-                       isActive ? venompoolFonts_.bodyBold : venompoolFonts_.body,
-                       isActive ? kAccentGold : kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        DrawTextStyled(hdc, isEn_ ? cls.factionEn : cls.factionZh, { col1, 0, col2 - S(4), h },
-                       venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-        const wchar_t* discText = L"—";
-        COLORREF discCol = kTextMuted;
-        if (snapshot_.inWorld && live && live->valid) {
-            discText = live->discovered ? T(L"已发现", L"Discovered") : T(L"未发现", L"Locked");
-            discCol = live->discovered ? kStatusConnected : kTextMuted;
-        }
-        DrawTextStyled(hdc, discText, { col2, 0, col3 - S(4), h }, venompoolFonts_.small, discCol, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-        std::wstring ptsText = L"— / —";
-        COLORREF ptsCol = kTextMuted;
-        if (snapshot_.inWorld && live && live->valid) {
-            ptsText = std::to_wstring(live->currentPoints) + L" / " + std::to_wstring(live->totalPoints);
-            ptsCol = (live->currentPoints > 0) ? kAccentGold : kTextPrimary;
-        }
-        DrawTextStyled(hdc, ptsText.c_str(), { col3, 0, col4, h }, venompoolFonts_.mono, ptsCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-        BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
-        SelectObject(hdc, oldBmp);
-        DeleteObject(hBmp);
-        DeleteDC(hdc);
     }
 
     void DrawCatalogItemListItem(const DRAWITEMSTRUCT* dis) {
@@ -7774,14 +8690,8 @@ private:
         const int h = rc.bottom - rc.top;
         if (w <= 0 || h <= 0) return;
 
-        HDC hdc = CreateCompatibleDC(dis->hDC);
-        HBITMAP hBmp = hdc ? CreateCompatibleBitmap(dis->hDC, w, h) : nullptr;
-        if (!hdc || !hBmp) {
-            if (hBmp) DeleteObject(hBmp);
-            if (hdc) DeleteDC(hdc);
-            return;
-        }
-        HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
+        HDC hdc = EnsureItemScratch(dis->hDC, w, h);
+        if (!hdc) return;
 
         FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
         if (selected) {
@@ -7823,9 +8733,6 @@ private:
         DrawTextStyled(hdc, lvStr.c_str(), { xLv, 0, w - S(8), h }, venompoolFonts_.mono, kTextSecondary, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
-        SelectObject(hdc, oldBmp);
-        DeleteObject(hBmp);
-        DeleteDC(hdc);
     }
 
     void DrawCurAffixListItem(const DRAWITEMSTRUCT* dis) {
@@ -7839,14 +8746,8 @@ private:
         const int h = rc.bottom - rc.top;
         if (w <= 0 || h <= 0) return;
 
-        HDC hdc = CreateCompatibleDC(dis->hDC);
-        HBITMAP hBmp = hdc ? CreateCompatibleBitmap(dis->hDC, w, h) : nullptr;
-        if (!hdc || !hBmp) {
-            if (hBmp) DeleteObject(hBmp);
-            if (hdc) DeleteDC(hdc);
-            return;
-        }
-        HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
+        HDC hdc = EnsureItemScratch(dis->hDC, w, h);
+        if (!hdc) return;
 
         FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
         if (selected) {
@@ -7867,9 +8768,6 @@ private:
                        venompoolFonts_.mono, kAccentGold, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
-        SelectObject(hdc, oldBmp);
-        DeleteObject(hBmp);
-        DeleteDC(hdc);
     }
 
     void DrawCatalogAffixListItem(const DRAWITEMSTRUCT* dis) {
@@ -7886,14 +8784,8 @@ private:
         const int h = rc.bottom - rc.top;
         if (w <= 0 || h <= 0) return;
 
-        HDC hdc = CreateCompatibleDC(dis->hDC);
-        HBITMAP hBmp = hdc ? CreateCompatibleBitmap(dis->hDC, w, h) : nullptr;
-        if (!hdc || !hBmp) {
-            if (hBmp) DeleteObject(hBmp);
-            if (hdc) DeleteDC(hdc);
-            return;
-        }
-        HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
+        HDC hdc = EnsureItemScratch(dis->hDC, w, h);
+        if (!hdc) return;
 
         FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
         if (selected) {
@@ -7909,9 +8801,6 @@ private:
                        venompoolFonts_.small, selected ? kAccentGold : kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
-        SelectObject(hdc, oldBmp);
-        DeleteObject(hBmp);
-        DeleteDC(hdc);
     }
 
     void DrawShortcutListItem(const DRAWITEMSTRUCT* dis) {
@@ -7927,14 +8816,8 @@ private:
         const int h = rc.bottom - rc.top;
         if (w <= 0 || h <= 0) return;
 
-        HDC hdc = CreateCompatibleDC(dis->hDC);
-        HBITMAP hBmp = hdc ? CreateCompatibleBitmap(dis->hDC, w, h) : nullptr;
-        if (!hdc || !hBmp) {
-            if (hBmp) DeleteObject(hBmp);
-            if (hdc) DeleteDC(hdc);
-            return;
-        }
-        HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
+        HDC hdc = EnsureItemScratch(dis->hDC, w, h);
+        if (!hdc) return;
 
         FillSolidRect(hdc, { 0, 0, w, h }, selected ? kBgRowSelected : ((dis->itemID % 2 == 0) ? kBgInput : kBgRowAlt));
         if (selected) {
@@ -8022,16 +8905,13 @@ private:
         DrawTextStyled(hdc, stText, pillRc, venompoolFonts_.smallBold, stTx, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
-        SelectObject(hdc, oldBmp);
-        DeleteObject(hBmp);
-        DeleteDC(hdc);
     }
 
     // ==================== LAN REMOTE COMPANION DIALOG ====================
 
     bool UpdateShortcutsScanState() {
         const bool isMinimized = hwnd_ && (IsIconic(hwnd_) != FALSE);
-        const bool wantScan = (!isMinimized && activeTab_ == ActiveTab::Shortcuts) ||
+        const bool wantScan = (!isMinimized && activeTab_ == ActiveTab::Shortcuts && !findFinley_) ||
                               remoteServer_.IsRemoteShortcutsActive();
         moonknightEngine_.SetShortcutsScanEnabled(wantScan);
         return wantScan;
@@ -8809,6 +9689,7 @@ private:
                 HideQuantityPopover();
                 const bool isMinimized = (wParam == SIZE_MINIMIZED);
                 const bool wantScan = UpdateShortcutsScanState();
+                UpdatePacerState(NowQpcSeconds());
                 if (isMinimized) {
                     return 0;
                 }
@@ -8816,8 +9697,35 @@ private:
                     moonknightEngine_.RequestRefreshShortcuts();
                 }
                 LayoutControls();
+                NotifyUiInteraction(0.4);
                 return 0;
             }
+
+            case WM_DISPLAYCHANGE: {
+                RefreshDisplayRefreshRate(true);
+                NotifyUiInteraction(0.4);
+                return 0;
+            }
+
+            case WM_WINDOWPOSCHANGED: {
+                LRESULT res = DefWindowProcW(hwnd, msg, wParam, lParam);
+                if (hwnd && !IsIconic(hwnd)) {
+                    HMONITOR curMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    if (curMon != lastMonitor_) {
+                        RefreshDisplayRefreshRate(true);
+                    }
+                }
+                return res;
+            }
+
+            case kMsgRenderFrame:
+                OnRenderFrame();
+                framePacer_.AckFrame();
+                return 0;
+
+            case kMsgWakeAnim:
+                NotifyUiInteraction(0.5);
+                return 0;
 
             case kMsgRemoteLangChanged: {
                 const bool reqEn = (wParam != 0);
@@ -8886,11 +9794,23 @@ private:
                                  SWP_NOZORDER | SWP_NOACTIVATE);
                 }
                 LayoutControls();
+                RefreshDisplayRefreshRate(true);
+                NotifyUiInteraction(0.5);
                 return 0;
             }
 
             case WM_TIMER:
-                if (wParam == kRefreshTimerId) PollAllSnapshots();
+                if (wParam == kRefreshTimerId) {
+                    // Lightweight watchdog (active during modal move/size loops or if pacer is inactive)
+                    if (!framePacer_.IsRunning()) {
+                        PollAllSnapshots(true);
+                    } else if (hwnd_ && !IsIconic(hwnd_)) {
+                        const double nowSec = NowQpcSeconds();
+                        if (nowSec - lastFrameQpcSec_ >= 0.22) {
+                            OnRenderFrame();
+                        }
+                    }
+                }
                 return 0;
 
             case WM_HOTKEY:
@@ -8920,7 +9840,6 @@ private:
                 auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
                 if (mis) {
                     switch (mis->CtlID) {
-                        case ID_LIST_CLASSES:         mis->itemHeight = static_cast<UINT>(S(28)); return TRUE;
                         case ID_LIST_CATALOG_ITEMS:   mis->itemHeight = static_cast<UINT>(S(30)); return TRUE;
                         case ID_LIST_CUR_AFFIXES:
                         case ID_LIST_CATALOG_AFFIXES: mis->itemHeight = static_cast<UINT>(S(24)); return TRUE;
@@ -8954,20 +9873,18 @@ private:
                 TrackMouseEvent(&tme);
                 if (activeTab_ == ActiveTab::Finley) {
                     if (finleyWorldView_.OnMouseMove(mx, my, snapshot_, isEn_)) {
-                        InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
+                        const RECT& mapRc = finleyWorldView_.GetMapCanvasRect();
+                        if (finleyWorldView_.IsDragging() && mapRc.right > mapRc.left) {
+                            InvalidateRect(hwnd_, &mapRc, FALSE);
+                        } else {
+                            InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
+                        }
+                        NotifyUiInteraction(0.5);
                     }
                 } else if (activeTab_ == ActiveTab::Shortcuts) {
                     if (radarWidget_.OnMouseMove(mx, my)) {
                         InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
-                    }
-                } else if (activeTab_ == ActiveTab::Core) {
-                    int nextQol = -1;
-                    for (size_t i = 0; i < 8; ++i) {
-                        if (PtInRect(&layout_.qolTileRects[i], { mx, my })) { nextQol = static_cast<int>(i); break; }
-                    }
-                    if (nextQol != hoveredQolIdx_) {
-                        hoveredQolIdx_ = nextQol;
-                        InvalidateRect(hwnd_, &layout_.qolCard, FALSE);
+                        NotifyUiInteraction(0.4);
                     }
                 }
                 return 0;
@@ -8979,9 +9896,6 @@ private:
                 } else if (activeTab_ == ActiveTab::Shortcuts) {
                     radarWidget_.ClearHover();
                     InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
-                } else if (activeTab_ == ActiveTab::Core && hoveredQolIdx_ != -1) {
-                    hoveredQolIdx_ = -1;
-                    InvalidateRect(hwnd_, &layout_.qolCard, FALSE);
                 }
                 return 0;
             }
@@ -8991,7 +9905,7 @@ private:
                     POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
                     ScreenToClient(hwnd, &pt);
                     if (finleyWorldView_.OnMouseWheel(pt.x, pt.y, GET_WHEEL_DELTA_WPARAM(wParam))) {
-                        InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
+                        NotifyUiInteraction(0.7);
                         return 0;
                     }
                 }
@@ -9007,9 +9921,16 @@ private:
                     if (finleyWorldView_.IsDragging()) SetCapture(hwnd);
                     HandleFinleyAction(ev);
                     InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
+                    NotifyUiInteraction(0.7);
                     return 0;
                 }
                 if (activeTab_ == ActiveTab::Shortcuts) {
+                    if (radarWidget_.OnMapToggle(mx, my)) {
+                        InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
+                        NotifyUiInteraction(0.4);
+                        return 0;
+                    }
+                    if (findFinley_ || !showMarkers_) return 0;
                     const int row = radarWidget_.OnClick(mx, my);
                     if (row >= 0 && hListShortcuts_) {
                         SendMessageW(hListShortcuts_, LB_SETCURSEL, row, 0);
@@ -9020,14 +9941,6 @@ private:
                         InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
                     }
                     return 0;
-                }
-                if (activeTab_ == ActiveTab::Core) {
-                    for (size_t i = 0; i < 8; ++i) {
-                        if (PtInRect(&layout_.qolTileRects[i], { mx, my })) {
-                            ToggleQolIndex(static_cast<int>(i));
-                            return 0;
-                        }
-                    }
                 }
                 if (activeTab_ == ActiveTab::Items && rightMode_ == RightItemsMode::Spawn) {
                     EnsureFavoritesLoaded();
@@ -9049,6 +9962,7 @@ private:
                 if (activeTab_ == ActiveTab::Shortcuts) {
                     const int mx = GET_X_LPARAM(lParam);
                     const int my = GET_Y_LPARAM(lParam);
+                    if (findFinley_ || !showMarkers_) return 0;
                     const int row = radarWidget_.OnClick(mx, my);
                     if (row >= 0 && hListShortcuts_) {
                         SendMessageW(hListShortcuts_, LB_SETCURSEL, row, 0);
@@ -9067,6 +9981,10 @@ private:
                 if (activeTab_ == ActiveTab::Finley) {
                     auto ev = finleyWorldView_.OnLButtonUp(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
                     HandleFinleyAction(ev);
+                    // Trigger settled high-quality HALFTONE cache rebuild on map drag release
+                    const RECT& mapRc = finleyWorldView_.GetMapCanvasRect();
+                    if (mapRc.right > mapRc.left) InvalidateRect(hwnd_, &mapRc, FALSE);
+                    NotifyUiInteraction(0.4);
                 }
                 return 0;
             }
@@ -9120,7 +10038,7 @@ private:
     bool shutdownDone_ = false;
     bool levelAutoSynced_ = false;
     int32_t lastSyncedCerimCore_ = -1;
-    bool activeClassAutoSelected_ = false;
+    bool classSelectionInitialized_ = false;
     int32_t lastSyncedGold_ = -1;
     int32_t lastSyncedCrucible_ = -1;
     bool lastSpawnerItemStackable_ = true;
@@ -9131,6 +10049,9 @@ private:
     UiLayout layout_{};
 
     nrfw::TrainerEngine moonknightEngine_{};
+#ifdef NRFW_COOP_DIAGNOSTICS
+    nrfw::CoopTrace coopTrace_{};
+#endif
     nrfw::LiveSnapshot snapshot_{};
     uint64_t lastEngineActionSeq_ = 0;
     nrfw::AttachError lastNotifiedAttachError_ = nrfw::AttachError::None;
@@ -9179,12 +10100,30 @@ private:
 
     // Grid & floating quantity popover state
     int gridScrollY_ = 0;
+    int gridTargetScrollY_ = 0;
+    float gridScrollYf_ = 0.0f;
     int hoveredGridIdx_ = -1;
     bool popoverVisible_ = false;
     size_t popoverTileIndex_ = static_cast<size_t>(-1);
     RECT popoverRect_{};
     RECT popoverEditFrame_{};
     uint32_t minimizedTickCounter_ = 0;
+
+    // Adaptive high-Hz frame pacing & QPC timing state
+    AdaptiveFramePacer framePacer_{};
+    DisplayRefreshInfo displayRefresh_{};
+    HMONITOR lastMonitor_ = nullptr;
+    int64_t qpcStart_ = 0;
+    double qpcInvFreq_ = 1e-7;
+    double lastFrameQpcSec_ = 0.0;
+    double lastSnapshotPollSec_ = -1.0;
+    double lastUpdaterPollSec_ = -1.0;
+    double lastStatusPulseSec_ = -1.0;
+    double animBurstUntilSec_ = 0.0;
+    uint64_t lastEngineSnapshotSeq_ = 0;
+    bool hasActiveTrailAnim_ = false;
+    bool hasActiveGridScroll_ = false;
+    bool hasActiveButtonAnim_ = false;
 
     // Persistent double-buffers & pre-blended painterly backdrop caches
     HDC mainBackDc_ = nullptr;
@@ -9206,6 +10145,11 @@ private:
     HBITMAP gridBgBmp_ = nullptr;
     HGDIOBJ gridBgOldBmp_ = nullptr;
     int gridBgW_ = 0, gridBgH_ = 0;
+
+    HDC itemScratchDc_ = nullptr;
+    HBITMAP itemScratchBmp_ = nullptr;
+    HGDIOBJ itemScratchOldBmp_ = nullptr;
+    int itemScratchW_ = 0, itemScratchH_ = 0;
 
     std::wstring toastMessage_;
     bool toastSuccess_ = true;
@@ -9232,19 +10176,26 @@ private:
     // Wave 3 widgets & animation state
     FinleyWorldView finleyWorldView_{};
     RadarWidget radarWidget_{};
+    bool findFinley_ = false, showMarkers_ = true;
+    int findSpot_ = -1;
+    HWND hMapShortcuts_ = nullptr, hMapFinley_ = nullptr, hMapMarkers_ = nullptr;
+    std::array<HWND, 9> hMapSpots_{};
     CommandPalette cmdPalette_{};
     std::vector<nrfw::BuildPreset> presetsList_;
     double animSeconds_ = 0.0;
     float hpTrailRatio_ = 0.0f;
     float staminaTrailRatio_ = 0.0f;
     float focusTrailRatio_ = 0.0f;
-    int hpTrailHold_ = 0;
-    int staminaTrailHold_ = 0;
-    int focusTrailHold_ = 0;
+    float hpTrailHoldSec_ = 0.0f;
+    float staminaTrailHoldSec_ = 0.0f;
+    float focusTrailHoldSec_ = 0.0f;
     int lastObservedFinleySpot_ = -99;
     std::vector<int64_t> favItemGuids_;
     bool favsLoaded_ = false;
-    int hoveredQolIdx_ = -1;
+    bool extraPage_ = false;
+    HWND hCoreBasic_ = nullptr, hCoreExtra_ = nullptr;
+    std::array<HWND, 8> hQol_{};
+    bool numpadActive_ = false;
 
     // Presets & Web Studio controls
     HWND hComboPresets_     = nullptr;
@@ -9283,7 +10234,8 @@ private:
     HWND hBtnActiveAdd10k_   = nullptr;
     HWND hBtnActiveMax_      = nullptr;
 
-    HWND hListClasses_      = nullptr;
+    std::array<HWND, kPlayableClassCount> hClassTiles_{};
+    size_t selectedClassIndex_ = 0;
     HWND hEditClassInsight_ = nullptr;
     HWND hBtnClassSet_      = nullptr;
     HWND hBtnClassAdd1k_    = nullptr;

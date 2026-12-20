@@ -36,7 +36,8 @@ TrainerApiClient.prototype.getInfo = function() {
   api = this;
   return new Promise(() => {});
 };
-TrainerApiClient.prototype._fetchJson = async (path, { body }) => {
+TrainerApiClient.prototype._fetchJson = async (path, { body } = {}) => {
+  if (path.startsWith('/api/catalog/')) return { spots: [], offers: [], whispers: [] };
   sent.push([path, body]);
   return { ok: true };
 };
@@ -69,7 +70,37 @@ if (mobile) {
 }
 api._handleSnapshot({ ...input, worldRevision: 24, coopAvailable: false });
 assert.ok(tiles.every(el => button(el).disabled));
-const coop = { ...input, writeAllowed: true, realmWriteAllowed: false, worldRevision: 241, freeUpgradesAvailable: true };
+const coop = { ...input, writeAllowed: true, realmWriteAllowed: false, worldRevision: 241, freeUpgradesAvailable: true,
+  hasVerifiedFrame: true, hasPredictedFrame: true, predictionLead: 3 };
+const localFrames = () => document.getElementById(mobile ? 'badge-frame' : 'frameBadge').textContent;
+const extra = () => document.querySelector(mobile ? '#qol-infinitePoise' : '#qolTogglesGrid button');
+const capabilities = { isSoloRealm: true, vendorsCanRestock: true, finley: { canRestock: true },
+  realmTime: { available: true, writable: true, hourOfDay: 16 }, weather: { available: true, writable: true },
+  qol: { infinitePoiseAvailable: true }, whispersCanUnlockAll: true, danosCanInstantFinish: true,
+  danosProjects: [{ completed: false }] };
+api._handleSnapshot({ ...coop, ...capabilities, localPlayer: 1, playerCount: 1 });
+assert.match(localFrames(), /\+3/);
+assert.ok(extra().disabled);
+api._handleVitals({ worldRevision: 241, rosterPending: true, predictionLead: null });
+assert.match(localFrames(), /成员变化中|Updating roster/);
+api._handleVitals({ worldRevision: 241, rosterPending: false, predictionLead: 0 });
+assert.match(localFrames(), /\+0/);
+document.querySelector('[data-tab="finley"]').click();
+const worldButtons = (mobile
+  ? ['btn-finley-restock', 'btn-restock-all-vendors', 'tgl-clock-pause', 'btn-unlock-whispers', 'btn-danos-finish']
+  : ['btnFinleyRestock', 'btnRestockAllWorld', 'rangeRealmHour', 'btnTimePause', 'btnWeatherDynamic', 'btnUnlockAllWhispers', 'btnDanosFinish']
+).map(id => document.getElementById(id));
+assert.ok(worldButtons.every(btn => btn.disabled));
+api._handleSnapshot({ ...coop, ...capabilities, worldRevision: 240, coopAvailable: false, realmWriteAllowed: true });
+assert.ok(worldButtons.every(btn => !btn.disabled));
+assert.ok(!extra().disabled);
+worldButtons[0].click();
+assert.deepEqual(sent.pop(), ['/api/finley/restock', { worldRevision: 240 }]);
+api._handleSnapshot({ ...coop, ...capabilities, rosterPending: false });
+assert.ok(worldButtons.every(btn => btn.disabled));
+worldButtons[0].click();
+assert.ok(!sent.some(([url]) => url === '/api/finley/restock'));
+document.querySelector('[data-tab="core"]').click();
 api._handleSnapshot(coop);
 const modeLabel = () => document.getElementById(mobile ? 'status-text' : 'connLabel').textContent;
 assert.match(modeLabel(), /实验性联机|Experimental co-op/i);
@@ -134,6 +165,7 @@ for (const bi of [stack, nextStack]) api.itemsByGuid.set(bi.itemGuid, {
   guid: bi.itemGuid, cat: 9, icon: -1, nameZh: '测试物品', nameEn: 'Item',
 });
 api._handleSnapshot({ ...coop, bagRevision: 5, bagItems: [stack] });
+if (mobile) document.querySelector('[data-tab="inventory"]').click();
 const pick = () => document.querySelector(mobile ? '#inv-grid .inv-tile' : '#invGrid .inv-slot').click();
 pick();
 const quantity = document.getElementById(mobile ? 'input-insp-count' : 'inputItemCount');

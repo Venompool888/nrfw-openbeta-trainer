@@ -21,7 +21,21 @@ export const PERSONAL_TOGGLES = Object.freeze([
 const NON_GAME_ACTIONS = new Set([
   '/api/inventory/refresh', '/api/shortcuts/scan', '/api/shortcuts/refresh',
   '/api/updater/check', '/api/zh-patch/hot-reload', '/api/lang',
+  '/api/whispers/refresh', '/api/presets/save', '/api/presets/delete',
 ]);
+
+// Use live session permissions even when cached capabilities still describe a previous realm.
+export function canEditRealm(snap) {
+  return !!(snap?.inWorld && snap.writeAllowed && snap.realmWriteAllowed === true && !snap.coopAvailable);
+}
+
+export function frameLabel(snap, fallback) {
+  if (!snap?.coopAvailable || !snap.inWorld) return fallback;
+  if (snap.rosterPending) return t('成员变化中', 'Updating roster');
+  const n = snap.predictionLead;
+  return Number.isInteger(n) && n >= 0
+    ? t(`本机预测 +${n} 帧`, `Local prediction +${n}f`) : fallback;
+}
 
 export function itemTarget(item) {
   return { refIndex: item.refIndex, refVersion: item.refVersion, expectedGuid: String(item.itemGuid),
@@ -62,8 +76,15 @@ function readInitialPin() {
 // Bridge availability and world changes can arrive between full radar snapshots.
 export function shortcutViewKey(snapshot) {
   if (!snapshot?.inWorld) return '';
-  return [snapshot.worldRevision, snapshot.realmWriteAllowed, snapshot.shortcutsRevision, snapshot.shortcutBridgeReady,
-          snapshot.shortcuts?.length, snapshot.shortcuts?.[0]?.worldId].join(':');
+  return [
+    snapshot.worldRevision,
+    snapshot.writeAllowed,
+    snapshot.realmWriteAllowed,
+    snapshot.shortcutsRevision,
+    snapshot.shortcutBridgeReady,
+    snapshot.shortcuts?.length,
+    snapshot.shortcuts?.[0]?.worldId,
+  ].join(':');
 }
 
 // Only a host that reports explicit capabilities understands directional actions.
@@ -257,8 +278,12 @@ export class TrainerApiClient {
           err.status = 409;
           throw err;
         }
-        if (!snap.realmWriteAllowed && (path === '/api/shortcuts/trigger' || path === '/api/shortcuts/close' ||
-            (path === '/api/toggles' && Object.hasOwn(body, 'freeUpgrades')))) {
+        const realmAction = path === '/api/qol' || path.startsWith('/api/world/') ||
+          path.startsWith('/api/finley/') || path.startsWith('/api/whispers/') ||
+          path === '/api/shortcuts/trigger' || path === '/api/shortcuts/close' ||
+          (path === '/api/toggles' && Object.keys(body).some(key =>
+            key !== 'worldRevision' && !PERSONAL_TOGGLES.includes(key)));
+        if (realmAction && !canEditRealm(snap)) {
           const err = new Error(t('会影响共享王国的操作仅限单人', 'World changes require a solo realm.'));
           err.status = 409;
           throw err;
@@ -444,6 +469,22 @@ export class TrainerApiClient {
     this._emit('vitals', this.lastSnapshot);
   }
 
+  _handlePose(data) {
+    if (!data || typeof data !== 'object' || !this.lastSnapshot) return;
+    if (data.worldRevision !== this.lastSnapshot.worldRevision) return;
+    this.lastSnapshot.heroPosValid = Boolean(data.heroPosValid);
+    if (data.heroPos && typeof data.heroPos === 'object') {
+      this.lastSnapshot.heroPos = { ...this.lastSnapshot.heroPos, ...data.heroPos };
+    }
+    if (data.heroYawValid !== undefined) {
+      this.lastSnapshot.heroYawValid = Boolean(data.heroYawValid);
+    }
+    if (Number.isFinite(data.heroYaw)) {
+      this.lastSnapshot.heroYaw = data.heroYaw;
+    }
+    this._emit('pose', data);
+  }
+
   connectSSE() {
     this._stopped = false;
     this._authBlocked = false;
@@ -485,6 +526,16 @@ export class TrainerApiClient {
           this._handleVitals(JSON.parse(ev.data));
         } catch (err) {
           console.error('[TrainerApiClient] bad vitals SSE JSON:', err);
+        }
+      });
+
+      es.addEventListener('pose', (ev) => {
+        if (this._stopped || this._eventSource !== es) return;
+        this._setConnectionState('sse');
+        try {
+          this._handlePose(JSON.parse(ev.data));
+        } catch {
+          // Ignore malformed high-rate pose frame
         }
       });
 

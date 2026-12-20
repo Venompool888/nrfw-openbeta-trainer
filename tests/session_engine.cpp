@@ -3,6 +3,7 @@
 
 // In-process Quantum fixtures. No game is launched, located or modified.
 #include "../src/memory_engine.cpp"
+#include "../src/coop_trace.hpp"
 #ifdef NDEBUG
 #error Session tests require assertions
 #endif
@@ -853,12 +854,33 @@ struct EngineFixture {
         auto online = tick();
         assert(online.coopAvailable && online.writeAllowed && !online.realmWriteAllowed && online.inWorld);
         assert(online.localPlayer == 1 && online.playerCount == 1);
+        assert(online.predictionLead == 0 && !online.rosterPending);
+        predicted.frame.put(kOffFrameNumber, 13);
+        predicted.frame.put(kOffFrameActivePlayers, 3);
+        auto joining = tick();
+        assert(joining.rosterPending && joining.playerCount == 1 && joining.predictionLead == 3);
+        assert(joining.worldRevision == online.worldRevision && !joining.isSoloRealm);
+        predicted.frame.put(kOffFrameActivePlayers, 1);
+        predicted.frame.put(kOffFrameNumber, 9);
+        assert(!tick().predictionLead);
+        predicted.frame.put(kOffFrameNumber, 10);
+        online = tick();
+        assert(!online.isSoloRealm && !online.realmTime.writable && !online.weather.writable);
+        assert(!online.vendorsCanRestock && !online.finley.canRestock && !online.qol.losslessFishingAvailable);
         assert(!online.simBridgeReady && !online.shortcutBridgeReady);
         auto rev = online.worldRevision;
         CheckHttp(engine);
         assert(tick().lastActionSuccess && verified.items.number(kOffItemCount) == 4);
         assert(predicted.items.number(kOffItemCount) == 4);
         assert(online.bagItems.size() == 1 && online.bagItems[0].equipped);
+        const auto& item = online.bagItems[0];
+        assert(!engine.RequestForgeGodRoll(rev - 1, item.itemRef, item.itemGuid, 1, 0, 0, 0, {}));
+        assert(!engine.RequestForgeGodRoll(rev, item.itemRef, item.itemGuid + 1, 1, 0, 0, 0, {}));
+        assert(worker.commandQueue.empty());
+        assert(engine.RequestForgeGodRoll(rev, item.itemRef, item.itemGuid, 1, 0, 0, 0, {}));
+        assert(worker.commandQueue.size() == 2 && worker.commandQueue.front().statsReq.expectedGuid == item.itemGuid &&
+               worker.commandQueue.back().affixesReq.expectedGuid == item.itemGuid);
+        worker.commandQueue.clear(); // Admission only. No simulated item changes here.
         verified.wallet.put(32 + kOffHeroInvGold, 447);
         verified.entries.put(kOffIl2CppArrData + 0x18, 2); // temporary count > capacity
         engine.RequestRefreshBag();
@@ -886,7 +908,14 @@ struct EngineFixture {
         quantum.put(0x90, 1);
         net.link(0, localClass);
         auto back = tick();
-        assert(!back.coopAvailable && back.writeAllowed);
+        assert(!back.coopAvailable && back.writeAllowed && back.realmWriteAllowed && back.isSoloRealm);
+        assert(!back.predictionLead && !back.rosterPending);
+        assert(!engine.RequestSetClockPaused(rev, true) && !engine.RequestRestockFinley(rev));
+        assert(!engine.RequestSetWeatherPreset(rev, 1) && worker.commandQueue.empty());
+        TogglePatch stale{};
+        stale.qol.emplace().infinitePoise = true;
+        assert(!engine.SetToggles(rev, stale) && !worker.qolInfinitePoise);
+        std::puts("PASS shared P1, roster changes, local prediction lead and stale realm requests");
 
     }
 
@@ -1038,7 +1067,43 @@ struct EngineFixture {
 
 #include "session_commands.hpp"
 
+static void CheckCoopTrace() {
+    nrfw::CoopTrace trace;
+    nrfw::LiveSnapshot s{};
+    assert(trace.Sample(s, 0).empty());
+    s.connected = s.inWorld = s.writeAllowed = true;
+    s.worldRevision = 23;
+    s.lastActionMessage = L"PrivateName";
+    s.hp = 55;
+    s.maxHp = 100;
+    assert(trace.Sample(s, 100).empty()); // Solo
+    s.coopAvailable = true;
+    s.localPlayer = 1;
+    s.playerCount = 2;
+    s.combat.simTick = 104;
+    assert(trace.Sample(s, 200).starts_with("world,1,1,2,104,55.00,100.00,off,off,"));
+    assert(trace.Sample(s, 250).empty());
+    s.lockHp = true;
+    s.pendingToggleMask = 1;
+    assert(trace.Sample(s, 300).find(",pending,off,") != std::string::npos);
+    s.pendingToggleMask = 0;
+    s.hp = 100;
+    assert(trace.Sample(s, 315).find(",100.00,100.00,local,off,") != std::string::npos);
+    s.hp = 55;
+    assert(trace.Sample(s, 330).find(",55.00,100.00,local,off,") != std::string::npos);
+    s.playerCount = 1;
+    assert(trace.Sample(s, 345).starts_with("sample,1,1,1,"));
+    s.worldRevision++;
+    auto changed = trace.Sample(s, 360);
+    assert(changed.starts_with("world,2,") && changed.find("PrivateName") == std::string::npos);
+    s.inWorld = false;
+    assert(trace.Sample(s, 380).starts_with("leave,2,"));
+    assert(trace.Sample(s, 390).empty());
+    std::puts("PASS local trace: co-op only, pending vs local, HP changes, membership and session boundaries");
+}
+
 int main() {
+    CheckCoopTrace();
     std::make_unique<nrfw::EngineFixture>()->fourPlayers();
     std::make_unique<nrfw::EngineFixture>()->sharedHero();
     nrfw::EngineFixture fixture;

@@ -20,7 +20,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>NRFW Open Beta Trainer v0.3.8 — Mobile Companion</title>
+  <title>NRFW Open Beta Trainer v0.3.9 — Mobile Companion</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="icon" type="image/png" href="../icons/icon-192.png">
   <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
@@ -33,7 +33,7 @@
     <header class="top-app-bar" id="top-app-bar">
       <div class="top-bar-left">
         <img class="brand-logo" id="brand-logo" alt="No Rest for the Wicked" width="128" height="36">
-        <span class="ver-pill" id="top-ver-pill">v0.3.8</span>
+        <span class="ver-pill" id="top-ver-pill">v0.3.9</span>
         <button type="button" class="status-pill" id="btn-status-pill" aria-label="Connection status">
           <span class="status-dot" id="status-dot" aria-hidden="true"></span>
           <span class="status-text" id="status-text">离线</span>
@@ -58,13 +58,13 @@
           </svg>
           <span class="btn-label-sm" id="label-pc-link">PC</span>
         </a>
-        <button type="button" class="icon-chip-btn android-only" id="btn-android-hub" hidden aria-label="Connection Hub">
+        <button type="button" class="icon-chip-btn icon-only android-only" id="btn-android-hub" hidden aria-label="Connection Hub">
           <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
             <path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13M18.5 5.5a9.2 9.2 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
           </svg>
         </button>
-        <button type="button" class="icon-chip-btn android-only" id="btn-android-wake" hidden aria-pressed="false" aria-label="Keep screen on">
+        <button type="button" class="icon-chip-btn icon-only android-only" id="btn-android-wake" hidden aria-pressed="false" aria-label="Keep screen on">
           <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.9"/>
             <path d="M12 2.8v2.4M12 18.8v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.8 12h2.4M18.8 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -155,11 +155,14 @@
           </div>
         </article>
 
-        <!-- Categorized Real-time Toggles: Survival & Crafting -->
-        <article class="m3-card">
+        <div class="segmented-switch core-pages" role="group" aria-label="Controls">
+          <button type="button" class="seg-btn is-active" aria-pressed="true" id="btn-core-basic">生存与锻造</button>
+          <button type="button" class="seg-btn" aria-pressed="false" id="btn-core-extra">风云</button>
+        </div>
+        <article class="m3-card" id="core-basic">
           <div class="card-head">
-            <h2 class="card-title" id="title-toggles">生存与战斗</h2>
-            <span class="card-hint" id="hint-toggles">F1–F6</span>
+            <h2 class="card-title" id="title-toggles">基础开关</h2>
+            <span class="card-hint" id="hint-toggles">F1–F7</span>
           </div>
           <div class="toggle-grid" id="toggle-grid">
             <label class="m3-toggle-tile" data-toggle="lockHp">
@@ -214,10 +217,9 @@
           </div>
         </article>
 
-        <!-- QoL & Extended Gameplay Toggles -->
-        <article class="m3-card">
+        <article class="m3-card" id="core-extra" hidden>
           <div class="card-head">
-            <h2 class="card-title" id="title-qol">体验增强 (QoL)</h2>
+            <h2 class="card-title" id="title-qol">小键盘 1–8</h2>
             <span class="card-hint" id="hint-qol">离线单人 · 自动还原</span>
           </div>
           <div class="toggle-grid" id="qol-toggle-grid">
@@ -603,7 +605,12 @@
             <img class="search-icon" id="img-bag-search" alt="" aria-hidden="true">
             <input type="search" class="search-input" id="input-bag-search" placeholder="搜索背包物品…" aria-label="Search bag items">
           </div>
-          <button type="button" class="m3-icon-btn" id="btn-bag-refresh" aria-label="Refresh bag">↻</button>
+          <button type="button" class="m3-icon-btn" id="btn-bag-refresh" aria-label="Refresh bag">
+            <svg class="ui-svg refresh-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M20 4v4.7h-4.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
         </div>
 
         <div class="scribe-bar">
@@ -625,10 +632,10 @@
       </section>
 
       <!-- ==================== TAB 4: SHORTCUTS & 2D RADAR ==================== -->
-      <section class="tab-panel" id="panel-shortcuts" aria-label="Shortcuts and Radar">
+      <section class="tab-panel" id="panel-shortcuts" aria-label="Minimap">
         <article class="m3-card radar-hero-card">
           <div class="card-head">
-            <h2 class="card-title" id="title-radar">捷径与雷达</h2>
+            <h2 class="card-title" id="title-radar">小地图</h2>
             <span class="meta-badge" id="badge-shortcut-bridge">未就绪</span>
           </div>
           <div class="hero-pos-row">
@@ -638,30 +645,50 @@
             </div>
             <button type="button" class="m3-btn-tonal-gold" id="btn-trigger-nearest">开启最近未开</button>
           </div>
-          <!-- Segmented Switch: List View <-> 2D Compass Radar -->
-          <div class="segmented-switch" role="tablist" aria-label="Radar view mode">
-            <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" id="btn-sc-mode-list">列表视图</button>
-            <button type="button" class="seg-btn" role="tab" aria-selected="false" id="btn-sc-mode-radar">2D 罗盘雷达</button>
+          <p class="sc-readonly-note" id="sc-readonly-note" role="status" hidden></p>
+          <div class="segmented-switch map-modes" role="group" aria-label="Minimap modes">
+            <button type="button" class="seg-btn is-active" aria-pressed="true" id="btn-sc-mode-radar">捷径</button>
+            <button type="button" class="seg-btn" aria-pressed="false" id="btn-sc-mode-finley">芬利查找</button>
+            <button type="button" class="seg-btn" aria-pressed="false" id="btn-sc-mode-list">捷径列表</button>
           </div>
         </article>
 
         <!-- 2D Live Canvas Radar Compass View -->
-        <article class="m3-card radar-compass-card" id="radar-compass-card" hidden>
+        <article class="m3-card radar-compass-card" id="radar-compass-card">
           <div class="radar-canvas-shell">
-            <img class="radar-ornament-ring" id="img-radar-ornament" alt="" aria-hidden="true">
-            <canvas class="radar-canvas" id="radar-compass-canvas" aria-label="2D proximity shortcuts radar"></canvas>
+            <canvas class="radar-canvas" id="radar-compass-canvas" aria-label="Minimap"></canvas>
             <span class="radar-cardinal n">N</span>
             <span class="radar-cardinal s">S</span>
             <span class="radar-cardinal e">E</span>
             <span class="radar-cardinal w">W</span>
           </div>
           <div class="radar-range-row">
-            <span class="radar-range-lbl" id="lbl-radar-range">量程</span>
+            <button type="button" class="radar-map-toggle is-selected" id="btn-radar-map-toggle" aria-pressed="true">
+              <span class="radar-map-dot" aria-hidden="true"></span>
+              <span id="lbl-radar-map-toggle">显示地图</span>
+            </button>
+            <button type="button" class="radar-map-toggle is-selected" id="btn-map-markers" aria-pressed="true">
+              <span class="radar-map-dot" aria-hidden="true"></span>
+              <span id="lbl-map-markers">显示捷径</span>
+            </button>
+            <span class="radar-range-lbl" id="lbl-radar-range" hidden>量程</span>
             <div class="radar-range-pills" id="radar-range-pills">
               <button type="button" class="range-pill" data-radar-range="25">25m</button>
               <button type="button" class="range-pill is-selected" data-radar-range="60">60m</button>
               <button type="button" class="range-pill" data-radar-range="120">120m</button>
             </div>
+          </div>
+          <div class="finder" id="finder" hidden>
+            <div class="finder-summary">
+              <img id="finder-portrait" alt="">
+              <div>
+                <div class="finder-status" id="finder-status"></div>
+                <h3 id="finder-title"></h3>
+                <div id="finder-bearing"></div>
+              </div>
+            </div>
+            <p id="finder-tip"></p>
+            <div id="finder-spots"></div>
           </div>
           <div class="radar-target-card" id="radar-target-card">
             <p class="radar-target-empty" id="radar-target-empty">点击罗盘上的亮点查看并触发机关</p>
@@ -679,19 +706,24 @@
         </article>
 
         <!-- Filter Chips -->
-        <div class="chip-scroller" role="region" tabindex="0" aria-label="Shortcut filters">
+        <div class="chip-scroller" id="sc-filters" role="region" tabindex="0" aria-label="Shortcut filters">
           <div class="chip-row" id="shortcut-filter-chips"></div>
         </div>
 
-        <div class="bag-toolbar">
+        <div class="bag-toolbar" id="sc-toolbar">
           <div class="search-field">
             <img class="search-icon" id="img-sc-search" alt="" aria-hidden="true">
             <input type="search" class="search-input" id="input-sc-search" placeholder="搜索区域或机关…" aria-label="Search shortcuts">
           </div>
-          <button type="button" class="m3-icon-btn" id="btn-sc-refresh" aria-label="Refresh shortcuts">↻</button>
+          <button type="button" class="m3-icon-btn" id="btn-sc-refresh" aria-label="Refresh shortcuts">
+            <svg class="ui-svg refresh-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M20 4v4.7h-4.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
         </div>
 
-        <div class="shortcut-list" id="shortcut-list"></div>
+        <div class="shortcut-list" id="shortcut-list" hidden></div>
         <p class="empty-state" id="sc-empty" hidden>附近没有符合条件的捷径</p>
       </section>
 
@@ -821,7 +853,7 @@
         <span class="nav-indicator">
           <img class="nav-icon" id="nav-icon-shortcuts" alt="" aria-hidden="true">
         </span>
-        <span class="nav-label" id="nav-lbl-shortcuts">雷达</span>
+        <span class="nav-label" id="nav-lbl-shortcuts">小地图</span>
       </button>
       <button type="button" class="nav-dest" data-tab="updates">
         <span class="nav-indicator">

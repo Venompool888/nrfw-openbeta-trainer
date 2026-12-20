@@ -117,7 +117,7 @@ The filenames below match this source revision. Check the download page for the 
 | 实时状态 | 原版手绘 HP / 体力 / 专注条 | 20Hz 实时监控当前值与上限 |
 | 实时保护开关 | `F1` 实时锁血 / `F2` 实时锁体力 / `F3` 无限专注 / `F4` 无敌防死 / `F5` 隐身模式 / `F6` 无限耐久 | `F6` 实时将已装备装备、工具、火把、鱼竿及背包内受损物品保持满耐久，使所有 `*ScalesWithDurability` 词条始终保持最高加成（开启 `F6` 前已归 `0` 损坏的物品如需恢复词条加成请卸下重装） |
 | 角色等级与塞利姆核心 | 等级修改（1–60）与核心货币（0–99,999） | 实时显示当前等级、经验与未花费塞利姆核心，支持手动输入或等级（`-1` / `+1` / `+5` / `设为 60`）与核心（`-1` / `+1` / `+5` / `+10`）（双帧写入，重开核心界面刷新显示，联机存档另待核对） |
-| 职业洞察编辑 | 当前装备职业快捷栏 + 全部 24 职业完整列表 | 含实景职业徽章，上限 `60000`，支持单项修改、`全部职业 +10000 洞察`、`解锁全部职业发现` |
+| 职业洞察编辑 | 当前装备职业快捷栏 + 6 列 × 4 行职业徽章 | 按游戏中的阵营顺序排列。未发现的徽章呈灰色，职业名下显示当前洞察（1–99 橙红色，100 起浅蓝色，0 或无数据时留空）。点击徽章或用方向键选择编辑目标，金圈标出选择，右侧显示对应立绘、发现状态和当前／累计洞察。单项上限 `60000`，支持 `全部职业 +10000 洞察` 和 `解锁全部职业发现` |
 
 #### 2. 物品栏与词条页签 (`Inventory & Affixes`)
 | 模块 | 功能 | 说明 |
@@ -144,13 +144,15 @@ The filenames below match this source revision. Check the download page for the 
 
 ## 实验性联机 / Experimental co-op
 
-**联机功能处于实验阶段，目前只用本机日志和模拟会话验证。** F1 的满血回读只反映本机。队友能否看见恢复、重算后能否保留均未证实，详见[回血同步与离线重算](docs/multiplayer.md#回血在何时能被队友看见)。把配套的 Windows 程序和安卓伴侣一起更新，浏览器重新加载页面。操作前，请在状态栏核对实验性联机标识和本人的 P 编号。
+**0.3.9 测试版已在双人共享王国验证本机读取，联机修改效果仍在测试。** F1 的满血回读只反映本机。队友能否看见恢复、重算后能否保留均未证实，详见[回血同步与离线重算](docs/multiplayer.md#回血在何时能被队友看见)。把配套的 Windows 程序和安卓伴侣一起更新，浏览器重新加载页面。操作前，请在状态栏核对实验性联机标识和本人的 P 编号。
 
 - F1 持续按本人当前上限补满生命，F4 独立控制无敌与防死。F2、F3、F5 和 F6 分别对应锁体力、无限专注、AI 不选定本人和持续修复本人耐久。省略号表示尚未在本机确认。
-- 等级、核心、职业、金钱、坩埚货币、个人背包和配方沿用原功能。联机添加物品只请求放进本人背包，请预留空位。F7 和直接触发场景机关仍限本地单人。联机可以查看捷径雷达。
+- 等级、核心、职业、金钱、坩埚货币、个人背包和配方沿用原功能。联机添加物品只请求放进本人背包，请预留空位。装备预设会核对原会话、物品引用和 GUID。收到请求后仍需在游戏里核对结果。
+- 可查看芬利、地图、捷径雷达、时间、天气和战斗面板。即使共享王国只剩自己，F7、小键盘额外开关、商人补货、时间和天气修改、机关操作仍限本地单人。
+- “本机预测 +3 帧”表示本机预测帧比确认帧领先 3 帧。这个数字不代表网络延迟或队友状态。“成员变化中”表示本机两帧的成员列表暂时不同。
 - 其他玩家的客户端独立模拟。回滚、不同步、仇恨转移和重连后数值丢失仍可能发生。使用可丢弃的测试角色，避免在重要的共享王国试用。详见[每项实测范围与限制](docs/multiplayer.md)。
 
-Experimental co-op supports F1–F6 and personal editing for the identified local player in co-op. F7 and world triggers require a local solo realm. Install the matching desktop and companion builds and reload the web client. Results cover local logs and simulated sessions only. Peer agreement, combat outcomes and persistence after reconnect remain unverified. See [multiplayer verification](docs/multiplayer.md).
+Experimental co-op supports F1–F6 and personal editing for the identified local player in co-op. F7, extra toggles, restocking, time and weather edits, and world triggers require a local solo realm. Install the matching desktop and companion builds and reload the web client. Live testing covered read-only observations on one client in a two-player shared realm. Edits were tested with local fixtures. Peer agreement, combat outcomes and persistence after reconnect remain unverified. See [multiplayer verification](docs/multiplayer.md).
 
 ## Build From Source / 从源码构建
 
@@ -165,6 +167,8 @@ Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Tr
 Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestToggles` to exercise the F1–F6 lifecycle in isolated test processes. This test works without the game and leaves the desktop build untouched.
 
 Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestShortcuts` for the isolated radar, native bridge, Win32 selection, LAN handler and web client tests. The shortcut client test requires Node.js. You can combine the switch with `-TestToggles -TestUpgradeCosts`.
+
+Run `.\build.ps1 -TestClassGrid` to check the 24 desktop class buttons, per-class Insight values, embedded artwork, keyboard navigation and layout across window sizes and DPI settings using demo data.
 
 The LAN API accepts `POST /api/shortcuts/trigger` with a nonzero signed `instanceGuid` and an optional `action` of `open` (default) or `close`. Return the radar row's `worldId`, `entityIndex` and `entityVersion` with each action. The host rejects stale selections even if the same gate appears in another realm. Requests without `worldId` use the world active when the request is queued. Clients use `POST /api/shortcuts/close` for Close so an older host cannot interpret it as Open. Check `canOpen` and `canClose` before enabling controls. A successful POST acknowledges queueing. The next snapshot or vitals event carries the result.
 

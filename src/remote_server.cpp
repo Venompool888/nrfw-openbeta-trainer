@@ -68,6 +68,7 @@ inline constexpr DWORD  kSocketTimeoutMs = 10000;
 inline constexpr DWORD  kUdpRecvTimeoutMs = 500;
 inline constexpr uint64_t kShortcutsLeaseMs = 15000ULL;
 inline constexpr int    kSseIntervalMs  = 150;
+inline constexpr int    kSsePoseIntervalMs = 33; // ~30Hz live hero position/yaw stream for radar/minimap
 inline constexpr int    kSsePingEveryMs = 10000;
 
 // ============================================================================
@@ -151,33 +152,61 @@ void AppendJsonEscaped(std::string& out, std::string_view s) {
 }
 
 void AppendJsonWide(std::string& out, std::wstring_view ws) {
-    AppendJsonEscaped(out, WideToUtf8(ws));
-}
-
-void AppendJsonWidePtr(std::string& out, const wchar_t* ws) {
-    if (!ws) {
+    if (ws.empty()) {
         out += "\"\"";
         return;
+    }
+    if (ws.size() <= 160) {
+        char stackBuf[512];
+        const int written = WideCharToMultiByte(
+            CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()),
+            stackBuf, static_cast<int>(sizeof(stackBuf)), nullptr, nullptr);
+        if (written > 0) {
+            AppendJsonEscaped(out, std::string_view(stackBuf, static_cast<size_t>(written)));
+            return;
+        }
     }
     AppendJsonEscaped(out, WideToUtf8(ws));
 }
 
+void AppendJsonWidePtr(std::string& out, const wchar_t* ws) {
+    if (!ws || *ws == L'\0') {
+        out += "\"\"";
+        return;
+    }
+    AppendJsonWide(out, std::wstring_view(ws));
+}
+
 void AppendJsonI64Str(std::string& out, int64_t v) {
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "\"%lld\"", static_cast<long long>(v));
-    out += buf;
+    const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v);
+    out.push_back('"');
+    if (ec == std::errc{}) {
+        out.append(buf, ptr);
+    } else {
+        out.push_back('0');
+    }
+    out.push_back('"');
 }
 
 void AppendJsonI64(std::string& out, int64_t v) {
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(v));
-    out += buf;
+    const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v);
+    if (ec == std::errc{}) {
+        out.append(buf, ptr);
+    } else {
+        out.push_back('0');
+    }
 }
 
 void AppendJsonU64(std::string& out, uint64_t v) {
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(v));
-    out += buf;
+    const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v);
+    if (ec == std::errc{}) {
+        out.append(buf, ptr);
+    } else {
+        out.push_back('0');
+    }
 }
 
 void AppendJsonFloat(std::string& out, float v) {
@@ -990,6 +1019,7 @@ inline constexpr SpriteNamePair kAllUiSprites[static_cast<size_t>(UiSprite::Coun
     { "WhisperToastOrnament",     UiSprite::WhisperToastOrnament },
     { "MapAtmosphereBackdrop",    UiSprite::MapAtmosphereBackdrop },
     { "MapIsolaSacra",            UiSprite::MapIsolaSacra },
+    { "MapPlayerArrow",           UiSprite::MapPlayerArrow },
 };
 
 constexpr bool ValidateAllUiSpritesTable() noexcept {
@@ -1189,6 +1219,139 @@ void AppendAffixJson(std::string& out, const ItemAffixEntry& a) {
     out.push_back('}');
 }
 
+void AppendShortcutsArrayJson(std::string& out, const SharedShortcutList& shortcuts) {
+    out.push_back('[');
+    if (shortcuts) {
+        for (size_t i = 0; i < shortcuts->size(); ++i) {
+            const ShortcutSnapshot& sc = (*shortcuts)[i];
+            if (i > 0) out.push_back(',');
+            out += "{\"worldId\":";
+            AppendJsonU64(out, sc.worldId);
+            out += ",\"entityIndex\":";
+            AppendJsonI64(out, sc.entityIndex);
+            out += ",\"entityVersion\":";
+            AppendJsonI64(out, sc.entityVersion);
+            out += ",\"instanceGuid\":";
+            AppendJsonI64(out, sc.instanceGuid);
+            out += ",\"kind\":";
+            AppendJsonI64(out, static_cast<uint8_t>(sc.kind));
+            out += ",\"isCore\":";
+            AppendJsonBool(out, sc.isCore);
+            out += ",\"isOpen\":";
+            AppendJsonBool(out, sc.isOpen);
+            out += ",\"isReusable\":";
+            AppendJsonBool(out, sc.isReusable);
+            out += ",\"isDisabled\":";
+            AppendJsonBool(out, sc.isDisabled);
+            out += ",\"canOpen\":";
+            AppendJsonBool(out, sc.canOpen);
+            out += ",\"canClose\":";
+            AppendJsonBool(out, sc.canClose);
+            out += ",\"isMatchedCatalog\":";
+            AppendJsonBool(out, sc.isMatchedCatalog);
+            out += ",\"requiresKey\":";
+            AppendJsonBool(out, sc.requiresKey);
+            out += ",\"isOneWay\":";
+            AppendJsonBool(out, sc.isOneWay);
+            out += ",\"x\":";
+            AppendJsonFloat(out, sc.x);
+            out += ",\"y\":";
+            AppendJsonFloat(out, sc.y);
+            out += ",\"z\":";
+            AppendJsonFloat(out, sc.z);
+            out += ",\"distance\":";
+            AppendJsonFloatExact(out, sc.distance);
+            out += ",\"dx\":";
+            AppendJsonFloat(out, sc.dx);
+            out += ",\"dy\":";
+            AppendJsonFloat(out, sc.dy);
+            out += ",\"dz\":";
+            AppendJsonFloat(out, sc.dz);
+            out += ",\"zoneZh\":";
+            AppendJsonWide(out, sc.zoneZh);
+            out += ",\"zoneEn\":";
+            AppendJsonWide(out, sc.zoneEn);
+            out += ",\"descZh\":";
+            AppendJsonWide(out, sc.descZh);
+            out += ",\"descEn\":";
+            AppendJsonWide(out, sc.descEn);
+            out.push_back('}');
+        }
+    }
+    out.push_back(']');
+}
+
+std::string SerializeShortcutsOnly(const LiveSnapshot& snap) {
+    std::string out;
+    out.reserve(4096);
+    const ZoneBoxEntry* heroZone = snap.heroPosValid
+                                       ? FindZoneByPos(snap.heroPosX, snap.heroPosY, snap.heroPosZ)
+                                       : nullptr;
+    out += "{\"inWorld\":";
+    AppendJsonBool(out, snap.inWorld);
+    out += ",\"writeAllowed\":";
+    AppendJsonBool(out, snap.writeAllowed);
+    out += ",\"realmWriteAllowed\":";
+    AppendJsonBool(out, snap.realmWriteAllowed);
+    out += ",\"worldRevision\":";
+    AppendJsonU64(out, snap.worldRevision);
+    out += ",\"heroPosValid\":";
+    AppendJsonBool(out, snap.heroPosValid);
+    out += ",\"heroPos\":{\"x\":";
+    AppendJsonFloatPrecise(out, snap.heroPosX);
+    out += ",\"y\":";
+    AppendJsonFloatPrecise(out, snap.heroPosY);
+    out += ",\"z\":";
+    AppendJsonFloatPrecise(out, snap.heroPosZ);
+    out += ",\"yaw\":";
+    AppendJsonFloat(out, snap.heroYaw);
+    out += "},\"heroYawValid\":";
+    AppendJsonBool(out, snap.heroYawValid);
+    out += ",\"heroYaw\":";
+    AppendJsonFloat(out, snap.heroYaw);
+    out += ",\"heroZoneZh\":";
+    AppendJsonWidePtr(out, heroZone ? heroZone->zoneZh : L"");
+    out += ",\"heroZoneEn\":";
+    AppendJsonWidePtr(out, heroZone ? heroZone->zoneEn : L"");
+    out += ",\"shortcutBridgeReady\":";
+    AppendJsonBool(out, snap.shortcutBridgeReady);
+    out += ",\"shortcutsRevision\":";
+    AppendJsonU64(out, snap.shortcutsRevision);
+    out += ",\"shortcutsRefreshing\":";
+    AppendJsonBool(out, snap.shortcutsRefreshing);
+    out += ",\"shortcutsScanSeq\":";
+    AppendJsonU64(out, snap.shortcutsScanSeq);
+    out += ",\"shortcuts\":";
+    AppendShortcutsArrayJson(out, snap.shortcuts);
+    out.push_back('}');
+    return out;
+}
+
+std::string SerializePose(const LiveSnapshot& snap) {
+    std::string out;
+    out.reserve(192);
+    out += "{\"worldRevision\":";
+    AppendJsonU64(out, snap.worldRevision);
+    out += ",\"inWorld\":";
+    AppendJsonBool(out, snap.inWorld);
+    out += ",\"heroPosValid\":";
+    AppendJsonBool(out, snap.heroPosValid);
+    out += ",\"heroPos\":{\"x\":";
+    AppendJsonFloatPrecise(out, snap.heroPosX);
+    out += ",\"y\":";
+    AppendJsonFloatPrecise(out, snap.heroPosY);
+    out += ",\"z\":";
+    AppendJsonFloatPrecise(out, snap.heroPosZ);
+    out += ",\"yaw\":";
+    AppendJsonFloat(out, snap.heroYaw);
+    out += "},\"heroYawValid\":";
+    AppendJsonBool(out, snap.heroYawValid);
+    out += ",\"heroYaw\":";
+    AppendJsonFloat(out, snap.heroYaw);
+    out.push_back('}');
+    return out;
+}
+
 std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     std::string out;
     out.reserve(includeLists ? 16384 : 2048);
@@ -1214,6 +1377,11 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonU64(out, snap.localPlayer);
     out += ",\"playerCount\":";
     AppendJsonU64(out, snap.playerCount);
+    out += ",\"rosterPending\":";
+    AppendJsonBool(out, snap.rosterPending);
+    out += ",\"predictionLead\":";
+    if (snap.predictionLead) AppendJsonI64(out, *snap.predictionLead);
+    else out += "null";
     out += ",\"worldRevision\":";
     AppendJsonU64(out, snap.worldRevision);
     out += ",\"hasVerifiedFrame\":";
@@ -1388,12 +1556,18 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     out += ",\"heroPosValid\":";
     AppendJsonBool(out, snap.heroPosValid);
     out += ",\"heroPos\":{\"x\":";
-    AppendJsonFloat(out, snap.heroPosX);
+    AppendJsonFloatPrecise(out, snap.heroPosX);
     out += ",\"y\":";
-    AppendJsonFloat(out, snap.heroPosY);
+    AppendJsonFloatPrecise(out, snap.heroPosY);
     out += ",\"z\":";
-    AppendJsonFloat(out, snap.heroPosZ);
-    out += "},\"heroZoneZh\":";
+    AppendJsonFloatPrecise(out, snap.heroPosZ);
+    out += ",\"yaw\":";
+    AppendJsonFloat(out, snap.heroYaw);
+    out += "},\"heroYawValid\":";
+    AppendJsonBool(out, snap.heroYawValid);
+    out += ",\"heroYaw\":";
+    AppendJsonFloat(out, snap.heroYaw);
+    out += ",\"heroZoneZh\":";
     AppendJsonWidePtr(out, heroZone ? heroZone->zoneZh : L"");
     out += ",\"heroZoneEn\":";
     AppendJsonWidePtr(out, heroZone ? heroZone->zoneEn : L"");
@@ -1402,67 +1576,14 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.shortcutBridgeReady);
     out += ",\"shortcutsRevision\":";
     AppendJsonU64(out, snap.shortcutsRevision);
+    out += ",\"shortcutsRefreshing\":";
+    AppendJsonBool(out, snap.shortcutsRefreshing);
+    out += ",\"shortcutsScanSeq\":";
+    AppendJsonU64(out, snap.shortcutsScanSeq);
 
     if (includeLists) {
-        out += ",\"shortcuts\":[";
-        if (snap.shortcuts) {
-            for (size_t i = 0; i < snap.shortcuts->size(); ++i) {
-                const ShortcutSnapshot& sc = (*snap.shortcuts)[i];
-                if (i > 0) out.push_back(',');
-                out += "{\"worldId\":";
-                AppendJsonU64(out, sc.worldId);
-                out += ",\"entityIndex\":";
-                AppendJsonI64(out, sc.entityIndex);
-                out += ",\"entityVersion\":";
-                AppendJsonI64(out, sc.entityVersion);
-                out += ",\"instanceGuid\":";
-                AppendJsonI64(out, sc.instanceGuid);
-                out += ",\"kind\":";
-                AppendJsonI64(out, static_cast<uint8_t>(sc.kind));
-                out += ",\"isCore\":";
-                AppendJsonBool(out, sc.isCore);
-                out += ",\"isOpen\":";
-                AppendJsonBool(out, sc.isOpen);
-                out += ",\"isReusable\":";
-                AppendJsonBool(out, sc.isReusable);
-                out += ",\"isDisabled\":";
-                AppendJsonBool(out, sc.isDisabled);
-                out += ",\"canOpen\":";
-                AppendJsonBool(out, sc.canOpen);
-                out += ",\"canClose\":";
-                AppendJsonBool(out, sc.canClose);
-                out += ",\"isMatchedCatalog\":";
-                AppendJsonBool(out, sc.isMatchedCatalog);
-                out += ",\"requiresKey\":";
-                AppendJsonBool(out, sc.requiresKey);
-                out += ",\"isOneWay\":";
-                AppendJsonBool(out, sc.isOneWay);
-                out += ",\"x\":";
-                AppendJsonFloat(out, sc.x);
-                out += ",\"y\":";
-                AppendJsonFloat(out, sc.y);
-                out += ",\"z\":";
-                AppendJsonFloat(out, sc.z);
-                out += ",\"distance\":";
-                AppendJsonFloatExact(out, sc.distance);
-                out += ",\"dx\":";
-                AppendJsonFloat(out, sc.dx);
-                out += ",\"dy\":";
-                AppendJsonFloat(out, sc.dy);
-                out += ",\"dz\":";
-                AppendJsonFloat(out, sc.dz);
-                out += ",\"zoneZh\":";
-                AppendJsonWide(out, sc.zoneZh);
-                out += ",\"zoneEn\":";
-                AppendJsonWide(out, sc.zoneEn);
-                out += ",\"descZh\":";
-                AppendJsonWide(out, sc.descZh);
-                out += ",\"descEn\":";
-                AppendJsonWide(out, sc.descEn);
-                out.push_back('}');
-            }
-        }
-        out.push_back(']');
+        out += ",\"shortcuts\":";
+        AppendShortcutsArrayJson(out, snap.shortcuts);
     }
 
     out += ",\"toggles\":{\"lockHp\":";
@@ -1520,8 +1641,6 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.whispersCanUnlockAll);
     out += ",\"whispersCanTeleport\":";
     AppendJsonBool(out, snap.whispersCanTeleport);
-    out += ",\"worldRevision\":";
-    AppendJsonU64(out, snap.worldRevision);
     out += ",\"danosCanInstantFinish\":";
     AppendJsonBool(out, snap.danosCanInstantFinish);
     out += ",\"vendorsCanRestock\":";
@@ -1553,17 +1672,17 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
         out += ",\"activeActivityGuid\":";
         AppendJsonI64Str(out, f.activeActivityGuid);
         out += ",\"x\":";
-        AppendJsonFloat(out, f.x);
+        AppendJsonFloatPrecise(out, f.x);
         out += ",\"y\":";
-        AppendJsonFloat(out, f.y);
+        AppendJsonFloatPrecise(out, f.y);
         out += ",\"z\":";
-        AppendJsonFloat(out, f.z);
+        AppendJsonFloatPrecise(out, f.z);
         out += ",\"dx\":";
-        AppendJsonFloat(out, f.dx);
+        AppendJsonFloatPrecise(out, f.dx);
         out += ",\"dy\":";
-        AppendJsonFloat(out, f.dy);
+        AppendJsonFloatPrecise(out, f.dy);
         out += ",\"dz\":";
-        AppendJsonFloat(out, f.dz);
+        AppendJsonFloatPrecise(out, f.dz);
         out += ",\"distanceToHero\":";
         AppendJsonFloatExact(out, f.distanceToHero);
         out += ",\"distance\":";
@@ -2203,11 +2322,11 @@ std::string BuildFinleyCatalogJson() {
         out += ",\"chunkGuid\":";
         AppendJsonI64(out, s.chunkGuid);
         out += ",\"x\":";
-        AppendJsonFloat(out, s.x);
+        AppendJsonFloatPrecise(out, s.x);
         out += ",\"y\":";
-        AppendJsonFloat(out, s.y);
+        AppendJsonFloatPrecise(out, s.y);
         out += ",\"z\":";
-        AppendJsonFloat(out, s.z);
+        AppendJsonFloatPrecise(out, s.z);
         out += ",\"rotation\":";
         AppendJsonFloat(out, s.rotation);
         out += ",\"discoveryX\":";
@@ -2991,9 +3110,11 @@ struct RemoteServer::Impl {
             return SendAll(s, frame);
         };
 
+        uint64_t lastSnapSeq = engine ? engine->GetSnapshotSeq() : 0;
         LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
         uint64_t lastBagRev = snap.bagRevision;
         uint64_t lastShortRev = snap.shortcutsRevision;
+        uint64_t lastShortScanSeq = snap.shortcutsScanSeq;
         uint64_t lastWhispersRev = snap.whispersRevision;
         uint64_t lastWorldRev = snap.worldRevision;
         uint64_t lastAction = snap.lastActionSeq;
@@ -3005,42 +3126,111 @@ struct RemoteServer::Impl {
         }
 
         auto lastPing = std::chrono::steady_clock::now();
+        auto lastSend = lastPing;
+        auto lastPoseSend = lastPing;
+        float lastPoseX = snap.heroPosX;
+        float lastPoseY = snap.heroPosY;
+        float lastPoseZ = snap.heroPosZ;
+        float lastPoseYaw = snap.heroYaw;
+        bool lastPoseValid = snap.heroPosValid;
+        bool lastPoseYawValid = snap.heroYawValid;
         while (!stop.load(std::memory_order_relaxed)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(kSseIntervalMs));
+            const auto beforeWait = std::chrono::steady_clock::now();
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(beforeWait - lastSend).count();
+            const auto poseElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(beforeWait - lastPoseSend).count();
+            const int targetWaitMs = (snap.inWorld && snap.heroPosValid) ? kSsePoseIntervalMs : kSseIntervalMs;
+            const auto minElapsed = (snap.inWorld && snap.heroPosValid)
+                                        ? std::min(elapsedMs, poseElapsedMs)
+                                        : elapsedMs;
+            const uint32_t waitMs = (minElapsed >= targetWaitMs)
+                                        ? 1u
+                                        : static_cast<uint32_t>(targetWaitMs - minElapsed);
+            if (engine) {
+                lastSnapSeq = engine->WaitForSnapshotSeq(lastSnapSeq, waitMs);
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
+            }
             if (stop.load(std::memory_order_relaxed)) {
                 break;
             }
 
-            auto previous = std::move(snap);
-            snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
+            LiveSnapshot candidate = engine ? engine->GetSnapshot() : LiveSnapshot{};
             // Co-op rewards need not change the bag or originate in this trainer.
-            const bool progressChanged = previous.activeClassId != snap.activeClassId ||
-                previous.classInsights != snap.classInsights || previous.hasRecipeProgress != snap.hasRecipeProgress ||
-                previous.learnedRecipeCount != snap.learnedRecipeCount || previous.playerCount != snap.playerCount ||
-                previous.gold != snap.gold ||
-                previous.crucibleCurrency != snap.crucibleCurrency;
-            if (progressChanged || snap.bagRevision != lastBagRev || snap.shortcutsRevision != lastShortRev ||
-                snap.whispersRevision != lastWhispersRev || snap.worldRevision != lastWorldRev ||
-                snap.lastActionSeq != lastAction ||
-                snap.finley.activeSpotIndex != lastFinleySpot ||
-                snap.finley.offers.size() != lastFinleyOffers) {
+            const bool progressChanged = snap.activeClassId != candidate.activeClassId ||
+                snap.classInsights != candidate.classInsights || snap.hasRecipeProgress != candidate.hasRecipeProgress ||
+                snap.learnedRecipeCount != candidate.learnedRecipeCount || snap.playerCount != candidate.playerCount ||
+                snap.rosterPending != candidate.rosterPending || snap.gold != candidate.gold ||
+                snap.crucibleCurrency != candidate.crucibleCurrency;
+            const bool capabilityChanged = snap.inWorld != candidate.inWorld ||
+                snap.writeAllowed != candidate.writeAllowed ||
+                snap.realmWriteAllowed != candidate.realmWriteAllowed ||
+                snap.shortcutBridgeReady != candidate.shortcutBridgeReady;
+            const bool fullSnapshotNeeded = progressChanged || capabilityChanged ||
+                candidate.bagRevision != lastBagRev || candidate.shortcutsRevision != lastShortRev ||
+                candidate.shortcutsScanSeq != lastShortScanSeq ||
+                candidate.whispersRevision != lastWhispersRev || candidate.worldRevision != lastWorldRev ||
+                candidate.lastActionSeq != lastAction ||
+                candidate.finley.state != snap.finley.state ||
+                candidate.finley.activeSpotIndex != lastFinleySpot ||
+                candidate.finley.offers.size() != lastFinleyOffers;
+
+            const auto now = std::chrono::steady_clock::now();
+            const auto sinceLastSendMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSend).count();
+            const auto sinceLastPoseMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPoseSend).count();
+            const bool poseChanged = candidate.inWorld && candidate.heroPosValid && (
+                !lastPoseValid ||
+                candidate.heroYawValid != lastPoseYawValid ||
+                std::fabs(candidate.heroPosX - lastPoseX) > 0.015f ||
+                std::fabs(candidate.heroPosY - lastPoseY) > 0.05f ||
+                std::fabs(candidate.heroPosZ - lastPoseZ) > 0.015f ||
+                std::fabs(candidate.heroYaw - lastPoseYaw) > 0.015f);
+            if (fullSnapshotNeeded) {
+                snap = std::move(candidate);
                 lastAction = snap.lastActionSeq;
                 lastBagRev = snap.bagRevision;
                 lastShortRev = snap.shortcutsRevision;
+                lastShortScanSeq = snap.shortcutsScanSeq;
                 lastWhispersRev = snap.whispersRevision;
                 lastWorldRev = snap.worldRevision;
                 lastFinleySpot = snap.finley.activeSpotIndex;
                 lastFinleyOffers = snap.finley.offers.size();
+                lastSend = now;
+                lastPoseSend = now;
+                lastPoseX = snap.heroPosX;
+                lastPoseY = snap.heroPosY;
+                lastPoseZ = snap.heroPosZ;
+                lastPoseYaw = snap.heroYaw;
+                lastPoseValid = snap.heroPosValid;
+                lastPoseYawValid = snap.heroYawValid;
                 if (!sendEvent("snapshot", SerializeSnapshot(snap, true))) {
                     break;
                 }
-            } else {
+            } else if (sinceLastSendMs >= kSseIntervalMs) {
+                snap = std::move(candidate);
+                lastSend = now;
+                lastPoseSend = now;
+                lastPoseX = snap.heroPosX;
+                lastPoseY = snap.heroPosY;
+                lastPoseZ = snap.heroPosZ;
+                lastPoseYaw = snap.heroYaw;
+                lastPoseValid = snap.heroPosValid;
+                lastPoseYawValid = snap.heroYawValid;
                 if (!sendEvent("vitals", SerializeSnapshot(snap, false))) {
+                    break;
+                }
+            } else if (poseChanged && sinceLastPoseMs >= kSsePoseIntervalMs) {
+                lastPoseSend = now;
+                lastPoseX = candidate.heroPosX;
+                lastPoseY = candidate.heroPosY;
+                lastPoseZ = candidate.heroPosZ;
+                lastPoseYaw = candidate.heroYaw;
+                lastPoseValid = candidate.heroPosValid;
+                lastPoseYawValid = candidate.heroYawValid;
+                if (!sendEvent("pose", SerializePose(candidate))) {
                     break;
                 }
             }
 
-            const auto now = std::chrono::steady_clock::now();
             if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPing).count() >= kSsePingEveryMs) {
                 lastPing = now;
                 if (!SendAll(s, ": ping\n\n")) {
@@ -3287,81 +3477,29 @@ struct RemoteServer::Impl {
         SendJson(s, 200, "OK", out);
     }
 
-    bool ValidateAndApplyQolToggles(const JsonValue& root, SOCKET s, bool sendOk) {
-        struct QolEntry {
-            const char* key;
-            bool QolToggles::* avail;
-            void (TrainerEngine::* setter)(bool);
-            bool hasVal = false;
-            bool val = false;
-        };
-        QolEntry entries[] = {
-            { "infinitePoise",    &QolToggles::infinitePoiseAvailable,    &TrainerEngine::SetInfinitePoise },
-            { "ignoreItemReqs",   &QolToggles::ignoreItemReqsAvailable,   &TrainerEngine::SetIgnoreItemReqs },
-            { "ignoreTraitReqs",  &QolToggles::ignoreTraitReqsAvailable,  &TrainerEngine::SetIgnoreTraitReqs },
-            { "keepItemsOnDeath", &QolToggles::keepItemsOnDeathAvailable, &TrainerEngine::SetKeepItemsOnDeath },
-            { "forceTornDrops",   &QolToggles::forceTornDropsAvailable,   &TrainerEngine::SetForceTornDrops },
-            { "losslessFishing",  &QolToggles::losslessFishingAvailable,  &TrainerEngine::SetLosslessFishing },
-            { "rareOnlyFishing",  &QolToggles::rareOnlyFishingAvailable,  &TrainerEngine::SetRareOnlyFishing },
-            { "instagib",         &QolToggles::instagibAvailable,         &TrainerEngine::SetInstagib },
-            { "weightless",       &QolToggles::weightlessAvailable,       &TrainerEngine::SetWeightless },
-            { "noFallDamage",     &QolToggles::noFallDamageAvailable,     &TrainerEngine::SetNoFallDamage },
-        };
-
-        const LiveSnapshot snap = engine->GetSnapshot();
-        for (auto& e : entries) {
-            if (root.Find(e.key)) {
-                if (!TryGetBool(root, e.key, e.val)) {
-                    SendJsonError(s, 400, "Bad Request", "invalid_qol_toggle");
-                    return false;
-                }
-                if (e.val && !(snap.qol.*(e.avail))) {
-                    SendJsonError(s, 409, "Conflict", "qol_toggle_unavailable");
-                    return false;
-                }
-                e.hasVal = true;
-            }
+    static bool ParseQolField(const std::string& key, const JsonValue& value, QolPatch& patch) {
+        if (key == "speedMultiplier") {
+            double speed = 0;
+            if (patch.speedMultiplier || (value.type != JsonValue::Type::Number && value.type != JsonValue::Type::String) ||
+                !ParseDoubleToken(value.strVal, speed)) return false;
+            patch.speedMultiplier = static_cast<float>(std::clamp(speed, 1.0, 2.5));
+            return true;
         }
-
-        bool hasSpeedEn = false;
-        bool speedEn = snap.qol.speedMultEnabled;
-        if (root.Find("speedMultEnabled")) {
-            if (!TryGetBool(root, "speedMultEnabled", speedEn)) {
-                SendJsonError(s, 400, "Bad Request", "invalid_speed_mult_enabled");
-                return false;
-            }
-            if (speedEn && !snap.qol.speedMultAvailable) {
-                SendJsonError(s, 409, "Conflict", "qol_toggle_unavailable");
-                return false;
-            }
-            hasSpeedEn = true;
-        }
-        bool hasSpeedVal = false;
-        float speedVal = snap.qol.speedMultiplier;
-        if (root.Find("speedMultiplier")) {
-            if (!TryGetFloat(root, "speedMultiplier", speedVal)) {
-                SendJsonError(s, 400, "Bad Request", "invalid_speed_multiplier");
-                return false;
-            }
-            if (!snap.qol.speedMultAvailable) {
-                SendJsonError(s, 409, "Conflict", "qol_toggle_unavailable");
-                return false;
-            }
-            speedVal = std::clamp(speedVal, 1.0f, 2.5f);
-            hasSpeedVal = true;
-        }
-
-        for (const auto& e : entries) {
-            if (e.hasVal) {
-                (engine->*(e.setter))(e.val);
-            }
-        }
-        if (hasSpeedEn || hasSpeedVal) {
-            engine->SetSpeedMultiplier(speedEn, speedVal);
-        }
-        if (sendOk) {
-            SendJsonOk(s);
-        }
+        if (value.type != JsonValue::Type::Bool) return false;
+        std::optional<bool>* field = nullptr;
+        if (key == "infinitePoise") field = &patch.infinitePoise;
+        else if (key == "ignoreItemReqs") field = &patch.ignoreItemReqs;
+        else if (key == "ignoreTraitReqs") field = &patch.ignoreTraitReqs;
+        else if (key == "keepItemsOnDeath") field = &patch.keepItemsOnDeath;
+        else if (key == "forceTornDrops") field = &patch.forceTornDrops;
+        else if (key == "losslessFishing") field = &patch.losslessFishing;
+        else if (key == "rareOnlyFishing") field = &patch.rareOnlyFishing;
+        else if (key == "instagib") field = &patch.instagib;
+        else if (key == "weightless") field = &patch.weightless;
+        else if (key == "noFallDamage") field = &patch.noFallDamage;
+        else if (key == "speedMultEnabled") field = &patch.speedMultEnabled;
+        if (!field || field->has_value()) return false;
+        *field = value.boolVal;
         return true;
     }
 
@@ -3388,7 +3526,8 @@ struct RemoteServer::Impl {
 
         uint64_t revision = 0;
         const bool editsGame = path != "/api/inventory/refresh" && path != "/api/shortcuts/scan" &&
-            path != "/api/shortcuts/refresh" && path != "/api/updater/check" &&
+            path != "/api/shortcuts/refresh" && path != "/api/whispers/refresh" &&
+            path != "/api/presets/save" && path != "/api/presets/delete" && path != "/api/updater/check" &&
             path != "/api/zh-patch/hot-reload" && path != "/api/lang";
         if (editsGame) {
             const LiveSnapshot snap = engine->GetSnapshot();
@@ -3396,7 +3535,8 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 409, "Conflict", WideToUtf8(snap.statusMessage));
                 return;
             }
-            if (!snap.realmWriteAllowed && (path == "/api/shortcuts/trigger" || path == "/api/shortcuts/close" ||
+            if (!snap.realmWriteAllowed && (path.starts_with("/api/world/") || path.starts_with("/api/finley/") ||
+                path.starts_with("/api/whispers/") || path == "/api/qol" || path == "/api/shortcuts/trigger" || path == "/api/shortcuts/close" ||
                 (path == "/api/toggles" && root.Find("freeUpgrades")))) {
                 SendJsonError(s, 409, "Conflict", englishUi.load() ? "Solo realm only" : "此操作会影响王国，仅限单人");
                 return;
@@ -3413,21 +3553,15 @@ struct RemoteServer::Impl {
             }
         }
 
-        if (path == "/api/toggles") {
-            auto isQolKey = [](const std::string& key) {
-                return key == "infinitePoise" || key == "ignoreItemReqs" || key == "ignoreTraitReqs" ||
-                       key == "keepItemsOnDeath" || key == "forceTornDrops" || key == "losslessFishing" ||
-                       key == "rareOnlyFishing" || key == "instagib" ||
-                       key == "weightless" || key == "speedMultEnabled" || key == "speedMultiplier" ||
-                       key == "noFallDamage";
-            };
+        if (path == "/api/toggles" || path == "/api/qol") {
             // A mixed or malformed request must never turn on a subset.
             TogglePatch patch{};
             size_t fields = 0;
+            QolPatch qol{};
             bool hasQol = false;
             for (const auto& [key, val] : root.objVal) {
                 if (key == "worldRevision") continue;
-                if (isQolKey(key)) { hasQol = true; continue; }
+                if (ParseQolField(key, val, qol)) { hasQol = true; continue; }
                 std::optional<bool>* field = nullptr;
                 if (key == "lockHp") field = &patch.lockHp;
                 else if (key == "lockStamina") field = &patch.lockStamina;
@@ -3436,32 +3570,26 @@ struct RemoteServer::Impl {
                 else if (key == "invisible") field = &patch.invisible;
                 else if (key == "infiniteDurability") field = &patch.infiniteDurability;
                 else if (key == "freeUpgrades") field = &patch.freeUpgrades;
-                if (!field || field->has_value() || val.type != JsonValue::Type::Bool) {
+                if (path == "/api/qol" || !field || field->has_value() || val.type != JsonValue::Type::Bool) {
                     SendJsonError(s, 400, "Bad Request", "invalid_toggle");
                     return;
                 }
                 *field = val.boolVal;
                 ++fields;
             }
+            if (hasQol) patch.qol = qol;
             if (!fields && !hasQol) {
                 SendJsonError(s, 400, "Bad Request", "missing_toggle");
             } else if (patch.freeUpgrades.value_or(false) && !engine->GetSnapshot().freeUpgradesAvailable) {
                 SendJsonError(s, 409, "Conflict", "free_upgrades_unavailable");
-            } else if (fields && !engine->SetToggles(revision, patch)) {
+            } else if (!engine->SetToggles(revision, patch)) {
                 SendJsonError(s, 409, "Conflict", "request_rejected");
-            } else if (hasQol && !ValidateAndApplyQolToggles(root, s, !fields)) {
-                return;
-            } else if (fields) {
+            } else {
                 // Acknowledge the UI request, never the gameplay effect. The
                 // client can distinguish older queued vitals from this post.
                 SendJson(s, 200, "OK", "{\"ok\":true,\"toggleRevision\":" +
                          std::to_string(engine->GetSnapshot().toggleRevision) + "}");
             }
-            return;
-        }
-
-        if (path == "/api/qol") {
-            ValidateAndApplyQolToggles(root, s, true);
             return;
         }
 
@@ -3805,8 +3933,11 @@ struct RemoteServer::Impl {
         }
 
         if (path == "/api/shortcuts/refresh") {
+            if (shortcutsLeaseUntilMs.load(std::memory_order_acquire) != 0) {
+                shortcutsLeaseUntilMs.store(GetTickCount64() + kShortcutsLeaseMs, std::memory_order_release);
+            }
             engine->RequestRefreshShortcuts();
-            SendJsonOk(s);
+            SendJson(s, 200, "OK", "{\"ok\":true,\"shortcutsRefreshing\":true}");
             return;
         }
 
@@ -3912,7 +4043,7 @@ struct RemoteServer::Impl {
         if (path == "/api/finley/restock" ||
             path == "/api/world/restock-vendors" ||
             path == "/api/world/vendors-restock") {
-            if (engine->RequestRestockAllVendors()) SendJsonOk(s);
+            if (engine->RequestRestockAllVendors(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -3923,13 +4054,13 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "invalid_spot_index");
                 return;
             }
-            if (engine->RequestRelocateFinley(spotIndex)) SendJsonOk(s);
+            if (engine->RequestRelocateFinley(revision, spotIndex)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
 
         if (path == "/api/finley/teleport") {
-            if (engine->RequestTeleportToFinley()) SendJsonOk(s);
+            if (engine->RequestTeleportToFinley(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -3942,7 +4073,7 @@ struct RemoteServer::Impl {
         }
 
         if (path == "/api/whispers/unlock-all") {
-            if (engine->RequestUnlockAllWhispers()) SendJsonOk(s);
+            if (engine->RequestUnlockAllWhispers(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -3953,14 +4084,14 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "invalid_whisper_index");
                 return;
             }
-            if (engine->RequestTeleportToWhisper(idx)) SendJsonOk(s);
+            if (engine->RequestTeleportToWhisper(revision, idx)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
 
         // ---- Wave 2: World Systems (Danos, Time-of-Day, Dynamic Weather) ----
         if (path == "/api/world/danos-finish") {
-            if (engine->RequestFinishDanosProjects()) SendJsonOk(s);
+            if (engine->RequestFinishDanosProjects(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -4019,14 +4150,14 @@ struct RemoteServer::Impl {
             }
             if (hasHour) {
                 any = true;
-                ok = engine->RequestSetTimeOfDayHour(hour) && ok;
+                ok = engine->RequestSetTimeOfDayHour(revision, hour) && ok;
             } else if (hasNorm) {
                 any = true;
-                ok = engine->RequestSetTimeOfDay(norm) && ok;
+                ok = engine->RequestSetTimeOfDay(revision, norm) && ok;
             }
             if (hasPaused) {
                 any = true;
-                ok = engine->RequestSetClockPaused(paused) && ok;
+                ok = engine->RequestSetClockPaused(revision, paused) && ok;
             }
             if (any && ok) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
@@ -4127,13 +4258,13 @@ struct RemoteServer::Impl {
             bool ok = true;
             if (hasEnabled) {
                 target.dynamicEnabled = enabled;
-                ok = engine->RequestSetWeatherEnabled(enabled) && ok;
+                ok = engine->RequestSetWeatherEnabled(revision, enabled) && ok;
             }
             if (hasPreset) {
-                ok = engine->RequestSetWeatherPreset(presetId) && ok;
+                ok = engine->RequestSetWeatherPreset(revision, presetId) && ok;
             }
             if (hasChannels) {
-                ok = engine->RequestSetWeather(target) && ok;
+                ok = engine->RequestSetWeather(revision, target) && ok;
             }
             if (ok) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
@@ -4148,6 +4279,8 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "missing_item_ref");
                 return;
             }
+            int64_t expectedGuid = 0;
+            if (!pinItem(ref, expectedGuid)) return;
             int32_t lvl = kMaxItemLevel;
             int32_t rar = 2;
             int32_t slots = 2;
@@ -4163,24 +4296,26 @@ struct RemoteServer::Impl {
 
             std::vector<EditAffixSpec> affixes;
             if (const JsonValue* arr = root.Find("affixes")) {
-                if (arr->type == JsonValue::Type::Array) {
-                    for (const auto& elem : arr->arrVal) {
-                        if (affixes.size() >= kMaxItemAffixes) break;
-                        if (elem.type != JsonValue::Type::Object) continue;
-                        EditAffixSpec spec{};
-                        TryGetInt64(elem, "guid", spec.guid);
-                        int32_t ex = 0, al = kMaxAffixTier;
-                        if (!TryGetInt32(elem, "exaltStacks", ex)) {
-                            TryGetInt32(elem, "exalt", ex);
-                        }
-                        TryGetInt32(elem, "level", al);
-                        spec.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
-                        spec.level = static_cast<int16_t>(std::clamp(al, kMinAffixTier, kMaxAffixTier));
-                        if (spec.guid != 0) affixes.push_back(spec);
+                if (arr->type != JsonValue::Type::Array || arr->arrVal.size() > kMaxItemAffixes) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_affixes");
+                    return;
+                }
+                for (const auto& elem : arr->arrVal) {
+                    EditAffixSpec spec{};
+                    int32_t ex = 0, al = kMaxAffixTier;
+                    const auto* exaltKey = elem.Find("exaltStacks") ? "exaltStacks" : "exalt";
+                    if (elem.type != JsonValue::Type::Object || !TryGetInt64(elem, "guid", spec.guid) || !spec.guid ||
+                        (elem.Find(exaltKey) && !TryGetInt32(elem, exaltKey, ex)) ||
+                        (elem.Find("level") && !TryGetInt32(elem, "level", al))) {
+                        SendJsonError(s, 400, "Bad Request", "invalid_affix");
+                        return;
                     }
+                    spec.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
+                    spec.level = static_cast<int16_t>(std::clamp(al, kMinAffixTier, kMaxAffixTier));
+                    affixes.push_back(spec);
                 }
             }
-            if (engine->RequestForgeGodRoll(ref, static_cast<uint8_t>(lvl), static_cast<uint8_t>(rar),
+            if (engine->RequestForgeGodRoll(revision, ref, expectedGuid, static_cast<uint8_t>(lvl), static_cast<uint8_t>(rar),
                                             static_cast<uint8_t>(slots), static_cast<uint8_t>(links), affixes)) {
                 SendJsonOk(s);
             } else {
@@ -4276,6 +4411,17 @@ struct RemoteServer::Impl {
                 return;
             }
 
+            // A partial or stale selection must not turn into a grant or apply hero metadata.
+            ItemRefHandle ref{};
+            int64_t expectedGuid = 0;
+            const bool hasRef = root.Find("refIndex") || root.Find("refVersion") || root.Find("expectedGuid");
+            if (hasRef) {
+                if (!TryGetInt32(root, "refIndex", ref.index) || !TryGetInt32(root, "refVersion", ref.version)) {
+                    SendJsonError(s, 400, "Bad Request", "missing_item_ref");
+                    return;
+                }
+                if (!pinItem(ref, expectedGuid)) return;
+            }
             bool applyHeroMeta = false;
             TryGetBool(root, "applyHeroMeta", applyHeroMeta);
             bool appliedLevel = false;
@@ -4293,12 +4439,8 @@ struct RemoteServer::Impl {
                 }
             }
 
-            int32_t refIdx = 0, refVer = 0;
-            const bool hasRef = TryGetInt32(root, "refIndex", refIdx) &&
-                                TryGetInt32(root, "refVersion", refVer);
             if (hasRef) {
-                ItemRefHandle ref{refIdx, refVer};
-                forged = engine->RequestForgeGodRoll(ref, p.itemLevel, p.rarity,
+                forged = engine->RequestForgeGodRoll(revision, ref, expectedGuid, p.itemLevel, p.rarity,
                                                      p.potentialGemSlots, p.fusionLinks, p.affixes);
                 ok = ok && forged;
             } else if (p.itemGuid != 0) {
@@ -4400,6 +4542,10 @@ struct RemoteServer::Impl {
         } else if (req.method == "GET" && req.path == "/api/snapshot") {
             const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
             const std::string json = SerializeSnapshot(snap, true);
+            SendJson(s, 200, "OK", json);
+        } else if (req.method == "GET" && req.path == "/api/shortcuts") {
+            const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
+            const std::string json = SerializeShortcutsOnly(snap);
             SendJson(s, 200, "OK", json);
         } else if (req.method == "GET" && req.path == "/api/events") {
             HandleSse(s);

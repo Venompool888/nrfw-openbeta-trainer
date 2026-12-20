@@ -62,6 +62,8 @@
             android:layout_height="40dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/action_remove"
+            android:padding="8dp"
+            android:scaleType="centerInside"
             android:src="@drawable/ic_close" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>
