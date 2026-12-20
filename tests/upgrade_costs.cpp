@@ -150,6 +150,7 @@ struct Realm {
     explicit Realm(TrainerEngine::Impl& engine) {
         auto& set = sets[1];
         set.componentId = 1;
+        set.count = 1;
         set.componentStride = sizeof(hero.data);
         set.denseBlockCapacity = set.denseBlockArrayCount = 1;
         set.denseBlockOffset = 8;
@@ -157,7 +158,9 @@ struct Realm {
         set.count = 1;
         set.lookupPtr = uintptr_t(lookup);
         set.denseBlockArray = uintptr_t(&block);
-        world.sessionHandle = uintptr_t(session);
+        world.session = uintptr_t(session);
+        world.quantum = uintptr_t(quantum);
+        world.access = WorldAccess::Local;
         world.game = uintptr_t(this);
         world.verifiedFrame = uintptr_t(verified);
         world.predictedFrame = uintptr_t(predicted);
@@ -171,7 +174,7 @@ struct Realm {
             ecs->pSparseSets = uintptr_t(sets);
         }
         engine.compIds.hero = 1;
-        engine.upgrades.networkClass = uintptr_t(network);
+        engine.localNetworkClass = uintptr_t(network);
         put(session + kOffSessionState, kSessionStateRunning);
         put(session + kOffSessionInsertedPlayer, uint8_t(1));
         put(session + kOffSessionGame, world.game);
@@ -197,6 +200,13 @@ void Original(void*, void*, void*) {}
 
 // Only the parent owns the simulated world. The writer can see the parent
 // through a test-only inherited handle. No game discovery or real trading.
+bool AttachCostFixture(TrainerEngine::Impl& e) {
+    const auto host = e.proc.Pid();
+    return e.InstallBridgeForSession(nullptr, [&] {
+        return host && GetProcessId(e.proc.moonknightVenompoolProcessHandle_) == host && e.CanWork();
+    });
+}
+
 struct Simulation {
     Update slot = &Original;
     uintptr_t lookup = uintptr_t(&Original), lookupSlot = uintptr_t(&lookup);
@@ -213,13 +223,15 @@ struct Simulation {
             0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
         CHECK(e.ownerWindow);
         e.compIds.hero = 1;
-        e.upgrades.networkClass = network;
+        e.localNetworkClass = network;
+        e.running = true;
+        e.realmRevision = e.writableRevision = 17;
         e.gameAssembly = {base, kImageSize, L"fixture"};
         e.simTargets.targetsResolved = true;
-        e.simTargets.assetOptClass = address + offsetof(Simulation, assetClass);
-        e.simTargets.vtableSlotAddr = address + offsetof(Simulation, slot);
+        e.simTargets.assetOptClass = address + (uintptr_t(&assetClass) - uintptr_t(this));
+        e.simTargets.vtableSlotAddr = address + (uintptr_t(&slot) - uintptr_t(this));
         e.simTargets.origUpdate = uintptr_t(slot);
-        CHECK(e.EnsureSimBridgeInstalled());
+        CHECK(AttachCostFixture(e));
     }
     void tick() {
         slot(this, reinterpret_cast<void*>(world.verifiedFrame), nullptr);
@@ -233,12 +245,13 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     Simulation sim(realm, image);
     sim.attach(e, uintptr_t(&sim));
     HWND window = HWND(e.ownerWindow);
+    CHECK(!trainer.SetFreeUpgrades(16, true));
     auto tick = [&] { e.UpdateUpgradeCosts(&realm.world, snap); };
     auto enable = [&] {
         e.upgrades.lastProbe = 0;
         tick();
         CHECK(snap.freeUpgradesAvailable && !snap.freeUpgrades);
-        trainer.SetFreeUpgrades(true);
+        CHECK(trainer.SetFreeUpgrades(17, true));
         tick();
         CHECK(!snap.freeUpgrades && snap.freeUpgradesStarting);
         CHECK(e.HasAnyActiveOrPendingToggle());
@@ -269,7 +282,7 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     ++e.gameAssembly.size;
     e.upgrades.lastProbe = 0;
     tick();
-    trainer.SetFreeUpgrades(true);
+    CHECK(trainer.SetFreeUpgrades(17, true));
     tick();
     WaitReady(e.upgradeGuard);
     // A different valid realm appears before the guard is ready. The old
@@ -278,20 +291,20 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     e.UpdateUpgradeCosts(&newRealm.world, snap);
     restored();
     CHECK(!snap.freeUpgradesStarting && !e.upgradeGuard.Alive());
-    e.upgrades.networkClass = uintptr_t(realm.network);
+    e.localNetworkClass = uintptr_t(realm.network);
     tick();
-    trainer.SetFreeUpgrades(true);
+    CHECK(trainer.SetFreeUpgrades(17, true));
     tick();
     CHECK(snap.freeUpgradesStarting);
-    trainer.SetFreeUpgrades(false);
+    CHECK(trainer.SetFreeUpgrades(17, false));
     tick();
     restored();
     CHECK(!snap.freeUpgradesStarting && !e.HasAnyActiveOrPendingToggle());
     enable();
-    trainer.SetFreeUpgrades(false);
+    CHECK(trainer.SetFreeUpgrades(17, false));
     tick();
     restored();
-    trainer.SetFreeUpgrades(true);
+    CHECK(trainer.SetFreeUpgrades(17, true));
     tick();
     WaitReady(e.upgradeGuard);
     e.upgradeGuard.started_ -= 3001;
@@ -316,7 +329,7 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     restored();
     CHECK(!snap.freeUpgradesRestorePending && !e.HasAnyActiveOrPendingToggle());
     enable();
-    trainer.SetFreeUpgrades(false);
+    CHECK(trainer.SetFreeUpgrades(17, false));
     tick();
     restored();
     enable();
@@ -360,7 +373,7 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     e.UpdateUpgradeCosts(nullptr, snap);
     restored();
     CHECK(!snap.freeUpgradesAvailable);
-    trainer.SetFreeUpgrades(true);
+    CHECK(trainer.SetFreeUpgrades(17, true));
     tick();
     restored();
     enable();
@@ -372,6 +385,7 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     e.stopRequested.store(true);
     e.WorkerLoop(); // exit with the fixture still alive
     CHECK(DestroyWindow(window));
+    e.running = false;
     for (const auto& s : kSites)
         CHECK(!std::memcmp(image.data + s.rva, s.original.data(), s.original.size()));
     std::puts("PASS default off, unsupported version, toggle, mixed frames, realm change, hero change and exit");
@@ -381,6 +395,48 @@ void Self(ProcessMemory& memory) {
     memory.moonknightVenompoolProcessHandle_ = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
         PROCESS_VM_READ | PROCESS_VM_WRITE | SYNCHRONIZE, FALSE, memory.pid_);
     CHECK(memory.IsAttached());
+}
+
+// Exercise the actual session transition with an active F7 change and a queued edit.
+void SoloToCoop(const Image& image) {
+    TrainerEngine trainer;
+    auto& e = *trainer.impl_;
+    Self(e.proc);
+    Realm realm(e);
+    Simulation sim(realm, image);
+    e.TransitionTo(realm.world, WorldAccess::Local);
+    sim.attach(e, uintptr_t(&sim));
+    LiveSnapshot snap{};
+    snap.inWorld = true;
+    e.UpdateUpgradeCosts(&realm.world, snap);
+    CHECK(snap.freeUpgradesAvailable);
+    e.CommitSnapshot(snap);
+    const auto solo = trainer.GetSnapshot().worldRevision;
+    CHECK(trainer.SetFreeUpgrades(solo, true));
+    e.UpdateUpgradeCosts(&realm.world, snap);
+    WaitReady(e.upgradeGuard);
+    e.UpdateUpgradeCosts(&realm.world, snap);
+    CHECK(snap.freeUpgrades && Changes::Matches(e.proc, image.base, State::Free));
+    CHECK(trainer.RequestSetLevel(solo, 5));
+    CHECK(!e.commandQueue.empty());
+
+    WorldIdentity shared = realm.world;
+    ++shared.handleId;
+    e.TransitionTo(shared, WorldAccess::Coop);
+    CHECK(e.commandQueue.empty() && !e.upgrades.active && !e.upgrades.changes.Pending());
+    CHECK(!e.upgradeGuard.Alive() && sim.slot == &Original);
+    CHECK(Changes::Matches(e.proc, image.base, State::Original));
+    LiveSnapshot online{};
+    online.inWorld = online.coopAvailable = true;
+    e.UpdateUpgradeCosts(nullptr, online);
+    e.CommitSnapshot(online);
+    const auto current = trainer.GetSnapshot();
+    CHECK(current.writeAllowed && !current.realmWriteAllowed && current.worldRevision != solo);
+    CHECK(!current.freeUpgrades && !current.freeUpgradesAvailable);
+    CHECK(!trainer.SetFreeUpgrades(current.worldRevision, true));
+    CHECK(!trainer.RequestSetLevel(solo, 5) && e.commandQueue.empty());
+    CHECK(DestroyWindow(HWND(e.ownerWindow)));
+    std::puts("PASS solo to co-op restores F7, cancels pending edits and rejects stale input");
 }
 
 void ProtectedRecovery(const Image& image) {
@@ -511,7 +567,7 @@ void DetachedPublish(const Image& image) {
     e.upgradeGuard.Close();
     e.UninstallSimBridge();
     sim.tick();
-    CHECK(e.EnsureSimBridgeInstalled());
+    CHECK(AttachCostFixture(e));
     e.UninstallSimBridge();
     CHECK(sim.slot == &Original && DestroyWindow(HWND(e.ownerWindow)));
     std::puts("PASS UpgradeLog::Publish detached-bridge failure preserves journal and foreign Free bytes");
@@ -535,7 +591,7 @@ void UninstallWithPendingUpgrade(const Image& image) {
     sim.tick();
     CHECK(Changes::Matches(e.proc, image.base, State::Original));
     CHECK(mb.toggles.upgradeMask == 0 && !mb.toggles.NeedsRelease());
-    CHECK(e.EnsureSimBridgeInstalled());
+    CHECK(AttachCostFixture(e));
     e.UninstallSimBridge();
     CHECK(sim.slot == &Original && DestroyWindow(HWND(e.ownerWindow)));
     std::puts("PASS UninstallSimBridge zeroes upgradeBudget and stays hooked until .LrestoreCosts clears upgradeMask");
@@ -577,13 +633,13 @@ void PausedJobAdoption(TrainerEngine::Impl& e, const Image& image) {
         0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
     CHECK(next.ownerWindow);
     next.compIds.hero = 1;
-    next.upgrades.networkClass = uintptr_t(realm.network);
+    next.localNetworkClass = uintptr_t(realm.network);
     next.gameAssembly = {image.base, kImageSize, L"fixture"};
     next.simTargets.targetsResolved = true;
     next.simTargets.assetOptClass = uintptr_t(&sim.assetClass);
     next.simTargets.vtableSlotAddr = uintptr_t(&sim.slot);
     next.simTargets.origUpdate = uintptr_t(&Original);
-    CHECK(next.EnsureSimBridgeInstalled());
+    CHECK(AttachCostFixture(next));
     CHECK(mb.toggles.upgradeBudget == 0 && mb.toggles.upgradeMask == 0xFF);
     CHECK(!next.BindToggles(sim.world)); // must wait until upgradeMask == 0
     sim.tick();
@@ -661,7 +717,9 @@ struct CombinedWorld {
     template<typename T> static void put(void* p, T v) { std::memcpy(p, &v, sizeof(v)); }
     explicit CombinedWorld(uintptr_t imageBase) : base(imageBase) {
         assetClass[0xB8 / 8] = uintptr_t(&lookupSlot);
-        world.sessionHandle = uintptr_t(session);
+        world.session = uintptr_t(session);
+        world.quantum = uintptr_t(quantum);
+        world.access = WorldAccess::Local;
         world.game = uintptr_t(this);
         world.verifiedFrame = uintptr_t(verified.data);
         world.predictedFrame = uintptr_t(predicted.data);
@@ -684,7 +742,7 @@ struct CombinedWorld {
         e.compIds.focus = 4;
         e.compIds.specialState = 5;
         e.compIds.aiTargetable = 6;
-        e.upgrades.networkClass = uintptr_t(network);
+        e.localNetworkClass = uintptr_t(network);
         CHECK(InitFrameEcsHeader(e.proc, world.verifiedFrame, world.verEcs));
         CHECK(InitFrameEcsHeader(e.proc, world.predictedFrame, world.predEcs));
         CHECK(BindHeroToFrameCache(e.proc, world.verEcs, world.hero));
@@ -695,15 +753,17 @@ struct CombinedWorld {
     }
     void attach(TrainerEngine::Impl& e, uintptr_t remote) {
         bind(e);
+        e.running = true;
+        e.realmRevision = e.writableRevision = 17;
         e.ownerWindow = uintptr_t(CreateWindowW(L"STATIC", L"Combined test", WS_POPUP,
             0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
         CHECK(e.ownerWindow);
         e.gameAssembly = {base, kImageSize, L"fixture"};
         e.simTargets.targetsResolved = true;
-        e.simTargets.assetOptClass = remote + offsetof(CombinedWorld, assetClass);
-        e.simTargets.vtableSlotAddr = remote + offsetof(CombinedWorld, slot);
+        e.simTargets.assetOptClass = remote + (uintptr_t(&assetClass) - uintptr_t(this));
+        e.simTargets.vtableSlotAddr = remote + (uintptr_t(&slot) - uintptr_t(this));
         e.simTargets.origUpdate = uintptr_t(&Original);
-        CHECK(e.EnsureSimBridgeInstalled());
+        CHECK(AttachCostFixture(e));
     }
     void tick() {
         slot(this, verified.data, nullptr);
@@ -723,7 +783,7 @@ void CombinedToggles(const Image& image) {
         e.upgrades.lastProbe = 0;
         tickUpgrade();
         CHECK(snap.freeUpgradesAvailable);
-        trainer.SetFreeUpgrades(true);
+        CHECK(trainer.SetFreeUpgrades(17, true));
         tickUpgrade();
         WaitReady(e.upgradeGuard);
         tickUpgrade();
@@ -752,7 +812,7 @@ void CombinedToggles(const Image& image) {
     cw.tick();
     cw.verified.expect(true);
     cw.predicted.expect(true);
-    trainer.SetFreeUpgrades(false);
+    CHECK(trainer.SetFreeUpgrades(17, false));
     tickUpgrade();
     CHECK(!snap.freeUpgrades && Changes::Matches(e.proc, image.base, State::Original));
     cw.tick();
@@ -958,7 +1018,7 @@ int main(int argc, char** argv) {
         LiveSnapshot snap{};
         e.UpdateUpgradeCosts(&sim.world, snap);
         CHECK(snap.freeUpgradesAvailable);
-        trainer.SetFreeUpgrades(true);
+        CHECK(trainer.SetFreeUpgrades(17, true));
         e.UpdateUpgradeCosts(&sim.world, snap);
         WaitReady(e.upgradeGuard);
         BOOL included = FALSE;
@@ -988,11 +1048,11 @@ int main(int argc, char** argv) {
         CombinedWorld cw(fixture.base);
         CHECK(e.proc.Read(remote, cw));
         cw.attach(e, remote);
-        e.upgrades.networkClass = remote + offsetof(CombinedWorld, network);
+        e.localNetworkClass = remote + (uintptr_t(&cw.network) - uintptr_t(&cw));
         LiveSnapshot snap{};
         e.UpdateUpgradeCosts(&cw.world, snap);
         CHECK(snap.freeUpgradesAvailable);
-        trainer.SetFreeUpgrades(true);
+        CHECK(trainer.SetFreeUpgrades(17, true));
         e.UpdateUpgradeCosts(&cw.world, snap);
         WaitReady(e.upgradeGuard);
         BOOL included = FALSE;
@@ -1070,6 +1130,7 @@ int main(int argc, char** argv) {
     UninstallWithPendingUpgrade(image);
     CombinedToggles(image);
     LostJournal(e.proc, image);
+    SoloToCoop(image);
     Lifecycle(trainer, image);
     {
         const auto stub = BuildSimBridgeStub(e.ResolveUpgradeRecovery());

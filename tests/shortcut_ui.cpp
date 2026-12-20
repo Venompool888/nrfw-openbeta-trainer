@@ -43,6 +43,8 @@ int main() {
     auto& engine = *w.moonknightEngine_.impl_;
     auto& queue = engine.commandQueue;
     engine.shortcutWorldId.store(3);
+    w.snapshot_.writeAllowed = w.snapshot_.realmWriteAllowed = true;
+    w.snapshot_.worldRevision = engine.writableRevision = engine.realmRevision = 11;
     engine.running = true;
     auto select = [&](int i) {
         CHECK(SendMessageW(w.hListShortcuts_, LB_SETCURSEL, i, 0) == i);
@@ -102,6 +104,116 @@ int main() {
     CHECK(IsWindowEnabled(w.hBtnScTriggerNearest_));
     w.OnCommand(MAKEWPARAM(ID_BTN_SC_TRIGGER_NEAREST, BN_CLICKED));
     CHECK(queue.size() == 1 && queue.back().shortcutInstanceGuid == 102);
+    queue.clear();
+    w.snapshot_.realmWriteAllowed = false;
+    w.snapshot_.coopAvailable = true;
+    select(2); // self-only co-op, including bridge-independent cranks
+    w.SyncShortcutButtons();
+    CHECK(!IsWindowEnabled(w.hBtnScTrigger_) && !IsWindowEnabled(w.hBtnScClose_));
+    CHECK(!IsWindowEnabled(w.hBtnScTriggerNearest_));
+    for (int id : {ID_BTN_SC_TRIGGER, ID_BTN_SC_CLOSE, ID_BTN_SC_TRIGGER_NEAREST})
+        w.OnCommand(MAKEWPARAM(id, BN_CLICKED));
+    CHECK(queue.empty());
+
+    // Use the real Win32 dispatch methods on hidden, unregistered controls.
+    // Deliberately omit a worker tick between key and click: the second
+    // input must cancel the first even while a native command is waiting.
+    w.hToggleHp_ = button(ID_TOGGLE_HP);
+    w.hToggleStamina_ = button(ID_TOGGLE_STAMINA);
+    w.hToggleFocus_ = button(ID_TOGGLE_FOCUS);
+    w.hToggleInvincible_ = button(ID_TOGGLE_INVINCIBLE);
+    w.hToggleInvisible_ = button(ID_TOGGLE_INVISIBLE);
+    w.hToggleDurability_ = button(ID_TOGGLE_DURABILITY);
+    w.hToggleFreeUpgrades_ = button(ID_TOGGLE_FREE_UPGRADES);
+    w.snapshot_.connected = true;
+    engine.activeAccess = WorldAccess::Coop;
+    engine.worldRevision = w.snapshot_.worldRevision;
+    auto publish = [&](uint32_t confirmed) {
+        LiveSnapshot next = w.snapshot_;
+        engine.SampleControls(0x3fu);
+        engine.confirmedControls = confirmed;
+        engine.CommitSnapshot(next);
+        w.PollAllSnapshots();
+    };
+    publish(0);
+    constexpr int keys[] = {HK_LOCK_HP, HK_LOCK_STAMINA, HK_INFINITE_FOCUS,
+                            HK_INVINCIBLE, HK_INVISIBLE, HK_INFINITE_DURABILITY};
+    constexpr int tiles[] = {ID_TOGGLE_HP, ID_TOGGLE_STAMINA, ID_TOGGLE_FOCUS,
+                             ID_TOGGLE_INVINCIBLE, ID_TOGGLE_INVISIBLE, ID_TOGGLE_DURABILITY};
+    auto checkTiles = [&](uint32_t active, uint32_t pending) {
+        CHECK(queue.empty() && engine.RequestedControls() == active);
+        CHECK(w.snapshot_.pendingToggleMask == pending);
+        for (int i = 0; i != 6; ++i) {
+            const auto& tile = w.buttonMeta_.at(tiles[i]);
+            CHECK(tile.active == bool(active & (1u << i)));
+            CHECK(tile.pending == bool(pending & (1u << i)));
+        }
+    };
+    for (int i = 0; i != 6; ++i) {
+        const uint32_t mask = 1u << i;
+        w.OnHotKey(keys[i]);
+        checkTiles(mask, mask);
+        w.OnCommand(MAKEWPARAM(tiles[i], BN_CLICKED));
+        checkTiles(0, 0);
+        w.OnCommand(MAKEWPARAM(tiles[i], BN_CLICKED));
+        publish(0);
+        checkTiles(mask, mask);
+        publish(mask);
+        checkTiles(mask, 0);
+        w.OnHotKey(keys[i]);
+        checkTiles(0, 0);
+        publish(0);
+    }
+    w.OnHotKey(HK_LOCK_HP);
+    publish(1);
+    w.OnHotKey(HK_INVINCIBLE);
+    checkTiles(9, 8);
+    // An old result arriving after disabling and re-enabling F1 cannot
+    // acknowledge the new request. A refill sample must not clear F4 either.
+    w.OnHotKey(HK_LOCK_HP);
+    w.OnHotKey(HK_LOCK_HP);
+    LiveSnapshot late = w.snapshot_;
+    engine.CommitSnapshot(late);
+    w.PollAllSnapshots();
+    checkTiles(9, 9);
+    CHECK(engine.SampleControls(7u) == 1u);
+    late = w.snapshot_;
+    engine.CommitSnapshot(late);
+    w.PollAllSnapshots();
+    checkTiles(9, 8);
+    w.OnHotKey(HK_LOCK_HP);
+    checkTiles(8, 8);
+    w.OnHotKey(HK_INVINCIBLE);
+    checkTiles(0, 0);
+    // Check all simultaneous combinations, mixing native hotkeys and clicks.
+    // Partial readbacks alternate between odd and even function keys.
+    uint32_t previous = 0;
+    for (uint32_t pattern = 1; pattern <= 64; ++pattern) {
+        const uint32_t active = pattern & 63u;
+        const uint32_t delta = active ^ previous;
+        for (int i = 0; i != 6; ++i) {
+            if (!(delta & (1u << i))) continue;
+            if (i % 2) w.OnCommand(MAKEWPARAM(tiles[i], BN_CLICKED));
+            else w.OnHotKey(keys[i]);
+        }
+        checkTiles(active, active & delta);
+        for (uint32_t subset : {0x15u, 0x2au, 0x3fu}) {
+            publish(active & subset);
+            checkTiles(active, active & ~subset);
+        }
+        previous = active;
+    }
+    std::puts("PASS: Win32 co-op all 64 combinations, independent pending and confirmed states");
+    CHECK(!IsWindowEnabled(w.hToggleFreeUpgrades_));
+    w.OnHotKey(HK_FREE_UPGRADES);
+    checkTiles(0, 0);
+    CHECK(engine.costRequest.load() == decltype(engine.costRequest.load())::None);
+    ++engine.worldRevision;
+    LiveSnapshot changed = w.snapshot_;
+    engine.CommitSnapshot(changed);
+    for (int key : keys) w.OnHotKey(key);
+    checkTiles(0, 0);
+    std::puts("PASS: Win32 co-op F1-F6 keys, tiles, fast cancellation, local confirmation and stale input");
     engine.running = false;
     DestroyWindow(w.hwnd_);
     w.hwnd_ = nullptr;

@@ -22,7 +22,7 @@ globalThis.EventSource = class {
 };
 const client = new TrainerApiClient({ pin: '' });
 const snapshot = (on = false) => ({
-  connected: true, inWorld: true, freeUpgradesAvailable: true,
+  connected: true, inWorld: true, writeAllowed: true, realmWriteAllowed: true, worldRevision: 8, freeUpgradesAvailable: true,
   freeUpgradesStarting: false, freeUpgradesRestorePending: false, toggles: { freeUpgrades: on }
 });
 const connect = () => {
@@ -67,7 +67,7 @@ assert.equal(client.freeUpgradesControl.next, true);
 let calls = 0;
 globalThis.fetch = async (url, options) => {
   assert.equal(url, 'http://fixture.invalid/api/toggles');
-  assert.deepEqual(JSON.parse(options.body), { freeUpgrades: true });
+  assert.deepEqual(JSON.parse(options.body), { freeUpgrades: true, worldRevision: 8 });
   ++calls;
   return new Response('{"ok":true}');
 };

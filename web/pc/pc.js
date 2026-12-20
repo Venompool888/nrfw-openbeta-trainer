@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-import { TrainerApiClient, canUseShortcut, shortcutViewKey } from '../shared/api.js';
+import { TrainerApiClient, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
   affixTypeName,
@@ -528,9 +528,11 @@ function renderConnectionPill() {
   }
 
   if (s.connected && s.inWorld) {
-    pill.classList.add('conn-online');
-    label.textContent = t('已进入世界', 'Online');
-    if (s.pid) tags.unshift(`PID ${s.pid}`);
+    pill.classList.add(s.writeAllowed || s.coopAvailable ? 'conn-online' : 'conn-waiting');
+    label.textContent = s.coopAvailable ? t('实验性联机', 'Experimental co-op') + ' · P' + s.localPlayer : s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
+    if (!s.writeAllowed && s.statusMessage) tags.unshift(s.statusMessage);
+    if (s.coopAvailable) tags.unshift(s.playerCount + t(' 人', ' active'));
+    else if (s.pid) tags.unshift(`PID ${s.pid}`);
     if (s.hasVerifiedFrame && s.hasPredictedFrame) tags.push('V+P');
     else if (s.hasVerifiedFrame) tags.push('V');
     if (s.simBridgeReady) tags.push('Sim');
@@ -681,10 +683,25 @@ function renderVitalsAndToggles() {
   }
 
   const toggles = s.toggles || {};
-  for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
+  const hint = document.querySelector('[data-i18n="secToggles"]');
+  if (hint) hint.textContent = s.pendingToggleMask ? t('… 待本机确认，可再次点击取消', '… Pending locally. Click to cancel.')
+    : s.coopAvailable ? t('联机 · 仅本人，可能回滚或不同步', 'Self only · Rollback or desync possible')
+    : t('实时开关 (F1–F7)', 'Live Toggles (F1–F7)');
+  for (const [i, btn] of document.querySelectorAll('#togglesGrid .toggle-tile').entries()) {
+    btn.disabled = !s.writeAllowed;
     const key = btn.dataset.toggle;
     if (key === 'freeUpgrades') renderUpgradeControl();
-    else btn.setAttribute('aria-pressed', toggles[key] ? 'true' : 'false');
+    else {
+      const pending = !!(s.pendingToggleMask & (1 << i));
+      const pressed = toggles[key] ? 'true' : 'false';
+      if (btn.getAttribute('aria-pressed') !== pressed && !pending && s.writeAllowed)
+        playSfx(toggles[key] ? 'toggleOn' : 'toggleOff');
+      btn.setAttribute('aria-pressed', pressed);
+      btn.setAttribute('aria-busy', String(pending));
+      const chip = btn.querySelector('.toggle-hotkey');
+      const hotkey = pending ? '…' : 'F' + (i + 1);
+      if (chip && chip.textContent !== hotkey) chip.textContent = hotkey;
+    }
   }
 
   // SSE can report a completed toggle on a vitals-only update.
@@ -807,10 +824,10 @@ function renderCurrencyAndRecipes() {
     $('inputCrucible').value = String(Math.max(0, Number(s.crucibleCurrency) || 0));
   }
 
-  const learned = Number(s.learnedRecipeCount) || 0;
+  const learned = s.hasRecipeProgress ? Number(s.learnedRecipeCount) : '—';
   const total = Number(s.totalScribeRecipeCount) || 943;
   $('recipeProgress').textContent = `${learned} / ${total}`;
-  $('btnUnlockRecipes').disabled = Boolean(s.unlockRecipesInFlight);
+  $('btnUnlockRecipes').disabled = !s.writeAllowed || Boolean(s.unlockRecipesInFlight);
 }
 
 function renderBagCategoryBar() {
@@ -908,7 +925,7 @@ function renderBagGrid() {
         renderActiveAffixes();
         if (wasSelected && stackable) {
           openQtyPopover(bi, meta);
-        } else if (!stackable) {
+        } else {
           closeQtyPopover();
         }
       },
@@ -942,8 +959,9 @@ function renderBagGrid() {
 }
 
 function openQtyPopover(bi, meta) {
+  if (!state.snapshot?.writeAllowed) return;
   const wasHidden = $('qtyPopover').hidden;
-  state.popoverRef = { refIndex: bi.refIndex, refVersion: bi.refVersion };
+  state.popoverRef = itemTarget(bi);
   $('qtyPopoverTitle').textContent = meta ? itemDisplayName(meta) : t('修改数量', 'Edit Quantity');
   $('qtyPopoverInput').value = String(bi.count || 1);
   $('qtyPopover').hidden = false;
@@ -961,8 +979,14 @@ function closeQtyPopover() {
 
 function syncDraftFromSelectedBagItem(force = false) {
   const bi = getSelectedBagItem();
-  if (!bi) return;
-  const key = bagRefKey(bi);
+  if (!bi) {
+    closeQtyPopover();
+    state.draftForBagRef = state.draftFacet = null;
+    state.draftAffixes = [];
+    return;
+  }
+  const key = bagRefKey(bi) + ':' + bi.itemGuid;
+  if (state.draftForBagRef !== key) closeQtyPopover();
   if (!force && state.draftForBagRef === key) return;
   state.draftForBagRef = key;
 
@@ -1067,8 +1091,8 @@ function renderInspector() {
   lvlIn.disabled = stackable;
   rarSel.disabled = stackable || maxRar <= 0;
   cntIn.disabled = !stackable;
-  btnStats.disabled = false;
-  btnRepair.disabled = !bi.hasDurability;
+  btnStats.disabled = !state.snapshot?.writeAllowed;
+  btnRepair.disabled = !state.snapshot?.writeAllowed || !bi.hasDurability;
 
   // Potential & Socket capability guardrails
   const notes = [];
@@ -1101,7 +1125,7 @@ function renderInspector() {
   const canLinks = Boolean(cap.potential && cap.links && Number(bi.rarity) === 0);
   linkSel.disabled = !canLinks;
   potIn.disabled = !cap.potential;
-  btnPot.disabled = !cap.sockets && !cap.potential;
+  btnPot.disabled = !state.snapshot?.writeAllowed || (!cap.sockets && !cap.potential);
 
   if (cap.potential && !cap.links) {
     notes.push(t('副手/特殊部位不支持融合连接', 'Fusion links unavailable for offhand'));
@@ -1365,7 +1389,8 @@ function renderShortcuts() {
     : '(—, —, —)';
 
   const bridgeBadge = $('scBridgeBadge');
-  bridgeBadge.textContent = s?.shortcutBridgeReady ? t('桥接就绪', 'Bridge Ready') : t('等待扫描...', 'Scanning...');
+  bridgeBadge.textContent = s?.inWorld && !s.realmWriteAllowed ? t('只读', 'Read only')
+    : s?.shortcutBridgeReady ? t('桥接就绪', 'Bridge Ready') : t('等待扫描...', 'Scanning...');
   bridgeBadge.className = `badge ${s?.shortcutBridgeReady ? 'badge-green' : 'badge-amber'}`;
 
   const allList = Array.isArray(s?.shortcuts) ? s.shortcuts : [];
@@ -1696,11 +1721,8 @@ function bindEvents() {
         if (control.available) api.setToggles({ freeUpgrades: control.next }).catch(() => {});
         return;
       }
-      const cur = btn.getAttribute('aria-pressed') === 'true';
-      const next = !cur;
-      btn.setAttribute('aria-pressed', next ? 'true' : 'false');
-      playSfx(next ? 'toggleOn' : 'toggleOff');
-      api.setToggles({ [key]: next }).catch(() => {});
+      const snap = state.snapshot;
+      if (snap?.writeAllowed) api.togglePersonal(key, snap.worldRevision).catch(() => {});
     });
   }
 
@@ -1820,15 +1842,15 @@ function bindEvents() {
   $('qtyPopoverClose').addEventListener('click', closeQtyPopover);
   $('qtyPopoverApply').addEventListener('click', async () => {
     if (!state.popoverRef) return;
+    const target = state.popoverRef;
     const count = clamp($('qtyPopoverInput').value, 1, 9999);
     try {
       await api.editItemStats({
-        refIndex: state.popoverRef.refIndex,
-        refVersion: state.popoverRef.refVersion,
+        ...target,
         setCount: true,
         count,
       });
-      closeQtyPopover();
+      if (state.popoverRef === target) closeQtyPopover();
     } catch {
       // handled
     }
@@ -1846,8 +1868,7 @@ function bindEvents() {
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
     const stackable = isStackableCat(meta ? meta.cat : 15);
     const req = {
-      refIndex: bi.refIndex,
-      refVersion: bi.refVersion,
+      ...itemTarget(bi),
     };
     if (stackable) {
       req.setCount = true;
@@ -1865,14 +1886,14 @@ function bindEvents() {
   $('btnItemRepair').addEventListener('click', () => {
     const bi = getSelectedBagItem();
     if (!bi) return;
-    api.editItemStats({ refIndex: bi.refIndex, refVersion: bi.refVersion, repairDurability: true }).catch(() => {});
+    api.editItemStats({ ...itemTarget(bi), repairDurability: true }).catch(() => {});
   });
   $('btnPotentialApply').addEventListener('click', () => {
     const bi = getSelectedBagItem();
     if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
     const cap = meta?.cap || {};
-    const req = { refIndex: bi.refIndex, refVersion: bi.refVersion };
+    const req = { ...itemTarget(bi) };
     if (cap.sockets && cap.potential && !$('selectPotSockets').disabled) {
       req.setPotentialGemSlots = true;
       req.potentialGemSlots = clamp($('selectPotSockets').value, 0, 4);
@@ -1945,8 +1966,7 @@ function bindEvents() {
     const curMeta = api.itemsByGuid.get(String(bi.itemGuid));
     const tgtMeta = api.itemsByGuid.get(state.selectedCatalogGuid);
     api.transformItem({
-      refIndex: bi.refIndex,
-      refVersion: bi.refVersion,
+      ...itemTarget(bi),
       targetGuid: state.selectedCatalogGuid,
       currentCategory: curMeta ? Number(curMeta.cat) : 15,
       targetCategory: tgtMeta ? Number(tgtMeta.cat) : 15,
@@ -2020,8 +2040,7 @@ function bindEvents() {
       return;
     }
     api.editItemAffixes({
-      refIndex: bi.refIndex,
-      refVersion: bi.refVersion,
+      ...itemTarget(bi),
       autoUpgradeRarity: $('chkAutoUpgradeRarity').checked,
       setFacet: true,
       facet: state.draftFacet || { guid: '0', exaltStacks: 0, level: 1 },
@@ -2114,6 +2133,25 @@ function wireApiEvents() {
   });
 
   api.on('snapshot', (snap) => {
+    if (!state.snapshot || snap.worldRevision !== state.snapshot.worldRevision) {
+      closeQtyPopover();
+      state.selectedBagRef = state.selectedShortcutKey = state.draftForBagRef = null;
+      state.draftAffixes = [];
+      state.draftFacet = null;
+      state.selectedDraftAffixIdx = -1;
+      state.lastBagRev = -1;
+      state.lastShortcutView = null;
+      state.dirtyInputs.clear();
+      state.selectedClassId = snap.activeClassId || 1;
+      $('inputActiveInsight').value = $('inputClassInsight').value = '10000';
+      for (const control of document.querySelectorAll([
+        '#btnLevelApply', '#btnLevelMax', '[data-level-delta]', '#btnCerimApply', '[data-cerim-delta]',
+        '#btnActiveSet', '#btnActiveMax', '[data-active-delta]', '#btnClassSet', '#btnClassMax',
+        '[data-class-delta]', '#btnAllAdd10k', '#btnUnlockAllClasses', '#btnGoldSet', '[data-gold-delta]',
+        '#btnCrucibleSet', '#btnGiveItem', '#btnTransformItem', '#btnAffixApply',
+      ].join(','))) control.disabled = !snap.writeAllowed;
+      $('btnScCloseSel').disabled = $('btnScTriggerSel').disabled = $('btnScTriggerNearest').disabled = true;
+    }
     state.snapshot = snap;
     renderConnectionPill();
     renderVitalsAndToggles();
@@ -2122,7 +2160,7 @@ function wireApiEvents() {
     if (snap.bagRevision !== state.lastBagRev) {
       state.lastBagRev = snap.bagRevision;
       renderBagGrid();
-      syncDraftFromSelectedBagItem(false);
+      syncDraftFromSelectedBagItem(!snap.writeAllowed);
       renderInspector();
       renderActiveAffixes();
     }

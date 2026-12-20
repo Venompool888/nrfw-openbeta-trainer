@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -101,6 +102,7 @@ struct ClassInsightEntry {
     bool discovered = false;
     int32_t currentPoints = 0;
     int32_t totalPoints = 0;
+    bool operator==(const ClassInsightEntry&) const = default;
 };
 
 struct ItemRefHandle {
@@ -217,6 +219,7 @@ using SharedShortcutList = std::shared_ptr<const std::vector<ShortcutSnapshot>>;
 
 struct TransformItemRequest {
     ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0; // Pin the item selected before a trade/transform
     int64_t targetGuid = 0;
     ItemCat currentCategory = ItemCat::Other;
     ItemCat targetCategory = ItemCat::Other;
@@ -244,6 +247,7 @@ struct EditAffixSpec {
 
 struct EditItemStatsRequest {
     ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0; // Pin the item selected before a trade/transform
     bool setLevel = false;
     uint8_t level = 1;             // 1..40
     bool setRarity = false;
@@ -263,6 +267,7 @@ struct EditItemStatsRequest {
 
 struct EditItemAffixesRequest {
     ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0; // Pin the item selected before a trade/transform
     std::vector<EditAffixSpec> affixes; // 0..kMaxItemAffixes (6)
     bool autoUpgradeRarity = true;      // if !affixes.empty() && rarity == 0 -> Magic (1)
     bool setFacet = false;
@@ -281,10 +286,21 @@ enum class AttachError : uint8_t {
     WaitingForWorld = 8,
 };
 
+// F1 through F7 in UI order. Unspecified controls keep their current value.
+struct TogglePatch {
+    std::optional<bool> lockHp, lockStamina, infiniteFocus, invincible, invisible, infiniteDurability, freeUpgrades;
+};
+
 struct LiveSnapshot {
     // Connection & frame state
     bool connected = false;
     bool inWorld = false;
+    bool coopAvailable = false;
+    int32_t localPlayer = 0;
+    int32_t playerCount = 0;
+    bool writeAllowed = false; // Personal edits on a positively identified local hero
+    bool realmWriteAllowed = false; // World triggers and process-wide changes need a solo realm
+    uint64_t worldRevision = 0; // Bind edits to the snapshot that populated the controls
     bool hasVerifiedFrame = false;
     bool hasPredictedFrame = false;
     uint32_t pid = 0;
@@ -340,6 +356,8 @@ struct LiveSnapshot {
     uint64_t shortcutsRevision = 0;
 
     // Active toggle states
+    uint64_t toggleRevision = 0; // Monotonic F1-F6 intent, independent of local readback
+    uint32_t pendingToggleMask = 0; // Bits 0..5, requested but not yet observed on both local frames
     bool lockHp = false;
     bool lockStamina = false;
     bool infiniteFocus = false;
@@ -399,44 +417,48 @@ public:
     // Thread-safe snapshot copy for UI rendering (~20Hz)
     LiveSnapshot GetSnapshot() const;
 
+    // Pass the originating snapshot's worldRevision to all mutations. False
+    // rejects stale or read-only submissions before queueing anything.
     // Real-time toggles (applied continuously on Verified + Predicted frames;
     // original flags are cleanly restored on toggle-off and Stop())
-    void SetLockHp(bool enabled);
-    void SetLockStamina(bool enabled);
-    void SetInfiniteFocus(bool enabled);
-    void SetInvincible(bool enabled);
-    void SetInvisible(bool enabled);
-    void SetInfiniteDurability(bool enabled);
+    bool SetToggles(uint64_t revision, const TogglePatch& patch);
+    bool SetLockHp(uint64_t revision, bool enabled);
+    bool SetLockStamina(uint64_t revision, bool enabled);
+    bool SetInfiniteFocus(uint64_t revision, bool enabled);
+    bool SetInvincible(uint64_t revision, bool enabled);
+    bool SetInvisible(uint64_t revision, bool enabled);
+    bool SetInfiniteDurability(uint64_t revision, bool enabled);
 
     // F7 is scoped to the current local realm. The snapshot reflects confirmed changes.
-    void SetFreeUpgrades(bool enabled);
+    bool SetFreeUpgrades(uint64_t revision, bool enabled);
 
     // Queued one-shot mutations (non-blocking; result reported via lastActionSeq / lastActionMessage)
-    bool RequestSetLevel(int32_t level);
-    bool RequestSetCerimCoreCurrency(int32_t amount);
-    bool RequestAddCerimCoreCurrency(int32_t delta);
-    bool RequestSetClassInsight(int32_t classId, int32_t currentPoints, bool setDiscovered = true);
-    bool RequestAddClassInsight(int32_t classId, int32_t delta);
-    bool RequestAddAllClassesInsight(int32_t delta);
-    bool RequestAddClassesInsight(const int32_t* classIds, size_t count, int32_t delta);
-    bool RequestUnlockAllClasses();
-    bool RequestUnlockClasses(const int32_t* classIds, size_t count);
+    bool RequestSetLevel(uint64_t revision, int32_t level);
+    bool RequestSetCerimCoreCurrency(uint64_t revision, int32_t amount);
+    bool RequestAddCerimCoreCurrency(uint64_t revision, int32_t delta);
+    bool RequestSetClassInsight(uint64_t revision, int32_t classId, int32_t currentPoints, bool setDiscovered = true);
+    bool RequestAddClassInsight(uint64_t revision, int32_t classId, int32_t delta);
+    bool RequestAddAllClassesInsight(uint64_t revision, int32_t delta);
+    bool RequestAddClassesInsight(uint64_t revision, const int32_t* classIds, size_t count, int32_t delta);
+    bool RequestUnlockAllClasses(uint64_t revision);
+    bool RequestUnlockClasses(uint64_t revision, const int32_t* classIds, size_t count);
 
     // Phase 2: Item/Equipment Spawner (native give + in-place transform), Affix/Stats Editor, & Currency
-    bool RequestGiveItem(const GiveItemRequest& req);
-    bool RequestTransformBagItem(const TransformItemRequest& req);
-    bool RequestEditBagItemStats(const EditItemStatsRequest& req);
-    bool RequestSetBagItemAffixes(const EditItemAffixesRequest& req);
-    bool RequestSetGold(int32_t gold);
-    bool RequestAddGold(int32_t deltaCopper);
-    bool RequestSetCrucibleCurrency(int32_t amount);
-    bool RequestUnlockAllScribeRecipes();
+    bool RequestGiveItem(uint64_t revision, const GiveItemRequest& req);
+    bool RequestTransformBagItem(uint64_t revision, const TransformItemRequest& req);
+    bool RequestEditBagItemStats(uint64_t revision, const EditItemStatsRequest& req);
+    bool RequestSetBagItemAffixes(uint64_t revision, const EditItemAffixesRequest& req);
+    bool RequestSetGold(uint64_t revision, int32_t gold);
+    bool RequestAddGold(uint64_t revision, int32_t deltaCopper);
+    bool RequestSetCrucibleCurrency(uint64_t revision, int32_t amount);
+    bool RequestUnlockAllScribeRecipes(uint64_t revision);
     void RequestRefreshBag();
 
     // Phase 3: Nearby Shortcuts Radar & Native Interaction Trigger
     void SetShortcutsScanEnabled(bool enabled);
     void RequestRefreshShortcuts();
     bool RequestTriggerShortcut(
+        uint64_t revision,
         int32_t instanceGuid,
         int32_t entityIndex,
         int32_t entityVersion,

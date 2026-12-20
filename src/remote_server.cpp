@@ -1030,6 +1030,22 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.connected);
     out += ",\"inWorld\":";
     AppendJsonBool(out, snap.inWorld);
+    out += ",\"writeAllowed\":";
+    AppendJsonBool(out, snap.writeAllowed);
+    out += ",\"realmWriteAllowed\":";
+    AppendJsonBool(out, snap.realmWriteAllowed);
+    out += ",\"toggleRevision\":";
+    AppendJsonU64(out, snap.toggleRevision);
+    out += ",\"pendingToggleMask\":";
+    AppendJsonU64(out, snap.pendingToggleMask);
+    out += ",\"coopAvailable\":";
+    AppendJsonBool(out, snap.coopAvailable);
+    out += ",\"localPlayer\":";
+    AppendJsonU64(out, snap.localPlayer);
+    out += ",\"playerCount\":";
+    AppendJsonU64(out, snap.playerCount);
+    out += ",\"worldRevision\":";
+    AppendJsonU64(out, snap.worldRevision);
     out += ",\"hasVerifiedFrame\":";
     AppendJsonBool(out, snap.hasVerifiedFrame);
     out += ",\"hasPredictedFrame\":";
@@ -2148,6 +2164,8 @@ struct RemoteServer::Impl {
         LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
         uint64_t lastBagRev = snap.bagRevision;
         uint64_t lastShortRev = snap.shortcutsRevision;
+        uint64_t lastWorldRev = snap.worldRevision;
+        uint64_t lastAction = snap.lastActionSeq;
 
         if (!sendEvent("snapshot", SerializeSnapshot(snap, true))) {
             return;
@@ -2160,8 +2178,18 @@ struct RemoteServer::Impl {
                 break;
             }
 
+            auto previous = std::move(snap);
             snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
-            if (snap.bagRevision != lastBagRev || snap.shortcutsRevision != lastShortRev) {
+            // Co-op rewards need not change the bag or originate in this trainer.
+            const bool progressChanged = previous.activeClassId != snap.activeClassId ||
+                previous.classInsights != snap.classInsights || previous.hasRecipeProgress != snap.hasRecipeProgress ||
+                previous.learnedRecipeCount != snap.learnedRecipeCount || previous.playerCount != snap.playerCount ||
+                previous.gold != snap.gold ||
+                previous.crucibleCurrency != snap.crucibleCurrency;
+            if (progressChanged || snap.bagRevision != lastBagRev || snap.shortcutsRevision != lastShortRev ||
+                snap.worldRevision != lastWorldRev || snap.lastActionSeq != lastAction) {
+                lastWorldRev = snap.worldRevision;
+                lastAction = snap.lastActionSeq;
                 lastBagRev = snap.bagRevision;
                 lastShortRev = snap.shortcutsRevision;
                 if (!sendEvent("snapshot", SerializeSnapshot(snap, true))) {
@@ -2367,28 +2395,66 @@ struct RemoteServer::Impl {
 
         const std::string_view path = req.path;
 
-        if (path == "/api/toggles") {
-            // Validate the new toggle before applying any part of a batched request.
-            if (root.Find("freeUpgrades")) {
-                bool enabled = false;
-                if (!TryGetBool(root, "freeUpgrades", enabled)) {
-                    SendJsonError(s, 400, "Bad Request", "invalid_free_upgrades");
-                    return;
-                }
-                if (enabled && !engine->GetSnapshot().freeUpgradesAvailable) {
-                    SendJsonError(s, 409, "Conflict", "free_upgrades_unavailable");
-                    return;
-                }
-                engine->SetFreeUpgrades(enabled);
+        uint64_t revision = 0;
+        const bool editsGame = path != "/api/inventory/refresh" && path != "/api/shortcuts/scan" &&
+            path != "/api/shortcuts/refresh" && path != "/api/updater/check" &&
+            path != "/api/zh-patch/hot-reload" && path != "/api/lang";
+        if (editsGame) {
+            const LiveSnapshot snap = engine->GetSnapshot();
+            if (!snap.writeAllowed) {
+                SendJsonError(s, 409, "Conflict", WideToUtf8(snap.statusMessage));
+                return;
             }
-            bool b = false;
-            if (TryGetBool(root, "lockHp", b)) engine->SetLockHp(b);
-            if (TryGetBool(root, "lockStamina", b)) engine->SetLockStamina(b);
-            if (TryGetBool(root, "infiniteFocus", b)) engine->SetInfiniteFocus(b);
-            if (TryGetBool(root, "invincible", b)) engine->SetInvincible(b);
-            if (TryGetBool(root, "invisible", b)) engine->SetInvisible(b);
-            if (TryGetBool(root, "infiniteDurability", b)) engine->SetInfiniteDurability(b);
-            SendJsonOk(s);
+            if (!snap.realmWriteAllowed && (path == "/api/shortcuts/trigger" || path == "/api/shortcuts/close" ||
+                (path == "/api/toggles" && root.Find("freeUpgrades")))) {
+                SendJsonError(s, 409, "Conflict", englishUi.load() ? "Solo realm only" : "此操作会影响王国，仅限单人");
+                return;
+            }
+            revision = snap.worldRevision;
+            int64_t origin = 0;
+            // A delayed request without a revision cannot be attributed to a character.
+            if (!TryGetInt64(root, "worldRevision", origin) ||
+                origin <= 0 || static_cast<uint64_t>(origin) != revision) {
+                SendJsonError(s, 409, "Conflict", englishUi.load()
+                    ? "Session changed or companion outdated. Refresh or update the companion."
+                    : "会话已变化或伴侣版本过旧，请刷新页面或更新伴侣");
+                return;
+            }
+        }
+
+        if (path == "/api/toggles") {
+            // A mixed or malformed request must never turn on a subset.
+            TogglePatch patch{};
+            size_t fields = 0;
+            for (const auto& [key, val] : root.objVal) {
+                if (key == "worldRevision") continue;
+                std::optional<bool>* field = nullptr;
+                if (key == "lockHp") field = &patch.lockHp;
+                else if (key == "lockStamina") field = &patch.lockStamina;
+                else if (key == "infiniteFocus") field = &patch.infiniteFocus;
+                else if (key == "invincible") field = &patch.invincible;
+                else if (key == "invisible") field = &patch.invisible;
+                else if (key == "infiniteDurability") field = &patch.infiniteDurability;
+                else if (key == "freeUpgrades") field = &patch.freeUpgrades;
+                if (!field || field->has_value() || val.type != JsonValue::Type::Bool) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_toggle");
+                    return;
+                }
+                *field = val.boolVal;
+                ++fields;
+            }
+            if (!fields) {
+                SendJsonError(s, 400, "Bad Request", "missing_toggle");
+            } else if (patch.freeUpgrades.value_or(false) && !engine->GetSnapshot().freeUpgradesAvailable) {
+                SendJsonError(s, 409, "Conflict", "free_upgrades_unavailable");
+            } else if (!engine->SetToggles(revision, patch)) {
+                SendJsonError(s, 409, "Conflict", "request_rejected");
+            } else {
+                // Acknowledge the UI request, never the gameplay effect. The
+                // client can distinguish older queued vitals from this post.
+                SendJson(s, 200, "OK", "{\"ok\":true,\"toggleRevision\":" +
+                         std::to_string(engine->GetSnapshot().toggleRevision) + "}");
+            }
             return;
         }
 
@@ -2398,12 +2464,12 @@ struct RemoteServer::Impl {
             bool ok = false;
             if (TryGetInt32(root, "level", level)) {
                 level = std::clamp(level, kMinLevel, kMaxLevel);
-                ok = engine->RequestSetLevel(level);
+                ok = engine->RequestSetLevel(revision, level);
             } else if (TryGetInt32(root, "delta", delta)) {
                 const LiveSnapshot snap = engine->GetSnapshot();
                 const int64_t next = std::clamp<int64_t>(
                     static_cast<int64_t>(snap.level) + delta, kMinLevel, kMaxLevel);
-                ok = engine->RequestSetLevel(static_cast<int32_t>(next));
+                ok = engine->RequestSetLevel(revision, static_cast<int32_t>(next));
             } else {
                 SendJsonError(s, 400, "Bad Request", "missing_level_or_delta");
                 return;
@@ -2419,10 +2485,10 @@ struct RemoteServer::Impl {
             bool ok = false;
             if (TryGetInt32(root, "amount", amount)) {
                 amount = std::clamp(amount, 0, kMaxCerimCoreCurrency);
-                ok = engine->RequestSetCerimCoreCurrency(amount);
+                ok = engine->RequestSetCerimCoreCurrency(revision, amount);
             } else if (TryGetInt32(root, "delta", delta)) {
                 delta = std::clamp(delta, -kMaxCerimCoreCurrency, kMaxCerimCoreCurrency);
-                ok = engine->RequestAddCerimCoreCurrency(delta);
+                ok = engine->RequestAddCerimCoreCurrency(revision, delta);
             } else {
                 SendJsonError(s, 400, "Bad Request", "missing_amount_or_delta");
                 return;
@@ -2449,7 +2515,7 @@ struct RemoteServer::Impl {
                 TryGetBool(root, "discovered", discovered);
                 classId = std::clamp(classId, 1, kMaxClassId);
                 points = std::clamp(points, 0, kMaxInsightPoints);
-                ok = engine->RequestSetClassInsight(classId, points, discovered);
+                ok = engine->RequestSetClassInsight(revision, classId, points, discovered);
             } else if (mode == "add") {
                 int32_t classId = 0, delta = 0;
                 if (!TryGetInt32(root, "classId", classId) || !TryGetInt32(root, "delta", delta)) {
@@ -2458,7 +2524,7 @@ struct RemoteServer::Impl {
                 }
                 classId = std::clamp(classId, 1, kMaxClassId);
                 delta = std::clamp(delta, -kMaxInsightPoints, kMaxInsightPoints);
-                ok = engine->RequestAddClassInsight(classId, delta);
+                ok = engine->RequestAddClassInsight(revision, classId, delta);
             } else if (mode == "addAll") {
                 int32_t delta = 0;
                 if (!TryGetInt32(root, "delta", delta)) {
@@ -2466,9 +2532,9 @@ struct RemoteServer::Impl {
                     return;
                 }
                 delta = std::clamp(delta, -kMaxInsightPoints, kMaxInsightPoints);
-                ok = engine->RequestAddAllClassesInsight(delta);
+                ok = engine->RequestAddAllClassesInsight(revision, delta);
             } else if (mode == "unlockAll") {
-                ok = engine->RequestUnlockAllClasses();
+                ok = engine->RequestUnlockAllClasses(revision);
             } else {
                 SendJsonError(s, 400, "Bad Request", "invalid_mode");
                 return;
@@ -2483,7 +2549,7 @@ struct RemoteServer::Impl {
             bool ok = false;
             if (TryGetInt64(root, "deltaCopper", val)) {
                 val = std::clamp<int64_t>(val, -kMaxCurrency, kMaxCurrency);
-                ok = engine->RequestAddGold(static_cast<int32_t>(val));
+                ok = engine->RequestAddGold(revision, static_cast<int32_t>(val));
             } else if (root.Find("gold") || root.Find("silver")) {
                 int64_t g = 0, sv = 0, c = 0;
                 TryGetInt64(root, "gold", g);
@@ -2494,10 +2560,10 @@ struct RemoteServer::Impl {
                 c = std::clamp<int64_t>(c, 0, 99999);
                 const int64_t total = std::clamp<int64_t>(
                     g * 10000LL + sv * 100LL + c, 0, kMaxCurrency);
-                ok = engine->RequestSetGold(static_cast<int32_t>(total));
+                ok = engine->RequestSetGold(revision, static_cast<int32_t>(total));
             } else if (TryGetInt64(root, "copper", val)) {
                 val = std::clamp<int64_t>(val, 0, kMaxCurrency);
-                ok = engine->RequestSetGold(static_cast<int32_t>(val));
+                ok = engine->RequestSetGold(revision, static_cast<int32_t>(val));
             } else {
                 SendJsonError(s, 400, "Bad Request", "missing_gold_params");
                 return;
@@ -2514,13 +2580,13 @@ struct RemoteServer::Impl {
                 return;
             }
             amount = std::clamp(amount, 0, kMaxCurrency);
-            if (engine->RequestSetCrucibleCurrency(amount)) SendJsonOk(s);
+            if (engine->RequestSetCrucibleCurrency(revision, amount)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
 
         if (path == "/api/recipes/unlock-all") {
-            if (engine->RequestUnlockAllScribeRecipes()) SendJsonOk(s);
+            if (engine->RequestUnlockAllScribeRecipes(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -2557,10 +2623,24 @@ struct RemoteServer::Impl {
                 reqBody.rarity = static_cast<uint8_t>(std::clamp(rar, 0, 3));
             }
 
-            if (engine->RequestGiveItem(reqBody)) SendJsonOk(s);
+            if (engine->RequestGiveItem(revision, reqBody)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
+
+        // A transform can retain the original reference. Bind the request
+        // to the selected item GUID as well as its handle and world.
+        auto pinItem = [&](ItemRefHandle ref, int64_t& expected) {
+            const auto current = engine->GetSnapshot();
+            const auto* item = current.FindBagItem(ref);
+            if (current.worldRevision != revision || !item ||
+                !TryGetInt64(root, "expectedGuid", expected) || !expected || expected != item->itemGuid) {
+                SendJsonError(s, 409, "Conflict", englishUi.load()
+                    ? "Item changed. Reopen the inventory." : "物品已变化，请重新打开背包");
+                return false;
+            }
+            return true;
+        };
 
         if (path == "/api/inventory/transform") {
             TransformItemRequest tr{};
@@ -2571,6 +2651,7 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "missing_transform_params");
                 return;
             }
+            if (!pinItem(tr.itemRef, tr.expectedGuid)) return;
             int32_t curCat = static_cast<int32_t>(ItemCat::Other);
             int32_t tgtCat = static_cast<int32_t>(ItemCat::Other);
             TryGetInt32(root, "currentCategory", curCat);
@@ -2594,7 +2675,7 @@ struct RemoteServer::Impl {
             }
             TryGetBool(root, "resetAffixes", tr.resetAffixes);
 
-            if (engine->RequestTransformBagItem(tr)) SendJsonOk(s);
+            if (engine->RequestTransformBagItem(revision, tr)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -2607,6 +2688,7 @@ struct RemoteServer::Impl {
                 return;
             }
 
+            if (!pinItem(es.itemRef, es.expectedGuid)) return;
             int32_t tmp = 0;
             bool flag = false;
 
@@ -2649,7 +2731,7 @@ struct RemoteServer::Impl {
                 es.setStoredPotential = TryGetBool(root, "setStoredPotential", flag) ? flag : true;
             }
 
-            if (engine->RequestEditBagItemStats(es)) SendJsonOk(s);
+            if (engine->RequestEditBagItemStats(revision, es)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -2661,44 +2743,43 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "missing_item_ref");
                 return;
             }
+            if (!pinItem(ea.itemRef, ea.expectedGuid)) return;
             TryGetBool(root, "autoUpgradeRarity", ea.autoUpgradeRarity);
 
             auto parseAffixSpec = [](const JsonValue& v, EditAffixSpec& out) {
-                TryGetInt64(v, "guid", out.guid);
                 int32_t ex = 0, lv = 10;
-                TryGetInt32(v, "exaltStacks", ex);
-                if (TryGetInt32(v, "level", lv)) {
-                    out.level = static_cast<int16_t>(std::clamp(lv, kMinAffixTier, kMaxAffixTier));
-                }
+                if (v.type != JsonValue::Type::Object || !TryGetInt64(v, "guid", out.guid) ||
+                    (v.Find("exaltStacks") && !TryGetInt32(v, "exaltStacks", ex)) ||
+                    (v.Find("level") && !TryGetInt32(v, "level", lv))) return false;
+                out.level = static_cast<int16_t>(std::clamp(lv, kMinAffixTier, kMaxAffixTier));
                 out.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
+                return true;
             };
 
-            const JsonValue* facetVal = root.Find("facet");
-            bool setFacetFlag = false;
-            const bool hasSetFacet = TryGetBool(root, "setFacet", setFacetFlag);
-            if (hasSetFacet) {
-                ea.setFacet = setFacetFlag;
-            } else if (facetVal && facetVal->type == JsonValue::Type::Object) {
-                ea.setFacet = true;
-            }
-            if (ea.setFacet && facetVal && facetVal->type == JsonValue::Type::Object) {
-                parseAffixSpec(*facetVal, ea.facet);
+            const JsonValue* facet = root.Find("facet");
+            ea.setFacet = facet != nullptr;
+            if ((root.Find("setFacet") && !TryGetBool(root, "setFacet", ea.setFacet)) ||
+                (ea.setFacet && (!facet || !parseAffixSpec(*facet, ea.facet)))) {
+                SendJsonError(s, 400, "Bad Request", "invalid_facet");
+                return;
             }
 
+            // Only an explicit empty list means "remove all".
             const JsonValue* arr = root.Find("affixes");
-            if (arr && arr->type == JsonValue::Type::Array) {
-                for (const auto& elem : arr->arrVal) {
-                    if (ea.affixes.size() >= kMaxItemAffixes) break;
-                    if (elem.type != JsonValue::Type::Object) continue;
-                    EditAffixSpec spec{};
-                    parseAffixSpec(elem, spec);
-                    if (spec.guid != 0) {
-                        ea.affixes.push_back(spec);
-                    }
+            if (!arr || arr->type != JsonValue::Type::Array || arr->arrVal.size() > kMaxItemAffixes) {
+                SendJsonError(s, 400, "Bad Request", "invalid_affixes");
+                return;
+            }
+            for (const auto& elem : arr->arrVal) {
+                EditAffixSpec spec{};
+                if (!parseAffixSpec(elem, spec) || !spec.guid) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_affix");
+                    return;
                 }
+                ea.affixes.push_back(spec);
             }
 
-            if (engine->RequestSetBagItemAffixes(ea)) SendJsonOk(s);
+            if (engine->RequestSetBagItemAffixes(revision, ea)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -2757,7 +2838,7 @@ struct RemoteServer::Impl {
                 return;
             }
             const bool ok = engine->RequestTriggerShortcut(
-                static_cast<int32_t>(guid), static_cast<int32_t>(index), static_cast<int32_t>(version),
+                revision, static_cast<int32_t>(guid), static_cast<int32_t>(index), static_cast<int32_t>(version),
                 action == "close" ? ShortcutAction::Close : ShortcutAction::Open, static_cast<uint64_t>(worldId));
             if (ok) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");

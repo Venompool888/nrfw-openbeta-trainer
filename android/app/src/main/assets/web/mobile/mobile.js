@@ -46,14 +46,14 @@ import {
   soundToggleLabel,
   soundToggleToast,
 } from '../shared/i18n.js';
-import { TrainerApiClient, canUseShortcut, shortcutViewKey } from '../shared/api.js';
+import { TrainerApiClient, PERSONAL_TOGGLES, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 
 // ==================== CONSTANTS & HELPERS ====================
 const HOST_STORAGE_KEY = 'nrfw_host_override';
 const KEEP_SCREEN_KEY = 'nrfw_keep_screen_on';
 const PAGE_SIZE = 60;
 const MAX_AFFIXES = 6;
-const TOGGLE_KEYS = ['lockHp', 'lockStamina', 'infiniteFocus', 'invincible', 'invisible', 'infiniteDurability', 'freeUpgrades'];
+const TOGGLE_KEYS = [...PERSONAL_TOGGLES, 'freeUpgrades'];
 
 const RARITY_COLORS = ['#CBC3B6', '#74B2FA', '#C484F8', '#E6B458'];
 const RARITY_BG_SPRITES = ['SlotBgNormal', 'SlotBgMagical', 'SlotBgPlagued', 'SlotBgUnique'];
@@ -234,6 +234,7 @@ const state = {
   android: isAndroidApp(),
   keepScreenOn: false,
   lastActionSeqSeen: -1,
+  worldRevision: null,
   lastBagRevRendered: -1,
   lastShortcutView: '',
   lastLangRendered: getLang(),
@@ -423,7 +424,7 @@ function applyTranslations() {
   $('btn-cur-crucible-set').textContent = t('设', 'Set');
   $('input-bag-search').placeholder = t('搜索背包物品…', 'Search bag items…');
   $('btn-unlock-recipes').textContent = t('一键全解锁', 'Unlock All');
-  $('lbl-fab-spawn').textContent = t('刷装备', 'Spawn');
+  $('lbl-fab-spawn').textContent = api.lastSnapshot?.writeAllowed ? t('刷装备', 'Spawn') : t('物品图鉴', 'Item catalog');
   $('inv-empty').textContent = t('暂无匹配的背包物品', 'No matching bag items');
 
   // Tab 3
@@ -563,8 +564,9 @@ function updateStatusPill() {
   } else if (api.connectionState === 'offline') {
     txt.textContent = t('离线', 'Offline');
   } else if (snap && snap.connected && snap.inWorld) {
-    txt.textContent = t('在线', 'Online');
-    pill.classList.add('is-online');
+    txt.textContent = snap.coopAvailable ? t('实验性联机', 'Experimental co-op') + ' · P' + snap.localPlayer
+      : snap.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
+    pill.classList.add(snap.writeAllowed || snap.coopAvailable ? 'is-online' : 'is-waiting');
   } else if (snap && snap.connected) {
     txt.textContent = t('加载中', 'Loading');
     pill.classList.add('is-waiting');
@@ -809,17 +811,27 @@ function renderVitals(snap) {
 
   // Sync toggles
   const tgl = snap.toggles || {};
-  for (const k of TOGGLE_KEYS) {
+  $('hint-toggles').textContent = snap.pendingToggleMask ? t('… 待确认，可再按取消', '… Pending. Tap to cancel.')
+    : snap.coopAvailable ? snap.playerCount + t(' 人 · 仅本人，可能回滚', ' active · Self only · May roll back') : 'F1–F7';
+  for (const [i, k] of TOGGLE_KEYS.entries()) {
     const input = $(`tgl-${k}`);
     if (!input) continue;
     if (k === 'freeUpgrades') {
       renderUpgradeControl();
       continue;
     }
+    input.disabled = !snap.writeAllowed;
     const on = Boolean(tgl[k]);
     if (input.checked !== on) input.checked = on;
     const tile = input.closest('.m3-toggle-tile');
-    if (tile) tile.classList.toggle('is-on', on);
+    if (tile) {
+      tile.classList.toggle('is-on', on);
+      const pending = !!(snap.pendingToggleMask & (1 << i));
+      input.setAttribute('aria-busy', String(pending));
+      const chip = tile.querySelector('.toggle-key');
+      const hotkey = pending ? 'F' + (i + 1) + ' …' : 'F' + (i + 1);
+      if (chip && chip.textContent !== hotkey) chip.textContent = hotkey;
+    }
   }
 
   // Level & Cerim badges (don't overwrite focused inputs)
@@ -843,7 +855,7 @@ function renderVitals(snap) {
   $('val-cur-crucible').textContent = String(snap.crucibleCurrency ?? 0);
 
   // Scribe recipes
-  const learned = snap.learnedRecipeCount ?? 0;
+  const learned = snap.hasRecipeProgress ? snap.learnedRecipeCount : '—';
   const total = snap.totalScribeRecipeCount || 943;
   $('scribe-progress-text').textContent = snap.unlockRecipesInFlight
     ? t(`抄写台配方解锁中… (${learned}/${total})`, `Unlocking recipes… (${learned}/${total})`)
@@ -941,6 +953,7 @@ function renderClasses(snap) {
         api.setClassInsight(cid, Math.max(ins?.currentPoints || 0, 1000), true).catch(() => {});
       }
     });
+    btnAdd.disabled = btnUnlock.disabled = !snap?.writeAllowed;
     btns.appendChild(btnAdd);
     btns.appendChild(btnUnlock);
 
@@ -1201,7 +1214,7 @@ function openItemInspector(bagItem) {
     renderInspectorAffixes();
   }
 
-  openSheet('sheet-item');
+  if (!$('sheet-item').open) openSheet('sheet-item');
 }
 
 function affixDisplayName(guid) {
@@ -1316,7 +1329,9 @@ function openSpawner(mode = 'give', opts = {}) {
   state.spawnerSelectedGuid = '';
 
   const isTx = mode === 'transform' && state.inspItem;
-  $('sheet-spawner-title').textContent = isTx
+  const canEdit = !!api.lastSnapshot?.writeAllowed;
+  $('sheet-spawner').querySelector('footer').hidden = !canEdit;
+  $('sheet-spawner-title').textContent = !canEdit ? t('物品图鉴', 'Item catalog') : isTx
     ? t('幻化目标物品', 'Transform Target')
     : t(`物品刷取 (${api.items.length || 2246})`, `Item Spawner (${api.items.length || 2246})`);
 
@@ -1412,8 +1427,8 @@ function renderSpawnerResults() {
         node.classList.remove('is-selected');
       }
       btn.classList.add('is-selected');
-      $('btn-spawn-give').disabled = false;
-      $('btn-spawn-transform').disabled = false;
+      $('btn-spawn-give').disabled = !api.lastSnapshot?.writeAllowed;
+      $('btn-spawn-transform').disabled = !api.lastSnapshot?.writeAllowed;
       const cap = readCap(it);
       populateRaritySelect($('select-spawn-rar'), true, cap.maxRarity);
     });
@@ -1600,7 +1615,10 @@ function getFilteredShortcuts(snap) {
 
 function renderShortcuts(snap, force = false) {
   const bridge = $('badge-shortcut-bridge');
-  if (snap && snap.shortcutBridgeReady) {
+  if (snap?.inWorld && !snap.realmWriteAllowed) {
+    bridge.textContent = t('只读', 'Read only');
+    bridge.style.color = '';
+  } else if (snap && snap.shortcutBridgeReady) {
     bridge.textContent = t('雷达就绪', 'Ready');
     bridge.style.color = '#B4E5BF';
   } else {
@@ -1821,7 +1839,6 @@ function bindEvents() {
     const input = $(`tgl-${k}`);
     if (!input) continue;
     input.addEventListener('change', () => {
-      const next = input.checked;
       if (k === 'freeUpgrades') {
         // Only a confirmed engine snapshot may change this switch.
         const control = api.freeUpgradesControl;
@@ -1829,14 +1846,11 @@ function bindEvents() {
         if (control.available) api.setToggles({ freeUpgrades: control.next }).catch(() => {});
         return;
       }
-      const tile = input.closest('.m3-toggle-tile');
-      if (tile) tile.classList.toggle('is-on', next);
-      playSfx(next ? 'toggleOn' : 'toggleOff');
+      const snap = api.lastSnapshot;
+      input.checked = !!snap?.toggles?.[k];
+      if (!snap?.writeAllowed) return;
       haptic('toggle');
-      api.setToggles({ [k]: next }).catch(() => {
-        input.checked = !next;
-        if (tile) tile.classList.toggle('is-on', !next);
-      });
+      api.togglePersonal(k, snap.worldRevision).catch(() => {});
     });
   }
 
@@ -2071,7 +2085,7 @@ function bindEvents() {
     if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid || '0'));
     const cap = readCap(meta);
-    const req = { refIndex: bi.refIndex, refVersion: bi.refVersion };
+    const req = { ...itemTarget(bi) };
     if (cap.stackable) {
       req.setCount = true;
       req.count = clampInt($('input-insp-count').value, 1, 9999, 1);
@@ -2093,7 +2107,7 @@ function bindEvents() {
     if (!bi) return;
     playSfx('primary');
     haptic('success');
-    api.editItemStats({ refIndex: bi.refIndex, refVersion: bi.refVersion, repairDurability: true }).catch(() => {});
+    api.editItemStats({ ...itemTarget(bi), repairDurability: true }).catch(() => {});
   });
   $('btn-insp-transform').addEventListener('click', () => {
     if (!state.inspItem) return;
@@ -2105,7 +2119,7 @@ function bindEvents() {
     if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid || '0'));
     const cap = readCap(meta);
-    const req = { refIndex: bi.refIndex, refVersion: bi.refVersion };
+    const req = { ...itemTarget(bi) };
     if (cap.potential) {
       req.setPotentialGemSlots = true;
       req.potentialGemSlots = clampInt($('input-pot-sockets').value, 0, 4, 0);
@@ -2145,8 +2159,7 @@ function bindEvents() {
     playSfx('primary');
     haptic('success');
     api.editItemAffixes({
-      refIndex: bi.refIndex,
-      refVersion: bi.refVersion,
+      ...itemTarget(bi),
       autoUpgradeRarity: true,
       setFacet: true,
       facet: state.inspFacetDraft,
@@ -2191,8 +2204,7 @@ function bindEvents() {
     playSfx('primary');
     haptic('success');
     api.transformItem({
-      refIndex: bi.refIndex,
-      refVersion: bi.refVersion,
+      ...itemTarget(bi),
       targetGuid: String(meta.guid),
       currentCategory: curMeta ? Number(curMeta.cat) : 15,
       targetCategory: Number(meta.cat),
@@ -2257,6 +2269,31 @@ function bindEvents() {
     if (shortcutViewKey(snap) !== state.lastShortcutView) renderShortcuts(snap);
   });
   api.on('snapshot', (snap) => {
+    if (snap.worldRevision !== state.worldRevision) {
+      state.worldRevision = snap.worldRevision;
+      $('lbl-fab-spawn').textContent = snap.writeAllowed ? t('刷装备', 'Spawn') : t('物品图鉴', 'Item catalog');
+      $('btn-fab-spawn').setAttribute('aria-label', $('lbl-fab-spawn').textContent);
+      state.lastBagRevRendered = -1;
+      state.lastShortcutView = null;
+      for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item']) closeSheet(id);
+      state.selectedBagRef = state.inspItem = state.affixTarget = null;
+      state.inspAffixesDraft = [];
+      state.inspFacetDraft = { guid: '0', level: 1, exaltStacks: 0 };
+      state.spawnerSelectedGuid = '';
+      $('currency-editor').hidden = true;
+      $('input-level').blur();
+      $('input-cerim').blur();
+      if (snap.inWorld && !snap.writeAllowed && snap.statusMessage) showToast(snap.statusMessage);
+      for (const control of document.querySelectorAll([
+        '[id^="btn-lvl-"]', '[data-lvl-add]', '[data-lvl-set]', '[id^="btn-cerim-"]',
+        '[data-cerim-add]', '[data-cerim-set]', '#btn-classes-add-all', '#btn-classes-unlock-all',
+        '#btn-gold-10g', '#btn-gold-100g', '#btn-crucible-1k', '#btn-toggle-currency-edit',
+        '#btn-cur-gold-set', '#btn-cur-crucible-set', '#btn-unlock-recipes',
+        '#btn-insp-save-stats', '#btn-insp-repair', '#btn-insp-transform',
+        '#btn-insp-save-pot', '#btn-insp-save-affixes',
+      ].join(','))) control.disabled = !snap.writeAllowed;
+      $('btn-trigger-nearest').disabled = !snap.realmWriteAllowed;
+    }
     renderVitals(snap);
     renderClasses(snap);
     renderBag(snap, false);
@@ -2266,7 +2303,16 @@ function bindEvents() {
       const updated = snap.bagItems.find(
         (b) => b.refIndex === state.inspItem.refIndex && b.refVersion === state.inspItem.refVersion
       );
-      if (updated) state.inspItem = updated;
+      if (updated && updated.itemGuid !== state.inspItem.itemGuid) {
+        for (const id of ['sheet-affix', 'sheet-spawner']) closeSheet(id);
+        state.affixTarget = null;
+        openItemInspector(updated);
+      } else if (updated && !snap.writeAllowed && updated !== state.inspItem) openItemInspector(updated);
+      else if (updated) state.inspItem = updated;
+      else {
+        state.inspItem = null;
+        for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item']) closeSheet(id);
+      }
     }
   });
   api.on('auth-required', () => {
