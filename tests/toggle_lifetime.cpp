@@ -453,7 +453,8 @@ void RemovedHero() {
 }
 
 // Run the production update on two local frames with P1 and P2 in different
-// dense blocks. P2 is local. The independent peer copy never runs a trainer.
+// dense blocks. P2 is local. "peer" represents P1 here. "remote" is an
+// untouched data fixture with no input stream or simulation of its own.
 void SharedFlagIsolation() {
     LocalTest t;
     auto& e = t.engine;
@@ -529,7 +530,7 @@ void SharedFlagIsolation() {
         CHECK(f->blocks[5].bytes[kOffAiTargetableReasons] == 0x40);
     }
     CHECK(!modelHit(peer.predicted, false) && !modelHit(remote.predicted, false));
-    // A one-sided rollback must make F4 pending immediately, even when
+    // Manually clearing a flag in one frame must make F4 pending even when
     // either of the two reasons remains active in both frame images.
     g.predicted.blocks[4].bytes[kOffSpecialStateFlags] &= ~kSpecialStateInvincible;
     e.ApplyRealTimeToggles(w);
@@ -574,7 +575,7 @@ void SharedFlagIsolation() {
     g.predicted.expect(false);
     e.UninstallSimBridge();
     CHECK(g.slot == &OriginalUpdate);
-    std::puts("PASS co-op P2 F1-F5 flag isolation, predicted rollback and release. Independent copy unchanged.");
+    std::puts("PASS local P2 F1-F5 isolation, overwritten prediction and release. Static reference only, no peer simulation.");
 }
 
 void NoBridge() {

@@ -708,7 +708,7 @@ struct EngineFixture {
         assert(engine.SetInfiniteDurability(rev, true));
         assert(engine.RequestSetLevel(rev, 24));
         for (int i = 0; i < 5; ++i) {
-            // Simulate repeated damage, costs and rollback rewriting local resources.
+            // Overwrite local values between ticks. This does not replay confirmed inputs.
             for (auto* f : {&verified, &predicted}) {
                 f->health.put(32, int64_t{1 + i});
                 f->stamina.put(32, int64_t{0});
@@ -771,7 +771,7 @@ struct EngineFixture {
         assert(!tick().writeAllowed && verified.currentLevel() == 24);
         session.put(kOffSessionDefinitionType, 2);
         commandCancellation(tick().worldRevision);
-        std::puts("PASS co-op P2 F1/F2/F3/F6 repeated costs, two frames, peer isolation and stale edits");
+        std::puts("PASS local P2 F1/F2/F3/F6 repeated costs, both local frames, P1 unchanged and stale edits rejected");
     }
 
     void fourPlayers() {

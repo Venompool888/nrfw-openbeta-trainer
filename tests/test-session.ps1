@@ -3,6 +3,9 @@
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
+    & node --test tests/session_log.mjs tests/session_replay.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Stock log summary or offline replay tests failed.' }
+    Write-Host 'Local fixtures only. Peer visibility, real rollback and shared saves remain unverified.'
     $zig = $env:ZIG_EXE
     if (!$zig) { $zig = (Get-Command zig -ErrorAction SilentlyContinue).Source }
     if (!$zig) {
