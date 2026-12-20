@@ -1024,8 +1024,8 @@ public:
         int posX = mi.rcWork.left + (workW - winW) / 2;
         int posY = mi.rcWork.top + (workH - winH) / 2;
 
-        const std::wstring initTitle =
-            moonknight_venompool::provenance::ResolveVerifiedWindowTitle(!DetectSystemIsChinese());
+        isEn_ = !DetectSystemIsChinese();
+        const std::wstring initTitle = BuildWindowTitle();
         hwnd_ = CreateWindowExW(
             0, kWindowClassName, initTitle.c_str(), style,
             posX, posY, winW, winH,
@@ -1664,6 +1664,21 @@ private:
         potSocketsComboMode_ = -1;
     }
 
+    std::wstring BuildWindowTitle() const {
+        std::wstring title = moonknight_venompool::provenance::ResolveVerifiedWindowTitle(isEn_);
+        title += L" v";
+        title += nrfw::kTrainerVersion;
+        if (updaterSnap_.trainer.updateAvailable) {
+            title += T(L"（有更新）", L" (Update available)");
+        }
+        return title;
+    }
+
+    void RefreshWindowTitle() {
+        SetWindowTextW(hwnd_, BuildWindowTitle().c_str());
+        titleShowsUpdate_ = updaterSnap_.trainer.updateAvailable;
+    }
+
     void ApplyLanguage(bool english, bool persist) {
         isEn_ = english;
         moonknightEngine_.SetEnglishUi(isEn_);
@@ -1674,8 +1689,7 @@ private:
             venompoolUpdater_.SetEnglishUi(isEn_);
         }
         updaterSnap_ = venompoolUpdater_.GetSnapshot();
-
-        SetWindowTextW(hwnd_, moonknight_venompool::provenance::ResolveVerifiedWindowTitle(isEn_).c_str());
+        RefreshWindowTitle();
 
         auto setBtn = [&](int id, HWND hBtn, const std::wstring& txt) {
             auto it = buttonMeta_.find(id);
@@ -2119,7 +2133,7 @@ private:
                             : updaterSnap_.detectedGameDir).c_str());
 
         // Resolve initial language: explicit config ("zh" / "en") or auto-detect Windows UI language
-        bool startEnglish = !DetectSystemIsChinese();
+        bool startEnglish = isEn_;
         if (updaterSnap_.config.language == L"zh") {
             startEnglish = false;
         } else if (updaterSnap_.config.language == L"en") {
@@ -4391,6 +4405,9 @@ private:
             (nextUpd.gameRunning != updaterSnap_.gameRunning) ||
             (nextUpd.detectedGameDir != updaterSnap_.detectedGameDir);
         updaterSnap_ = std::move(nextUpd);
+        if (titleShowsUpdate_ != updaterSnap_.trainer.updateAvailable) {
+            RefreshWindowTitle();
+        }
         SyncUpdaterButtons();
         UpdateShortcutsScanState();
         SyncLanStatusButton();
@@ -8046,6 +8063,7 @@ private:
     BagFilterTab bagFilterTab_ = BagFilterTab::All;
 
     bool isEn_ = false;
+    bool titleShowsUpdate_ = false;
     bool alwaysOnTop_ = false;
     bool hotkeysRegistered_ = false;
     bool shutdownDone_ = false;
