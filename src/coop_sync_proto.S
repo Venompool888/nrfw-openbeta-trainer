@@ -271,21 +271,21 @@ NrfwCoopSyncProtoStart:
     mov eax, edx                            // unused
     mov eax, r8d
     test eax, eax
-    jns .Lfc_done                           // require active bit
+    jns .Lfc_fail                           // require active bit
     cmp eax, [rcx + rdx + 4]
-    jne .Lfc_done
+    jne .Lfc_fail
     // Component mask check
     cmp dword ptr [r9 + F_SPARSE_LEN], 4096
-    ja .Lfc_done
+    ja .Lfc_fail
     cmp r10d, [r9 + F_SPARSE_LEN]
-    jae .Lfc_done
+    jae .Lfc_fail
     mov ecx, [r9 + F_MASK_SHIFT]
     cmp ecx, 16
-    ja .Lfc_done
+    ja .Lfc_fail
     mov eax, 64
     shl eax, cl
     cmp r10d, eax
-    jae .Lfc_done
+    jae .Lfc_fail
     mov rax, [r9 + F_MASKS]
     test rax, rax
     jz .Lfc_fail
@@ -1021,7 +1021,8 @@ NrfwCoopSyncRx:
 .Lgv_cnt_ok:
     mov [rsp + 0x20], rax                   // count
 
-    // Zero createParamsScratch[0x40] and transferStatus/moved
+    // Zero createParamsScratch[0x40], disjoint 24-byte stack TransferResult sret ([rsp+S_BUF]),
+    // and mailbox summary fields (status +0xE8, moved +0xEC).
     lea rdi, [rbx + P_CREATE_PARAMS]
     xor eax, eax
     mov [rdi + 0x00], rax
@@ -1032,11 +1033,14 @@ NrfwCoopSyncRx:
     mov [rdi + 0x28], rax
     mov [rdi + 0x30], rax
     mov [rdi + 0x38], rax
+    lea rcx, [rsp + S_BUF]                  // disjoint 24-byte sret buffer (0x18 B)
+    mov [rcx + 0x00], rax
+    mov [rcx + 0x08], rax
+    mov [rcx + 0x10], rax
     mov dword ptr [rbx + P_LAST_RX_XFER_ST], 0
     mov dword ptr [rbx + P_LAST_RX_XFER_MOV], 0
 
-    // CreateInto(sret=&xferStatus, frame, hero, itemData, count, Loot, AllOrNothing, SkipDistLoot, &createParams, nullptr)
-    lea rcx, [rbx + P_LAST_RX_XFER_ST]
+    // CreateInto(sret=&stackXferRes, frame, hero, itemData, count, Loot, AllOrNothing, SkipDistLoot, &createParams, nullptr)
     mov rdx, rbp
     mov r8, [rsp + S_HERO]
     mov qword ptr [rsp + 0x28], ITEM_SRC_LOOT
@@ -1045,6 +1049,10 @@ NrfwCoopSyncRx:
     mov [rsp + 0x40], rdi
     mov qword ptr [rsp + 0x48], 0
     call qword ptr [rbx + P_FN_CREATE_INTO]
+    movzx eax, byte ptr [rsp + S_BUF + 0x00]
+    mov byte ptr [rbx + P_LAST_RX_XFER_ST], al
+    mov eax, dword ptr [rsp + S_BUF + 0x04]
+    mov dword ptr [rbx + P_LAST_RX_XFER_MOV], eax
     mov eax, 1
     jmp .Lrx_save_res
 

@@ -237,7 +237,19 @@ struct TestEnv {
                                int64_t count, int64_t source, int64_t fallback, int64_t flags,
                                const uint8_t* createParams, void* mi) {
         assert(mi == nullptr);
-        *outStatus = 2; // Complete
+        // Assert 24-byte TransferResult sret does NOT alias createParams[0x40].
+        const auto sretAddr = reinterpret_cast<uintptr_t>(outStatus);
+        const auto cpAddr   = reinterpret_cast<uintptr_t>(createParams);
+        assert(sretAddr + 0x18 <= cpAddr || cpAddr + 0x40 <= sretAddr);
+        // Write full 24-byte TransferResult (matching Build 36880 InventoryAPI::CreateInto).
+        uint8_t xfer[0x18]{};
+        xfer[0] = 2; // Complete
+        const int32_t moved = static_cast<int32_t>(count);
+        std::memcpy(xfer + 0x04, &moved, 4);
+        std::memset(xfer + 0x08, 0xAA, 0x10);
+        std::memcpy(outStatus, xfer, sizeof(xfer));
+        // Assert createParams remained completely intact after writing sret.
+        for (size_t i = 0; i < 0x40; ++i) assert(createParams[i] == 0);
         current->giveCalls.push_back({
             reinterpret_cast<uintptr_t>(frame), hero,
             reinterpret_cast<uintptr_t>(itemData),
@@ -582,8 +594,42 @@ void TestRxGuardsAndDualFrameDeterminism() {
     assert(std::memcmp(fA.hpData, fB.hpData, sizeof(fA.hpData)) == 0);
     assert(std::memcmp(fA.specData, fB.specData, sizeof(fA.specData)) == 0);
     assert(std::memcmp(fA.aiData, fB.aiData, sizeof(fA.aiData)) == 0);
+    assert(pA.lastRxTransferStatus == 2 && pA.lastRxTransferMoved == 5);
+    assert(pB.lastRxTransferStatus == 2 && pB.lastRxTransferMoved == 5);
 
-    std::puts("PASS RX: guards, non-mutating clone, ascending p=1..4 order, dual-frame determinism (F1-F5 + GiveItem)");
+    // 5. .Lfind_comp failure branches must return 0 safely (no bogus pointer AV).
+    {
+        FrameMock fBad(true, 501);
+        Proto pBad = env.MakeProto(1);
+        pBad.selfTestState = 1;
+        uint8_t hpBefore[sizeof(fBad.hpData)];
+        std::memcpy(hpBefore, fBad.hpData, sizeof(hpBefore));
+
+        // 5a: Stale entity version in Frame._info
+        nrfw::EntityRef stale{FrameMock::kHero1.index, -2147483646};
+        std::memcpy(fBad.info + FrameMock::kHero1.index * 0x10, &stale, 8);
+        env.rxQueue[1] = {env.BuildPacket(kInnerId, kMagic, 2, 1, 0x1F1F, 501, 0)};
+        env.rxQueue[2].clear();
+        assert(CallProto(nrfw::NrfwCoopSyncRx, &pBad, fBad.frame) == 1);
+        assert(std::memcmp(fBad.hpData, hpBefore, sizeof(hpBefore)) == 0);
+        std::memcpy(fBad.info + FrameMock::kHero1.index * 0x10, &FrameMock::kHero1, 8);
+
+        // 5b: compId >= sparseLen
+        pBad.compHealth = 99;
+        env.rxQueue[1] = {env.BuildPacket(kInnerId, kMagic, 2, 1, 0x0101, 502, 0)};
+        assert(CallProto(nrfw::NrfwCoopSyncRx, &pBad, fBad.frame) == 1);
+        assert(std::memcmp(fBad.hpData, hpBefore, sizeof(hpBefore)) == 0);
+        pBad.compHealth = 2;
+
+        // 5c: maskShift > 16
+        const uint32_t badShift = 17;
+        std::memcpy(fBad.frame + 0xBC, &badShift, 4);
+        env.rxQueue[1] = {env.BuildPacket(kInnerId, kMagic, 2, 1, 0x1F1F, 503, 0)};
+        assert(CallProto(nrfw::NrfwCoopSyncRx, &pBad, fBad.frame) == 1);
+        assert(std::memcmp(fBad.hpData, hpBefore, sizeof(hpBefore)) == 0);
+    }
+
+    std::puts("PASS RX: guards, non-mutating clone, ascending p=1..4 order, disjoint 24B sret, .Lfind_comp fail-safe, dual-frame determinism (F1-F5 + GiveItem)");
 }
 
 } // namespace

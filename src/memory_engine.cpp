@@ -4848,10 +4848,20 @@ struct TrainerEngine::Impl {
                 mb.coopSync.heroItemDataClass != simTargets.heroItemDataClass) {
                 SimBridgeMailbox::CoopSyncProto updated = mb.coopSync;
                 FillCoopSyncConfig(updated, liveWorld);
-                proc.WriteBytes(
-                    simRemoteBase + kSimBridgePageSz + offsetof(SimBridgeMailbox, coopSync),
-                    &updated, offsetof(SimBridgeMailbox::CoopSyncProto, txOp));
-                mb.coopSync = updated;
+                // Never overwrite hook-owned selfTestState (+0x04)! Write game (+0x08)..txOp (+0x8C).
+                constexpr size_t cfgStart = offsetof(SimBridgeMailbox::CoopSyncProto, game);
+                constexpr size_t cfgLen = offsetof(SimBridgeMailbox::CoopSyncProto, txOp) - cfgStart;
+                const uintptr_t coopBase = simRemoteBase + kSimBridgePageSz + offsetof(SimBridgeMailbox, coopSync);
+                proc.WriteBytes(coopBase + cfgStart,
+                                reinterpret_cast<const uint8_t*>(&updated) + cfgStart,
+                                cfgLen);
+                if (updated.enabled != mb.coopSync.enabled) {
+                    proc.Write<uint32_t>(coopBase + offsetof(SimBridgeMailbox::CoopSyncProto, enabled),
+                                         updated.enabled);
+                }
+                mb.coopSync.enabled = updated.enabled;
+                std::memcpy(reinterpret_cast<uint8_t*>(&mb.coopSync) + cfgStart,
+                            reinterpret_cast<const uint8_t*>(&updated) + cfgStart, cfgLen);
             }
         }
         lastCoopSyncState = mb.coopSync;
@@ -7077,6 +7087,14 @@ struct TrainerEngine::Impl {
         // Intercept heroGoldData (Copper / 铜币): InventoryAPI::CreateInto spawns unusable
         // dummy Copper slots instead of adding currency. Route cleanly to AddGold via kSimOpGold.
         if (req.itemGuid == kHeroGoldDataGuid) {
+#ifdef NRFW_COOP_SYNC_PROTO
+            if (world.access == WorldAccess::Coop && simTargets.coopSyncReady) {
+                PublishActionFeedback(false, Tr(
+                    L"双端同帧原型模式下已禁用本地铜币写入（防止联机不同步）",
+                    L"Blocked local copper write in co-op sync proto mode"));
+                return;
+            }
+#endif
             const int32_t addCopper = std::clamp(req.count, 1, kMaxCurrency);
             ExecuteGoldChange(world, false, addCopper);
             return;
