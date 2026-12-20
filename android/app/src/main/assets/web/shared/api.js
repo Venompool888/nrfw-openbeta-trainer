@@ -95,6 +95,9 @@ export class TrainerApiClient {
     this.itemsByGuid = new Map();
     this.affixesByGuid = new Map();
     this.classesById = new Map();
+    this.finleyCatalog = null;
+    this.whisperCatalog = null;
+    this.presets = [];
     this.catalogsLoaded = false;
 
     this.lastSnapshot = null;
@@ -115,6 +118,8 @@ export class TrainerApiClient {
     this._shortcutsHeartbeat = null;
     this._lastBagRev = -1;
     this._lastShortcutsRev = -1;
+    this._lastWorldRev = -1;
+    this._lastWhispersRev = -1;
   }
 
   on(event, fn) {
@@ -396,6 +401,12 @@ export class TrainerApiClient {
     this._lastShortcutsRev = Number.isFinite(data.shortcutsRevision)
       ? data.shortcutsRevision
       : this._lastShortcutsRev;
+    this._lastWorldRev = Number.isFinite(data.worldRevision)
+      ? data.worldRevision
+      : this._lastWorldRev;
+    this._lastWhispersRev = Number.isFinite(data.whispersRevision)
+      ? data.whispersRevision
+      : this._lastWhispersRev;
     this._emit('snapshot', data);
     this._emit('status', { state: this.connectionState, snapshot: data, info: this.info });
   }
@@ -411,6 +422,15 @@ export class TrainerApiClient {
       const merged = { ...this.lastSnapshot, ...data };
       if (!Array.isArray(data.bagItems) && Array.isArray(this.lastSnapshot.bagItems)) {
         merged.bagItems = this.lastSnapshot.bagItems;
+      }
+      if (!Array.isArray(data.whispers) && Array.isArray(this.lastSnapshot.whispers)) {
+        merged.whispers = this.lastSnapshot.whispers;
+      }
+      if (!Array.isArray(data.danosProjects) && Array.isArray(this.lastSnapshot.danosProjects)) {
+        merged.danosProjects = this.lastSnapshot.danosProjects;
+      }
+      if (data.finley && this.lastSnapshot.finley && !Array.isArray(data.finley.offers) && Array.isArray(this.lastSnapshot.finley.offers)) {
+        merged.finley = { ...data.finley, offers: this.lastSnapshot.finley.offers };
       }
       if (merged.inWorld === false || (!Array.isArray(data.shortcuts) &&
           merged.shortcutsRevision !== this.lastSnapshot.shortcutsRevision)) {
@@ -797,5 +817,100 @@ export class TrainerApiClient {
 
   setServerLang(lang) {
     return this._postAction('/api/lang', { lang: lang === 'en' ? 'en' : 'zh' });
+  }
+
+  // ---- v0.4.0 Finley, Whispers, World, QoL, Forge & Presets ----
+
+  async getFinleyCatalog(force = false) {
+    if (!force && this.finleyCatalog) return this.finleyCatalog;
+    const data = await this._fetchJson('/api/catalog/finley');
+    this.finleyCatalog = data;
+    return data;
+  }
+
+  async getWhisperCatalog(force = false) {
+    if (!force && this.whisperCatalog) return this.whisperCatalog;
+    const data = await this._fetchJson('/api/catalog/whispers');
+    this.whisperCatalog = data;
+    return data;
+  }
+
+  async getPresets() {
+    const data = await this._fetchJson('/api/presets');
+    this.presets = Array.isArray(data?.presets) ? data.presets : [];
+    return data;
+  }
+
+  restockVendors() {
+    return this._postAction('/api/finley/restock', {});
+  }
+
+  relocateFinley(spotIndex) {
+    return this._postAction('/api/finley/relocate', { spotIndex: Number(spotIndex) });
+  }
+
+  teleportFinley() {
+    return this._postAction('/api/finley/teleport', {});
+  }
+
+  refreshWhispers() {
+    return this._postAction('/api/whispers/refresh', {});
+  }
+
+  unlockAllWhispers() {
+    return this._postAction('/api/whispers/unlock-all', {});
+  }
+
+  teleportWhisper(catalogIndex) {
+    return this._postAction('/api/whispers/teleport', { catalogIndex: Number(catalogIndex) });
+  }
+
+  finishDanos() {
+    return this._postAction('/api/world/danos-finish', {});
+  }
+
+  setWorldTime(payload) {
+    return this._postAction('/api/world/time', payload || {});
+  }
+
+  setWorldWeather(payload) {
+    return this._postAction('/api/world/weather', payload || {});
+  }
+
+  setQol(patch) {
+    return this._postAction('/api/qol', patch || {});
+  }
+
+  forgeItem(req) {
+    const payload = { ...(req || {}) };
+    if (Array.isArray(payload.affixes)) {
+      payload.affixes = payload.affixes.map((af) => ({
+        guid: String(af.guid ?? '0'),
+        exaltStacks: Number(af.exaltStacks ?? af.exalt ?? 0) || 0,
+        level: Number(af.level) || 10,
+      }));
+    }
+    return this._postAction('/api/inventory/forge', payload);
+  }
+
+  savePreset(preset) {
+    const payload = { ...(preset || {}) };
+    if (payload.itemGuid !== undefined) payload.itemGuid = String(payload.itemGuid ?? '0');
+    if (Array.isArray(payload.affixes)) {
+      payload.affixes = payload.affixes.map((af) => ({
+        guid: String(af.guid ?? '0'),
+        exaltStacks: Number(af.exaltStacks ?? af.exalt ?? 0) || 0,
+        level: Number(af.level) || 10,
+      }));
+    }
+    return this._postAction('/api/presets/save', payload);
+  }
+
+  deletePreset(id) {
+    return this._postAction('/api/presets/delete', { id: String(id ?? '') });
+  }
+
+  applyPreset(req) {
+    return this._postAction('/api/presets/apply', req || {});
   }
 }

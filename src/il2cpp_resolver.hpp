@@ -50,6 +50,13 @@ public:
     // Reads Il2CppClass::static_fields (+0xB8).
     bool GetStaticFields(const ProcessMemory& proc, uintptr_t klass, uintptr_t& outStaticFields) const;
 
+    // Reads Il2CppClass::byval_arg.data (+0x20) and byval_arg.type (+0x2A).
+    bool GetClassByValType(
+        const ProcessMemory& proc,
+        uintptr_t klass,
+        uintptr_t& outData,
+        uint8_t& outTypeEnum) const;
+
     // Resolves a field's offset from Il2CppClass::fields (+0x80, stride 0x20),
     // optionally walking parent classes (+0x58).
     bool GetFieldOffset(
@@ -74,6 +81,17 @@ public:
         const char* methodName,
         int32_t expectedParamCount,
         std::initializer_list<uint8_t> paramTypes,
+        Il2CppMethodDesc& out) const;
+
+    // Match non-generic overloads by ordered IL2CPP type codes and optional byval_arg.data handles
+    // (0 skips the data check for primitives like bool).
+    bool FindMethodWithParamSpecs(
+        const ProcessMemory& proc,
+        uintptr_t klass,
+        const char* methodName,
+        int32_t expectedParamCount,
+        std::initializer_list<uint8_t> paramTypes,
+        std::initializer_list<uintptr_t> paramTypeData,
         Il2CppMethodDesc& out) const;
 
     // Computes an Il2CppClass vtable slot address (+0x138 + slot * 0x10) and reads its current pointer.

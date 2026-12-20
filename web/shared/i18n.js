@@ -276,3 +276,202 @@ export function soundToggleToast(enabled) {
     ? t('已开启界面音效', 'UI sound effects enabled')
     : t('已关闭界面音效', 'UI sound effects muted');
 }
+
+// ============================================================================
+// v0.4.0 Shared Constants & Helpers (Finley / Isola Sacra / QoL / World / Time)
+// ============================================================================
+
+export const ISOLA_MAP_PROJECTION = Object.freeze({
+  mapWidth: 1024,
+  mapHeight: 1024,
+  kPx: 1.205,
+  offsetPxX: 274.0,
+  offsetPxY: 706.0,
+  scaleU: 0.0011767578,
+  offsetU: 0.267578125,
+  scaleV: -0.0011767578,
+  offsetV: 0.689453125,
+});
+
+export function worldToMapUV(x, z, proj = ISOLA_MAP_PROJECTION) {
+  const fx = Number(x) || 0;
+  const fz = Number(z) || 0;
+  const s = Number(proj?.scale ?? proj?.scaleU ?? ISOLA_MAP_PROJECTION.scaleU);
+  const ou = Number(proj?.offsetU ?? ISOLA_MAP_PROJECTION.offsetU);
+  const ov = Number(proj?.offsetV ?? ISOLA_MAP_PROJECTION.offsetV);
+  return {
+    u: s * fx + ou,
+    v: -s * fz + ov,
+  };
+}
+
+export function mapUVToWorld(u, v, proj = ISOLA_MAP_PROJECTION) {
+  const s = Number(proj?.scale ?? proj?.scaleU ?? ISOLA_MAP_PROJECTION.scaleU) || ISOLA_MAP_PROJECTION.scaleU;
+  const ou = Number(proj?.offsetU ?? ISOLA_MAP_PROJECTION.offsetU);
+  const ov = Number(proj?.offsetV ?? ISOLA_MAP_PROJECTION.offsetV);
+  return {
+    x: (Number(u) - ou) / s,
+    z: (ov - Number(v)) / s,
+  };
+}
+
+export function isOnSurfaceMap(u, v) {
+  return Number.isFinite(u) && Number.isFinite(v) && u >= -0.02 && u <= 1.02 && v >= -0.02 && v <= 1.02;
+}
+
+export function formatCountdown(totalSeconds) {
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+export function compassBearing(dx, dz) {
+  const fx = Number(dx) || 0;
+  const fz = Number(dz) || 0;
+  if (fx * fx + fz * fz < 0.25) {
+    return { arrow: '●', deg: 0, label: _lang === 'en' ? 'Here' : '脚下' };
+  }
+  let deg = Math.atan2(fx, fz) * (180 / Math.PI);
+  if (deg < 0) deg += 360;
+  const sector = Math.floor((deg + 22.5) / 45) & 7;
+  const arrows = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
+  const zh = ['北', '东北', '东', '东南', '南', '西南', '西', '西北'];
+  const en = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  return {
+    arrow: arrows[sector],
+    deg: Math.round(deg),
+    label: _lang === 'en' ? en[sector] : zh[sector],
+  };
+}
+
+export function formatHourHHMM(hourFloat) {
+  const hWrapped = (((Number(hourFloat) || 0) % 24) + 24) % 24;
+  const hh = Math.floor(hWrapped);
+  const mm = Math.floor((hWrapped - hh) * 60);
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function weightClassInfo(wc) {
+  const idx = Number(wc);
+  switch (idx) {
+    case 0: return { labelZh: '轻盈', labelEn: 'Light', cls: 'badge-green' };
+    case 1: return { labelZh: '常规', labelEn: 'Normal', cls: 'badge-gold' };
+    case 2: return { labelZh: '沉重', labelEn: 'Heavy', cls: 'badge-amber' };
+    case 3: return { labelZh: '超重', labelEn: 'Encumbered', cls: 'badge-red' };
+    default: return { labelZh: '—', labelEn: '—', cls: 'badge-muted' };
+  }
+}
+
+export const TIME_PRESETS = Object.freeze([
+  Object.freeze({ id: 'dawn', hour: 6, norm: 0.25, labelZh: '黎明', labelEn: 'Dawn', sprite: 'TimeDawn' }),
+  Object.freeze({ id: 'noon', hour: 12, norm: 0.5, labelZh: '正午', labelEn: 'Noon', sprite: 'TimeDay' }),
+  Object.freeze({ id: 'dusk', hour: 18, norm: 0.75, labelZh: '黄昏', labelEn: 'Dusk', sprite: 'TimeDusk' }),
+  Object.freeze({ id: 'night', hour: 0, norm: 0.0, labelZh: '深夜', labelEn: 'Night', sprite: 'TimeNight' }),
+]);
+
+export const WEATHER_PRESETS = Object.freeze([
+  Object.freeze({ id: 0, key: 'auto', labelZh: '自动动态', labelEn: 'Auto', tint: 'rgba(207, 166, 91, 0.08)' }),
+  Object.freeze({ id: 1, key: 'clear', labelZh: '晴朗', labelEn: 'Clear', tint: 'rgba(232, 198, 120, 0.14)' }),
+  Object.freeze({ id: 2, key: 'rain', labelZh: '细雨', labelEn: 'Rain', tint: 'rgba(116, 164, 214, 0.16)' }),
+  Object.freeze({ id: 3, key: 'storm', labelZh: '雷暴', labelEn: 'Storm', tint: 'rgba(92, 114, 168, 0.22)' }),
+  Object.freeze({ id: 4, key: 'fog', labelZh: '浓雾', labelEn: 'Fog', tint: 'rgba(168, 164, 152, 0.16)' }),
+  Object.freeze({ id: 5, key: 'plague', labelZh: '瘟疫天幕', labelEn: 'Plague Sky', tint: 'rgba(155, 89, 182, 0.22)' }),
+]);
+
+export const QOL_TOGGLE_DEFS = Object.freeze([
+  Object.freeze({
+    key: 'infinitePoise',
+    availKey: 'infinitePoiseAvailable',
+    labelZh: '霸体防打断',
+    labelEn: 'Infinite Poise',
+    hintZh: '保持韧性满值，不被轻易击退',
+    hintEn: 'Keep poise topped off to resist stagger',
+  }),
+  Object.freeze({
+    key: 'ignoreItemReqs',
+    availKey: 'ignoreItemReqsAvailable',
+    labelZh: '无视装备要求',
+    labelEn: 'Ignore Item Reqs',
+    hintZh: '忽略等级与属性穿戴限制',
+    hintEn: 'Bypass level & attribute equip checks',
+  }),
+  Object.freeze({
+    key: 'ignoreTraitReqs',
+    availKey: 'ignoreTraitReqsAvailable',
+    labelZh: '无视特质要求',
+    labelEn: 'Ignore Trait Reqs',
+    hintZh: '忽略武器/护甲特质激活门槛',
+    hintEn: 'Bypass trait unlock requirements',
+  }),
+  Object.freeze({
+    key: 'keepItemsOnDeath',
+    availKey: 'keepItemsOnDeathAvailable',
+    labelZh: '死亡不掉落',
+    labelEn: 'Keep Items on Death',
+    hintZh: '死亡时保留背包与战利品',
+    hintEn: 'Prevent losing items on death',
+  }),
+  Object.freeze({
+    key: 'forceTornDrops',
+    availKey: 'forceTornDropsAvailable',
+    labelZh: '必掉撕裂材料',
+    labelEn: 'Force Torn Drops',
+    hintZh: '提高/强制敌方掉落撕裂素材',
+    hintEn: 'Force Torn material drops from enemies',
+  }),
+  Object.freeze({
+    key: 'losslessFishing',
+    availKey: 'losslessFishingAvailable',
+    labelZh: '无损钓鱼',
+    labelEn: 'Lossless Fishing',
+    hintZh: '垂钓永不断线、不消耗耐久',
+    hintEn: 'No line snaps or rod loss while fishing',
+  }),
+  Object.freeze({
+    key: 'rareOnlyFishing',
+    availKey: 'rareOnlyFishingAvailable',
+    labelZh: '只钓稀有鱼',
+    labelEn: 'Rare-Only Fishing',
+    hintZh: '垂钓池偏向高稀有度渔获',
+    hintEn: 'Filter catches toward rare drops',
+  }),
+  Object.freeze({
+    key: 'weightless',
+    availKey: 'weightlessAvailable',
+    labelZh: '轻盈无负重',
+    labelEn: 'Weightless Load',
+    hintZh: '装备负重归零，始终轻盈翻滚',
+    hintEn: 'Zero equip load for light rolling',
+  }),
+  Object.freeze({
+    key: 'noFallDamage',
+    availKey: 'noFallDamageAvailable',
+    labelZh: '免疫坠落伤害',
+    labelEn: 'No Fall Damage',
+    hintZh: '高处跃下不受跌落伤害',
+    hintEn: 'Negate lethal & minor fall damage',
+  }),
+  Object.freeze({
+    key: 'instagib',
+    availKey: 'instagibAvailable',
+    labelZh: '一击必杀 (Instagib)',
+    labelEn: 'Instagib (One-Hit Kill)',
+    hintZh: '仅限离线单人王国 · 慎用避免剧情卡点',
+    hintEn: 'Solo offline realm only · Use cautiously near bosses',
+    soloOnly: true,
+    danger: true,
+  }),
+]);
+
+export function finleyStateLabel(state) {
+  const s = Number(state);
+  switch (s) {
+    case 1: return { zh: '未解救（牢笼）', en: 'Trapped in Cell', cls: 'badge-amber' };
+    case 2: return { zh: '轮换休眠中', en: 'Dormant / Rotating', cls: 'badge-muted' };
+    case 3: return { zh: '在场 · 可交互', en: 'Active · Present', cls: 'badge-green' };
+    default: return { zh: '状态未知', en: 'Unknown', cls: 'badge-muted' };
+  }
+}

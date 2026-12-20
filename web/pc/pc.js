@@ -13,11 +13,21 @@
 import { TrainerApiClient, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
+  ISOLA_MAP_PROJECTION,
+  QOL_TOGGLE_DEFS,
+  TIME_PRESETS,
+  WEATHER_PRESETS,
   affixTypeName,
+  compassBearing,
   compassDirection,
+  finleyStateLabel,
+  formatCountdown,
   formatHeightDelta,
+  formatHourHHMM,
   getLang,
+  isOnSurfaceMap,
   itemCatName,
+  mapUVToWorld,
   matchesBagFilter,
   rarityName,
   setLang,
@@ -26,6 +36,8 @@ import {
   soundToggleLabel,
   soundToggleToast,
   t,
+  weightClassInfo,
+  worldToMapUV,
 } from '../shared/i18n.js';
 import {
   FREEWARE_BANNER_EN,
@@ -38,15 +50,13 @@ import {
   UPDATES_COPYRIGHT_EN,
   UPDATES_COPYRIGHT_ZH,
 } from '../shared/provenance.js';
-import { classIconUrl, itemIconUrl, spriteUrl } from '../shared/sprites.js';
+import { classIconUrl, itemIconUrl, namedAssetUrl, spriteUrl } from '../shared/sprites.js';
 
 // ---- Safe DOM helpers (zero unsafe innerHTML) ----
 const $ = (id) => document.getElementById(id);
 
 function clearEl(node) {
-  while (node && node.firstChild) {
-    node.removeChild(node.firstChild);
-  }
+  while (node && node.firstChild) node.removeChild(node.firstChild);
 }
 
 function el(tag, props = {}, children = []) {
@@ -69,9 +79,11 @@ function el(tag, props = {}, children = []) {
   const list = Array.isArray(children) ? children : [children];
   for (const child of list) {
     if (child === undefined || child === null || child === false) continue;
-    node.appendChild(typeof child === 'string' || typeof child === 'number'
-      ? document.createTextNode(String(child))
-      : child);
+    node.appendChild(
+      typeof child === 'string' || typeof child === 'number'
+        ? document.createTextNode(String(child))
+        : child
+    );
   }
   return node;
 }
@@ -93,16 +105,13 @@ function svgIcon(kind, cls = 'ui-svg') {
     for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
     svg.appendChild(node);
   };
-  if (kind === 'close') {
-    add('path', { d: 'M6 6l12 12M18 6L6 18' });
-  } else if (kind === 'key') {
+  if (kind === 'close') add('path', { d: 'M6 6l12 12M18 6L6 18' });
+  else if (kind === 'key') {
     add('circle', { cx: '8.5', cy: '14.5', r: '4' });
     add('path', { d: 'M11.5 11.5L20 3M17 6l3 3M14.5 8.5l2 2' });
   } else if (kind === 'star') {
     add('path', { d: 'M12 3l2.7 5.5 6 .9-4.3 4.2 1 6L12 16.8 6.6 19.6l1-6L3.3 9.4l6-.9z' });
-  } else if (kind === 'diamond') {
-    add('path', { d: 'M12 3l7 9-7 9-7-9z' });
-  }
+  } else if (kind === 'diamond') add('path', { d: 'M12 3l7 9-7 9-7-9z' });
   return svg;
 }
 
@@ -119,15 +128,38 @@ function rarityBgSprite(rarity) {
 const I18N_DICT = {
   pinBtn: ['PIN', 'PIN'],
   mobileLink: ['手机版', 'Mobile'],
-  tabCore: ['基础与职业', 'Core & Classes'],
-  tabItems: ['物品栏与词条', 'Inventory & Affixes'],
-  tabShortcuts: ['附近捷径', 'Shortcuts Radar'],
-  tabUpdates: ['检测升级与连接', 'Updates & LAN'],
+  cmdTrigger: ['快速指令…', 'Commands…'],
+  cmdPlaceholder: ['输入功能、低语、芬利点位、天气、预设或开关…', 'Search actions, whispers, Finley, weather, presets…'],
+  cmdHintNav: ['↑↓ 选择', '↑↓ Move'],
+  cmdHintExec: ['↵ 执行', '↵ Run'],
+  cmdHintEsc: ['Esc 关闭', 'Esc Close'],
+  tabCore: ['核心与职业', 'Core & Combat'],
+  tabFinley: ['芬利与世界', 'Finley & World'],
+  tabItems: ['物品与锻造', 'Inventory & Forge'],
+  tabShortcuts: ['捷径与雷达', 'Shortcuts & Radar'],
+  tabUpdates: ['升级与伴侣', 'Updates & Companion'],
   secVitals: ['实时状态', 'Live Vitals'],
+  secTelemetry: ['实时战斗遥测', 'Combat Telemetry'],
+  tmArmor: ['护甲 Armor', 'Armor'],
+  tmPoise: ['韧性 Poise', 'Poise'],
+  tmLoad: ['负重 Equip Load', 'Equip Load'],
+  tmCrit: ['暴击率 / 暴伤', 'Crit % / DMG'],
+  tmSpeed: ['攻速 / 移速', 'Atk / Move Spd'],
+  tmOffense: ['面板伤害 / 经验', 'Damage / Bonus'],
+  resPhys: ['物理', 'Phys'],
+  resFire: ['火焰', 'Fire'],
+  resIce: ['冰霜', 'Ice'],
+  resLight: ['雷电', 'Light'],
+  resPlague: ['瘟疫', 'Plague'],
+  resDiff: ['难度', 'Diff'],
   hp: ['生命 HP', 'HP'],
   stamina: ['体力 Stamina', 'Stamina'],
   focus: ['专注 Focus', 'Focus'],
   secToggles: ['实时开关 (F1–F7)', 'Live Toggles (F1–F7)'],
+  togglesCatHint: ['生存 · 制作与经济', 'Survival · Economy'],
+  tgCatSurvival: ['生存与战斗防护', 'Survival & Crafting'],
+  tgCatQol: ['体验增强 (QoL · 安全可还原)', 'Quality of Life (Restorable)'],
+  qolSpeed: ['移动加速倍率', 'Move Speed Mult'],
   tgHp: ['实时锁血', 'Lock HP'],
   tgStamina: ['实时锁体力', 'Lock Stamina'],
   tgFocus: ['无限专注', 'Infinite Focus'],
@@ -149,6 +181,33 @@ const I18N_DICT = {
   max: ['满值', 'Max'],
   selected: ['已选', 'Selected'],
   selectActive: ['选当前', 'Select Active'],
+  secFinley: ['芬利指挥中心', 'Finley Command Center'],
+  finleyRestock: ['立即补货 (芬利与全部商人)', 'Restock Finley & All Vendors'],
+  finleyTeleport: ['传送', 'Warp'],
+  finleyRelocate: ['切换点位', 'Relocate'],
+  finleyOffersTitle: ['易物与商品货架', 'Barter Offers Shelf'],
+  filterAll: ['全部', 'All'],
+  filterFixed: ['常驻', 'Fixed'],
+  filterRotating: ['轮换', 'Rotating'],
+  secWorldMap: ['圣地岛 Isola Sacra 实时地图', 'Isola Sacra Interactive Map'],
+  layerWhispers: ['低语', 'Whispers'],
+  layerFinley: ['芬利', 'Finley'],
+  layerPlague: ['瘟疫', 'Plague'],
+  layerTrail: ['轨迹', 'Trail'],
+  lgFinley: ['芬利', 'Finley'],
+  lgWhisperOn: ['已解锁低语', 'Unlocked'],
+  lgWhisperOff: ['未解锁', 'Locked'],
+  lgHero: ['主角', 'Hero'],
+  undergroundInset: ['地下 / 室内点位', 'Underground / Interiors'],
+  unlockAllWhispers: ['解锁全部低语', 'Unlock All Whispers'],
+  secTime: ['昼夜时间', 'Time of Day'],
+  clockPause: ['暂停', 'Pause'],
+  secWeather: ['动态天气', 'Dynamic Weather'],
+  weatherDyn: ['动态', 'Dynamic'],
+  secPlague: ['瘟疫蔓延度', 'Global Plague'],
+  secDanos: ['达诺斯工程 & 商人补货', 'Danos & Vendors'],
+  danosFinish: ['完成工程', 'Finish'],
+  restockAllBtn: ['全员补货', 'Restock All'],
   gloamseed: ['微光种子', 'Gloamseed'],
   unlockRecipes: ['解锁全部配方', 'Unlock All Recipes'],
   refresh: ['刷新', 'Refresh'],
@@ -165,8 +224,20 @@ const I18N_DICT = {
   fusionLinks: ['融合连接', 'Fusion Links'],
   storedPot: ['存储潜能 (0–999)', 'Stored Potential'],
   applyPotential: ['应用潜能', 'Apply Potential'],
-  modeSpawn: ['刷装备 / 替换物品 (2,246)', 'Spawner / Transform (2,246)'],
-  modeAffix: ['词条编辑与搜索 (1,010)', 'Affix Editor (1,010)'],
+  modeSpawn: ['刷装备 / 替换', 'Spawner'],
+  modeAffix: ['词条编辑', 'Affixes'],
+  modeForge: ['预设与神装锻造', 'Forge & Presets'],
+  secGodRoll: ['一键神装锻造', '1-Click God-Roll Forge'],
+  forgeSub: ['将当前草稿词条以满级升华锻造至所选物品', 'Forges draft affixes (T10 / Exalt) onto selected item'],
+  lblForgeLvl: ['等级', 'Lvl'],
+  lblForgeRar: ['品质', 'Rarity'],
+  lblForgeSlots: ['槽位', 'Slots'],
+  lblForgeLinks: ['融合', 'Links'],
+  btnForgeGodRoll: ['锻造所选装备为极品 (God-Roll)', 'Forge God-Roll onto Selected'],
+  secPresets: ['配装预设模板', 'Build Presets'],
+  presetSave: ['存当前物品', 'Save Current'],
+  presetExport: ['导出 JSON', 'Export'],
+  presetImport: ['导入 JSON', 'Import'],
   searchCatalog: ['搜索物品名 / 英文 / 子标签...', 'Search name / EN / tag...'],
   loadMore: ['加载更多', 'Load More'],
   qty: ['数量', 'Qty'],
@@ -185,7 +256,12 @@ const I18N_DICT = {
   addAffix: ['添加到词条栏', 'Add Affix'],
   replaceAffix: ['替换选中槽位', 'Replace Slot'],
   setFacet: ['设为刻面', 'Set Facet'],
-  secShortcuts: ['附近捷径雷达', 'Nearby Shortcuts Radar'],
+  secRadarCompass: ['空间雷达罗盘', 'Proximity Radar Compass'],
+  scClosed: ['未开启', 'Closed'],
+  scOpen: ['已开启', 'Open'],
+  scReuse: ['复用/舵轮', 'Reusable'],
+  scLocked: ['不可用', 'Locked'],
+  secShortcuts: ['附近捷径列表', 'Nearby Shortcuts'],
   coreOnly: ['仅核心捷径', 'Core Only'],
   closedOnly: ['仅未开启', 'Closed Only'],
   searchShortcuts: ['搜索描述 / 区域 / GUID...', 'Search desc / zone / GUID...'],
@@ -203,6 +279,9 @@ const I18N_DICT = {
   secTrainerUpdate: ['修改器版本与更新', 'Trainer Updates'],
   secZhPatch: ['nrfw_zh 汉化包状态', 'nrfw_zh Patch Status'],
   secLanInfo: ['LAN 连接与安全', 'LAN Connection & Security'],
+  secCaps: ['引擎能力与音效设置', 'Capabilities & Audio'],
+  sfxHint: ['界面音效使用《恶意不息》官方采样与暗黑中世纪合成回退', 'Official NRFTW UI audio samples with dark-medieval synth fallback'],
+  sfxToggleBtn: ['切换音效', 'Toggle Sound'],
   secCopyright: ['版权声明与原作者署名', 'Copyright & Attribution'],
   localVer: ['本地版本', 'Local Version'],
   remoteVer: ['最新版本', 'Latest Release'],
@@ -241,20 +320,23 @@ const state = {
   selectedClassId: 1,
   bagFilterId: 0,
   bagSearch: '',
-  selectedBagRef: null, // "index:version"
-  editorMode: 'spawn', // 'spawn' | 'affix'
+  selectedBagRef: null,
+  editorMode: 'spawn', // 'spawn' | 'affix' | 'forge'
   spawnSearch: '',
-  spawnCat: -1, // -1 = all
+  spawnCat: -1,
   spawnLimit: 120,
   selectedCatalogGuid: null,
   affixSearch: '',
-  affixType: -1, // -1 = all
+  affixType: -1,
   affixLimit: 120,
   selectedCatalogAffixGuid: null,
-  draftAffixes: [], // [{ guid, level, exaltStacks }]
-  draftFacet: null, // { guid, level, exaltStacks } | null
+  draftAffixes: [],
+  draftFacet: null,
   selectedDraftAffixIdx: -1,
   draftForBagRef: null,
+  finleyOfferFilter: 'all', // 'all' | 'fixed' | 'rotating'
+  finleyCountdownBaseSec: 0,
+  finleyCountdownCapturedAt: 0,
   scCoreOnly: true,
   scClosedOnly: false,
   scType: 0,
@@ -266,22 +348,62 @@ const state = {
   lastShortcutView: '',
   popoverRef: null,
   dirtyInputs: new Set(),
+  // World map viewport state
+  mapZoom: 1.0,
+  mapPanX: 0,
+  mapPanY: 0,
+  mapDragging: false,
+  mapDragStartX: 0,
+  mapDragStartY: 0,
+  mapDragMoved: false,
+  mapLayers: { whispers: true, finley: true, plague: true, trail: true },
+  mapPins: [], // hit-test list [{type, id, sx, sy, r, data}]
+  mapHoveredPin: null,
+  mapSelectedPin: null,
+  heroTrail: [], // [{x, z}]
+  // Radar compass state
+  radarBlips: [], // [{sx, sy, r, key, label, sc}]
+  radarHoveredKey: null,
+  // Command palette state
+  cmdItems: [],
+  cmdActiveIdx: 0,
 };
+
+// Cached loaded HTMLImageElements for Canvas rendering
+const mapImages = {
+  isola: null,
+  bg: null,
+  finleyPin: null,
+  finleyPortraitPin: null,
+  whisperOn: null,
+  whisperOff: null,
+  plague: null,
+};
+
+function loadImageCached(key, url) {
+  if (!url) return;
+  if (mapImages[key] && mapImages[key].datasetSrc === url) return;
+  const img = new Image();
+  img.datasetSrc = url;
+  img.crossOrigin = 'anonymous';
+  img.src = url;
+  img.onload = () => {
+    mapImages[key] = img;
+    if (state.activeTab === 'finley') drawIsolaMap(performance.now());
+  };
+  mapImages[key] = img;
+}
 
 function playSfx(kind, opts) {
   try {
-    if (typeof window !== 'undefined' && window.NrfwSfx && typeof window.NrfwSfx.play === 'function') {
-      window.NrfwSfx.play(kind, opts);
-    }
-  } catch {
-    // ignore
-  }
+    window.NrfwSfx?.play?.(kind, opts);
+  } catch { /* ignore */ }
 }
 
 function syncSfxButton() {
   const btn = $('btnSfx');
   if (!btn) return;
-  const on = typeof window !== 'undefined' && window.NrfwSfx ? window.NrfwSfx.isEnabled() : true;
+  const on = window.NrfwSfx ? window.NrfwSfx.isEnabled() : true;
   const label = soundToggleLabel(on);
   btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   btn.setAttribute('aria-label', label);
@@ -295,16 +417,16 @@ function showToast(message, ok = true, opts = {}) {
   toastEl.textContent = message;
   toastEl.className = `toast ${ok ? 'toast-ok' : 'toast-err'}`;
   toastEl.hidden = false;
-  if (!opts.silentSfx) {
-    playSfx(ok ? 'success' : 'error', { haptic: false });
-  }
+  if (!opts.silentSfx) playSfx(ok ? 'success' : 'error', { haptic: false });
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastEl.hidden = true;
-  }, 3200);
+  toastTimer = setTimeout(() => { toastEl.hidden = true; }, 3200);
 }
 
 // ---- Sprite Hydration ----
+function resolveBestAsset(name) {
+  return namedAssetUrl(name) || spriteUrl(name);
+}
+
 function hydrateSprites() {
   const logo = $('logoImg');
   if (logo) logo.src = spriteUrl('LogoHorizontal');
@@ -320,6 +442,26 @@ function hydrateSprites() {
     if (url) img.src = url;
   }
 
+  const fp = $('finleyPortraitImg');
+  if (fp) {
+    fp.src = resolveBestAsset('FinleyPortrait');
+    fp.onerror = () => { const fb = spriteUrl('FinleyPortrait'); if (fb && fp.src !== fb) fp.src = fb; };
+  }
+  const dp = $('danosPortraitImg');
+  if (dp) {
+    dp.src = resolveBestAsset('DanosPortrait');
+    dp.onerror = () => { const fb = spriteUrl('DanosPortrait'); if (fb && dp.src !== fb) dp.src = fb; };
+  }
+
+  // Load Canvas sprites for World Map
+  loadImageCached('isola', resolveBestAsset('MapIsolaSacra'));
+  loadImageCached('bg', resolveBestAsset('MapAtmosphereBackdrop'));
+  loadImageCached('finleyPin', spriteUrl('FinleyMapPin'));
+  loadImageCached('finleyPortraitPin', spriteUrl('FinleyPortraitPin'));
+  loadImageCached('whisperOn', spriteUrl('WhisperUnlockedIcon'));
+  loadImageCached('whisperOff', spriteUrl('WhisperLockedIcon'));
+  loadImageCached('plague', spriteUrl('PlagueZoneIcon'));
+
   const barMap = [
     ['barHpWrap', 'BarHpBack', 'BarHpFill'],
     ['barStaminaWrap', 'BarStaminaBack', 'BarStaminaFill'],
@@ -332,9 +474,7 @@ function hydrateSprites() {
     const fillEl = wrap.querySelector('.bar-fill');
     const backUrl = spriteUrl(backName);
     const fillUrl = spriteUrl(fillName);
-    if (backEl && backUrl) {
-      backEl.style.backgroundImage = `url("${backUrl}")`;
-    }
+    if (backEl && backUrl) backEl.style.backgroundImage = `url("${backUrl}")`;
     if (fillEl && fillUrl) {
       fillEl.style.backgroundImage = `url("${fillUrl}")`;
       fillEl.style.backgroundColor = 'transparent';
@@ -342,6 +482,7 @@ function hydrateSprites() {
   }
 
   renderBagCategoryBar();
+  renderTimeAndWeatherChips();
 }
 
 // ---- Localization ----
@@ -354,7 +495,7 @@ function applyStaticI18n() {
   );
   $('appTitle').textContent = t('恶意不息 Open Beta 修改器', 'NRFW Open Beta Trainer');
   const ver = state.info?.version || state.snapshot?.version || '0.3.8';
-  $('appSubtitle').textContent = t(`LAN Web 控制端 · v${ver}`, `LAN Web Companion · v${ver}`);
+  $('appSubtitle').textContent = t(`LAN Web Studio · v${ver}`, `LAN Web Studio · v${ver}`);
   $('btnLang').textContent = lang === 'en' ? '中文' : 'EN';
   syncSfxButton();
   $('freewareBanner').textContent = lang === 'en' ? FREEWARE_BANNER_EN : FREEWARE_BANNER_ZH;
@@ -363,150 +504,97 @@ function applyStaticI18n() {
   $('freewareText2').textContent = lang === 'en' ? FREEWARE_BANNER_EN : FREEWARE_BANNER_ZH;
 
   for (const node of document.querySelectorAll('[data-i18n]')) {
-    const key = node.dataset.i18n;
-    const pair = I18N_DICT[key];
+    const pair = I18N_DICT[node.dataset.i18n];
     if (pair) node.textContent = lang === 'en' ? pair[1] : pair[0];
   }
   for (const node of document.querySelectorAll('[data-i18n-placeholder]')) {
-    const key = node.dataset.i18nPlaceholder;
-    const pair = I18N_DICT[key];
+    const pair = I18N_DICT[node.dataset.i18nPlaceholder];
     if (pair) node.placeholder = lang === 'en' ? pair[1] : pair[0];
   }
 
-  // External attribution links
-  for (const id of ['linkGithub', 'linkGithub2']) {
-    const a = $(id);
-    if (a) a.href = GITHUB_URL;
-  }
-  for (const id of ['linkQuarkTrainer', 'linkQuark2']) {
-    const a = $(id);
-    if (a) a.href = QUARK_TRAINER_URL;
-  }
-  const qzh = $('linkQuarkZh');
-  if (qzh) qzh.href = QUARK_ZH_URL;
+  for (const id of ['linkGithub', 'linkGithub2']) { const a = $(id); if (a) a.href = GITHUB_URL; }
+  for (const id of ['linkQuarkTrainer', 'linkQuark2']) { const a = $(id); if (a) a.href = QUARK_TRAINER_URL; }
+  const qzh = $('linkQuarkZh'); if (qzh) qzh.href = QUARK_ZH_URL;
 
   populateSelectOptions();
   renderBagCategoryBar();
+  renderQolToggles();
+  renderTimeAndWeatherChips();
+  renderFinleySpotOptions();
   renderAll();
 }
 
 function populateSelectOptions() {
-  // Spawn category filter
-  const spawnCat = $('selectSpawnCat');
-  const prevSpawnCat = spawnCat.value || '-1';
-  clearEl(spawnCat);
-  spawnCat.appendChild(el('option', { value: '-1', textContent: t('全部分类', 'All Types') }));
-  for (let c = 0; c <= 15; c++) {
-    spawnCat.appendChild(el('option', { value: String(c), textContent: itemCatName(c) }));
-  }
-  spawnCat.value = prevSpawnCat;
+  const rebuild = (id, items, fallbackVal) => {
+    const sel = $(id);
+    if (!sel) return;
+    const prev = sel.value || fallbackVal;
+    clearEl(sel);
+    for (const [val, lbl] of items) sel.appendChild(el('option', { value: String(val), textContent: lbl }));
+    sel.value = prev;
+  };
 
-  // Spawn rarity override
-  const spawnRar = $('selectSpawnRarity');
-  const prevSpawnRar = spawnRar.value || '0';
-  clearEl(spawnRar);
-  for (let r = 0; r < 4; r++) {
-    spawnRar.appendChild(el('option', { value: String(r), textContent: rarityName(r) }));
-  }
-  spawnRar.value = prevSpawnRar;
-
-  // Affix type filter
-  const afType = $('selectAffixType');
-  const prevAfType = afType.value || '-1';
-  clearEl(afType);
-  afType.appendChild(el('option', { value: '-1', textContent: t('全部类型', 'All Types') }));
-  for (let i = 0; i <= 6; i++) {
-    afType.appendChild(el('option', { value: String(i), textContent: affixTypeName(i) }));
-  }
-  afType.value = prevAfType;
-
-  // Shortcut type filter
-  const scType = $('selectScType');
-  const prevScType = scType.value || '0';
-  clearEl(scType);
-  const scTypes = [
-    t('全部类型', 'All Types'),
-    t('梯子/绳索', 'Ladders/Ropes'),
-    t('吊桥', 'Drawbridges'),
-    t('捷径门/钥匙门', 'Doors/Gates'),
-    t('拉杆/活板门', 'Levers/Trapdoors'),
-    t('转动舵轮', 'Push-Cogs'),
-  ];
-  scTypes.forEach((lbl, idx) => scType.appendChild(el('option', { value: String(idx), textContent: lbl })));
-  scType.value = prevScType;
-
-  // Shortcut radius filter
-  const scRad = $('selectScRadius');
-  const prevScRad = scRad.value || '50';
-  clearEl(scRad);
-  const rads = [
+  rebuild('selectSpawnCat', [[-1, t('全部分类', 'All Types')], ...Array.from({ length: 16 }, (_, c) => [c, itemCatName(c)])], '-1');
+  rebuild('selectSpawnRarity', Array.from({ length: 4 }, (_, r) => [r, rarityName(r)]), '0');
+  rebuild('selectForgeRar', Array.from({ length: 4 }, (_, r) => [r, rarityName(r)]), '2');
+  rebuild('selectAffixType', [[-1, t('全部类型', 'All Types')], ...Array.from({ length: 7 }, (_, i) => [i, affixTypeName(i)])], '-1');
+  rebuild('selectScType', [
+    [0, t('全部类型', 'All Types')],
+    [1, t('梯子/绳索', 'Ladders/Ropes')],
+    [2, t('吊桥', 'Drawbridges')],
+    [3, t('捷径门/钥匙门', 'Doors/Gates')],
+    [4, t('拉杆/活板门', 'Levers/Trapdoors')],
+    [5, t('转动舵轮', 'Push-Cogs')],
+  ], '0');
+  rebuild('selectScRadius', [
     ['20', t('半径 20m', '20m Radius')],
     ['50', t('半径 50m', '50m Radius')],
     ['100', t('半径 100m', '100m Radius')],
     ['0', t('全图已加载', 'All Loaded')],
-  ];
-  for (const [val, lbl] of rads) {
-    scRad.appendChild(el('option', { value: val, textContent: lbl }));
-  }
-  scRad.value = prevScRad;
-
-  // Item inspector rarity select (rebuilt dynamically in renderInspector too)
-  const itemRar = $('selectItemRarity');
-  const prevItemRar = itemRar.value || '0';
-  clearEl(itemRar);
-  for (let r = 0; r < 4; r++) {
-    itemRar.appendChild(el('option', { value: String(r), textContent: rarityName(r) }));
-  }
-  itemRar.value = prevItemRar;
+  ], '50');
+  rebuild('selectItemRarity', Array.from({ length: 4 }, (_, r) => [r, rarityName(r)]), '0');
 }
 
 // ---- Helper lookups ----
 function itemDisplayName(item) {
   if (!item) return t('未知物品', 'Unknown Item');
-  const zh = item.nameZh || item.nameEn || item.guid;
-  const en = item.nameEn || item.nameZh || item.guid;
-  return getLang() === 'en' ? en : zh;
+  return getLang() === 'en' ? (item.nameEn || item.nameZh || item.guid) : (item.nameZh || item.nameEn || item.guid);
 }
-
 function affixDisplayName(af) {
   if (!af) return t('未知词条', 'Unknown Affix');
-  const zh = af.nameZh || af.nameEn || af.internalName || af.guid;
-  const en = af.nameEn || af.nameZh || af.internalName || af.guid;
-  return getLang() === 'en' ? en : zh;
+  return getLang() === 'en' ? (af.nameEn || af.nameZh || af.internalName || af.guid) : (af.nameZh || af.nameEn || af.internalName || af.guid);
 }
-
 function classDisplayName(cls) {
   if (!cls) return '—';
   return getLang() === 'en' ? (cls.nameEn || cls.nameZh) : (cls.nameZh || cls.nameEn);
 }
-
 function classFactionName(cls) {
   if (!cls) return '';
   return getLang() === 'en' ? (cls.factionEn || cls.factionZh) : (cls.factionZh || cls.factionEn);
 }
-
-function bagRefKey(bi) {
-  return bi ? `${bi.refIndex}:${bi.refVersion}` : '';
-}
-
+function bagRefKey(bi) { return bi ? `${bi.refIndex}:${bi.refVersion}` : ''; }
 function getSelectedBagItem() {
   const bag = state.snapshot?.bagItems;
   if (!Array.isArray(bag) || !state.selectedBagRef) return null;
   return bag.find((bi) => bagRefKey(bi) === state.selectedBagRef) || null;
 }
-
 function isStackableCat(cat) {
   const c = Number(cat);
   return !((c >= 0 && c <= 6) || c === 12);
 }
 
-// ---- Connection Status Pill ----
+// ---- Connection Pill ----
 function renderConnectionPill() {
   const pill = $('connPill');
   const label = $('connLabel');
   const meta = $('connMeta');
+  const demoBadge = $('demoModeBadge');
   const s = state.snapshot;
   const cs = api.connectionState;
+
+  if (demoBadge) {
+    demoBadge.hidden = !(s?.demoMode || state.info?.demoMode);
+  }
 
   pill.className = 'conn-pill';
   const tags = [];
@@ -519,23 +607,24 @@ function renderConnectionPill() {
     meta.textContent = '';
     return;
   }
-
   if (cs === 'offline' || !s) {
     pill.classList.add('conn-offline');
     label.textContent = t('离线 / 未连接', 'Offline');
     meta.textContent = tags.join(' ');
     return;
   }
-
   if (s.connected && s.inWorld) {
-    pill.classList.add(s.writeAllowed || s.coopAvailable ? 'conn-online' : 'conn-waiting');
-    label.textContent = s.coopAvailable ? t('实验性联机', 'Experimental co-op') + ' · P' + s.localPlayer : s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
-    if (!s.writeAllowed && s.statusMessage) tags.unshift(s.statusMessage);
+    pill.classList.add(s.demoMode || s.writeAllowed || s.coopAvailable ? 'conn-online' : 'conn-waiting');
+    label.textContent = s.demoMode
+      ? t('演示模式', 'Demo Live')
+      : s.coopAvailable
+        ? t('实验性联机', 'Experimental co-op') + ' · P' + s.localPlayer
+        : s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
+    if (!s.demoMode && !s.writeAllowed && s.statusMessage) tags.unshift(s.statusMessage);
     if (s.coopAvailable) tags.unshift(s.playerCount + t(' 人', ' active'));
     else if (s.pid) tags.unshift(`PID ${s.pid}`);
     if (s.hasVerifiedFrame && s.hasPredictedFrame) tags.push('V+P');
     else if (s.hasVerifiedFrame) tags.push('V');
-    if (s.simBridgeReady) tags.push('Sim');
   } else if (s.connected) {
     pill.classList.add('conn-waiting');
     label.textContent = t('等待进入世界', 'Waiting World');
@@ -553,12 +642,15 @@ function renderConnectionPill() {
   }
 }
 
-// ---- Tab Switching ----
+// ---- Tab Switching (5 Tabs) ----
+const TAB_KEYS = ['core', 'finley', 'items', 'shortcuts', 'updates'];
 function switchTab(tabKey, { skipFocus, silent } = {}) {
+  if (!TAB_KEYS.includes(tabKey)) return;
   const changed = state.activeTab !== tabKey;
   state.activeTab = tabKey;
   const mapping = {
     core: ['tabBtnCore', 'panelCore'],
+    finley: ['tabBtnFinley', 'panelFinley'],
     items: ['tabBtnItems', 'panelItems'],
     shortcuts: ['tabBtnShortcuts', 'panelShortcuts'],
     updates: ['tabBtnUpdates', 'panelUpdates'],
@@ -577,30 +669,53 @@ function switchTab(tabKey, { skipFocus, silent } = {}) {
     }
   }
   api.setShortcutsViewActive(tabKey === 'shortcuts');
-  if (tabKey === 'updates') {
-    refreshUpdaterInfo();
+  if (tabKey === 'updates') refreshUpdaterInfo();
+  if (tabKey === 'finley') {
+    ensureFinleyAndWhisperCatalogs();
+    renderFinleyAndWorld();
+    resizeIsolaCanvas();
+    ensureAnimLoop();
+  }
+  if (tabKey === 'items' && state.editorMode === 'forge') {
+    refreshPresets();
   }
   if (tabKey === 'shortcuts') {
     renderShortcuts();
+    ensureAnimLoop();
   }
-  if (!silent) {
-    playSfx(changed ? 'tab' : 'tap');
-  }
+  if (!silent) playSfx(changed ? 'tab' : 'tap');
 }
 
-// ---- Tab 0 Rendering: Vitals, Toggles, Progression, Classes ----
-function setVitalBar(clipId, textId, cur, max) {
+// ---- Shared Animation Loop (Runs ONLY while Finley Map or Radar Compass is visible!) ----
+let animRafId = 0;
+function ensureAnimLoop() {
+  if (animRafId) return;
+  const tick = (now) => {
+    const needMap = state.activeTab === 'finley';
+    const needRadar = state.activeTab === 'shortcuts';
+    if (!needMap && !needRadar) {
+      animRafId = 0;
+      return;
+    }
+    if (needMap) drawIsolaMap(now);
+    if (needRadar) drawRadarCompass(now);
+    animRafId = requestAnimationFrame(tick);
+  };
+  animRafId = requestAnimationFrame(tick);
+}
+
+// ---- TAB 1: Vitals (with Trailing Ghost Bars), Combat Telemetry & QoL ----
+function setVitalBar(clipId, ghostId, textId, cur, max) {
   const c = Number(cur) || 0;
   const m = Number(max) || 0;
   const pct = m > 0 ? clamp((c / m) * 100, 0, 100) : 0;
+  const inset = `inset(0 ${(100 - pct).toFixed(2)}% 0 0)`;
   const clip = $(clipId);
-  if (clip) {
-    clip.style.clipPath = `inset(0 ${(100 - pct).toFixed(2)}% 0 0)`;
-  }
+  if (clip) clip.style.clipPath = inset;
+  const ghost = $(ghostId);
+  if (ghost) ghost.style.clipPath = inset;
   const txt = $(textId);
-  if (txt) {
-    txt.textContent = `${Math.round(c)} / ${Math.round(m)}`;
-  }
+  if (txt) txt.textContent = `${Math.round(c)} / ${Math.round(m)}`;
 }
 
 function describeAttachDiagnostics(s) {
@@ -611,47 +726,146 @@ function describeAttachDiagnostics(s) {
   const hasCode = Number.isFinite(code) && code > 0;
   if (!hasCode && !detail && !win32) return null;
   if (s.connected && s.inWorld && (!hasCode || code === 0)) return null;
-  // Hide routine idle "ProcessNotFound" when no detail/win32 error is reported
   if (code === 1 && !detail && !win32) return null;
-
   const labels = {
     1: t('未找到游戏进程', 'Game process not found'),
     2: t('进程快照枚举失败', 'Process snapshot failed'),
-    3: t('进程访问被拒绝 (请以管理员运行修改器)', 'OpenProcess access denied (run trainer as Administrator)'),
+    3: t('进程访问被拒绝 (请以管理员运行修改器)', 'OpenProcess access denied (run trainer as Admin)'),
     4: t('无法打开游戏进程', 'OpenProcess failed'),
-    5: t('进程句柄权限不足或被拦截', 'Process handle stripped or restricted'),
+    5: t('进程句柄权限不足或被拦截', 'Process handle restricted'),
     6: t('未找到游戏核心模块 (GameAssembly)', 'Game module not found'),
     7: t('运行时符号解析失败', 'Runtime resolve failed'),
     8: t('已附加进程，等待进入游戏世界', 'Attached, waiting to enter world'),
   };
-  const label = labels[code] || '';
   const parts = [];
-  if (detail) {
-    parts.push(detail);
-  } else if (label) {
-    parts.push(label);
-  }
-  if (win32 > 0) {
-    parts.push(`Win32=${win32}`);
-  }
-  if (parts.length === 0) return null;
-  const isError = code === 2 || code === 3 || code === 4 || code === 5 || code === 6 || code === 7 || win32 > 0;
-  return { text: parts.join(' · '), isError };
+  if (detail) parts.push(detail);
+  else if (labels[code]) parts.push(labels[code]);
+  if (win32 > 0) parts.push(`Win32=${win32}`);
+  if (!parts.length) return null;
+  return { text: parts.join(' · '), isError: code >= 2 && code <= 7 || win32 > 0 };
 }
 
 function renderUpgradeControl() {
   const btn = $('btnFreeUpgrades');
+  if (!btn) return;
   const control = api.freeUpgradesControl;
   btn.disabled = !control.available;
   btn.setAttribute('aria-pressed', String(control.on));
   const label = btn.querySelector('.hint');
-  if (label.textContent !== control.hint) label.textContent = control.hint;
+  if (label && label.textContent !== control.hint) label.textContent = control.hint;
+}
+
+function renderQolToggles() {
+  const grid = $('qolTogglesGrid');
+  if (!grid) return;
+  const s = state.snapshot;
+  const qol = s?.qol || {};
+  const isSolo = s?.isSoloRealm !== false;
+  const soloBadge = $('soloRealmBadge');
+  if (soloBadge) {
+    soloBadge.textContent = s?.inWorld
+      ? (isSolo ? t('单人离线王国', 'Solo Offline') : t('联机王国 (受限)', 'Online Realm'))
+      : '—';
+    soloBadge.className = `badge ${s?.inWorld ? (isSolo ? 'badge-green' : 'badge-amber') : 'badge-muted'}`;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const def of QOL_TOGGLE_DEFS) {
+    const on = Boolean(qol[def.key] ?? s?.toggles?.[def.key]);
+    const avail = qol[def.availKey] !== undefined ? Boolean(qol[def.availKey]) : Boolean(s?.connected && s?.inWorld);
+    const blockedSolo = def.soloOnly && s?.inWorld && !isSolo;
+    const disabled = !on && (!avail || blockedSolo);
+    const btn = el('button', {
+      type: 'button',
+      className: `toggle-tile${def.danger ? ' is-danger' : ''}`,
+      'aria-pressed': on ? 'true' : 'false',
+      disabled,
+      title: getLang() === 'en' ? def.hintEn : def.hintZh,
+      onclick: () => {
+        const next = !on;
+        btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+        playSfx(next ? 'toggleOn' : 'toggleOff');
+        api.setQol({ [def.key]: next }).catch(() => {});
+      },
+    }, [
+      el('span', { className: 'toggle-text' }, [
+        getLang() === 'en' ? def.labelEn : def.labelZh,
+        el('span', { className: 'hint', textContent: getLang() === 'en' ? def.hintEn : def.hintZh }),
+      ]),
+      el('span', { className: 'switch-track' }, el('span', { className: 'switch-knob' })),
+    ]);
+    frag.appendChild(btn);
+  }
+  clearEl(grid);
+  grid.appendChild(frag);
+
+  // Speed multiplier row
+  const spdBtn = $('btnSpeedToggle');
+  const spdRange = $('rangeSpeedMult');
+  const spdVal = $('valSpeedMult');
+  if (spdBtn) {
+    const spdOn = Boolean(qol.speedMultEnabled);
+    spdBtn.setAttribute('aria-pressed', spdOn ? 'true' : 'false');
+    spdBtn.disabled = !spdOn && qol.speedMultAvailable === false;
+  }
+  if (spdRange && !state.dirtyInputs.has('rangeSpeedMult') && Number.isFinite(qol.speedMultiplier)) {
+    const m = clamp(qol.speedMultiplier, 1.0, 2.5);
+    spdRange.value = m.toFixed(1);
+    if (spdVal) spdVal.textContent = `${m.toFixed(1)}×`;
+  }
+}
+
+function renderCombatTelemetry() {
+  const s = state.snapshot;
+  const c = s?.combat || {};
+  const zone = s?.heroPosValid
+    ? ((getLang() === 'en' ? (c.activeZoneEn || s.heroZoneEn) : (c.activeZoneZh || s.heroZoneZh)) || '—')
+    : '—';
+  const zp = $('coreZonePill');
+  if (zp) zp.textContent = zone;
+  const tb = $('tmTickBadge');
+  if (tb) tb.textContent = `Tick ${c.simTick || s?.world?.simTick || '—'}`;
+
+  const fmt = (v, suffix = '', digits = 1) => Number.isFinite(Number(v)) ? `${Number(v).toFixed(digits)}${suffix}` : '—';
+  $('tmArmor').textContent = c.available ? fmt(c.armor, '', 0) : '—';
+  $('tmDmgRed').textContent = c.available ? `${t('减伤', 'DR')} ${fmt(Number(c.damageReduction) || 0, '%', 1)}` : '—';
+
+  const poiseMax = Number(c.maxPoise) || 0;
+  const poiseCur = Number(c.poise) || 0;
+  $('tmPoise').textContent = c.available && poiseMax > 0 ? `${poiseCur.toFixed(0)} / ${poiseMax.toFixed(0)}` : '—';
+  $('tmPoiseFill').style.width = poiseMax > 0 ? `${clamp((poiseCur / poiseMax) * 100, 0, 100)}%` : '0%';
+
+  const loadMax = Number(c.maxEquipLoad) || 0;
+  const loadCur = Number(c.equipLoad) || 0;
+  const loadPct = c.equipLoadRatio > 0 ? clamp(c.equipLoadRatio * 100, 0, 120) : (loadMax > 0 ? clamp((loadCur / loadMax) * 100, 0, 120) : 0);
+  $('tmLoad').textContent = c.available && loadMax > 0 ? `${loadCur.toFixed(1)} / ${loadMax.toFixed(1)}` : '—';
+  $('tmLoadFill').style.width = `${clamp(loadPct, 0, 100)}%`;
+
+  const wc = weightClassInfo(c.weightClassValid ? c.weightClass : -1);
+  const wb = $('tmWeightBadge');
+  if (wb) {
+    wb.textContent = c.weightClassValid ? (getLang() === 'en' ? wc.labelEn : wc.labelZh) : '—';
+    wb.className = `badge ${c.weightClassValid ? wc.cls : 'badge-muted'}`;
+  }
+
+  $('tmCrit').textContent = c.available ? fmt(c.critChancePct, '%', 1) : '—';
+  $('tmCritMult').textContent = c.available ? `${t('暴伤', 'DMG')} ×${fmt(c.critMultiplier, '', 2)}` : '—';
+  $('tmAtkSpd').textContent = c.available ? `×${fmt(c.attackSpeed, '', 2)}` : '—';
+  $('tmMoveSpd').textContent = c.available ? `${t('移速', 'Move')} ${fmt(c.moveSpeed, '', 1)} (${fmt(c.moveSpeedMult, '×', 2)})` : '—';
+  $('tmDamage').textContent = c.available ? fmt(c.damage, '', 0) : '—';
+  $('tmBonus').textContent = c.available ? `EXP ×${fmt(c.expMult, '', 2)} · Drop +${fmt(Number(c.itemDropBonus) || 0, '%', 0)}` : '—';
+
+  $('resPhys').textContent = c.available ? fmt(c.physicalArmor, '', 0) : '—';
+  $('resFire').textContent = c.available ? fmt(c.fireArmor, '', 0) : '—';
+  $('resIce').textContent = c.available ? fmt(c.iceArmor, '', 0) : '—';
+  $('resLight').textContent = c.available ? fmt(c.lightningArmor, '', 0) : '—';
+  $('resPlague').textContent = c.available ? fmt(c.plagueArmor, '', 0) : '—';
+  $('tmRealmDiff').textContent = c.available ? `${c.realmDifficulty ?? '—'}` : '—';
 }
 
 function renderVitalsAndToggles() {
   const s = state.snapshot;
   if (!s) return;
-
   const diagEl = $('attachDiagBanner');
   if (diagEl) {
     const diag = describeAttachDiagnostics(s);
@@ -659,27 +873,18 @@ function renderVitalsAndToggles() {
       diagEl.textContent = diag.text;
       diagEl.className = `attach-diag-banner${diag.isError ? ' is-error' : ''}`;
       diagEl.hidden = false;
-    } else {
-      diagEl.hidden = true;
-    }
+    } else diagEl.hidden = true;
   }
 
-  setVitalBar('barHpClip', 'valHp', s.hp, s.maxHp);
-  setVitalBar('barStaminaClip', 'valStamina', s.stamina, s.maxStamina);
-  setVitalBar('barFocusClip', 'valFocus', s.focus, s.maxFocus);
+  setVitalBar('barHpClip', 'barHpGhost', 'valHp', s.hp, s.maxHp);
+  setVitalBar('barStaminaClip', 'barStaminaGhost', 'valStamina', s.stamina, s.maxStamina);
+  setVitalBar('barFocusClip', 'barFocusGhost', 'valFocus', s.focus, s.maxFocus);
 
   const fb = $('frameBadge');
   if (fb) {
-    if (s.hasVerifiedFrame && s.hasPredictedFrame) {
-      fb.textContent = 'Verified + Predicted';
-      fb.className = 'badge badge-green';
-    } else if (s.hasVerifiedFrame) {
-      fb.textContent = 'Verified';
-      fb.className = 'badge badge-amber';
-    } else {
-      fb.textContent = s.inWorld ? 'No Frame' : t('未入世界', 'Not In World');
-      fb.className = 'badge badge-muted';
-    }
+    if (s.hasVerifiedFrame && s.hasPredictedFrame) { fb.textContent = 'V+P'; fb.className = 'badge badge-green'; }
+    else if (s.hasVerifiedFrame) { fb.textContent = 'Verified'; fb.className = 'badge badge-amber'; }
+    else { fb.textContent = s.inWorld ? 'No Frame' : t('未入世界', 'Not In World'); fb.className = 'badge badge-muted'; }
   }
 
   const toggles = s.toggles || {};
@@ -704,7 +909,9 @@ function renderVitalsAndToggles() {
     }
   }
 
-  // SSE can report a completed toggle on a vitals-only update.
+  renderQolToggles();
+  renderCombatTelemetry();
+
   if (s.lastActionSeq && s.lastActionSeq !== state.lastActionSeq) {
     state.lastActionSeq = s.lastActionSeq;
     if (s.lastActionMessage) {
@@ -712,20 +919,14 @@ function renderVitalsAndToggles() {
       showToast(s.lastActionMessage, s.lastActionSuccess !== false);
     }
   }
-
-  if (!state.dirtyInputs.has('inputLevel') && Number.isFinite(s.level) && s.level > 0) {
-    $('inputLevel').value = String(s.level);
-  }
-  if (!state.dirtyInputs.has('inputCerim') && s.hasCerimCore && Number.isFinite(s.cerimCoreCurrency)) {
-    $('inputCerim').value = String(s.cerimCoreCurrency);
-  }
+  if (!state.dirtyInputs.has('inputLevel') && Number.isFinite(s.level) && s.level > 0) $('inputLevel').value = String(s.level);
+  if (!state.dirtyInputs.has('inputCerim') && s.hasCerimCore && Number.isFinite(s.cerimCoreCurrency)) $('inputCerim').value = String(s.cerimCoreCurrency);
   $('valExp').textContent = `EXP: ${s.experience ?? '0'}`;
 }
 
 function findInsight(classId) {
   const arr = state.snapshot?.classInsights;
-  if (!Array.isArray(arr)) return null;
-  return arr.find((e) => Number(e.classId) === Number(classId)) || null;
+  return Array.isArray(arr) ? arr.find((e) => Number(e.classId) === Number(classId)) || null : null;
 }
 
 function renderClasses() {
@@ -736,32 +937,23 @@ function renderClasses() {
 
   const activeIcon = $('activeClassIcon');
   const activeIconUrl = classIconUrl(activeId, activeCls?.icon);
-  if (activeIconUrl) {
-    activeIcon.src = activeIconUrl;
-    activeIcon.hidden = false;
-  } else {
-    activeIcon.hidden = true;
-  }
+  if (activeIconUrl) { activeIcon.src = activeIconUrl; activeIcon.hidden = false; }
+  else activeIcon.hidden = true;
+
   $('activeClassName').textContent = activeCls
     ? `${classDisplayName(activeCls)} (${classFactionName(activeCls)})`
-    : activeId === 42
-      ? t('塞利姆 (42)', 'Cerim (42)')
-      : `ID ${activeId}`;
-  $('activeClassPts').textContent = activeIns
-    ? `${activeIns.currentPoints} / ${activeIns.totalPoints}`
-    : '—';
+    : activeId === 42 ? t('塞利姆 (42)', 'Cerim (42)') : `ID ${activeId}`;
+  $('activeClassPts').textContent = activeIns ? `${activeIns.currentPoints} / ${activeIns.totalPoints}` : '—';
 
   const listEl = $('classList');
-  const classes = api.classes.length > 0 ? api.classes : [];
-  if (classes.length === 0) {
+  if (!api.classes.length) {
     clearEl(listEl);
     listEl.appendChild(el('div', { className: 'hint', textContent: t('正在加载职业列表...', 'Loading classes...') }));
     return;
   }
 
-  // Build class rows cleanly
   const frag = document.createDocumentFragment();
-  for (const cls of classes) {
+  for (const cls of api.classes) {
     const ins = findInsight(cls.classId);
     const pts = ins ? ins.currentPoints : 0;
     const discovered = ins ? Boolean(ins.discovered) : false;
@@ -769,7 +961,7 @@ function renderClasses() {
     const isAct = Number(cls.classId) === activeId;
     const iconUrl = classIconUrl(cls.classId, cls.icon);
 
-    const row = el('button', {
+    frag.appendChild(el('button', {
       type: 'button',
       className: 'class-row',
       role: 'option',
@@ -777,48 +969,577 @@ function renderClasses() {
       onclick: () => {
         state.selectedClassId = cls.classId;
         state.dirtyInputs.delete('inputClassInsight');
-        $('inputClassInsight').value = String(ins ? ins.currentPoints : 0);
+        $('inputClassInsight').value = String(pts);
         renderClasses();
       },
     }, [
       iconUrl ? el('img', { className: 'class-crest-sm', src: iconUrl, alt: '', loading: 'lazy' }) : el('span', { className: 'class-crest-sm' }),
       el('div', { className: 'class-row-info' }, [
-        el('span', { className: 'class-row-name' }, [
-          isAct ? svgIcon('star', 'ui-svg ui-svg-sm') : null,
-          isAct ? ' ' : null,
-          classDisplayName(cls),
-        ]),
+        el('span', { className: 'class-row-name' }, [isAct ? svgIcon('star', 'ui-svg ui-svg-sm') : null, isAct ? ' ' : null, classDisplayName(cls)]),
         el('span', { className: 'class-row-sub', textContent: classFactionName(cls) }),
       ]),
-      el('span', {
-        className: `class-row-pts${discovered ? '' : ' undiscovered'}`,
-        textContent: discovered ? String(pts) : t('未解锁', 'Locked'),
-      }),
-    ]);
-    frag.appendChild(row);
+      el('span', { className: `class-row-pts${discovered ? '' : ' undiscovered'}`, textContent: discovered ? String(pts) : t('未解锁', 'Locked') }),
+    ]));
   }
   clearEl(listEl);
   listEl.appendChild(frag);
-
   const selCls = api.classesById.get(Number(state.selectedClassId));
-  $('selectedClassLabel').textContent = selCls
-    ? `${classDisplayName(selCls)} (#${selCls.classId})`
-    : `#${state.selectedClassId}`;
+  $('selectedClassLabel').textContent = selCls ? `${classDisplayName(selCls)} (#${selCls.classId})` : `#${state.selectedClassId}`;
 }
 
-// ---- Tab 1 Rendering: Currency, Categories, Bag Grid, Inspector, Spawner, Affixes ----
+// ---- TAB 2: FINLEY COMMAND CENTER, ISOLA SACRA MAP & WORLD STUDIO ----
+async function ensureFinleyAndWhisperCatalogs() {
+  const tasks = [];
+  if (!api.finleyCatalog) tasks.push(api.getFinleyCatalog().catch(() => null));
+  if (!api.whisperCatalog) tasks.push(api.getWhisperCatalog().catch(() => null));
+  if (!tasks.length) return;
+  await Promise.all(tasks);
+  renderFinleySpotOptions();
+  renderFinleyAndWorld();
+}
+
+function renderFinleySpotOptions() {
+  const sel = $('selectFinleySpot');
+  if (!sel) return;
+  const spots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
+  const roaming = spots.filter((sp) => sp.kind === 'roaming');
+  const prev = sel.value;
+  clearEl(sel);
+  for (const sp of roaming) {
+    const nm = getLang() === 'en' ? (sp.nameEn || sp.nameZh) : (sp.nameZh || sp.nameEn);
+    const rg = getLang() === 'en' ? (sp.regionEn || sp.regionZh) : (sp.regionZh || sp.regionEn);
+    sel.appendChild(el('option', { value: String(sp.index), textContent: `${nm} · ${rg}` }));
+  }
+  if (prev) sel.value = prev;
+  else if (state.snapshot?.finley?.activeSpotIndex >= 0) sel.value = String(state.snapshot.finley.activeSpotIndex);
+}
+
+function getLiveFinleyRemainingSec() {
+  const f = state.snapshot?.finley;
+  if (state.finleyCountdownCapturedAt > 0) {
+    const elapsed = (Date.now() - state.finleyCountdownCapturedAt) / 1000;
+    return Math.max(0, state.finleyCountdownBaseSec - elapsed);
+  }
+  if (Number.isFinite(f?.dailyResetSecondsRemaining) && f.dailyResetSecondsRemaining > 0) {
+    return f.dailyResetSecondsRemaining;
+  }
+  // Fallback local countdown to 07:00
+  const now = new Date();
+  const next = new Date(now);
+  next.setHours(7, 0, 0, 0);
+  if (next <= now) next.setDate(next.getDate() + 1);
+  return Math.max(0, Math.floor((next - now) / 1000));
+}
+
+function updateFinleyCountdownVisual() {
+  const arc = $('finleyCountdownArc');
+  const txt = $('finleyCountdownText');
+  if (!arc || !txt) return;
+  const rem = getLiveFinleyRemainingSec();
+  txt.textContent = formatCountdown(rem);
+  const circ = 2 * Math.PI * 56; // 351.86
+  const frac = clamp(rem / 86400, 0, 1);
+  arc.style.strokeDashoffset = String(circ * (1 - frac));
+  arc.classList.toggle('is-urgent', rem < 60);
+}
+
+function renderTimeAndWeatherChips() {
+  const timeWrap = $('timePresetChips');
+  if (timeWrap) {
+    const frag = document.createDocumentFragment();
+    for (const tp of TIME_PRESETS) {
+      const ico = spriteUrl(tp.sprite);
+      frag.appendChild(el('button', {
+        type: 'button',
+        className: 'time-chip',
+        dataset: { preset: tp.id },
+        'aria-pressed': 'false',
+        onclick: () => {
+          playSfx('tap');
+          api.setWorldTime({ preset: tp.id }).catch(() => {});
+        },
+      }, [
+        ico ? el('img', { src: ico, alt: '' }) : null,
+        getLang() === 'en' ? tp.labelEn : tp.labelZh,
+      ]));
+    }
+    clearEl(timeWrap);
+    timeWrap.appendChild(frag);
+  }
+
+  const wWrap = $('weatherPresetChips');
+  if (wWrap) {
+    const frag = document.createDocumentFragment();
+    for (const wp of WEATHER_PRESETS) {
+      frag.appendChild(el('button', {
+        type: 'button',
+        className: 'weather-chip',
+        dataset: { wpreset: String(wp.id) },
+        'aria-pressed': 'false',
+        onclick: () => {
+          playSfx('tap');
+          api.setWorldWeather({ preset: wp.id }).catch(() => {});
+          const block = $('wsWeatherBlock');
+          if (block) block.style.background = `linear-gradient(135deg, ${wp.tint}, rgba(20, 18, 16, 0.85))`;
+        },
+      }, getLang() === 'en' ? wp.labelEn : wp.labelZh));
+    }
+    clearEl(wWrap);
+    wWrap.appendChild(frag);
+  }
+}
+
+function renderFinleyAndWorld() {
+  const s = state.snapshot;
+  const f = s?.finley || {};
+  const catSpots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
+  const activeSpot = catSpots.find((sp) => Number(sp.index) === Number(f.activeSpotIndex)) || null;
+
+  const stInfo = finleyStateLabel(f.state);
+  const stBadge = $('finleyStateBadge');
+  if (stBadge) {
+    stBadge.textContent = getLang() === 'en' ? stInfo.en : stInfo.zh;
+    stBadge.className = `badge ${stInfo.cls}`;
+  }
+
+  $('finleySpotName').textContent = activeSpot
+    ? (getLang() === 'en' ? activeSpot.nameEn : activeSpot.nameZh)
+    : (f.activeSpotIndex >= 0 ? `Spot #${f.activeSpotIndex}` : t('未检测到点位', 'No Active Spot'));
+  $('finleySpotRegion').textContent = activeSpot
+    ? (getLang() === 'en' ? activeSpot.regionEn : activeSpot.regionZh)
+    : (getLang() === 'en' ? (f.statusNoteEn || 'Waiting for world data…') : (f.statusNoteZh || '等待游戏世界数据…'));
+  $('finleyLandmarkTip').textContent = activeSpot
+    ? (getLang() === 'en' ? (activeSpot.landmarkTipEn || '') : (activeSpot.landmarkTipZh || ''))
+    : '';
+
+  const distVal = Number(f.distanceToHero ?? f.distance);
+  const bearing = compassBearing(f.dx, f.dz);
+  $('finleyDistPill').textContent = Number.isFinite(distVal) && distVal > 0
+    ? `${bearing.arrow} ${distVal.toFixed(0)}m · ${bearing.label}`
+    : '—';
+  $('finleyClockSource').textContent = f.timerIsLocalClock
+    ? t('本地 07:00 推算', 'Local 07:00 est.')
+    : t('王国时钟 07:00', 'Realm reset 07:00');
+
+  updateFinleyCountdownVisual();
+
+  const btnRestock = $('btnFinleyRestock');
+  if (btnRestock) btnRestock.disabled = !(f.canRestock || s?.vendorsCanRestock || s?.inWorld);
+  const btnTp = $('btnFinleyTeleport');
+  if (btnTp) btnTp.disabled = !f.canTeleportTo;
+  const btnRel = $('btnFinleyRelocate');
+  if (btnRel) btnRel.disabled = !f.canRelocate;
+  const capHint = $('finleyCapHint');
+  if (capHint) {
+    const notes = [];
+    if (!f.canRelocate) notes.push(t('切点受限', 'Relocate N/A'));
+    if (!f.canTeleportTo) notes.push(t('传送受限', 'Teleport N/A'));
+    if (f.liveStockReadOnly) notes.push(t('库存只读', 'Stock read-only'));
+    capHint.textContent = notes.join(' · ');
+  }
+
+  // Render Barter Offers Shelf
+  renderFinleyOffers();
+
+  // Render Underground/Interior Inset Chips
+  renderMapInsetChips();
+
+  // World Control Studio
+  const rt = s?.realmTime || {};
+  const hour = Number.isFinite(rt.hourOfDay) ? rt.hourOfDay : (Number.isFinite(rt.normalizedTime) ? rt.normalizedTime * 24 : 12);
+  $('valRealmTime').textContent = rt.available ? formatHourHHMM(hour) : '--:--';
+  $('valTimePhase').textContent = (getLang() === 'en' ? rt.phaseEn : rt.phaseZh) || '—';
+  const rHour = $('rangeRealmHour');
+  if (rHour && !state.dirtyInputs.has('rangeRealmHour')) rHour.value = String(hour);
+  const pBtn = $('btnTimePause');
+  if (pBtn) {
+    pBtn.setAttribute('aria-pressed', rt.paused ? 'true' : 'false');
+    pBtn.textContent = rt.paused ? t('恢复', 'Resume') : t('暂停', 'Pause');
+    pBtn.disabled = !rt.writable;
+  }
+  for (const ch of document.querySelectorAll('#timePresetChips .time-chip')) {
+    const pid = ch.dataset.preset;
+    const isNear = (pid === 'dawn' && hour >= 4 && hour < 9) ||
+                   (pid === 'noon' && hour >= 9 && hour < 16) ||
+                   (pid === 'dusk' && hour >= 16 && hour < 20) ||
+                   (pid === 'night' && (hour >= 20 || hour < 4));
+    ch.setAttribute('aria-pressed', isNear ? 'true' : 'false');
+    ch.disabled = !rt.writable && s?.inWorld && !s?.demoMode;
+  }
+
+  const w = s?.weather || {};
+  $('valWeatherPreset').textContent = (getLang() === 'en' ? w.presetNameEn : w.presetNameZh) || '—';
+  const wDyn = $('btnWeatherDynamic');
+  if (wDyn) {
+    wDyn.setAttribute('aria-pressed', w.dynamicEnabled ? 'true' : 'false');
+    wDyn.disabled = !w.writable && s?.inWorld && !s?.demoMode;
+  }
+  for (const ch of document.querySelectorAll('#weatherPresetChips .weather-chip')) {
+    const wp = WEATHER_PRESETS[Number(ch.dataset.wpreset)];
+    const active = wp && (
+      (w.presetNameEn || '').toLowerCase().includes(wp.key) ||
+      (w.presetNameZh || '').includes(wp.labelZh.slice(0, 2))
+    );
+    ch.setAttribute('aria-pressed', active ? 'true' : 'false');
+    ch.disabled = !w.writable && s?.inWorld && !s?.demoMode;
+  }
+
+  const plague = s?.pestilence || {};
+  const pLvl = Number(plague.globalPlagueLevelExact ?? plague.globalPlagueLevel) || 0;
+  $('valPlagueLevel').textContent = plague.available ? `Lv.${pLvl.toFixed(1)}` : 'Lv.—';
+  $('plagueGaugeFill').style.width = `${clamp((pLvl / 10) * 100, 0, 100)}%`;
+  const pz = (getLang() === 'en' ? plague.zoneEn : plague.zoneZh) || '';
+  $('valPlagueZone').textContent = plague.active
+    ? `${pz || t('瘟疫爆发中', 'Outbreak active')} · ${Math.round(Number(plague.corruptionPct) || 0)}%`
+    : t('当前无活跃瘟疫爆发', 'No active outbreak');
+
+  // Danos Projects
+  const danos = Array.isArray(s?.danosProjects) ? s.danosProjects : [];
+  const activeDanos = danos.filter((d) => !d.completed);
+  $('danosStatusText').textContent = activeDanos.length > 0
+    ? `${activeDanos.length} ${t('项进行中', 'in progress')}: ${getLang() === 'en' ? activeDanos[0].nameEn : activeDanos[0].nameZh}`
+    : (danos.length > 0 ? t('全部工程已完成', 'All projects complete') : t('暂无建造工程', 'No active projects'));
+  $('btnDanosFinish').disabled = !s?.danosCanInstantFinish && activeDanos.length === 0;
+}
+
+function renderFinleyOffers() {
+  const listEl = $('finleyOffersList');
+  if (!listEl) return;
+  const catOffers = Array.isArray(api.finleyCatalog?.offers) ? api.finleyCatalog.offers : [];
+  const liveMap = new Map();
+  if (Array.isArray(state.snapshot?.finley?.offers)) {
+    for (const lo of state.snapshot.finley.offers) liveMap.set(String(lo.offerGuid), lo);
+  }
+  const filtered = catOffers.filter((o) => {
+    if (state.finleyOfferFilter === 'fixed') return o.isFixed;
+    if (state.finleyOfferFilter === 'rotating') return !o.isFixed;
+    return true;
+  });
+
+  clearEl(listEl);
+  if (!filtered.length) {
+    listEl.appendChild(el('div', { className: 'hint', style: { padding: '16px', textAlign: 'center' }, textContent: t('正在载入芬利货架…', 'Loading Finley catalog…') }));
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const o of filtered) {
+    const live = liveMap.get(String(o.offerGuid));
+    const rewardUrl = itemIconUrl(o.rewardIcon);
+    const costUrl = itemIconUrl(o.costIcon);
+    const rewardName = getLang() === 'en' ? (o.rewardItemNameEn || o.rewardItemNameZh) : (o.rewardItemNameZh || o.rewardItemNameEn);
+    const costName = getLang() === 'en' ? (o.costItemNameEn || o.costItemNameZh) : (o.costItemNameZh || o.costItemNameEn);
+    const stockBadge = live
+      ? el('span', { className: `badge ${live.remainingStock > 0 ? 'badge-green' : 'badge-red'}`, textContent: `${live.remainingStock}` })
+      : null;
+
+    frag.appendChild(el('div', { className: 'offer-card' }, [
+      rewardUrl ? el('img', { className: 'offer-icon', src: rewardUrl, alt: '', loading: 'lazy' }) : el('span', { className: 'offer-icon' }),
+      el('div', { className: 'offer-main' }, [
+        el('div', { className: 'offer-name', textContent: `${rewardName} ×${o.rewardCount || 1}` }),
+        el('div', { className: 'offer-sub' }, [
+          el('span', { className: o.isFixed ? 'badge badge-gold' : 'badge badge-muted', textContent: o.isFixed ? t('常驻', 'Fixed') : t('轮换', 'Rot') }),
+          stockBadge,
+        ]),
+      ]),
+      el('div', { className: 'offer-cost', title: costName }, [
+        costUrl ? el('img', { className: 'offer-cost-ico', src: costUrl, alt: '', loading: 'lazy' }) : null,
+        `${o.costCount || 1}`,
+      ]),
+    ]));
+  }
+  listEl.appendChild(frag);
+}
+
+function renderMapInsetChips() {
+  const strip = $('mapInsetStrip');
+  if (!strip) return;
+  const chips = [];
+  const fSpots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
+  for (const sp of fSpots) {
+    if (sp.isUnderground || sp.isInterior || !isOnSurfaceMap(sp.mapU, sp.mapV)) {
+      const active = Number(state.snapshot?.finley?.activeSpotIndex) === Number(sp.index);
+      chips.push(el('button', {
+        type: 'button',
+        className: `inset-chip is-finley`,
+        textContent: `${active ? '★ ' : ''}${getLang() === 'en' ? sp.nameEn : sp.nameZh}`,
+        onclick: () => openMapDetail({ type: 'finley', data: sp }),
+      }));
+    }
+  }
+  const wCat = Array.isArray(api.whisperCatalog?.whispers) ? api.whisperCatalog.whispers : [];
+  const wLive = new Map();
+  if (Array.isArray(state.snapshot?.whispers)) {
+    for (const lw of state.snapshot.whispers) wLive.set(Number(lw.catalogIndex), lw);
+  }
+  for (const w of wCat) {
+    if (w.isUnderground || w.isInterior || !isOnSurfaceMap(w.mapU, w.mapV)) {
+      const live = wLive.get(Number(w.catalogIndex));
+      chips.push(el('button', {
+        type: 'button',
+        className: `inset-chip${live?.unlocked ? ' is-unlocked' : ''}`,
+        textContent: getLang() === 'en' ? w.nameEn : w.nameZh,
+        onclick: () => openMapDetail({ type: 'whisper', data: w, live }),
+      }));
+    }
+  }
+  clearEl(strip);
+  if (!chips.length) strip.appendChild(el('span', { className: 'hint', textContent: '—' }));
+  else chips.forEach((c) => strip.appendChild(c));
+}
+
+function openMapDetail(pin) {
+  state.mapSelectedPin = pin;
+  const card = $('mapDetailCard');
+  if (!card || !pin) return;
+  const d = pin.data || {};
+  const isFin = pin.type === 'finley';
+  $('mapDetailTitle').textContent = isFin
+    ? `${t('芬利', 'Finley')} · ${getLang() === 'en' ? d.nameEn : d.nameZh}`
+    : `${t('低语', 'Whisper')} · ${getLang() === 'en' ? d.nameEn : d.nameZh}`;
+  $('mapDetailMeta').textContent = `${getLang() === 'en' ? (d.regionEn || '') : (d.regionZh || '')}${d.isUnderground ? ' · ' + t('地下', 'Underground') : ''}${d.isInterior ? ' · ' + t('室内', 'Interior') : ''}`;
+  $('mapDetailCoords').textContent = `X ${Number(d.x || 0).toFixed(1)} · Y ${Number(d.y || 0).toFixed(1)} · Z ${Number(d.z || 0).toFixed(1)}`;
+  const actions = $('mapDetailActions');
+  clearEl(actions);
+  if (isFin) {
+    const canRel = Boolean(state.snapshot?.finley?.canRelocate && d.kind === 'roaming');
+    actions.appendChild(el('button', {
+      type: 'button', className: 'btn btn-xs btn-primary', textContent: t('切换至此点', 'Move Here'),
+      disabled: !canRel,
+      onclick: () => api.relocateFinley(d.index).catch(() => {}),
+    }));
+    actions.appendChild(el('button', {
+      type: 'button', className: 'btn btn-xs btn-tonal-gold', textContent: t('传送', 'Warp'),
+      disabled: !state.snapshot?.finley?.canTeleportTo,
+      onclick: () => api.teleportFinley().catch(() => {}),
+    }));
+  } else {
+    actions.appendChild(el('button', {
+      type: 'button', className: 'btn btn-xs btn-primary', textContent: t('传送低语', 'Warp Here'),
+      disabled: !state.snapshot?.whispersCanTeleport,
+      onclick: () => api.teleportWhisper(d.catalogIndex).catch(() => {}),
+    }));
+  }
+  actions.appendChild(el('button', {
+    type: 'button', className: 'btn btn-xs', textContent: t('复制坐标', 'Copy XZ'),
+    onclick: () => {
+      const txt = `${Number(d.x || 0).toFixed(1)}, ${Number(d.z || 0).toFixed(1)}`;
+      navigator.clipboard?.writeText(txt).then(() => showToast(`${t('已复制', 'Copied')}: ${txt}`, true)).catch(() => {});
+    },
+  }));
+  card.hidden = false;
+}
+
+// ---- Isola Sacra Interactive HTML5 Canvas Renderer ----
+function resizeIsolaCanvas() {
+  const wrap = $('isolaMapWrap');
+  const canvas = $('isolaMapCanvas');
+  if (!wrap || !canvas) return;
+  const r = wrap.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(r.width * dpr);
+  canvas.height = Math.round(r.height * dpr);
+}
+
+function getMapTransform(w, h) {
+  const baseSize = Math.min(w, h) * 0.96;
+  const drawn = baseSize * state.mapZoom;
+  const ox = (w - drawn) / 2 + state.mapPanX;
+  const oy = (h - drawn) / 2 + state.mapPanY;
+  return { ox, oy, size: drawn };
+}
+
+function drawIsolaMap(now) {
+  const canvas = $('isolaMapCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = canvas.width / dpr;
+  const h = canvas.height / dpr;
+  if (w < 10 || h < 10) return;
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  // Dark atmospheric backdrop
+  ctx.fillStyle = '#0f0e0d';
+  ctx.fillRect(0, 0, w, h);
+  if (mapImages.bg && mapImages.bg.complete && mapImages.bg.naturalWidth > 0) {
+    ctx.globalAlpha = 0.25;
+    ctx.drawImage(mapImages.bg, 0, 0, w, h);
+    ctx.globalAlpha = 1;
+  }
+
+  const { ox, oy, size } = getMapTransform(w, h);
+  const proj = api.finleyCatalog?.projection || ISOLA_MAP_PROJECTION;
+  const toXY = (u, v) => ({ sx: ox + u * size, sy: oy + v * size });
+
+  // Stitched Isola Sacra ortho map
+  if (mapImages.isola && mapImages.isola.complete && mapImages.isola.naturalWidth > 0) {
+    ctx.drawImage(mapImages.isola, ox, oy, size, size);
+  } else {
+    ctx.fillStyle = '#1d1b18';
+    ctx.fillRect(ox, oy, size, size);
+    ctx.fillStyle = '#8a8072';
+    ctx.font = '13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(t('Isola Sacra 地图加载中…', 'Loading Isola Sacra map…'), ox + size / 2, oy + size / 2);
+  }
+
+  // Plague overlay bloom
+  const plague = state.snapshot?.pestilence;
+  if (state.mapLayers.plague && plague?.active) {
+    const cx = ox + size * 0.52;
+    const cy = oy + size * 0.48;
+    const pulse = 0.14 + 0.05 * Math.sin(now / 700);
+    const grd = ctx.createRadialGradient(cx, cy, 10, cx, cy, size * 0.3);
+    grd.addColorStop(0, `rgba(184, 127, 214, ${pulse + 0.1})`);
+    grd.addColorStop(1, 'rgba(155, 89, 182, 0)');
+    ctx.fillStyle = grd;
+    ctx.fillRect(ox, oy, size, size);
+  }
+
+  // Hero breadcrumb trail
+  if (state.mapLayers.trail && state.heroTrail.length > 1) {
+    ctx.lineWidth = 2;
+    for (let i = 1; i < state.heroTrail.length; i++) {
+      const a = worldToMapUV(state.heroTrail[i - 1].x, state.heroTrail[i - 1].z, proj);
+      const b = worldToMapUV(state.heroTrail[i].x, state.heroTrail[i].z, proj);
+      if (!isOnSurfaceMap(a.u, a.v) || !isOnSurfaceMap(b.u, b.v)) continue;
+      const p1 = toXY(a.u, a.v);
+      const p2 = toXY(b.u, b.v);
+      const alpha = (i / state.heroTrail.length) * 0.6;
+      ctx.strokeStyle = `rgba(232, 224, 210, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.moveTo(p1.sx, p1.sy);
+      ctx.lineTo(p2.sx, p2.sy);
+      ctx.stroke();
+    }
+  }
+
+  const hits = [];
+
+  // Surface Whispers
+  if (state.mapLayers.whispers) {
+    const wCat = Array.isArray(api.whisperCatalog?.whispers) ? api.whisperCatalog.whispers : [];
+    const wLive = new Map();
+    if (Array.isArray(state.snapshot?.whispers)) {
+      for (const lw of state.snapshot.whispers) wLive.set(Number(lw.catalogIndex), lw);
+    }
+    for (const wp of wCat) {
+      if (wp.isUnderground || wp.isInterior || !isOnSurfaceMap(wp.mapU, wp.mapV)) continue;
+      const { sx, sy } = toXY(wp.mapU, wp.mapV);
+      const live = wLive.get(Number(wp.catalogIndex));
+      const unlocked = Boolean(live?.unlocked);
+      const isHover = state.mapHoveredPin?.type === 'whisper' && state.mapHoveredPin?.data?.catalogIndex === wp.catalogIndex;
+      const rad = isHover ? 9 : 6.5;
+
+      if (unlocked) {
+        ctx.fillStyle = 'rgba(118, 231, 206, 0.25)';
+        ctx.beginPath();
+        ctx.arc(sx, sy, rad + 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = unlocked ? '#76e7ce' : '#736a5f';
+      ctx.strokeStyle = unlocked ? '#0e2420' : '#181512';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(sx, sy, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      if (isHover) {
+        ctx.fillStyle = '#e8e0d2';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(getLang() === 'en' ? wp.nameEn : wp.nameZh, sx, sy - 12);
+      }
+      hits.push({ type: 'whisper', sx, sy, r: 11, data: wp, live });
+    }
+  }
+
+  // Finley 7 spots + active pulsing beacon
+  if (state.mapLayers.finley) {
+    const fSpots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
+    const activeIdx = Number(state.snapshot?.finley?.activeSpotIndex);
+    for (const sp of fSpots) {
+      if (sp.isUnderground || sp.isInterior || !isOnSurfaceMap(sp.mapU, sp.mapV)) continue;
+      const { sx, sy } = toXY(sp.mapU, sp.mapV);
+      const isActive = Number(sp.index) === activeIdx;
+      const isHover = state.mapHoveredPin?.type === 'finley' && state.mapHoveredPin?.data?.index === sp.index;
+
+      if (isActive) {
+        const phase = (now % 2200) / 2200;
+        const rPulse = 12 + phase * 22;
+        ctx.strokeStyle = `rgba(207, 166, 91, ${(1 - phase) * 0.75})`;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(sx, sy, rPulse, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      const pinSize = isActive ? 28 : (isHover ? 24 : 18);
+      const img = isActive ? mapImages.finleyPortraitPin : mapImages.finleyPin;
+      if (img && img.complete && img.naturalWidth > 0) {
+        ctx.globalAlpha = isActive ? 1 : 0.76;
+        ctx.drawImage(img, sx - pinSize / 2, sy - pinSize / 2, pinSize, pinSize);
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.fillStyle = isActive ? '#cfa65b' : '#8a8072';
+        ctx.beginPath();
+        ctx.arc(sx, sy, isActive ? 8 : 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (isActive || isHover) {
+        ctx.fillStyle = '#dfb96f';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(getLang() === 'en' ? sp.nameEn : sp.nameZh, sx, sy - pinSize / 2 - 4);
+      }
+      hits.push({ type: 'finley', sx, sy, r: isActive ? 16 : 12, data: sp });
+    }
+  }
+
+  // Hero position marker
+  if (state.snapshot?.heroPosValid) {
+    const hp = state.snapshot.heroPos;
+    const uv = worldToMapUV(hp.x, hp.z, proj);
+    if (isOnSurfaceMap(uv.u, uv.v)) {
+      const { sx, sy } = toXY(uv.u, uv.v);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#131211';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // Vignette edge frame
+  const vig = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.36, w / 2, h / 2, Math.max(w, h) * 0.72);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(10,9,8,0.45)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, w, h);
+
+  state.mapPins = hits;
+  ctx.restore();
+}
+
+// ---- TAB 3: Inventory, Affixes, Forge & Build Presets ----
 function renderCurrencyAndRecipes() {
   const s = state.snapshot;
   if (!s) return;
   const totalCopper = Math.max(0, Number(s.gold) || 0);
-  const g = Math.floor(totalCopper / 10000);
-  const sv = Math.floor((totalCopper % 10000) / 100);
-  const cp = totalCopper % 100;
-
   if (!state.dirtyInputs.has('currencySplit')) {
-    $('inputGold').value = String(g);
-    $('inputSilver').value = String(sv);
-    $('inputCopper').value = String(cp);
+    $('inputGold').value = String(Math.floor(totalCopper / 10000));
+    $('inputSilver').value = String(Math.floor((totalCopper % 10000) / 100));
+    $('inputCopper').value = String(totalCopper % 100);
   }
   if (!state.dirtyInputs.has('inputCrucible')) {
     $('inputCrucible').value = String(Math.max(0, Number(s.crucibleCurrency) || 0));
@@ -838,23 +1559,16 @@ function renderBagCategoryBar() {
   for (const tab of BAG_FILTER_TABS) {
     const active = tab.id === state.bagFilterId;
     const iconUrl = spriteUrl(active ? tab.spriteSelected : tab.sprite);
-    const btn = el('button', {
-      type: 'button',
-      className: 'bag-cat-btn',
-      'aria-pressed': active ? 'true' : 'false',
-      onclick: () => {
-        state.bagFilterId = tab.id;
-        renderBagCategoryBar();
-        renderBagGrid();
-      },
+    frag.appendChild(el('button', {
+      type: 'button', className: 'bag-cat-btn', 'aria-pressed': active ? 'true' : 'false',
+      onclick: () => { state.bagFilterId = tab.id; renderBagCategoryBar(); renderBagGrid(); },
     }, [
       el('span', { className: 'bag-cat-icon-wrap' }, [
         ringUrl ? el('img', { className: 'bag-cat-ring', src: ringUrl, alt: '', 'aria-hidden': 'true' }) : null,
         iconUrl ? el('img', { className: 'bag-cat-icon', src: iconUrl, alt: '', 'aria-hidden': 'true' }) : null,
       ]),
       el('span', { textContent: getLang() === 'en' ? tab.labelEn : tab.labelZh }),
-    ]);
-    frag.appendChild(btn);
+    ]));
   }
   clearEl(bar);
   bar.appendChild(frag);
@@ -864,41 +1578,25 @@ function renderBagGrid() {
   const grid = $('invGrid');
   const bag = Array.isArray(state.snapshot?.bagItems) ? state.snapshot.bagItems : [];
   const q = state.bagSearch.trim().toLowerCase();
-
   const filtered = bag.filter((bi) => {
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
-    const cat = meta ? meta.cat : 15;
-    if (!matchesBagFilter(cat, state.bagFilterId)) return false;
+    if (!matchesBagFilter(meta ? meta.cat : 15, state.bagFilterId)) return false;
     if (q) {
-      const zh = (meta?.nameZh || '').toLowerCase();
-      const en = (meta?.nameEn || '').toLowerCase();
-      const tag = (meta?.subTag || '').toLowerCase();
-      const g = String(bi.itemGuid);
-      if (!zh.includes(q) && !en.includes(q) && !tag.includes(q) && !g.includes(q)) {
-        return false;
-      }
+      const hay = `${meta?.nameZh || ''} ${meta?.nameEn || ''} ${meta?.subTag || ''} ${bi.itemGuid}`.toLowerCase();
+      if (!hay.includes(q)) return false;
     }
     return true;
   });
-
   $('bagCountBadge').textContent = `${filtered.length} / ${bag.length}`;
-
-  if (filtered.length === 0) {
+  if (!filtered.length) {
     clearEl(grid);
-    grid.appendChild(el('div', {
-      className: 'inv-empty',
-      textContent: bag.length === 0
-        ? t('背包为空或未进入游戏', 'Bag empty or not in world')
-        : t('无匹配物品', 'No matching items'),
-    }));
+    grid.appendChild(el('div', { className: 'inv-empty', textContent: bag.length === 0 ? t('背包为空或未进入游戏', 'Bag empty or not in world') : t('无匹配物品', 'No matching items') }));
     return;
   }
-
   const selFrameUrl = spriteUrl('SlotSelectedFrame');
   const eqBadgeUrl = spriteUrl('SlotEquippedBadge');
   const exaltUrl = spriteUrl('SlotExaltedIndicator');
   const frag = document.createDocumentFragment();
-
   for (const bi of filtered) {
     const key = bagRefKey(bi);
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
@@ -908,51 +1606,35 @@ function renderBagGrid() {
     const hasExalt = Array.isArray(bi.affixes) && bi.affixes.some((a) => (a.exaltStacks || 0) > 0);
     const stackable = isStackableCat(meta ? meta.cat : 15);
     const name = meta ? itemDisplayName(meta) : `#${String(bi.itemGuid).slice(-6)}`;
-
-    const slotBtn = el('button', {
+    frag.appendChild(el('button', {
       type: 'button',
-      className: 'inv-slot',
+      className: `inv-slot rar-${clamp(bi.rarity, 0, 3)}`,
       role: 'gridcell',
       title: `${name} (${rarityName(bi.rarity)}, Lv.${bi.level})`,
       'aria-selected': isSel ? 'true' : 'false',
       style: bgUrl ? { backgroundImage: `url("${bgUrl}")` } : {},
       onclick: () => {
-        const wasSelected = state.selectedBagRef === key;
+        const wasSel = state.selectedBagRef === key;
         state.selectedBagRef = key;
         syncDraftFromSelectedBagItem(true);
         renderBagGrid();
         renderInspector();
         renderActiveAffixes();
-        if (wasSelected && stackable) {
+        if (wasSel && stackable) {
           openQtyPopover(bi, meta);
         } else {
           closeQtyPopover();
         }
       },
-      ondblclick: () => {
-        if (stackable) openQtyPopover(bi, meta);
-      },
+      ondblclick: () => { if (stackable) openQtyPopover(bi, meta); },
     }, [
-      iconUrl
-        ? el('img', { className: 'inv-slot-icon', src: iconUrl, alt: name, loading: 'lazy' })
-        : el('span', { className: 'inv-slot-fallback', textContent: name }),
-      bi.equipped && eqBadgeUrl
-        ? el('img', { className: 'inv-slot-eq-badge', src: eqBadgeUrl, alt: t('已装备', 'Equipped') })
-        : null,
-      hasExalt && exaltUrl
-        ? el('img', { className: 'inv-slot-exalt', src: exaltUrl, alt: '' })
-        : null,
-      !stackable && bi.level
-        ? el('span', { className: 'inv-slot-lvl', textContent: `L${bi.level}` })
-        : null,
-      (stackable || bi.count > 1)
-        ? el('span', { className: 'inv-slot-count', textContent: String(bi.count || 1) })
-        : null,
-      selFrameUrl
-        ? el('img', { className: 'inv-slot-sel-frame', src: selFrameUrl, alt: '', 'aria-hidden': 'true' })
-        : null,
-    ]);
-    frag.appendChild(slotBtn);
+      iconUrl ? el('img', { className: 'inv-slot-icon', src: iconUrl, alt: name, loading: 'lazy' }) : el('span', { className: 'inv-slot-fallback', textContent: name }),
+      bi.equipped && eqBadgeUrl ? el('img', { className: 'inv-slot-eq-badge', src: eqBadgeUrl, alt: '' }) : null,
+      hasExalt && exaltUrl ? el('img', { className: 'inv-slot-exalt', src: exaltUrl, alt: '' }) : null,
+      !stackable && bi.level ? el('span', { className: 'inv-slot-lvl', textContent: `L${bi.level}` }) : null,
+      (stackable || bi.count > 1) ? el('span', { className: 'inv-slot-count', textContent: String(bi.count || 1) }) : null,
+      selFrameUrl ? el('img', { className: 'inv-slot-sel-frame', src: selFrameUrl, alt: '', 'aria-hidden': 'true' }) : null,
+    ]));
   }
   clearEl(grid);
   grid.appendChild(frag);
@@ -969,7 +1651,6 @@ function openQtyPopover(bi, meta) {
   $('qtyPopoverInput').focus();
   $('qtyPopoverInput').select();
 }
-
 function closeQtyPopover() {
   const wasOpen = !$('qtyPopover').hidden;
   state.popoverRef = null;
@@ -989,26 +1670,15 @@ function syncDraftFromSelectedBagItem(force = false) {
   if (state.draftForBagRef !== key) closeQtyPopover();
   if (!force && state.draftForBagRef === key) return;
   state.draftForBagRef = key;
-
   state.draftAffixes = Array.isArray(bi.affixes)
-    ? bi.affixes
-        .filter((a) => a && a.guid && String(a.guid) !== '0')
-        .map((a) => ({
-          guid: String(a.guid),
-          level: clamp(a.level || 1, 1, 10),
-          exaltStacks: clamp(a.exaltStacks || 0, 0, 3),
-        }))
+    ? bi.affixes.filter((a) => a && a.guid && String(a.guid) !== '0').map((a) => ({
+        guid: String(a.guid), level: clamp(a.level || 1, 1, 10), exaltStacks: clamp(a.exaltStacks || 0, 0, 3),
+      }))
     : [];
-  state.draftFacet =
-    bi.facet && bi.facet.guid && String(bi.facet.guid) !== '0'
-      ? {
-          guid: String(bi.facet.guid),
-          level: clamp(bi.facet.level || 1, 1, 10),
-          exaltStacks: clamp(bi.facet.exaltStacks || 0, 0, 3),
-        }
-      : null;
+  state.draftFacet = bi.facet && bi.facet.guid && String(bi.facet.guid) !== '0'
+    ? { guid: String(bi.facet.guid), level: clamp(bi.facet.level || 1, 1, 10), exaltStacks: clamp(bi.facet.exaltStacks || 0, 0, 3) }
+    : null;
   state.selectedDraftAffixIdx = state.draftAffixes.length > 0 ? 0 : -1;
-
   $('inputItemLevel').value = String(clamp(bi.level || 1, 1, 40));
   $('inputItemCount').value = String(clamp(bi.count || 1, 1, 9999));
   $('inputStoredPot').value = String(clamp(bi.storedPotential || 0, 0, 999));
@@ -1017,80 +1687,43 @@ function syncDraftFromSelectedBagItem(force = false) {
 
 function renderInspector() {
   const bi = getSelectedBagItem();
-  const slotBox = $('inspectorSlot');
-  const iconEl = $('inspectorIcon');
-  const nameEl = $('inspectorName');
-  const rarBadge = $('inspectorRarityBadge');
-  const subEl = $('inspectorSub');
-  const metaEl = $('inspectorMeta');
-  const capNoteEl = $('inspectorCapNote');
-
-  const lvlIn = $('inputItemLevel');
-  const rarSel = $('selectItemRarity');
-  const cntIn = $('inputItemCount');
-  const btnStats = $('btnItemStatsApply');
-  const btnRepair = $('btnItemRepair');
-  const sockSel = $('selectPotSockets');
-  const lblSock = $('lblSockets');
-  const linkSel = $('selectFusionLinks');
-  const potIn = $('inputStoredPot');
-  const btnPot = $('btnPotentialApply');
+  const slotBox = $('inspectorSlot'), iconEl = $('inspectorIcon'), nameEl = $('inspectorName'), rarBadge = $('inspectorRarityBadge');
+  const subEl = $('inspectorSub'), metaEl = $('inspectorMeta'), capNoteEl = $('inspectorCapNote');
+  const lvlIn = $('inputItemLevel'), rarSel = $('selectItemRarity'), cntIn = $('inputItemCount');
+  const btnStats = $('btnItemStatsApply'), btnRepair = $('btnItemRepair');
+  const sockSel = $('selectPotSockets'), lblSock = $('lblSockets'), linkSel = $('selectFusionLinks'), potIn = $('inputStoredPot'), btnPot = $('btnPotentialApply');
 
   if (!bi) {
-    slotBox.style.backgroundImage = '';
-    iconEl.hidden = true;
+    slotBox.style.backgroundImage = ''; iconEl.hidden = true;
     nameEl.textContent = t('请从左侧背包选择物品', 'Select an item from the bag');
-    rarBadge.textContent = '—';
-    rarBadge.className = 'badge badge-muted';
-    subEl.textContent = '—';
-    metaEl.textContent = '—';
-    capNoteEl.textContent = '';
-    lvlIn.disabled = rarSel.disabled = cntIn.disabled = true;
-    btnStats.disabled = btnRepair.disabled = true;
+    rarBadge.textContent = '—'; rarBadge.className = 'badge badge-muted';
+    subEl.textContent = '—'; metaEl.textContent = '—'; capNoteEl.textContent = '';
+    lvlIn.disabled = rarSel.disabled = cntIn.disabled = btnStats.disabled = btnRepair.disabled = true;
     sockSel.disabled = linkSel.disabled = potIn.disabled = btnPot.disabled = true;
     return;
   }
-
   const meta = api.itemsByGuid.get(String(bi.itemGuid));
-  const cap = meta?.cap || {
-    potential: false,
-    links: false,
-    sockets: false,
-    maxRarity: -1,
-  };
+  const cap = meta?.cap || { potential: false, links: false, sockets: false, maxRarity: -1 };
   const stackable = isStackableCat(meta ? meta.cat : 15);
   const bgUrl = spriteUrl(rarityBgSprite(bi.rarity));
   slotBox.style.backgroundImage = bgUrl ? `url("${bgUrl}")` : '';
   const iconUrl = meta ? itemIconUrl(meta.icon) : '';
-  if (iconUrl) {
-    iconEl.src = iconUrl;
-    iconEl.hidden = false;
-  } else {
-    iconEl.hidden = true;
-  }
-
+  if (iconUrl) { iconEl.src = iconUrl; iconEl.hidden = false; } else iconEl.hidden = true;
   nameEl.textContent = meta ? itemDisplayName(meta) : String(bi.itemGuid);
   rarBadge.textContent = rarityName(bi.rarity);
   rarBadge.className = `badge rarity-${clamp(bi.rarity, 0, 3)}`;
   metaEl.textContent = `ref ${bi.refIndex}:${bi.refVersion}`;
-
   const parts = [];
   if (meta) parts.push(itemCatName(meta.cat));
   if (bi.equipped) parts.push(t('已装备', 'Equipped'));
   if (bi.hasDurability) parts.push(`${t('耐久', 'Dur')} ${bi.durability}/${bi.maxDurability}`);
   subEl.textContent = parts.join(' · ') || '—';
 
-  // Rebuild rarity options respecting cap.maxRarity
   const maxRar = cap.maxRarity !== undefined && cap.maxRarity >= 0 ? Number(cap.maxRarity) : 3;
   clearEl(rarSel);
-  for (let r = 0; r <= Math.min(3, maxRar); r++) {
-    rarSel.appendChild(el('option', { value: String(r), textContent: rarityName(r) }));
-  }
+  for (let r = 0; r <= Math.min(3, maxRar); r++) rarSel.appendChild(el('option', { value: String(r), textContent: rarityName(r) }));
   rarSel.value = String(Math.min(Number(bi.rarity) || 0, maxRar));
-
-  lvlIn.disabled = stackable;
-  rarSel.disabled = stackable || maxRar <= 0;
-  cntIn.disabled = !stackable;
+  lvlIn.disabled = stackable; rarSel.disabled = stackable || maxRar <= 0; cntIn.disabled = !stackable;
   btnStats.disabled = !state.snapshot?.writeAllowed;
   btnRepair.disabled = !state.snapshot?.writeAllowed || !bi.hasDurability;
 
@@ -1099,31 +1732,20 @@ function renderInspector() {
   clearEl(sockSel);
   if (!cap.sockets) {
     lblSock.textContent = t('宝石槽位 (不可用)', 'Sockets (N/A)');
-    sockSel.appendChild(el('option', { value: '0', textContent: '—' }));
-    sockSel.disabled = true;
-    notes.push(t('此物品不支持宝石槽位', 'Sockets unavailable'));
+    sockSel.appendChild(el('option', { value: '0', textContent: '—' })); sockSel.disabled = true;
   } else if (cap.potential) {
     const isWhite = Number(bi.rarity) === 0;
-    const minS = isWhite ? 1 : 0;
-    const maxS = isWhite ? 4 : 3;
+    const minS = isWhite ? 1 : 0, maxS = isWhite ? 4 : 3;
     lblSock.textContent = t(`潜能槽位 (${minS}–${maxS})`, `Potential Slots (${minS}–${maxS})`);
-    for (let s = minS; s <= maxS; s++) {
-      sockSel.appendChild(el('option', { value: String(s), textContent: String(s) }));
-    }
-    sockSel.value = String(clamp(bi.potentialGemSlots ?? minS, minS, maxS));
-    sockSel.disabled = false;
+    for (let s = minS; s <= maxS; s++) sockSel.appendChild(el('option', { value: String(s), textContent: String(s) }));
+    sockSel.value = String(clamp(bi.potentialGemSlots ?? minS, minS, maxS)); sockSel.disabled = false;
   } else {
     lblSock.textContent = t('额外槽位 (0–3)', 'Extra Slots (0–3)');
-    for (let s = 0; s <= 3; s++) {
-      sockSel.appendChild(el('option', { value: String(s), textContent: String(s) }));
-    }
-    sockSel.value = String(clamp(bi.extraGemSlots ?? 0, 0, 3));
-    sockSel.disabled = false;
-    notes.push(t('非潜能/独特装备：使用额外槽位', 'Non-potential/Unique: extra gem slots'));
+    for (let s = 0; s <= 3; s++) sockSel.appendChild(el('option', { value: String(s), textContent: String(s) }));
+    sockSel.value = String(clamp(bi.extraGemSlots ?? 0, 0, 3)); sockSel.disabled = false;
+    notes.push(t('非潜能/独特装备：使用额外槽位', 'Non-potential: extra gem slots'));
   }
-
-  const canLinks = Boolean(cap.potential && cap.links && Number(bi.rarity) === 0);
-  linkSel.disabled = !canLinks;
+  linkSel.disabled = !(cap.potential && cap.links && Number(bi.rarity) === 0);
   potIn.disabled = !cap.potential;
   btnPot.disabled = !state.snapshot?.writeAllowed || (!cap.sockets && !cap.potential);
 
@@ -1141,150 +1763,86 @@ function renderInspector() {
 function renderSpawnCatalog() {
   const listEl = $('spawnList');
   const q = state.spawnSearch.trim().toLowerCase();
-  const catFilter = state.spawnCat;
-
   const filtered = api.items.filter((it) => {
-    if (catFilter >= 0 && Number(it.cat) !== catFilter) return false;
-    if (q) {
-      const zh = (it.nameZh || '').toLowerCase();
-      const en = (it.nameEn || '').toLowerCase();
-      const tag = (it.subTag || '').toLowerCase();
-      if (!zh.includes(q) && !en.includes(q) && !tag.includes(q) && !String(it.guid).includes(q)) {
-        return false;
-      }
-    }
+    if (state.spawnCat >= 0 && Number(it.cat) !== state.spawnCat) return false;
+    if (q && !`${it.nameZh || ''} ${it.nameEn || ''} ${it.subTag || ''} ${it.guid}`.toLowerCase().includes(q)) return false;
     return true;
   });
-
   const shown = filtered.slice(0, state.spawnLimit);
-  $('spawnCountHint').textContent = t(
-    `显示 ${shown.length} / ${filtered.length} 件`,
-    `Showing ${shown.length} / ${filtered.length}`
-  );
-  const moreBtn = $('btnSpawnMore');
-  moreBtn.hidden = shown.length >= filtered.length;
-
+  $('spawnCountHint').textContent = t(`显示 ${shown.length} / ${filtered.length} 件`, `Showing ${shown.length} / ${filtered.length}`);
+  $('btnSpawnMore').hidden = shown.length >= filtered.length;
   const frag = document.createDocumentFragment();
   for (const it of shown) {
     const iconUrl = itemIconUrl(it.icon);
-    const isSel = state.selectedCatalogGuid === String(it.guid);
-    const row = el('button', {
-      type: 'button',
-      className: 'catalog-row',
-      role: 'option',
-      'aria-selected': isSel ? 'true' : 'false',
-      onclick: () => {
-        state.selectedCatalogGuid = String(it.guid);
-        renderSpawnCatalog();
-      },
+    frag.appendChild(el('button', {
+      type: 'button', className: 'catalog-row', role: 'option',
+      'aria-selected': state.selectedCatalogGuid === String(it.guid) ? 'true' : 'false',
+      onclick: () => { state.selectedCatalogGuid = String(it.guid); renderSpawnCatalog(); },
     }, [
-      iconUrl
-        ? el('img', { className: 'catalog-row-icon', src: iconUrl, alt: '', loading: 'lazy' })
-        : el('span', { className: 'catalog-row-icon' }),
+      iconUrl ? el('img', { className: 'catalog-row-icon', src: iconUrl, alt: '', loading: 'lazy' }) : el('span', { className: 'catalog-row-icon' }),
       el('div', { className: 'catalog-row-main' }, [
-        el('span', { className: 'catalog-row-name' }, [
-          it.isUnique ? el('img', { className: 'inline-badge-icon', src: spriteUrl('SlotExaltedIndicator'), alt: '' }) : null,
-          itemDisplayName(it),
-        ]),
-        el('span', {
-          className: 'catalog-row-meta',
-          textContent: `${itemCatName(it.cat)} · Lv.${it.dropLevel || 1}${it.subTag ? ` · ${it.subTag}` : ''}`,
-        }),
+        el('span', { className: 'catalog-row-name' }, [it.isUnique ? el('img', { className: 'inline-badge-icon', src: spriteUrl('SlotExaltedIndicator'), alt: '' }) : null, itemDisplayName(it)]),
+        el('span', { className: 'catalog-row-meta', textContent: `${itemCatName(it.cat)} · Lv.${it.dropLevel || 1}${it.subTag ? ` · ${it.subTag}` : ''}` }),
       ]),
       el('span', { className: 'hint mono', textContent: String(it.guid).slice(-6) }),
-    ]);
-    frag.appendChild(row);
+    ]));
   }
   clearEl(listEl);
   listEl.appendChild(frag);
 }
 
+function tierBadgeClass(level) {
+  if (level >= 9) return 'tier-gold';
+  if (level >= 6) return 'tier-plague';
+  return 'tier-blue';
+}
+
 function renderActiveAffixes() {
   const listEl = $('activeAffixList');
-  const countEl = $('affixSlotCount');
-  countEl.textContent = `${state.draftAffixes.length} / 6`;
-
+  $('affixSlotCount').textContent = `${state.draftAffixes.length} / 6`;
   const facetNameEl = $('facetName');
   if (state.draftFacet && state.draftFacet.guid && state.draftFacet.guid !== '0') {
     const fMeta = api.affixesByGuid.get(String(state.draftFacet.guid));
     facetNameEl.textContent = fMeta ? affixDisplayName(fMeta) : state.draftFacet.guid;
-  } else {
-    facetNameEl.textContent = t('无刻面', 'None');
-  }
+  } else facetNameEl.textContent = t('无刻面', 'None');
 
-  if (state.draftAffixes.length === 0) {
+  if (!state.draftAffixes.length) {
     clearEl(listEl);
-    listEl.appendChild(el('div', {
-      className: 'hint',
-      style: { padding: '12px', textAlign: 'center' },
-      textContent: t('当前无词条，请从下方词条库添加', 'No affixes — add from the library below'),
-    }));
+    listEl.appendChild(el('div', { className: 'hint', style: { padding: '12px', textAlign: 'center' }, textContent: t('当前无词条，请从下方词条库添加', 'No affixes — add from the library below') }));
     return;
   }
 
   const frag = document.createDocumentFragment();
   state.draftAffixes.forEach((af, idx) => {
     const meta = api.affixesByGuid.get(String(af.guid));
-    const isSel = idx === state.selectedDraftAffixIdx;
-    const row = el('div', {
-      className: `active-affix-row${isSel ? ' selected' : ''}`,
-      onclick: () => {
-        state.selectedDraftAffixIdx = idx;
-        renderActiveAffixes();
-      },
+    const stars = af.exaltStacks > 0 ? '★'.repeat(af.exaltStacks) : '';
+    frag.appendChild(el('div', {
+      className: `active-affix-row${idx === state.selectedDraftAffixIdx ? ' selected' : ''}`,
+      onclick: () => { state.selectedDraftAffixIdx = idx; renderActiveAffixes(); },
     }, [
       el('div', { className: 'truncate' }, [
-        el('span', {
-          className: 'badge badge-muted',
-          style: { marginRight: '5px', padding: '0 5px', fontSize: '10px' },
-          textContent: meta ? affixTypeName(meta.enchType) : '?',
-        }),
+        el('span', { className: `tier-pip ${tierBadgeClass(af.level)}`, textContent: `T${af.level}` }),
         el('span', { textContent: meta ? affixDisplayName(meta) : af.guid }),
+        stars ? el('span', { className: 'exalt-stars', textContent: stars }) : null,
       ]),
-      el('label', { className: 'affix-ctrl', onclick: (e) => e.stopPropagation() }, [
-        'T',
-        el('input', {
-          type: 'number',
-          className: 'input mono',
-          min: '1',
-          max: '10',
-          value: String(af.level),
-          onchange: (e) => {
-            af.level = clamp(e.target.value, 1, 10);
-            e.target.value = String(af.level);
-          },
-        }),
-      ]),
-      el('label', { className: 'affix-ctrl', onclick: (e) => e.stopPropagation() }, [
-        'Ex',
-        el('input', {
-          type: 'number',
-          className: 'input mono',
-          min: '0',
-          max: '3',
-          value: String(af.exaltStacks),
-          onchange: (e) => {
-            af.exaltStacks = clamp(e.target.value, 0, 3);
-            e.target.value = String(af.exaltStacks);
-          },
-        }),
-      ]),
+      el('label', { className: 'affix-ctrl', onclick: (e) => e.stopPropagation() }, ['T', el('input', {
+        type: 'number', className: 'input mono', min: '1', max: '10', value: String(af.level),
+        onchange: (e) => { af.level = clamp(e.target.value, 1, 10); renderActiveAffixes(); },
+      })]),
+      el('label', { className: 'affix-ctrl', onclick: (e) => e.stopPropagation() }, ['★', el('input', {
+        type: 'number', className: 'input mono', min: '0', max: '3', value: String(af.exaltStacks),
+        onchange: (e) => { af.exaltStacks = clamp(e.target.value, 0, 3); renderActiveAffixes(); },
+      })]),
       el('button', {
-        type: 'button',
-        className: 'btn btn-xs',
-        title: t('移除', 'Remove'),
-        'aria-label': t('移除', 'Remove'),
+        type: 'button', className: 'btn btn-xs', 'aria-label': t('移除', 'Remove'),
         onclick: (e) => {
           e.stopPropagation();
           state.draftAffixes.splice(idx, 1);
-          if (state.selectedDraftAffixIdx >= state.draftAffixes.length) {
-            state.selectedDraftAffixIdx = state.draftAffixes.length - 1;
-          }
+          if (state.selectedDraftAffixIdx >= state.draftAffixes.length) state.selectedDraftAffixIdx = state.draftAffixes.length - 1;
           renderActiveAffixes();
         },
       }, svgIcon('close', 'ui-svg ui-svg-sm')),
-    ]);
-    frag.appendChild(row);
+    ]));
   });
   clearEl(listEl);
   listEl.appendChild(frag);
@@ -1293,54 +1851,96 @@ function renderActiveAffixes() {
 function renderAffixCatalog() {
   const listEl = $('affixCatalogList');
   const q = state.affixSearch.trim().toLowerCase();
-  const typeFilter = state.affixType;
-
   const filtered = api.affixes.filter((af) => {
-    if (typeFilter >= 0 && Number(af.enchType) !== typeFilter) return false;
-    if (q) {
-      const zh = (af.nameZh || '').toLowerCase();
-      const en = (af.nameEn || '').toLowerCase();
-      const intName = (af.internalName || '').toLowerCase();
-      if (!zh.includes(q) && !en.includes(q) && !intName.includes(q) && !String(af.guid).includes(q)) {
-        return false;
-      }
-    }
+    if (state.affixType >= 0 && Number(af.enchType) !== state.affixType) return false;
+    if (q && !`${af.nameZh || ''} ${af.nameEn || ''} ${af.internalName || ''} ${af.guid}`.toLowerCase().includes(q)) return false;
     return true;
   });
-
   const shown = filtered.slice(0, state.affixLimit);
-  $('affixCatalogCount').textContent = t(
-    `显示 ${shown.length} / ${filtered.length} 条`,
-    `Showing ${shown.length} / ${filtered.length}`
-  );
+  $('affixCatalogCount').textContent = t(`显示 ${shown.length} / ${filtered.length} 条`, `Showing ${shown.length} / ${filtered.length}`);
   $('btnAffixMore').hidden = shown.length >= filtered.length;
-
   const frag = document.createDocumentFragment();
   for (const af of shown) {
-    const isSel = state.selectedCatalogAffixGuid === String(af.guid);
-    const row = el('button', {
-      type: 'button',
-      className: 'catalog-row',
-      role: 'option',
-      'aria-selected': isSel ? 'true' : 'false',
-      onclick: () => {
-        state.selectedCatalogAffixGuid = String(af.guid);
-        renderAffixCatalog();
-      },
+    frag.appendChild(el('button', {
+      type: 'button', className: 'catalog-row', role: 'option',
+      'aria-selected': state.selectedCatalogAffixGuid === String(af.guid) ? 'true' : 'false',
+      onclick: () => { state.selectedCatalogAffixGuid = String(af.guid); renderAffixCatalog(); },
     }, [
       el('span', { className: 'badge badge-muted', textContent: affixTypeName(af.enchType) }),
       el('div', { className: 'catalog-row-main' }, [
         el('span', { className: 'catalog-row-name', textContent: affixDisplayName(af) }),
         el('span', { className: 'catalog-row-meta', textContent: af.internalName || af.guid }),
       ]),
-    ]);
-    frag.appendChild(row);
+    ]));
   }
   clearEl(listEl);
   listEl.appendChild(frag);
 }
 
-// ---- Tab 2 Rendering: Nearby Shortcuts Radar ----
+// ---- Forge & Presets ----
+async function refreshPresets() {
+  try {
+    await api.getPresets();
+    renderPresetsList();
+  } catch { /* ignore */ }
+}
+
+function renderPresetsList() {
+  const listEl = $('presetsList');
+  if (!listEl) return;
+  const presets = Array.isArray(api.presets) ? api.presets : [];
+  clearEl(listEl);
+  if (!presets.length) {
+    listEl.appendChild(el('div', { className: 'hint', style: { padding: '14px', textAlign: 'center' }, textContent: t('暂无预设模板，连接电脑端后将自动载入', 'No presets loaded yet') }));
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const p of presets) {
+    const nm = getLang() === 'en' ? (p.nameEn || p.nameZh) : (p.nameZh || p.nameEn);
+    const desc = getLang() === 'en' ? (p.descEn || p.descZh || '') : (p.descZh || p.descEn || '');
+    const rarCls = `rarity-${clamp(p.rarity ?? 2, 0, 3)}`;
+    frag.appendChild(el('div', { className: 'preset-card' }, [
+      el('div', { className: 'preset-top' }, [
+        el('span', { className: 'preset-name', textContent: nm }),
+        el('span', { className: `badge ${rarCls}`, textContent: `${rarityName(p.rarity ?? 2)} · L${p.itemLevel || 40}` }),
+      ]),
+      desc ? el('div', { className: 'preset-desc', textContent: desc }) : null,
+      el('div', { className: 'preset-actions' }, [
+        el('button', {
+          type: 'button', className: 'btn btn-xs btn-primary', textContent: t('应用至所选物品', 'Forge Selected'),
+          onclick: async () => {
+            const bi = getSelectedBagItem();
+            if (!bi) { showToast(t('请先从左侧选择一件装备', 'Select a bag item first'), false); return; }
+            try {
+              await api.applyPreset({ id: p.id, refIndex: bi.refIndex, refVersion: bi.refVersion });
+              $('inspectorCard')?.classList.remove('shimmer');
+              void $('inspectorCard')?.offsetWidth;
+              $('inspectorCard')?.classList.add('shimmer');
+              showToast(t('预设锻造成功', 'Preset forged!'), true);
+            } catch { /* toast from api */ }
+          },
+        }),
+        el('button', {
+          type: 'button', className: 'btn btn-xs btn-tonal-gold', textContent: t('直接刷入', 'Grant New'),
+          onclick: () => api.applyPreset({ id: p.id }).then(() => showToast(t('已发放预设物品', 'Preset granted'), true)).catch(() => {}),
+        }),
+        !p.isBuiltin ? el('button', {
+          type: 'button', className: 'btn btn-xs btn-danger', textContent: t('删除', 'Delete'),
+          onclick: async () => {
+            try {
+              await api.deletePreset(p.id);
+              await refreshPresets();
+              showToast(t('已删除预设', 'Preset deleted'), true);
+            } catch { /* ignore */ }
+          },
+        }) : el('span', { className: 'badge badge-muted', textContent: t('官方内置', 'Built-in') }),
+      ]),
+    ]));
+  }
+  listEl.appendChild(frag);
+}
+
+// ---- TAB 4: Shortcuts & 2D Radar Compass ----
 function matchesShortcutType(kind, filterIdx) {
   const k = Number(kind);
   switch (Number(filterIdx)) {
@@ -1357,37 +1957,28 @@ function getFilteredShortcuts() {
   const list = Array.isArray(state.snapshot?.shortcuts) ? state.snapshot.shortcuts : [];
   const q = state.scSearch.trim().toLowerCase();
   const maxRad = Number(state.scRadius) || 0;
-
   return list.filter((sc) => {
     if (state.scCoreOnly && !sc.isCore) return false;
     if (state.scClosedOnly && sc.isOpen) return false;
     if (!matchesShortcutType(sc.kind, state.scType)) return false;
     if (maxRad > 0 && Number(sc.distance) > maxRad) return false;
-    if (q) {
-      const desc = `${sc.descZh || ''} ${sc.descEn || ''}`.toLowerCase();
-      const zone = `${sc.zoneZh || ''} ${sc.zoneEn || ''}`.toLowerCase();
-      const guid = String(sc.instanceGuid || '');
-      if (!desc.includes(q) && !zone.includes(q) && !guid.includes(q)) return false;
-    }
+    if (q && !`${sc.descZh || ''} ${sc.descEn || ''} ${sc.zoneZh || ''} ${sc.zoneEn || ''} ${sc.instanceGuid || ''}`.toLowerCase().includes(q)) return false;
     return true;
   });
 }
 
-function selectedShortcut(list) {
-  return list.find((sc) => `${sc.worldId}:${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}` === state.selectedShortcutKey);
-}
+function shortcutKey(sc) { return sc ? `${sc.worldId}:${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}` : ''; }
+function selectedShortcut(list) { return list.find((sc) => shortcutKey(sc) === state.selectedShortcutKey); }
 
 function renderShortcuts() {
   const s = state.snapshot;
   state.lastShortcutView = shortcutViewKey(s);
-  const zone = s?.heroPosValid
+  $('heroZoneText').textContent = s?.heroPosValid
     ? (getLang() === 'en' ? s.heroZoneEn : s.heroZoneZh) || t('未知区域', 'Unknown Zone')
     : t('位置未知', 'Pos N/A');
-  $('heroZoneText').textContent = zone;
   $('heroCoordsText').textContent = s?.heroPosValid
     ? `(${Number(s.heroPos.x).toFixed(1)}, ${Number(s.heroPos.y).toFixed(1)}, ${Number(s.heroPos.z).toFixed(1)})`
     : '(—, —, —)';
-
   const bridgeBadge = $('scBridgeBadge');
   bridgeBadge.textContent = s?.inWorld && !s.realmWriteAllowed ? t('只读', 'Read only')
     : s?.shortcutBridgeReady ? t('桥接就绪', 'Bridge Ready') : t('等待扫描...', 'Scanning...');
@@ -1401,85 +1992,162 @@ function renderShortcuts() {
   $('btnScCloseSel').disabled = !canUseShortcut(s, selected, 'close');
   $('btnScTriggerNearest').disabled = !filtered.some((sc) => !sc.isOpen && canUseShortcut(s, sc, 'open'));
   const closedCount = filtered.filter((x) => !x.isOpen && !x.isDisabled).length;
-  $('scSummaryText').textContent = t(
-    `匹配 ${filtered.length} / 总计 ${allList.length} 个捷径（未开启 ${closedCount}）`,
-    `Showing ${filtered.length} / ${allList.length} shortcuts (${closedCount} closed)`
-  );
+  $('scSummaryText').textContent = t(`匹配 ${filtered.length} / 总计 ${allList.length} 个捷径（未开启 ${closedCount}）`, `Showing ${filtered.length} / ${allList.length} (${closedCount} closed)`);
 
   const tbody = $('scTableBody');
   clearEl(tbody);
-  if (filtered.length === 0) {
-    tbody.appendChild(el('tr', {}, [
-      el('td', {
-        colSpan: '8',
-        style: { textAlign: 'center', padding: '28px', color: 'var(--text-muted)' },
-        textContent: t('当前筛选条件下无附近捷径', 'No shortcuts match current filters'),
-      }),
-    ]));
+  if (!filtered.length) {
+    tbody.appendChild(el('tr', {}, el('td', { colSpan: '8', style: { textAlign: 'center', padding: '26px', color: 'var(--text-muted-lift)' }, textContent: t('当前筛选条件下无附近捷径', 'No shortcuts match filters') })));
     return;
   }
-
   const frag = document.createDocumentFragment();
   for (const sc of filtered) {
-    const key = `${sc.worldId}:${sc.instanceGuid}:${sc.entityIndex}:${sc.entityVersion}`;
+    const key = shortcutKey(sc);
     const isSel = key === state.selectedShortcutKey;
     const desc = (getLang() === 'en' ? sc.descEn : sc.descZh) || shortcutKindLong(sc.kind);
-    const scZone = (getLang() === 'en' ? sc.zoneEn : sc.zoneZh) || '—';
-
     let statusText = sc.isOpen ? t('已开启', 'Open') : t('未开启', 'Closed');
     let statusClass = sc.isOpen ? 'badge-green' : 'badge-amber';
-    if (sc.isDisabled) {
-      statusText = t('不可用', 'Unavailable');
-      statusClass = 'badge-red';
-    } else if (sc.isOpen && sc.canOpen && sc.kind !== 10) {
-      statusText = t('待修复', 'Repair');
-      statusClass = 'badge-amber';
-    } else if (sc.isReusable) {
-      statusText = sc.isOpen ? t('已激活(复用)', 'On (Reuse)') : t('可交互(复用)', 'Ready (Reuse)');
-      statusClass = 'badge-gold';
-    }
+    if (sc.isDisabled) { statusText = t('不可用', 'Unavailable'); statusClass = 'badge-red'; }
+    else if (sc.isOpen && sc.canOpen && sc.kind !== 10) { statusText = t('待修复', 'Repair'); statusClass = 'badge-amber'; }
+    else if (sc.isReusable) { statusText = sc.isOpen ? t('已激活', 'On') : t('复用', 'Reuse'); statusClass = 'badge-gold'; }
 
-    const tr = el('tr', {
+    frag.appendChild(el('tr', {
       className: isSel ? 'selected' : '',
-      onclick: () => {
-        state.selectedShortcutKey = key;
-        renderShortcuts();
-      },
+      onclick: () => { state.selectedShortcutKey = key; renderShortcuts(); },
     }, [
       el('td', {}, el('span', { className: 'badge badge-muted', textContent: shortcutKindShort(sc.kind) })),
-      el('td', { className: 'sc-desc' }, [
-        !sc.isCore ? svgIcon('diamond', 'ui-svg ui-svg-sm') : null,
-        !sc.isCore ? ' ' : null,
-        desc,
-        sc.requiresKey ? ' ' : null,
-        sc.requiresKey ? svgIcon('key', 'ui-svg ui-svg-sm') : null,
-      ]),
-      el('td', { textContent: scZone }),
+      el('td', { className: 'sc-desc' }, [desc, sc.requiresKey ? ' ' : null, sc.requiresKey ? svgIcon('key', 'ui-svg ui-svg-sm') : null]),
+      el('td', { textContent: (getLang() === 'en' ? sc.zoneEn : sc.zoneZh) || '—' }),
       el('td', { className: 'mono', textContent: `${Number(sc.distance || 0).toFixed(1)}m` }),
       el('td', { textContent: compassDirection(sc.dx, sc.dz) }),
       el('td', { className: 'mono', textContent: formatHeightDelta(sc.dy) }),
       el('td', {}, el('span', { className: `badge ${statusClass}`, textContent: statusText })),
       el('td', {}, el('div', { className: 'sc-row-actions' }, [
         el('button', {
-          type: 'button',
-          className: 'btn btn-xs btn-primary',
-          textContent: sc.kind === 10 ? t('转动', 'Turn') :
-            sc.isOpen && sc.canOpen ? t('修复', 'Repair') : t('开启', 'Open'),
+          type: 'button', className: 'btn btn-xs btn-primary',
+          textContent: sc.kind === 10 ? t('转动', 'Turn') : (sc.isOpen && sc.canOpen ? t('修复', 'Repair') : t('开启', 'Open')),
           disabled: !canUseShortcut(s, sc, 'open'),
           onclick: (e) => { e.stopPropagation(); triggerShortcutItem(sc, 'open'); },
         }),
         el('button', {
-          type: 'button',
-          className: 'btn btn-xs',
+          type: 'button', className: 'btn btn-xs',
           textContent: sc.kind === 10 ? t('复位', 'Reset') : t('关闭', 'Close'),
           disabled: !canUseShortcut(s, sc, 'close'),
           onclick: (e) => { e.stopPropagation(); triggerShortcutItem(sc, 'close'); },
         }),
       ])),
-    ]);
-    frag.appendChild(tr);
+    ]));
   }
   tbody.appendChild(frag);
+}
+
+function drawRadarCompass(now) {
+  const canvas = $('radarCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const size = Math.round(canvas.getBoundingClientRect().width || 332);
+  if (canvas.width !== size * dpr) { canvas.width = size * dpr; canvas.height = size * dpr; }
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  const cx = size / 2, cy = size / 2, R = size * 0.45;
+  ctx.clearRect(0, 0, size, size);
+
+  // Dark slate circular disc
+  const bg = ctx.createRadialGradient(cx, cy, 4, cx, cy, R);
+  bg.addColorStop(0, '#1e1b17');
+  bg.addColorStop(1, '#100f0d');
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Concentric range rings
+  const maxRad = Number(state.scRadius) > 0 ? Number(state.scRadius) : 100;
+  ctx.strokeStyle = 'rgba(207, 166, 91, 0.16)';
+  ctx.lineWidth = 1;
+  [0.33, 0.66, 1.0].forEach((frac) => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * frac, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  // Crosshair & cardinal ticks
+  ctx.strokeStyle = 'rgba(232, 224, 210, 0.08)';
+  ctx.beginPath();
+  ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
+  ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
+  ctx.stroke();
+
+  ctx.fillStyle = '#8a8072';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('N', cx, cy - R + 10);
+  ctx.fillText('S', cx, cy + R - 10);
+  ctx.fillText('E', cx + R - 10, cy);
+  ctx.fillText('W', cx - R + 10, cy);
+
+  // Rotating phosphor-gold sweep wedge (1 rev / 6s)
+  const angle = ((now % 6000) / 6000) * Math.PI * 2 - Math.PI / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.arc(cx, cy, R, angle - 0.38, angle);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(207, 166, 91, 0.09)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(207, 166, 91, 0.32)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(angle) * R, cy + Math.sin(angle) * R);
+  ctx.stroke();
+  ctx.restore();
+
+  // Blips
+  const list = getFilteredShortcuts();
+  const blips = [];
+  for (const sc of list) {
+    const dx = Number(sc.dx) || 0, dz = Number(sc.dz) || 0;
+    const dist = Math.hypot(dx, dz);
+    const scale = Math.min(dist, maxRad) / maxRad;
+    const theta = Math.atan2(dx, dz); // N = +Z
+    const sx = cx + Math.sin(theta) * scale * (R - 14);
+    const sy = cy - Math.cos(theta) * scale * (R - 14);
+    const key = shortcutKey(sc);
+    const isSel = key === state.selectedShortcutKey;
+    const isHov = key === state.radarHoveredKey;
+    let color = '#e8b04b'; // closed
+    if (sc.isDisabled) color = '#c25a5a';
+    else if (sc.isReusable || sc.kind === 10) color = '#d8c07c';
+    else if (sc.isOpen) color = '#63ad77';
+
+    if (isSel || isHov) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 9, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(sx, sy, isSel ? 6 : 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    blips.push({ sx, sy, r: 10, key, sc });
+  }
+
+  // Hero center diamond
+  ctx.fillStyle = '#e8e0d2';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 6); ctx.lineTo(cx + 5, cy); ctx.lineTo(cx, cy + 6); ctx.lineTo(cx - 5, cy);
+  ctx.closePath();
+  ctx.fill();
+
+  state.radarBlips = blips;
+  ctx.restore();
 }
 
 async function triggerShortcutItem(sc, action = 'open') {
@@ -1487,36 +2155,27 @@ async function triggerShortcutItem(sc, action = 'open') {
   try {
     await api.triggerShortcut(sc, action);
     showToast(action === 'close' ? t('已发送关闭请求', 'Close requested') : t('已发送开启请求', 'Open requested'), true);
-  } catch {
-    // toast emitted by api
-  }
+  } catch { /* api toast */ }
 }
 
-// ---- Tab 3 Rendering: Updates & LAN ----
+// ---- TAB 5: Updates, Capabilities & Companion ----
 async function refreshUpdaterInfo() {
   try {
-    const [upd, info] = await Promise.all([
-      api.getUpdaterStatus().catch(() => null),
-      api.getInfo().catch(() => null),
-    ]);
+    const [upd, info] = await Promise.all([api.getUpdaterStatus().catch(() => null), api.getInfo().catch(() => null)]);
     if (upd) state.updaterStatus = upd;
     if (info) state.info = info;
     renderUpdatesAndLan();
-  } catch {
-    // ignore
-  }
+  } catch { /* ignore */ }
 }
 
 function renderUpdatesAndLan() {
   const upd = state.updaterStatus;
   if (upd) {
-    const tr = upd.trainer || {};
-    const zh = upd.zhPatch || {};
+    const tr = upd.trainer || {}, zh = upd.zhPatch || {};
     $('trainerVerBadge').textContent = `v${tr.localVersion || state.info?.version || '0.3.8'}`;
     $('updTrainerLocal').textContent = tr.localVersion || '—';
     $('updTrainerRemote').textContent = tr.remoteVersion || '—';
     $('updTrainerStatus').textContent = tr.statusMessage || (tr.updateAvailable ? t('有新版本可用', 'Update available') : t('已是最新', 'Up to date'));
-
     $('zhPatchBadge').textContent = zh.zhPatchDetected ? t('已安装', 'Installed') : t('未检测到', 'Not Found');
     $('zhPatchBadge').className = `badge ${zh.zhPatchDetected ? 'badge-green' : 'badge-muted'}`;
     $('updZhLocal').textContent = zh.localVersion || '—';
@@ -1524,48 +2183,184 @@ function renderUpdatesAndLan() {
     $('updGameDir').textContent = upd.detectedGameDir || '—';
     $('updZhStatus').textContent = zh.statusMessage || '—';
   }
-
   const info = state.info;
   if (info) {
     $('infoHost').textContent = info.hostName || '—';
     $('infoPort').textContent = info.port ? `${info.port} (auto)` : '—';
     $('infoMdns').textContent = info.mdnsService || (info.discoveryMode === 'mdns' ? '_nrfw-trainer._tcp.local.' : '—');
-    $('infoPinState').textContent = info.pinRequired
-      ? t('已启用 PIN 验证', 'PIN Required')
-      : t('未启用 PIN', 'No PIN');
+    $('infoPinState').textContent = info.pinRequired ? t('已启用 PIN 验证', 'PIN Required') : t('未启用 PIN', 'No PIN');
+    const caps = info.capabilities || {};
+    $('spriteCountBadge').textContent = `${caps.spriteCount || 124} sprites`;
+    const matrix = $('capsMatrix');
+    if (matrix) {
+      clearEl(matrix);
+      const flags = [
+        [t('F7 免费升级', 'F7 Free Upgrades'), caps.freeUpgradesAvailable],
+        [t('芬利/商人补货', 'Finley Restock'), caps.vendorsCanRestock || caps.finleyCanRestock],
+        [t('芬利换位', 'Finley Relocate'), caps.finleyCanRelocate],
+        [t('传送至芬利', 'Finley Warp'), caps.finleyCanTeleport],
+        [t('解锁低语', 'Whispers Unlock'), caps.whispersCanUnlockAll],
+        [t('低语传送', 'Whispers Warp'), caps.whispersCanTeleport],
+        [t('达诺斯完工', 'Danos Finish'), caps.danosCanInstantFinish],
+        [t('昼夜时间', 'Realm Time'), caps.realmTimeWritable],
+        [t('动态天气', 'Weather'), caps.weatherWritable],
+      ];
+      for (const [label, ok] of flags) {
+        matrix.appendChild(el('span', { className: `badge ${ok ? 'badge-green' : 'badge-muted'}`, textContent: `${ok ? '●' : '○'} ${label}` }));
+      }
+    }
 
-    const diagRow = $('updAttachDiagRow');
-    const diagVal = $('infoAttachDiag');
+    const diagRow = $('updAttachDiagRow'), diagVal = $('infoAttachDiag');
     if (diagRow && diagVal) {
       const diag = describeAttachDiagnostics(state.snapshot);
-      if (diag) {
-        diagVal.textContent = diag.text;
-        diagRow.hidden = false;
-      } else {
-        diagRow.hidden = true;
-      }
+      if (diag) { diagVal.textContent = diag.text; diagRow.hidden = false; }
+      else diagRow.hidden = true;
     }
-
     const epWrap = $('infoEndpoints');
     clearEl(epWrap);
-    const eps = Array.isArray(info.endpoints) && info.endpoints.length > 0
-      ? info.endpoints
-      : (Array.isArray(info.lanIps) ? info.lanIps.map((ip) => ({ ip, adapterName: '', kind: 'lan' })) : []);
-    if (eps.length === 0) {
-      epWrap.appendChild(el('div', { className: 'hint', textContent: '—' }));
-    } else {
-      for (const ep of eps) {
-        const kind = String(ep.kind || 'other').toLowerCase();
-        const kindLabel = kind === 'vpn' ? 'VPN' : kind === 'lan' ? 'LAN' : 'OTHER';
-        const kindCls = kind === 'vpn' ? 'badge-vpn' : kind === 'lan' ? 'badge-lan' : 'badge-muted';
-        epWrap.appendChild(el('div', { className: 'endpoint-row' }, [
-          el('span', { className: `badge ${kindCls}`, textContent: kindLabel }),
-          el('span', { className: 'endpoint-ip', textContent: String(ep.ip || '') }),
-          el('span', { className: 'endpoint-adapter', textContent: String(ep.adapterName || '') }),
-        ]));
-      }
+    const eps = Array.isArray(info.endpoints) && info.endpoints.length ? info.endpoints : (Array.isArray(info.lanIps) ? info.lanIps.map((ip) => ({ ip, kind: 'lan' })) : []);
+    if (!eps.length) epWrap.appendChild(el('div', { className: 'hint', textContent: '—' }));
+    else for (const ep of eps) {
+      const kind = String(ep.kind || 'other').toLowerCase();
+      epWrap.appendChild(el('div', { className: 'endpoint-row' }, [
+        el('span', { className: `badge ${kind === 'vpn' ? 'badge-vpn' : kind === 'lan' ? 'badge-lan' : 'badge-muted'}`, textContent: kind.toUpperCase() }),
+        el('span', { className: 'endpoint-ip', textContent: String(ep.ip || '') }),
+        el('span', { className: 'endpoint-adapter', textContent: String(ep.adapterName || '') }),
+      ]));
     }
   }
+}
+
+// ---- Ctrl+K Command Palette ----
+function buildCommandList() {
+  const cmds = [];
+  const add = (group, title, sub, badge, searchKeys, run) => {
+    cmds.push({ group, title, sub, badge, search: `${title} ${sub} ${searchKeys}`.toLowerCase(), run });
+  };
+
+  // Tabs
+  const gTabs = t('页面导航', 'Navigation');
+  add(gTabs, t('核心与职业', 'Core & Combat'), 'Ctrl+1', 'TAB 1', 'core stats combat class 职业 遥测', () => switchTab('core'));
+  add(gTabs, t('芬利与世界', 'Finley & World'), 'Ctrl+2', 'TAB 2', 'finley map world weather time 芬利 地图 天气 时间', () => switchTab('finley'));
+  add(gTabs, t('物品与锻造', 'Inventory & Forge'), 'Ctrl+3', 'TAB 3', 'items bag affix forge preset 物品 词条 锻造 预设', () => switchTab('items'));
+  add(gTabs, t('捷径与雷达', 'Shortcuts & Radar'), 'Ctrl+4', 'TAB 4', 'shortcuts radar compass 捷径 雷达', () => switchTab('shortcuts'));
+  add(gTabs, t('升级与伴侣', 'Updates & Companion'), 'Ctrl+5', 'TAB 5', 'updates lan pin zh 升级 连接 汉化', () => switchTab('updates'));
+
+  // Quick Actions
+  const gAct = t('常用指令', 'Quick Actions');
+  add(gAct, t('全部商人立即补货 (芬利)', 'Restock Finley & All Vendors'), t('立即刷新芬利与全城商人库存', 'Refresh Finley & town vendor stock now'), 'ACTION', 'restock finley vendor 补货', () => api.restockVendors().catch(() => {}));
+  add(gAct, t('完成达诺斯建造工程', 'Finish Danos Projects'), t('立即完成进行中的达诺斯建造项目', 'Complete active Danos build projects'), 'ACTION', 'danos build 完成 工程', () => api.finishDanos().catch(() => {}));
+  add(gAct, t('解锁全部低语传送点', 'Unlock All Whispers'), t('批量解锁全部活跃低语传送点', 'Unlock all active Whisper fast-travel nodes'), 'ACTION', 'unlock whisper 低语 全开', () => api.unlockAllWhispers().catch(() => {}));
+  add(gAct, t('F9 汉化补丁热重载', 'F9 Hot-Reload Zh-Patch'), t('向运行中的游戏发送 F9 热重载', 'Send F9 hot-reload to running game'), 'F9', 'zh patch reload 汉化 热重载', () => api.hotReloadZhPatch().catch(() => {}));
+  add(gAct, t('切换界面语言 (中文 / EN)', 'Toggle Language (ZH / EN)'), '', 'LANG', 'lang english chinese 语言 中英文', () => $('btnLang').click());
+  for (const tp of TIME_PRESETS) {
+    add(gAct, `${t('时间', 'Time')} → ${getLang() === 'en' ? tp.labelEn : tp.labelZh}`, `${tp.hour}:00`, 'TIME', `time ${tp.id} ${tp.labelZh} 时间 昼夜`, () => api.setWorldTime({ preset: tp.id }).catch(() => {}));
+  }
+  for (const wp of WEATHER_PRESETS) {
+    add(gAct, `${t('天气', 'Weather')} → ${getLang() === 'en' ? wp.labelEn : wp.labelZh}`, wp.key, 'WEATHER', `weather ${wp.key} ${wp.labelZh} 天气`, () => api.setWorldWeather({ preset: wp.id }).catch(() => {}));
+  }
+
+  // Toggles
+  const gTg = t('核心开关 & QoL', 'Toggles & QoL');
+  const coreToggles = [
+    ['lockHp', 'F1', t('实时锁血', 'Lock HP')],
+    ['lockStamina', 'F2', t('实时锁体力', 'Lock Stamina')],
+    ['infiniteFocus', 'F3', t('无限专注', 'Infinite Focus')],
+    ['invincible', 'F4', t('无敌防死', 'Invincible')],
+    ['invisible', 'F5', t('隐身模式', 'Invisibility')],
+    ['infiniteDurability', 'F6', t('无限耐久', 'Inf Durability')],
+  ];
+  for (const [k, hk, lbl] of coreToggles) {
+    const on = Boolean(state.snapshot?.toggles?.[k]);
+    add(gTg, `${lbl} (${on ? 'ON' : 'OFF'})`, hk, hk, `${k} ${lbl} ${hk}`, () => api.setToggles({ [k]: !on }).catch(() => {}));
+  }
+  for (const def of QOL_TOGGLE_DEFS) {
+    const on = Boolean(state.snapshot?.qol?.[def.key]);
+    add(gTg, `${getLang() === 'en' ? def.labelEn : def.labelZh} (${on ? 'ON' : 'OFF'})`, def.hintEn, 'QoL', `${def.key} ${def.labelZh} ${def.labelEn}`, () => api.setQol({ [def.key]: !on }).catch(() => {}));
+  }
+
+  // Finley spots & Whispers
+  const gMap = t('芬利点位与低语', 'Finley & Whispers');
+  for (const sp of (api.finleyCatalog?.spots || [])) {
+    if (sp.kind !== 'roaming') continue;
+    add(gMap, `${t('芬利', 'Finley')} · ${getLang() === 'en' ? sp.nameEn : sp.nameZh}`, getLang() === 'en' ? sp.regionEn : sp.regionZh, 'SPOT', `finley ${sp.nameZh} ${sp.nameEn} ${sp.regionZh}`, () => {
+      switchTab('finley');
+      openMapDetail({ type: 'finley', data: sp });
+    });
+  }
+  for (const w of (api.whisperCatalog?.whispers || [])) {
+    add(gMap, `${getLang() === 'en' ? w.nameEn : w.nameZh}`, getLang() === 'en' ? w.regionEn : w.regionZh, 'WHISPER', `whisper tp ${w.nameZh} ${w.nameEn} ${w.regionZh}`, () => {
+      switchTab('finley');
+      openMapDetail({ type: 'whisper', data: w });
+    });
+  }
+
+  // Build Presets
+  const gPre = t('配装预设', 'Build Presets');
+  for (const p of (api.presets || [])) {
+    add(gPre, getLang() === 'en' ? (p.nameEn || p.nameZh) : (p.nameZh || p.nameEn), getLang() === 'en' ? (p.descEn || '') : (p.descZh || ''), 'PRESET', `preset forge ${p.nameZh} ${p.nameEn}`, () => {
+      switchTab('items');
+      $('btnModeForge').click();
+    });
+  }
+
+  return cmds;
+}
+
+function renderCmdResults(query) {
+  const q = String(query || '').trim().toLowerCase();
+  const all = buildCommandList();
+  const matched = q ? all.filter((c) => q.split(/\s+/).every((tok) => c.search.includes(tok))) : all.slice(0, 26);
+  state.cmdItems = matched.slice(0, 32);
+  if (state.cmdActiveIdx >= state.cmdItems.length) state.cmdActiveIdx = 0;
+
+  const wrap = $('cmdResults');
+  clearEl(wrap);
+  if (!state.cmdItems.length) {
+    wrap.appendChild(el('div', { className: 'hint', style: { padding: '20px', textAlign: 'center' }, textContent: t('无匹配指令', 'No matching commands') }));
+    return;
+  }
+  let lastGroup = '';
+  state.cmdItems.forEach((item, idx) => {
+    if (item.group !== lastGroup) {
+      lastGroup = item.group;
+      wrap.appendChild(el('div', { className: 'cmd-group-label', textContent: item.group }));
+    }
+    wrap.appendChild(el('button', {
+      type: 'button',
+      className: `cmd-item${idx === state.cmdActiveIdx ? ' is-active' : ''}`,
+      role: 'option',
+      onclick: () => executeCmdAt(idx),
+    }, [
+      el('div', { className: 'cmd-item-left' }, [
+        el('span', { className: 'cmd-item-title', textContent: item.title }),
+        item.sub ? el('span', { className: 'cmd-item-sub', textContent: item.sub }) : null,
+      ]),
+      el('span', { className: 'cmd-item-badge mono', textContent: item.badge }),
+    ]));
+  });
+}
+
+function openCmdPalette() {
+  const dlg = $('cmdPalette');
+  if (!dlg) return;
+  if (!dlg.open) {
+    ensureFinleyAndWhisperCatalogs();
+    playSfx('sheetOpen', { haptic: false });
+    dlg.showModal();
+  }
+  state.cmdActiveIdx = 0;
+  $('cmdInput').value = '';
+  renderCmdResults('');
+  $('cmdInput').focus();
+}
+
+function executeCmdAt(idx) {
+  const item = state.cmdItems[idx];
+  if (!item) return;
+  $('cmdPalette').close();
+  playSfx('primary', { haptic: false });
+  item.run();
 }
 
 function renderAll() {
@@ -1578,60 +2373,74 @@ function renderAll() {
   renderActiveAffixes();
   renderSpawnCatalog();
   renderAffixCatalog();
+  renderPresetsList();
+  if (state.activeTab === 'finley') renderFinleyAndWorld();
   if (state.activeTab === 'shortcuts') renderShortcuts();
   if (state.activeTab === 'updates') renderUpdatesAndLan();
 }
 
-// ---- PIN Dialog (with closedby="any" fallback) ----
+// ---- Dialog Fallbacks ----
 function openPinDialog(errorMsg = '') {
   const dlg = $('pinDialog');
   $('inputPin').value = api.getPin();
   const errEl = $('pinError');
-  if (errorMsg) {
-    errEl.textContent = errorMsg;
-    errEl.hidden = false;
-  } else {
-    errEl.hidden = true;
-  }
-  if (!dlg.open) {
-    playSfx('sheetOpen', { haptic: false });
-    dlg.showModal();
-  }
+  if (errorMsg) { errEl.textContent = errorMsg; errEl.hidden = false; }
+  else errEl.hidden = true;
+  if (!dlg.open) { playSfx('sheetOpen', { haptic: false }); dlg.showModal(); }
   $('inputPin').focus();
   $('inputPin').select();
 }
 
 function setupDialogFallbacks() {
-  const dlg = $('pinDialog');
-  if (!('closedBy' in HTMLDialogElement.prototype)) {
-    const isOutside = (e) => {
-      const r = dlg.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
-    let pressedOutside = false;
-    dlg.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e); });
-    dlg.addEventListener('pointerup', (e) => {
-      if (pressedOutside && isOutside(e) && dlg.open) dlg.close();
-    });
+  for (const id of ['pinDialog', 'cmdPalette']) {
+    const dlg = $(id);
+    if (!dlg) continue;
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const outside = (e) => { const r = dlg.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
+      let downOut = false;
+      dlg.addEventListener('pointerdown', (e) => { downOut = outside(e); });
+      dlg.addEventListener('pointerup', (e) => { if (downOut && outside(e) && dlg.open) dlg.close(); });
+    }
+    dlg.addEventListener('close', () => { dlg.returnValue = ''; playSfx('sheetClose', { haptic: false }); });
   }
-  dlg.addEventListener('close', () => {
-    dlg.returnValue = '';
-    playSfx('sheetClose', { haptic: false });
-  });
 }
 
 // ---- Event Bindings ----
 function bindEvents() {
-  // UI Sound toggle
-  const sfxBtn = $('btnSfx');
-  if (sfxBtn) {
-    sfxBtn.addEventListener('click', () => {
-      const next = window.NrfwSfx ? window.NrfwSfx.toggle() : true;
-      syncSfxButton();
-      showToast(soundToggleToast(next), true, { silentSfx: true });
-    });
-  }
+  // SFX toggles
+  const toggleSfx = () => {
+    const next = window.NrfwSfx ? window.NrfwSfx.toggle() : true;
+    syncSfxButton();
+    showToast(soundToggleToast(next), true, { silentSfx: true });
+  };
+  $('btnSfx')?.addEventListener('click', toggleSfx);
+  $('btnSfxUpdates')?.addEventListener('click', toggleSfx);
   window.addEventListener('nrfw-sfx-change', syncSfxButton);
+
+  // Command palette button + global Ctrl+K / Ctrl+1..5
+  $('btnCmdPalette')?.addEventListener('click', openCmdPalette);
+  $('btnCmdClear')?.addEventListener('click', () => $('cmdPalette').close());
+  $('cmdInput')?.addEventListener('input', (e) => { state.cmdActiveIdx = 0; renderCmdResults(e.target.value); });
+  $('cmdInput')?.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (state.cmdItems.length) state.cmdActiveIdx = (state.cmdActiveIdx + 1) % state.cmdItems.length; renderCmdResults(e.target.value); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (state.cmdItems.length) state.cmdActiveIdx = (state.cmdActiveIdx - 1 + state.cmdItems.length) % state.cmdItems.length; renderCmdResults(e.target.value); }
+    else if (e.key === 'Enter') { e.preventDefault(); executeCmdAt(state.cmdActiveIdx); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openCmdPalette();
+    } else if ((e.ctrlKey || e.metaKey) && e.key >= '1' && e.key <= '5' && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      switchTab(TAB_KEYS[Number(e.key) - 1]);
+    } else if (e.key === 'Escape' && $('cmdPalette')?.open) {
+      e.preventDefault();
+      e.stopPropagation();
+      $('cmdPalette').close();
+    } else if (e.key === 'Escape' && !$('qtyPopover').hidden) {
+      closeQtyPopover();
+    }
+  }, true);
 
   // Language switch
   $('btnLang').addEventListener('click', () => {
@@ -1646,73 +2455,43 @@ function bindEvents() {
   for (const btn of document.querySelectorAll('.tab-bar .tab-btn')) {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   }
-
-  // beforematch for hidden="until-found" find-in-page support
-  const panelToTab = {
-    panelCore: 'core',
-    panelItems: 'items',
-    panelShortcuts: 'shortcuts',
-    panelUpdates: 'updates',
-  };
-  for (const [panelId, tabKey] of Object.entries(panelToTab)) {
-    $(panelId).addEventListener('beforematch', () => switchTab(tabKey, { skipFocus: true }));
+  const panelToTab = { panelCore: 'core', panelFinley: 'finley', panelItems: 'items', panelShortcuts: 'shortcuts', panelUpdates: 'updates' };
+  for (const [pid, tk] of Object.entries(panelToTab)) {
+    $(pid)?.addEventListener('beforematch', () => switchTab(tk, { skipFocus: true }));
   }
 
-  // Keyboard arrow nav for tablist
-  document.querySelector('.tab-bar').addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    const tabs = [...document.querySelectorAll('.tab-bar .tab-btn')];
-    const idx = tabs.indexOf(document.activeElement);
-    if (idx < 0) return;
-    e.preventDefault();
-    const next = tabs[(idx + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
-    next.focus();
-    switchTab(next.dataset.tab);
-  });
-
-  // PIN modal triggers
+  // PIN modal
   $('btnPinModal').addEventListener('click', () => openPinDialog());
   $('btnOpenPinFromUpdates').addEventListener('click', () => openPinDialog());
   $('btnPinCancel').addEventListener('click', () => $('pinDialog').close());
   $('btnPinCancelX').addEventListener('click', () => $('pinDialog').close());
-  $('btnPinClear').addEventListener('click', () => {
-    api.clearPin();
-    $('inputPin').value = '';
-    $('pinDialog').close();
-    bootstrapConnection();
-  });
+  $('btnPinClear').addEventListener('click', () => { api.clearPin(); $('inputPin').value = ''; $('pinDialog').close(); bootstrapConnection(); });
   $('pinForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const val = $('inputPin').value.trim();
-    api.setPin(val);
+    api.setPin($('inputPin').value.trim());
     try {
       await api.getSnapshot();
       $('pinDialog').close();
       showToast(t('PIN 验证成功', 'PIN verified'), true);
       bootstrapConnection();
     } catch (err) {
-      $('pinError').textContent = err.authRequired
-        ? t('PIN 错误，请重试', 'Invalid PIN, please retry')
-        : (err.message || t('连接失败', 'Connection failed'));
+      $('pinError').textContent = err.authRequired ? t('PIN 错误，请重试', 'Invalid PIN') : (err.message || t('连接失败', 'Connection failed'));
       $('pinError').hidden = false;
     }
   });
 
-  // Dirty input tracking so SSE doesn't clobber active typing
+  // Dirty input guards
   const trackDirty = (id, key = id) => {
-    const node = $(id);
-    if (!node) return;
-    node.addEventListener('focus', () => state.dirtyInputs.add(key));
-    node.addEventListener('blur', () => state.dirtyInputs.delete(key));
+    const n = $(id);
+    if (!n) return;
+    n.addEventListener('focus', () => state.dirtyInputs.add(key));
+    n.addEventListener('blur', () => state.dirtyInputs.delete(key));
   };
-  trackDirty('inputLevel');
-  trackDirty('inputCerim');
-  trackDirty('inputGold', 'currencySplit');
-  trackDirty('inputSilver', 'currencySplit');
-  trackDirty('inputCopper', 'currencySplit');
-  trackDirty('inputCrucible');
+  trackDirty('inputLevel'); trackDirty('inputCerim');
+  trackDirty('inputGold', 'currencySplit'); trackDirty('inputSilver', 'currencySplit'); trackDirty('inputCopper', 'currencySplit');
+  trackDirty('inputCrucible'); trackDirty('rangeSpeedMult'); trackDirty('rangeRealmHour');
 
-  // Toggles (F1-F7)
+  // F1-F7 Toggles
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
     btn.addEventListener('click', () => {
       const key = btn.dataset.toggle;
@@ -1726,117 +2505,133 @@ function bindEvents() {
     });
   }
 
-  // Level controls
-  $('btnLevelApply').addEventListener('click', () => {
-    state.dirtyInputs.delete('inputLevel');
-    playSfx('primary');
-    api.setLevel(clamp($('inputLevel').value, 1, 60)).catch(() => {});
+  // Speed multiplier QoL
+  $('btnSpeedToggle')?.addEventListener('click', () => {
+    const next = $('btnSpeedToggle').getAttribute('aria-pressed') !== 'true';
+    $('btnSpeedToggle').setAttribute('aria-pressed', next ? 'true' : 'false');
+    playSfx(next ? 'toggleOn' : 'toggleOff');
+    api.setQol({ speedMultEnabled: next, speedMultiplier: clamp($('rangeSpeedMult').value, 1.0, 2.5) }).catch(() => {});
   });
-  $('btnLevelMax').addEventListener('click', () => {
-    state.dirtyInputs.delete('inputLevel');
-    playSfx('primary');
-    api.setLevel(60).catch(() => {});
+  $('rangeSpeedMult')?.addEventListener('input', (e) => {
+    $('valSpeedMult').textContent = `${Number(e.target.value).toFixed(1)}×`;
   });
-  for (const btn of document.querySelectorAll('[data-level-delta]')) {
+  $('rangeSpeedMult')?.addEventListener('change', (e) => {
+    api.setQol({ speedMultiplier: clamp(e.target.value, 1.0, 2.5) }).catch(() => {});
+  });
+
+  // Level / Cerim / Classes
+  $('btnLevelApply').addEventListener('click', () => { state.dirtyInputs.delete('inputLevel'); playSfx('primary'); api.setLevel(clamp($('inputLevel').value, 1, 60)).catch(() => {}); });
+  $('btnLevelMax').addEventListener('click', () => { state.dirtyInputs.delete('inputLevel'); playSfx('primary'); api.setLevel(60).catch(() => {}); });
+  for (const b of document.querySelectorAll('[data-level-delta]')) b.addEventListener('click', () => { playSfx('tap'); api.addLevel(Number(b.dataset.levelDelta)).catch(() => {}); });
+  $('btnCerimApply').addEventListener('click', () => { state.dirtyInputs.delete('inputCerim'); playSfx('primary'); api.setCerimCore(clamp($('inputCerim').value, 0, 99999)).catch(() => {}); });
+  for (const b of document.querySelectorAll('[data-cerim-delta]')) b.addEventListener('click', () => { playSfx('tap'); api.addCerimCore(Number(b.dataset.cerimDelta)).catch(() => {}); });
+
+  $('btnActiveSet').addEventListener('click', () => { playSfx('primary'); api.setClassInsight(Number(state.snapshot?.activeClassId) || state.selectedClassId, clamp($('inputActiveInsight').value, 0, 60000), true).catch(() => {}); });
+  $('btnActiveMax').addEventListener('click', () => { playSfx('primary'); api.setClassInsight(Number(state.snapshot?.activeClassId) || state.selectedClassId, 60000, true).catch(() => {}); });
+  for (const b of document.querySelectorAll('[data-active-delta]')) b.addEventListener('click', () => { playSfx('tap'); api.addClassInsight(Number(state.snapshot?.activeClassId) || state.selectedClassId, Number(b.dataset.activeDelta)).catch(() => {}); });
+  $('btnClassSet').addEventListener('click', () => { playSfx('primary'); api.setClassInsight(state.selectedClassId, clamp($('inputClassInsight').value, 0, 60000), true).catch(() => {}); });
+  $('btnClassMax').addEventListener('click', () => { playSfx('primary'); api.setClassInsight(state.selectedClassId, 60000, true).catch(() => {}); });
+  for (const b of document.querySelectorAll('[data-class-delta]')) b.addEventListener('click', () => { playSfx('tap'); api.addClassInsight(state.selectedClassId, Number(b.dataset.classDelta)).catch(() => {}); });
+  $('btnSelectActiveClass').addEventListener('click', () => { const cid = Number(state.snapshot?.activeClassId); if (cid) { state.selectedClassId = cid; renderClasses(); } });
+  $('btnAllAdd10k').addEventListener('click', () => { playSfx('primary'); api.addAllClassesInsight(10000).catch(() => {}); });
+  $('btnUnlockAllClasses').addEventListener('click', () => { playSfx('primary'); api.unlockAllClasses().catch(() => {}); });
+
+  // Finley & World Studio controls
+  $('btnFinleyRestock')?.addEventListener('click', () => { playSfx('primary'); api.restockVendors().then(() => showToast(t('已请求全部商人补货', 'Restock requested'), true)).catch(() => {}); });
+  $('btnRestockAllWorld')?.addEventListener('click', () => { playSfx('primary'); api.restockVendors().then(() => showToast(t('已请求全部商人补货', 'Restock requested'), true)).catch(() => {}); });
+  $('btnFinleyTeleport')?.addEventListener('click', () => { playSfx('primary'); api.teleportFinley().catch(() => {}); });
+  $('btnFinleyRelocate')?.addEventListener('click', () => { playSfx('primary'); api.relocateFinley($('selectFinleySpot').value).catch(() => {}); });
+  $('btnUnlockAllWhispers')?.addEventListener('click', () => { playSfx('primary'); api.unlockAllWhispers().catch(() => {}); });
+  $('btnDanosFinish')?.addEventListener('click', () => { playSfx('primary'); api.finishDanos().catch(() => {}); });
+  $('btnTimePause')?.addEventListener('click', () => {
+    const next = $('btnTimePause').getAttribute('aria-pressed') !== 'true';
+    api.setWorldTime({ paused: next }).catch(() => {});
+  });
+  $('rangeRealmHour')?.addEventListener('input', (e) => { $('valRealmTime').textContent = formatHourHHMM(e.target.value); });
+  $('rangeRealmHour')?.addEventListener('change', (e) => { api.setWorldTime({ hour: Number(e.target.value) }).catch(() => {}); });
+  $('btnWeatherDynamic')?.addEventListener('click', () => {
+    const next = $('btnWeatherDynamic').getAttribute('aria-pressed') !== 'true';
+    api.setWorldWeather({ enabled: next }).catch(() => {});
+  });
+
+  // Finley offer filter tabs
+  for (const btn of document.querySelectorAll('#finleyOfferFilters .pill-btn')) {
     btn.addEventListener('click', () => {
-      playSfx('tap');
-      api.addLevel(Number(btn.dataset.levelDelta)).catch(() => {});
+      state.finleyOfferFilter = btn.dataset.offerFilter;
+      for (const b of document.querySelectorAll('#finleyOfferFilters .pill-btn')) b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+      renderFinleyOffers();
     });
   }
 
-  // Cerim Core controls
-  $('btnCerimApply').addEventListener('click', () => {
-    state.dirtyInputs.delete('inputCerim');
-    playSfx('primary');
-    api.setCerimCore(clamp($('inputCerim').value, 0, 99999)).catch(() => {});
-  });
-  for (const btn of document.querySelectorAll('[data-cerim-delta]')) {
+  // Isola Sacra World Map interactions
+  for (const btn of document.querySelectorAll('#mapLayerToggles .pill-btn')) {
     btn.addEventListener('click', () => {
-      playSfx('tap');
-      api.addCerimCore(Number(btn.dataset.cerimDelta)).catch(() => {});
+      const k = btn.dataset.layer;
+      state.mapLayers[k] = !state.mapLayers[k];
+      btn.setAttribute('aria-pressed', state.mapLayers[k] ? 'true' : 'false');
+      drawIsolaMap(performance.now());
     });
   }
+  $('btnMapZoomIn')?.addEventListener('click', () => { state.mapZoom = clamp(state.mapZoom * 1.3, 1, 4); drawIsolaMap(performance.now()); });
+  $('btnMapZoomOut')?.addEventListener('click', () => { state.mapZoom = clamp(state.mapZoom / 1.3, 1, 4); drawIsolaMap(performance.now()); });
+  $('btnMapReset')?.addEventListener('click', () => { state.mapZoom = 1; state.mapPanX = 0; state.mapPanY = 0; drawIsolaMap(performance.now()); });
+  $('btnMapDetailClose')?.addEventListener('click', () => { $('mapDetailCard').hidden = true; state.mapSelectedPin = null; });
 
-  // Active class controls
-  $('btnActiveSet').addEventListener('click', () => {
-    const cid = Number(state.snapshot?.activeClassId) || state.selectedClassId;
-    playSfx('primary');
-    api.setClassInsight(cid, clamp($('inputActiveInsight').value, 0, 60000), true).catch(() => {});
-  });
-  $('btnActiveMax').addEventListener('click', () => {
-    const cid = Number(state.snapshot?.activeClassId) || state.selectedClassId;
-    playSfx('primary');
-    api.setClassInsight(cid, 60000, true).catch(() => {});
-  });
-  for (const btn of document.querySelectorAll('[data-active-delta]')) {
-    btn.addEventListener('click', () => {
-      const cid = Number(state.snapshot?.activeClassId) || state.selectedClassId;
-      playSfx('tap');
-      api.addClassInsight(cid, Number(btn.dataset.activeDelta)).catch(() => {});
+  const mapCanvas = $('isolaMapCanvas');
+  if (mapCanvas) {
+    mapCanvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      state.mapZoom = clamp(state.mapZoom * (e.deltaY < 0 ? 1.15 : 0.87), 1, 4);
+      drawIsolaMap(performance.now());
+    }, { passive: false });
+    mapCanvas.addEventListener('pointerdown', (e) => {
+      state.mapDragging = true; state.mapDragMoved = false;
+      state.mapDragStartX = e.clientX - state.mapPanX;
+      state.mapDragStartY = e.clientY - state.mapPanY;
+      mapCanvas.setPointerCapture?.(e.pointerId);
+    });
+    mapCanvas.addEventListener('pointermove', (e) => {
+      const r = mapCanvas.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      if (state.mapDragging) {
+        const nx = e.clientX - state.mapDragStartX, ny = e.clientY - state.mapDragStartY;
+        if (Math.hypot(nx - state.mapPanX, ny - state.mapPanY) > 3) state.mapDragMoved = true;
+        state.mapPanX = nx; state.mapPanY = ny;
+        return;
+      }
+      const { ox, oy, size } = getMapTransform(r.width, r.height);
+      const u = (mx - ox) / size, v = (my - oy) / size;
+      const world = mapUVToWorld(u, v, api.finleyCatalog?.projection || ISOLA_MAP_PROJECTION);
+      $('mapCoordsReadout').textContent = `X ${world.x.toFixed(0)} · Z ${world.z.toFixed(0)}`;
+      let best = null, bestD = 999;
+      for (const p of state.mapPins) {
+        const d = Math.hypot(mx - p.sx, my - p.sy);
+        if (d <= p.r && d < bestD) { best = p; bestD = d; }
+      }
+      state.mapHoveredPin = best;
+      mapCanvas.style.cursor = best ? 'pointer' : 'grab';
+    });
+    mapCanvas.addEventListener('pointerup', (e) => {
+      const wasDrag = state.mapDragMoved;
+      state.mapDragging = false;
+      if (!wasDrag && state.mapHoveredPin) {
+        playSfx('tap');
+        openMapDetail(state.mapHoveredPin);
+      }
+      mapCanvas.releasePointerCapture?.(e.pointerId);
     });
   }
-
-  // Selected class & batch controls
-  $('btnClassSet').addEventListener('click', () => {
-    playSfx('primary');
-    api.setClassInsight(state.selectedClassId, clamp($('inputClassInsight').value, 0, 60000), true).catch(() => {});
-  });
-  $('btnClassMax').addEventListener('click', () => {
-    playSfx('primary');
-    api.setClassInsight(state.selectedClassId, 60000, true).catch(() => {});
-  });
-  for (const btn of document.querySelectorAll('[data-class-delta]')) {
-    btn.addEventListener('click', () => {
-      playSfx('tap');
-      api.addClassInsight(state.selectedClassId, Number(btn.dataset.classDelta)).catch(() => {});
-    });
-  }
-  $('btnSelectActiveClass').addEventListener('click', () => {
-    const cid = Number(state.snapshot?.activeClassId);
-    if (cid) {
-      state.selectedClassId = cid;
-      renderClasses();
-    }
-  });
-  $('btnAllAdd10k').addEventListener('click', () => {
-    playSfx('primary');
-    api.addAllClassesInsight(10000).catch(() => {});
-  });
-  $('btnUnlockAllClasses').addEventListener('click', () => {
-    playSfx('primary');
-    api.unlockAllClasses().catch(() => {});
-  });
+  window.addEventListener('resize', () => { if (state.activeTab === 'finley') resizeIsolaCanvas(); });
 
   // Currency & recipes
-  $('btnGoldSet').addEventListener('click', () => {
-    state.dirtyInputs.delete('currencySplit');
-    playSfx('coin');
-    api.setGoldSplit($('inputGold').value, $('inputSilver').value, $('inputCopper').value).catch(() => {});
-  });
-  for (const btn of document.querySelectorAll('[data-gold-delta]')) {
-    btn.addEventListener('click', () => {
-      playSfx('coin');
-      api.addGoldCopper(Number(btn.dataset.goldDelta)).catch(() => {});
-    });
-  }
-  $('btnCrucibleSet').addEventListener('click', () => {
-    state.dirtyInputs.delete('inputCrucible');
-    playSfx('coin');
-    api.setCrucible(clamp($('inputCrucible').value, 0, 999999999)).catch(() => {});
-  });
-  $('btnUnlockRecipes').addEventListener('click', () => {
-    playSfx('primary');
-    api.unlockAllRecipes().catch(() => {});
-  });
+  $('btnGoldSet').addEventListener('click', () => { state.dirtyInputs.delete('currencySplit'); playSfx('coin'); api.setGoldSplit($('inputGold').value, $('inputSilver').value, $('inputCopper').value).catch(() => {}); });
+  for (const b of document.querySelectorAll('[data-gold-delta]')) b.addEventListener('click', () => { playSfx('coin'); api.addGoldCopper(Number(b.dataset.goldDelta)).catch(() => {}); });
+  $('btnCrucibleSet').addEventListener('click', () => { state.dirtyInputs.delete('inputCrucible'); playSfx('coin'); api.setCrucible(clamp($('inputCrucible').value, 0, 999999999)).catch(() => {}); });
+  $('btnUnlockRecipes').addEventListener('click', () => { playSfx('primary'); api.unlockAllRecipes().catch(() => {}); });
 
-  // Bag search & refresh
-  $('inputBagSearch').addEventListener('input', (e) => {
-    state.bagSearch = e.target.value;
-    renderBagGrid();
-  });
+  // Bag & Inspector
+  $('inputBagSearch').addEventListener('input', (e) => { state.bagSearch = e.target.value; renderBagGrid(); });
   $('btnBagRefresh').addEventListener('click', () => api.refreshBag().catch(() => {}));
-
-  // Inline Quantity Popover
   $('qtyPopoverX10').addEventListener('click', () => { $('qtyPopoverInput').value = '10'; });
   $('qtyPopoverX99').addEventListener('click', () => { $('qtyPopoverInput').value = '99'; });
   $('qtyPopoverClose').addEventListener('click', closeQtyPopover);
@@ -1855,16 +2650,8 @@ function bindEvents() {
       // handled
     }
   });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('qtyPopover').hidden) {
-      closeQtyPopover();
-    }
-  });
-
-  // Inspector stats & potential
   $('btnItemStatsApply').addEventListener('click', () => {
-    const bi = getSelectedBagItem();
-    if (!bi) return;
+    const bi = getSelectedBagItem(); if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
     const stackable = isStackableCat(meta ? meta.cat : 15);
     const req = {
@@ -1912,50 +2699,30 @@ function bindEvents() {
     api.editItemStats(req).catch(() => {});
   });
 
-  // Mode switcher (Spawner vs Affix Editor)
+  // 3-Mode Switcher
   const setEditorMode = (mode) => {
-    const changed = state.editorMode !== mode;
     state.editorMode = mode;
-    const isSpawn = mode === 'spawn';
-    $('btnModeSpawn').setAttribute('aria-selected', isSpawn ? 'true' : 'false');
-    $('btnModeAffix').setAttribute('aria-selected', isSpawn ? 'false' : 'true');
-    $('paneSpawn').hidden = !isSpawn;
-    $('paneAffix').hidden = isSpawn;
-    playSfx(changed ? 'tab' : 'tap');
+    $('btnModeSpawn').setAttribute('aria-selected', mode === 'spawn' ? 'true' : 'false');
+    $('btnModeAffix').setAttribute('aria-selected', mode === 'affix' ? 'true' : 'false');
+    $('btnModeForge').setAttribute('aria-selected', mode === 'forge' ? 'true' : 'false');
+    $('paneSpawn').hidden = mode !== 'spawn';
+    $('paneAffix').hidden = mode !== 'affix';
+    $('paneForge').hidden = mode !== 'forge';
+    if (mode === 'forge') refreshPresets();
+    playSfx('tab');
   };
   $('btnModeSpawn').addEventListener('click', () => setEditorMode('spawn'));
   $('btnModeAffix').addEventListener('click', () => setEditorMode('affix'));
+  $('btnModeForge').addEventListener('click', () => setEditorMode('forge'));
 
   // Spawner
-  $('inputSpawnSearch').addEventListener('input', (e) => {
-    state.spawnSearch = e.target.value;
-    state.spawnLimit = 120;
-    renderSpawnCatalog();
-  });
-  $('selectSpawnCat').addEventListener('change', (e) => {
-    state.spawnCat = Number(e.target.value);
-    state.spawnLimit = 120;
-    renderSpawnCatalog();
-  });
-  $('btnSpawnMore').addEventListener('click', () => {
-    state.spawnLimit += 180;
-    renderSpawnCatalog();
-  });
+  $('inputSpawnSearch').addEventListener('input', (e) => { state.spawnSearch = e.target.value; state.spawnLimit = 120; renderSpawnCatalog(); });
+  $('selectSpawnCat').addEventListener('change', (e) => { state.spawnCat = Number(e.target.value); state.spawnLimit = 120; renderSpawnCatalog(); });
+  $('btnSpawnMore').addEventListener('click', () => { state.spawnLimit += 180; renderSpawnCatalog(); });
   $('btnGiveItem').addEventListener('click', () => {
-    if (!state.selectedCatalogGuid) {
-      showToast(t('请先选择要刷取的物品', 'Select an item to grant'), false);
-      return;
-    }
+    if (!state.selectedCatalogGuid) return showToast(t('请先选择物品', 'Select an item'), false);
     const meta = api.itemsByGuid.get(state.selectedCatalogGuid);
-    api.giveItem({
-      itemGuid: state.selectedCatalogGuid,
-      category: meta ? Number(meta.cat) : 15,
-      count: clamp($('inputSpawnQty').value, 1, 9999),
-      overrideLevel: $('chkSpawnLvl').checked,
-      level: clamp($('inputSpawnLvl').value, 1, 40),
-      overrideRarity: $('chkSpawnRarity').checked,
-      rarity: clamp($('selectSpawnRarity').value, 0, 3),
-    }).catch(() => {});
+    api.giveItem({ itemGuid: state.selectedCatalogGuid, category: meta ? Number(meta.cat) : 15, count: clamp($('inputSpawnQty').value, 1, 9999), overrideLevel: $('chkSpawnLvl').checked, level: clamp($('inputSpawnLvl').value, 1, 40), overrideRarity: $('chkSpawnRarity').checked, rarity: clamp($('selectSpawnRarity').value, 0, 3) }).catch(() => {});
   });
   $('btnTransformItem').addEventListener('click', () => {
     const bi = getSelectedBagItem();
@@ -1977,62 +2744,27 @@ function bindEvents() {
     }).catch(() => {});
   });
 
-  // Affix editor
-  $('inputAffixSearch').addEventListener('input', (e) => {
-    state.affixSearch = e.target.value;
-    state.affixLimit = 120;
-    renderAffixCatalog();
-  });
-  $('selectAffixType').addEventListener('change', (e) => {
-    state.affixType = Number(e.target.value);
-    state.affixLimit = 120;
-    renderAffixCatalog();
-  });
-  $('btnAffixMore').addEventListener('click', () => {
-    state.affixLimit += 180;
-    renderAffixCatalog();
-  });
+  // Affix Editor
+  $('inputAffixSearch').addEventListener('input', (e) => { state.affixSearch = e.target.value; state.affixLimit = 120; renderAffixCatalog(); });
+  $('selectAffixType').addEventListener('change', (e) => { state.affixType = Number(e.target.value); state.affixLimit = 120; renderAffixCatalog(); });
+  $('btnAffixMore').addEventListener('click', () => { state.affixLimit += 180; renderAffixCatalog(); });
   $('btnAffixAdd').addEventListener('click', () => {
     if (!state.selectedCatalogAffixGuid) return;
-    if (state.draftAffixes.length >= 6) {
-      showToast(t('最多只能添加 6 条词条', 'Max 6 affixes allowed'), false);
-      return;
-    }
+    if (state.draftAffixes.length >= 6) return showToast(t('最多 6 条词条', 'Max 6 affixes'), false);
     state.draftAffixes.push({ guid: state.selectedCatalogAffixGuid, level: 10, exaltStacks: 0 });
     state.selectedDraftAffixIdx = state.draftAffixes.length - 1;
     renderActiveAffixes();
   });
   $('btnAffixReplace').addEventListener('click', () => {
-    if (!state.selectedCatalogAffixGuid) return;
     const idx = state.selectedDraftAffixIdx;
-    if (idx < 0 || idx >= state.draftAffixes.length) {
-      showToast(t('请先选中一个已有词条槽位', 'Select an existing affix slot first'), false);
-      return;
-    }
+    if (!state.selectedCatalogAffixGuid || idx < 0 || idx >= state.draftAffixes.length) return;
     state.draftAffixes[idx].guid = state.selectedCatalogAffixGuid;
     renderActiveAffixes();
   });
-  $('btnAffixSetFacet').addEventListener('click', () => {
-    if (!state.selectedCatalogAffixGuid) return;
-    state.draftFacet = { guid: state.selectedCatalogAffixGuid, level: 10, exaltStacks: 0 };
-    renderActiveAffixes();
-  });
-  $('btnFacetClear').addEventListener('click', () => {
-    state.draftFacet = null;
-    renderActiveAffixes();
-  });
-  $('btnAffixMaxAll').addEventListener('click', () => {
-    for (const af of state.draftAffixes) {
-      af.level = 10;
-      af.exaltStacks = 3;
-    }
-    renderActiveAffixes();
-  });
-  $('btnAffixClearAll').addEventListener('click', () => {
-    state.draftAffixes = [];
-    state.selectedDraftAffixIdx = -1;
-    renderActiveAffixes();
-  });
+  $('btnAffixSetFacet').addEventListener('click', () => { if (state.selectedCatalogAffixGuid) { state.draftFacet = { guid: state.selectedCatalogAffixGuid, level: 10, exaltStacks: 0 }; renderActiveAffixes(); } });
+  $('btnFacetClear').addEventListener('click', () => { state.draftFacet = null; renderActiveAffixes(); });
+  $('btnAffixMaxAll').addEventListener('click', () => { for (const af of state.draftAffixes) { af.level = 10; af.exaltStacks = 3; } renderActiveAffixes(); });
+  $('btnAffixClearAll').addEventListener('click', () => { state.draftAffixes = []; state.selectedDraftAffixIdx = -1; renderActiveAffixes(); });
   $('btnAffixApply').addEventListener('click', () => {
     const bi = getSelectedBagItem();
     if (!bi) {
@@ -2048,70 +2780,139 @@ function bindEvents() {
     }).catch(() => {});
   });
 
-  // Shortcuts radar controls
-  $('btnScCoreOnly').addEventListener('click', (e) => {
-    state.scCoreOnly = !state.scCoreOnly;
-    e.currentTarget.setAttribute('aria-pressed', state.scCoreOnly ? 'true' : 'false');
-    renderShortcuts();
+  // God-Roll Forge & Presets
+  $('btnForgeGodRoll').addEventListener('click', async () => {
+    const bi = getSelectedBagItem();
+    if (!bi) return showToast(t('请先从左侧选择一件装备', 'Select a bag item first'), false);
+    try {
+      await api.forgeItem({
+        refIndex: bi.refIndex,
+        refVersion: bi.refVersion,
+        level: clamp($('inputForgeLvl').value, 1, 40),
+        rarity: clamp($('selectForgeRar').value, 0, 3),
+        potentialGemSlots: clamp($('selectForgeSlots').value, 0, 4),
+        fusionLinks: clamp($('selectForgeLinks').value, 0, 2),
+        affixes: state.draftAffixes.map((af) => ({ guid: af.guid, level: 10, exaltStacks: 3 })),
+      });
+      $('inspectorCard')?.classList.remove('shimmer');
+      void $('inspectorCard')?.offsetWidth;
+      $('inspectorCard')?.classList.add('shimmer');
+      showToast(t('极品神装锻造完成!', 'God-Roll forged!'), true);
+    } catch { /* api toast */ }
   });
-  $('btnScClosedOnly').addEventListener('click', (e) => {
-    state.scClosedOnly = !state.scClosedOnly;
-    e.currentTarget.setAttribute('aria-pressed', state.scClosedOnly ? 'true' : 'false');
-    renderShortcuts();
+  $('btnPresetSaveCurrent').addEventListener('click', async () => {
+    const bi = getSelectedBagItem();
+    if (!bi) return showToast(t('请先选择一件物品作为模板', 'Select an item to save'), false);
+    const meta = api.itemsByGuid.get(String(bi.itemGuid));
+    const defaultName = meta ? itemDisplayName(meta) : `Preset ${bi.itemGuid}`;
+    const name = window.prompt(t('输入预设名称：', 'Enter preset name:'), defaultName);
+    if (!name || !name.trim()) return;
+    try {
+      await api.savePreset({
+        nameZh: name.trim(),
+        nameEn: name.trim(),
+        descZh: `${rarityName(bi.rarity)} · L${bi.level} · ${state.draftAffixes.length} 词条`,
+        descEn: `${rarityName(bi.rarity)} · L${bi.level} · ${state.draftAffixes.length} affixes`,
+        itemGuid: String(bi.itemGuid),
+        itemLevel: clamp(bi.level || 40, 1, 40),
+        rarity: clamp(bi.rarity || 2, 0, 3),
+        potentialGemSlots: clamp(bi.potentialGemSlots || 2, 0, 4),
+        fusionLinks: clamp(bi.fusionLinks || 0, 0, 2),
+        affixes: state.draftAffixes,
+      });
+      await refreshPresets();
+      showToast(t('已保存配装预设', 'Preset saved'), true);
+    } catch { /* api toast */ }
   });
-  $('selectScType').addEventListener('change', (e) => {
-    state.scType = Number(e.target.value);
-    renderShortcuts();
+  $('btnPresetExport').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify({ presets: api.presets || [] }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'nrfw_build_presets.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
-  $('selectScRadius').addEventListener('change', (e) => {
-    state.scRadius = Number(e.target.value);
-    renderShortcuts();
+  $('btnPresetImport').addEventListener('click', () => $('inputPresetFile').click());
+  $('inputPresetFile').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.presets) ? parsed.presets : [parsed]);
+      let saved = 0;
+      for (const p of arr) {
+        if (p && (p.nameZh || p.nameEn) && !p.isBuiltin) {
+          await api.savePreset(p).catch(() => {});
+          saved++;
+        }
+      }
+      await refreshPresets();
+      showToast(t(`已导入 ${saved} 个预设`, `Imported ${saved} presets`), true);
+    } catch {
+      showToast(t('JSON 格式无效', 'Invalid JSON file'), false);
+    }
+    e.target.value = '';
   });
-  $('inputScSearch').addEventListener('input', (e) => {
-    state.scSearch = e.target.value;
-    renderShortcuts();
-  });
+
+  // Shortcuts & Radar Compass interactions
+  $('btnScCoreOnly').addEventListener('click', (e) => { state.scCoreOnly = !state.scCoreOnly; e.currentTarget.setAttribute('aria-pressed', String(state.scCoreOnly)); renderShortcuts(); });
+  $('btnScClosedOnly').addEventListener('click', (e) => { state.scClosedOnly = !state.scClosedOnly; e.currentTarget.setAttribute('aria-pressed', String(state.scClosedOnly)); renderShortcuts(); });
+  $('selectScType').addEventListener('change', (e) => { state.scType = Number(e.target.value); renderShortcuts(); });
+  $('selectScRadius').addEventListener('change', (e) => { state.scRadius = Number(e.target.value); renderShortcuts(); });
+  $('inputScSearch').addEventListener('input', (e) => { state.scSearch = e.target.value; renderShortcuts(); });
   $('btnScRefresh').addEventListener('click', () => api.refreshShortcuts().catch(() => {}));
   $('btnScTriggerSel').addEventListener('click', () => triggerShortcutItem(selectedShortcut(getFilteredShortcuts()), 'open'));
   $('btnScCloseSel').addEventListener('click', () => triggerShortcutItem(selectedShortcut(getFilteredShortcuts()), 'close'));
   $('btnScTriggerNearest').addEventListener('click', () => {
-    const closed = getFilteredShortcuts()
-      .filter((sc) => !sc.isOpen && canUseShortcut(state.snapshot, sc, 'open'))
-      .sort((a, b) => Number(a.distance || 0) - Number(b.distance || 0));
-    if (closed.length === 0) {
-      showToast(t('附近没有未开启的捷径', 'No closed shortcuts nearby'), false);
-      return;
-    }
+    const closed = getFilteredShortcuts().filter((sc) => !sc.isOpen && canUseShortcut(state.snapshot, sc, 'open')).sort((a, b) => Number(a.distance || 0) - Number(b.distance || 0));
+    if (!closed.length) return showToast(t('附近没有未开启的捷径', 'No closed shortcuts nearby'), false);
     triggerShortcutItem(closed[0]);
   });
 
-  // Updates & LAN controls
-  $('btnCheckUpdates').addEventListener('click', async () => {
-    try {
-      await api.checkUpdates();
-      showToast(t('已开始检测更新', 'Update check started'), true);
-      setTimeout(refreshUpdaterInfo, 1800);
-    } catch {
-      // handled
-    }
-  });
-  $('btnHotReload').addEventListener('click', async () => {
-    try {
-      const res = await api.hotReloadZhPatch();
-      showToast(res?.message || t('已发送 F9 热重载信号', 'F9 hot-reload sent'), res?.ok !== false);
-    } catch {
-      // handled
-    }
-  });
+  const radarCanvas = $('radarCanvas');
+  if (radarCanvas) {
+    radarCanvas.addEventListener('pointermove', (e) => {
+      const r = radarCanvas.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      let hit = null, best = 999;
+      for (const b of state.radarBlips) {
+        const d = Math.hypot(mx - b.sx, my - b.sy);
+        if (d <= b.r && d < best) { hit = b; best = d; }
+      }
+      state.radarHoveredKey = hit ? hit.key : null;
+      $('radarHoverLabel').textContent = hit
+        ? `${(getLang() === 'en' ? hit.sc.descEn : hit.sc.descZh) || shortcutKindShort(hit.sc.kind)} · ${Number(hit.sc.distance || 0).toFixed(1)}m`
+        : '—';
+    });
+    radarCanvas.addEventListener('click', () => {
+      if (state.radarHoveredKey) {
+        state.selectedShortcutKey = state.radarHoveredKey;
+        playSfx('tap');
+        renderShortcuts();
+      }
+    });
+  }
+
+  // Updates & LAN
+  $('btnCheckUpdates').addEventListener('click', async () => { try { await api.checkUpdates(); showToast(t('已开始检测更新', 'Update check started'), true); setTimeout(refreshUpdaterInfo, 1800); } catch { /* api */ } });
+  $('btnHotReload').addEventListener('click', async () => { try { const res = await api.hotReloadZhPatch(); showToast(res?.message || t('已发送 F9 热重载信号', 'F9 hot-reload sent'), res?.ok !== false); } catch { /* api */ } });
   $('btnReconnect').addEventListener('click', () => bootstrapConnection());
 
-  window.addEventListener('pagehide', () => {
-    api.setShortcutsViewActive(false);
-    api.disconnect();
-  });
+  window.addEventListener('pagehide', () => { api.setShortcutsViewActive(false); api.disconnect(); });
 }
 
-// ---- API Event Wiring & Bootstrap ----
+// ---- API Events & Bootstrap ----
+function recordHeroTrail(snap) {
+  if (!snap?.heroPosValid) return;
+  const x = Number(snap.heroPos?.x), z = Number(snap.heroPos?.z);
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+  const last = state.heroTrail[state.heroTrail.length - 1];
+  if (!last || Math.hypot(x - last.x, z - last.z) >= 3.5) {
+    state.heroTrail.push({ x, z });
+    if (state.heroTrail.length > 48) state.heroTrail.shift();
+  }
+}
+
 function wireApiEvents() {
   api.on('status', () => {
     if (!api.lastSnapshot && state.snapshot) {
@@ -2122,15 +2923,11 @@ function wireApiEvents() {
     renderConnectionPill();
     renderUpgradeControl();
   });
-
   api.on('auth-required', () => {
     renderConnectionPill();
     openPinDialog(t('需要输入正确的访问 PIN', 'Valid access PIN required'));
   });
-
-  api.on('toast', ({ ok, message }) => {
-    if (message) showToast(message, ok !== false);
-  });
+  api.on('toast', ({ ok, message }) => { if (message) showToast(message, ok !== false); });
 
   api.on('snapshot', (snap) => {
     if (!state.snapshot || snap.worldRevision !== state.snapshot.worldRevision) {
@@ -2153,6 +2950,11 @@ function wireApiEvents() {
       $('btnScCloseSel').disabled = $('btnScTriggerSel').disabled = $('btnScTriggerNearest').disabled = true;
     }
     state.snapshot = snap;
+    if (Number.isFinite(snap.finley?.dailyResetSecondsRemaining) && snap.finley.dailyResetSecondsRemaining > 0) {
+      state.finleyCountdownBaseSec = snap.finley.dailyResetSecondsRemaining;
+      state.finleyCountdownCapturedAt = Date.now();
+    }
+    recordHeroTrail(snap);
     renderConnectionPill();
     renderVitalsAndToggles();
     renderClasses();
@@ -2165,20 +2967,20 @@ function wireApiEvents() {
       renderActiveAffixes();
     }
     if (!snap.inWorld) state.selectedShortcutKey = '';
-    if (state.activeTab === 'shortcuts' && shortcutViewKey(snap) !== state.lastShortcutView) {
-      renderShortcuts();
-    }
+    if (state.activeTab === 'finley') renderFinleyAndWorld();
+    if (state.activeTab === 'shortcuts' && shortcutViewKey(snap) !== state.lastShortcutView) renderShortcuts();
   });
 
   api.on('vitals', (snap) => {
     state.snapshot = snap;
+    recordHeroTrail(snap);
     renderVitalsAndToggles();
     if (!snap.inWorld) state.selectedShortcutKey = '';
+    if (state.activeTab === 'finley') renderFinleyAndWorld();
     if (state.activeTab === 'shortcuts' && shortcutViewKey(snap) !== state.lastShortcutView) {
       renderShortcuts();
     } else if (state.activeTab === 'shortcuts' && snap.heroPosValid) {
-      const zone = (getLang() === 'en' ? snap.heroZoneEn : snap.heroZoneZh) || t('未知区域', 'Unknown Zone');
-      $('heroZoneText').textContent = zone;
+      $('heroZoneText').textContent = (getLang() === 'en' ? snap.heroZoneEn : snap.heroZoneZh) || t('未知区域', 'Unknown Zone');
       $('heroCoordsText').textContent = `(${Number(snap.heroPos.x).toFixed(1)}, ${Number(snap.heroPos.y).toFixed(1)}, ${Number(snap.heroPos.z).toFixed(1)})`;
     }
   });
@@ -2188,17 +2990,10 @@ async function bootstrapConnection() {
   try {
     const info = await api.getInfo();
     state.info = info;
-    if (!localStorage.getItem('nrfw_lang') && info?.defaultLang) {
-      setLang(info.defaultLang);
-    }
+    if (!localStorage.getItem('nrfw_lang') && info?.defaultLang) setLang(info.defaultLang);
     applyStaticI18n();
-    if (info?.pinRequired && !info?.pinValid) {
-      openPinDialog();
-      return;
-    }
-  } catch {
-    // proceed to try catalogs/SSE anyway
-  }
+    if (info?.pinRequired && !info?.pinValid) { openPinDialog(); return; }
+  } catch { /* proceed */ }
 
   try {
     await api.loadCatalogs();
@@ -2210,9 +3005,25 @@ async function bootstrapConnection() {
     if (err.authRequired) return;
   }
 
+  // Non-blocking catalog & preset warmup
+  Promise.all([
+    api.getFinleyCatalog().catch(() => null),
+    api.getWhisperCatalog().catch(() => null),
+    api.getPresets().catch(() => null),
+  ]).then(() => {
+    renderFinleySpotOptions();
+    renderPresetsList();
+    if (state.activeTab === 'finley') renderFinleyAndWorld();
+  });
+
   api.connectSSE();
   if (state.activeTab === 'shortcuts') api.setShortcutsViewActive(true);
 }
+
+// Smooth 1s countdown ticker for Finley ring
+setInterval(() => {
+  if (state.activeTab === 'finley') updateFinleyCountdownVisual();
+}, 1000);
 
 // ---- Entrypoint ----
 window.NrfwSfx?.bindAutoDelegation?.();

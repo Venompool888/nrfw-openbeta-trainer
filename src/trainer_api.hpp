@@ -217,6 +217,162 @@ struct ShortcutSnapshot {
 };
 using SharedShortcutList = std::shared_ptr<const std::vector<ShortcutSnapshot>>;
 
+// --- Wave 2: Finley World Dashboard (backed by docs/finley-world-memory-spec.md) ---
+// NOTE: Build 36823 has NO Finley NPC spawn in Sacrament (only a lore sign).
+enum class FinleyState : uint8_t {
+    Unknown = 0,
+    Trapped = 1,       // Nameless Pass prison cell (before OpenedCellDoor bit 13)
+    ActiveAtSpot = 2,  // Active at one of the 7 roaming spots (0..6)
+    Absent = 3,        // Released, none currently active
+};
+
+struct FinleyShopOffer {
+    int64_t offerGuid = 0;
+    int64_t rotationGroupGuid = 0;
+    int64_t itemGuid = 0;
+    int32_t quantity = 0;
+    int32_t remainingStock = 0;
+    int64_t costItemGuid = 0;
+    int32_t costAmount = 0;
+    bool isBarter = true;
+    bool isFixed = false;
+};
+
+struct FinleySnapshot {
+    bool dataReady = false;
+    bool liveStateResolved = false;   // true only when managed ActivitySystem dict walk succeeded
+    bool liveStockReadOnly = true;    // live stock collection is read-only
+    bool canRelocate = false;         // DEFER until streaming-node live verification
+    bool canRestock = false;          // VERIFIED (SimBridge v7 ForceRestockAllVendorInventories)
+    bool canTeleportTo = false;       // DEFER (raw cross-chunk Transform3D warp is UNSAFE)
+    FinleyState state = FinleyState::Unknown;
+    int32_t activeSpotIndex = -1;     // 0..6 when ActiveAtSpot
+    bool trappedUnlockedBit = false;  // finleyInteractionStates bit 13 (8192 = OpenedCellDoor)
+    int64_t activeActivityGuid = 0;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+    float distanceToHero = 0.0f;
+    int32_t nearestWhisperId = 0;
+    int32_t dailyResetSecondsRemaining = -1; // -1 if unavailable; local 07:00 realm clock formula
+    bool timerIsLocalClock = true;
+    int32_t rotationGroup = -1;
+    std::wstring statusNoteZh, statusNoteEn;
+    std::vector<FinleyShopOffer> offers;
+};
+
+// --- Wave 2: Whispers (31 active Open Beta Whispers) ---
+struct WhisperStateEntry {
+    int32_t catalogIndex = 0;
+    int32_t whisperId = 0;
+    int64_t guid = 0;
+    bool unlocked = false;
+    bool unlockStateKnown = false;
+    float distanceToHero = 0.0f;
+};
+using SharedWhisperList = std::shared_ptr<const std::vector<WhisperStateEntry>>;
+
+// --- Wave 2: Danos Construction Projects ---
+struct DanosProjectEntry {
+    int64_t projectGuid = 0;
+    std::wstring nameZh, nameEn;
+    int32_t remainingSeconds = 0;
+    int32_t stage = 0;
+    bool completed = false;
+};
+using SharedDanosList = std::shared_ptr<const std::vector<DanosProjectEntry>>;
+
+// --- Wave 2: Pestilence / Global Plague State ---
+struct PestilenceSnapshot {
+    bool available = false;
+    bool active = false;
+    int32_t globalPlagueLevel = 0;       // _globals_+0xAD8 FP >> 16
+    float globalPlagueLevelExact = 0.0f; // _globals_+0xAD8 FP / 65536.0f
+    int64_t lastSpreadTickTime = 0;      // _globals_+0xAE0
+    std::wstring zoneZh, zoneEn;
+    int32_t stage = 0;
+    float corruptionPct = 0.0f;          // 0..100
+    bool bossAlive = false;
+};
+
+// --- Wave 2: Realm Time-of-Day (_globals_+0xA80 PersistentClockData) ---
+struct RealmTimeSnapshot {
+    bool available = false;
+    bool writable = false;
+    bool paused = false;
+    float normalizedTime = 0.0f; // 0.0..1.0 (0=midnight, 0.25=dawn, 0.5=noon, 0.75=dusk)
+    float hourOfDay = 0.0f;      // 0.0..24.0
+    int64_t dayIndex = 0;
+    std::wstring phaseZh, phaseEn;
+};
+
+// --- Wave 2: Dynamic Weather (_globals_+0xB28 WeatherSystemState) ---
+struct WeatherSnapshot {
+    bool available = false;
+    bool writable = false;
+    bool dynamicEnabled = true;  // _globals_+0xB7C
+    float cloudCover = 0.0f;     // +0xB50 Q16.16
+    float fogginess = 0.0f;      // +0xB54 Q16.16
+    float plagued = 0.0f;        // +0xB58 Q16.16
+    float precipitation = 0.0f;  // +0xB5C Q16.16
+    float temperature = 0.0f;    // +0xB60 Q16.16
+    float thunderness = 0.0f;    // +0xB64 Q16.16
+    float windDirection = 0.0f;  // +0xB68 Q16.16
+    float windStrength = 0.0f;   // +0xB6C Q16.16
+    std::wstring presetNameZh, presetNameEn;
+};
+
+// --- Wave 2: Extended Hero Combat Telemetry (155 StatsComponent._Stats_ + Poise + Hero) ---
+struct CombatTelemetry {
+    bool available = false;
+    float armor = 0.0f;              // StatType 108
+    float physicalArmor = 0.0f;      // StatType 3
+    float elementalArmor = 0.0f;     // StatType 36
+    float fireArmor = 0.0f;          // StatType 24
+    float iceArmor = 0.0f;           // StatType 27
+    float lightningArmor = 0.0f;     // StatType 25
+    float plagueArmor = 0.0f;        // StatType 26
+    float damageReduction = 0.0f;    // Estimated physical DR% (0..100)
+    float poise = 0.0f;              // PoiseComponent+0x10 m_staggerAmount
+    float maxPoise = 0.0f;           // StaggerConfigData static +0x00
+    float poiseDefense = 0.0f;       // StatType 55
+    float equipLoad = 0.0f;          // StatType 53 (EquippedWeight)
+    float maxEquipLoad = 0.0f;       // StatType 6  (EquipmentLoad)
+    float equipLoadRatio = 0.0f;     // HeroComponent+0xC28
+    uint8_t weightClass = 0;         // 0=Fast, 1=Normal, 2=Heavy, 3=Encumbered
+    bool weightClassValid = false;
+    float critChancePct = 0.0f;      // StatType 23
+    float critMultiplier = 0.0f;     // StatType 21
+    float attackSpeed = 0.0f;        // StatType 72
+    float moveSpeed = 0.0f;          // StatType 45
+    float moveSpeedMult = 1.0f;      // HeroComponent+0xC38
+    float expMult = 1.0f;            // HeroComponent+0xC18
+    float damage = 0.0f;             // StatType 11
+    float incomingExpBonus = 0.0f;   // StatType 57
+    float itemDropBonus = 0.0f;      // StatType 126
+    uint8_t realmDifficulty = 0;     // _globals_+0xB98 (0=Resolve, 1=Cinders, 2=Torment)
+    float gameTimeScale = 1.0f;      // _globals_+0x2A8
+    int32_t simTick = 0;             // Frame+0x28
+    std::wstring activeZoneZh, activeZoneEn;
+};
+
+// --- Wave 2: Safe Restorable QoL Toggles (NEVER bind F8/F9 — reserved for nrfw_zh!) ---
+struct QolToggles {
+    // Verified Build 36823 toggles (restorable on off/exit/crash):
+    bool infinitePoise = false;     bool infinitePoiseAvailable = false;    // PoiseComponent+0x20
+    bool ignoreItemReqs = false;    bool ignoreItemReqsAvailable = false;   // HeroComponentDebugFlags 0x20
+    bool ignoreTraitReqs = false;   bool ignoreTraitReqsAvailable = false;  // _globals_+0xB9C
+    bool keepItemsOnDeath = false;  bool keepItemsOnDeathAvailable = false; // HeroComponentDebugFlags 0x02
+    bool forceTornDrops = false;    bool forceTornDropsAvailable = false;   // HeroComponentDebugFlags 0x40
+    bool losslessFishing = false;   bool losslessFishingAvailable = false;  // _globals_+0xB9D
+    bool rareOnlyFishing = false;   bool rareOnlyFishingAvailable = false;  // _globals_+0xB9E
+    bool instagib = false;          bool instagibAvailable = false;         // HeroComponentDebugFlags 0x08 (solo caution!)
+    // Deferred toggles (kept false/*Available=false in live mode until verified):
+    bool weightless = false;        bool weightlessAvailable = false;
+    bool speedMultEnabled = false;  bool speedMultAvailable = false;
+    float speedMultiplier = 1.0f;
+    bool noFallDamage = false;      bool noFallDamageAvailable = false;
+};
+
 struct TransformItemRequest {
     ItemRefHandle itemRef{};
     int64_t expectedGuid = 0; // Pin the item selected before a trade/transform
@@ -369,6 +525,25 @@ struct LiveSnapshot {
     bool freeUpgradesStarting = false;
     bool freeUpgradesRestorePending = false;
 
+    // Wave 2: Opt-in --demo preview mode flag (strictly false unless --demo passed)
+    bool demoMode = false;
+
+    // Wave 2: Finley, Whispers, Danos, World, Combat Telemetry & QoL
+    FinleySnapshot finley;
+    SharedWhisperList whispers;
+    uint64_t whispersRevision = 0;
+    bool whispersCanUnlockAll = false;
+    bool whispersCanTeleport = false;
+    SharedDanosList danosProjects;
+    bool danosCanInstantFinish = false;
+    bool vendorsCanRestock = false;
+    bool isSoloRealm = true;
+    PestilenceSnapshot pestilence;
+    RealmTimeSnapshot realmTime;
+    WeatherSnapshot weather;
+    CombatTelemetry combat;
+    QolToggles qol;
+
     // Monotonic action feedback for UI toast display
     uint64_t lastActionSeq = 0;
     bool lastActionSuccess = true;
@@ -407,6 +582,8 @@ public:
     TrainerEngine& operator=(const TrainerEngine&) = delete;
 
     // Lifecycle
+    void SetDemoMode(bool demo); // Strictly call before Start(); zero game memory touched in demo mode
+    bool IsDemoMode() const noexcept;
     bool Start(uintptr_t ownerWindow);
     void RequestStop(); // signal before waiting for other window-owned services
     void Stop();
@@ -464,6 +641,44 @@ public:
         int32_t entityVersion,
         ShortcutAction action = ShortcutAction::Open,
         uint64_t worldId = 0);
+
+    // Wave 2: Finley World Dashboard & Vendors
+    bool RequestRelocateFinley(int32_t spotIndex); // 0..6, rejected unless finley.canRelocate
+    bool RequestRestockFinley();
+    bool RequestTeleportToFinley();
+    bool RequestRestockAllVendors();
+
+    // Wave 2: Whispers
+    void RequestRefreshWhispers();
+    bool RequestUnlockAllWhispers();
+    bool RequestTeleportToWhisper(int32_t catalogIndex);
+
+    // Wave 2: World Systems (Danos, Time-of-Day, Dynamic Weather)
+    bool RequestFinishDanosProjects();
+    bool RequestSetTimeOfDay(float normalizedTime); // 0.0..1.0
+    bool RequestSetTimeOfDayHour(float hourOfDay);  // 0.0..24.0
+    bool RequestSetClockPaused(bool paused);
+    bool RequestSetWeather(const WeatherSnapshot& target);
+    bool RequestSetWeatherPreset(int32_t presetId); // 0=Auto, 1=Clear, 2=LightRain, 3=HeavyStorm, 4=DenseFog, 5=PlagueSky
+    bool RequestSetWeatherEnabled(bool enabled);
+
+    // Wave 2: Safe Restorable QoL Toggles (NO F8/F9 hotkeys!)
+    void SetInfinitePoise(bool enabled);
+    void SetIgnoreItemReqs(bool enabled);
+    void SetIgnoreTraitReqs(bool enabled);
+    void SetKeepItemsOnDeath(bool enabled);
+    void SetForceTornDrops(bool enabled);
+    void SetLosslessFishing(bool enabled);
+    void SetRareOnlyFishing(bool enabled);
+    void SetInstagib(bool enabled);
+    void SetWeightless(bool enabled);
+    void SetSpeedMultiplier(bool enabled, float multiplier);
+    void SetNoFallDamage(bool enabled);
+
+    // Wave 2: God-Roll Forge helper (batches EditBagItemStats + SetBagItemAffixes)
+    bool RequestForgeGodRoll(const ItemRefHandle& ref, uint8_t targetLevel,
+                             uint8_t targetRarity, uint8_t potentialGemSlots,
+                             uint8_t fusionLinks, const std::vector<EditAffixSpec>& affixes);
 
 private:
     struct Impl;

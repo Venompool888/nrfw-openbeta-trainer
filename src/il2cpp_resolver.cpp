@@ -30,6 +30,8 @@ constexpr size_t kOffImageTypeCount      = 0x18;
 constexpr size_t kOffImageMetadataHandle = 0x28;
 
 constexpr size_t kOffClassName           = 0x10; // +0x18 is namespaze (read together as 2 pointers)
+constexpr size_t kOffClassByValArgData   = 0x20; // Il2CppType::data
+constexpr size_t kOffClassByValArgType   = 0x2A; // Il2CppType::type enum
 constexpr size_t kOffClassParent         = 0x58;
 constexpr size_t kOffClassFields         = 0x80;
 constexpr size_t kOffClassMethods        = 0x98;
@@ -444,6 +446,28 @@ bool Il2CppResolver::GetStaticFields(
     return true;
 }
 
+bool Il2CppResolver::GetClassByValType(
+    const ProcessMemory& proc,
+    uintptr_t klass,
+    uintptr_t& outData,
+    uint8_t& outTypeEnum) const {
+    outData = 0;
+    outTypeEnum = 0;
+    if (!ProcessMemory::IsValidUserAddress(klass)) {
+        return false;
+    }
+    uintptr_t data = 0;
+    uint8_t typeEnum = 0;
+    if (!proc.ReadPointer(klass + kOffClassByValArgData, data) ||
+        !ProcessMemory::IsValidUserAddress(data) ||
+        !proc.Read<uint8_t>(klass + kOffClassByValArgType, typeEnum)) {
+        return false;
+    }
+    outData = data;
+    outTypeEnum = typeEnum;
+    return true;
+}
+
 bool Il2CppResolver::GetFieldOffset(
     const ProcessMemory& proc,
     uintptr_t klass,
@@ -509,9 +533,21 @@ bool Il2CppResolver::FindMethodWithParamType(
     int32_t expectedParamCount,
     std::initializer_list<uint8_t> paramTypes,
     Il2CppMethodDesc& out) const {
+    return FindMethodWithParamSpecs(proc, klass, methodName, expectedParamCount, paramTypes, {}, out);
+}
+
+bool Il2CppResolver::FindMethodWithParamSpecs(
+    const ProcessMemory& proc,
+    uintptr_t klass,
+    const char* methodName,
+    int32_t expectedParamCount,
+    std::initializer_list<uint8_t> paramTypes,
+    std::initializer_list<uintptr_t> paramTypeData,
+    Il2CppMethodDesc& out) const {
     out = {};
     if (!ProcessMemory::IsValidUserAddress(klass) || methodName == nullptr ||
-        (paramTypes.size() && expectedParamCount != static_cast<int32_t>(paramTypes.size()))) {
+        (paramTypes.size() && expectedParamCount != static_cast<int32_t>(paramTypes.size())) ||
+        (paramTypeData.size() && paramTypeData.size() != paramTypes.size())) {
         return false;
     }
 
@@ -556,6 +592,7 @@ bool Il2CppResolver::FindMethodWithParamType(
             std::memcpy(&params, miBuf + kOffMethodParameters, sizeof(params));
             if (!ProcessMemory::IsValidUserAddress(params)) continue;
             bool matched = true;
+            auto dataIt = paramTypeData.begin();
             for (uint8_t expected : paramTypes) {
                 uintptr_t type = 0;
                 uint8_t code = 0;
@@ -563,6 +600,16 @@ bool Il2CppResolver::FindMethodWithParamType(
                     !proc.Read(type + kOffIl2CppTypeEnum, code) || code != expected) {
                     matched = false;
                     break;
+                }
+                if (paramTypeData.size()) {
+                    const uintptr_t expectedData = *dataIt++;
+                    if (expectedData != 0) {
+                        uintptr_t actualData = 0;
+                        if (!proc.ReadPointer(type, actualData) || actualData != expectedData) {
+                            matched = false;
+                            break;
+                        }
+                    }
                 }
                 params += sizeof(uintptr_t);
             }
