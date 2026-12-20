@@ -130,7 +130,7 @@ constexpr size_t kOffSessionHandlerBoundHandle = 0x28;
 constexpr size_t kOffSessionState              = 0x14; // int32_t: 4 == Running
 constexpr int32_t kSessionStateRunning         = 4;
 constexpr size_t kOffSessionInsertedPlayer     = 0x400; // uint8_t: 1 == player in world
-// Build 36823. See docs/multiplayer.md for session, local player and transport checks.
+// Build 36880. See docs/multiplayer.md for session, local player and transport checks.
 constexpr size_t kOffSessionHandleId           = 0x18;
 constexpr size_t kOffSessionDefinitionType     = 0x2B4; // inline SessionDefinition.Type
 constexpr size_t kOffSessionOnlineHandler      = 0x3D0;
@@ -175,26 +175,26 @@ constexpr size_t kOffFrameActivePlayers        = 0x354; // uint32_t
 constexpr size_t kOffFrameGlobals              = 0x368; // Quantum._globals_*
 constexpr size_t kOffFrameRuntimeConfig        = 0x378; // Quantum.RuntimeConfig*
 
-// Wave 2: Quantum._globals_ verified Build 36823 unboxed offsets (zero hardcoded RVAs)
+// Wave 2: Quantum._globals_ verified Build 36880 unboxed offsets (zero hardcoded RVAs)
 [[maybe_unused]] constexpr size_t kOffGlobalsGameTick           = 0x298; // int32_t
 constexpr size_t kOffGlobalsGameTimeScale      = 0x2A8; // FP (int64_t)
-constexpr size_t kOffGlobalsPersistentClock    = 0xA80; // PersistentClockData (0x28B)
+constexpr size_t kOffGlobalsWeatherState       = 0xA80; // WeatherSystemState (0x60B)
+constexpr size_t kOffWeatherSnapshot           = 0x30;  // _globals_+0xAB0: 8x int32_t Q16.16
+constexpr size_t kOffWeatherEnabled            = 0x5C;  // _globals_+0xADC: uint8_t
+constexpr size_t kOffGlobalsPersistentClock    = 0xAE0; // PersistentClockData (0x28B)
 constexpr size_t kOffClockGameTimeBase         = 0x00;  // int64_t (100ns .NET ticks)
 [[maybe_unused]] constexpr size_t kOffClockRealTimeOffset       = 0x08;  // int64_t
 [[maybe_unused]] constexpr size_t kOffClockRealmRunTimeBase     = 0x10;  // int64_t
 constexpr size_t kOffClockGameTimeBaseFrame    = 0x18;  // int32_t
 [[maybe_unused]] constexpr size_t kOffClockSessionStartFrame    = 0x1C;  // int32_t
 constexpr size_t kOffClockIsPaused             = 0x20;  // uint8_t
-constexpr size_t kOffGlobalsPlagueState        = 0xAD8; // PlagueSystemState (0x10B)
-constexpr size_t kOffGlobalsWeatherState       = 0xB28; // WeatherSystemState (0x58B)
-constexpr size_t kOffWeatherSnapshot           = 0x28;  // _globals_+0xB50: 8x int32_t Q16.16
-constexpr size_t kOffWeatherEnabled            = 0x54;  // _globals_+0xB7C: uint8_t
-constexpr size_t kOffGlobalsRealmDifficulty    = 0xB98; // uint8_t (0=Resolve, 1=Cinders, 2=Torment)
-constexpr size_t kOffGlobalsIgnoreTraitReqs    = 0xB9C; // uint8_t
-constexpr size_t kOffGlobalsLosslessFishing    = 0xB9D; // uint8_t
-constexpr size_t kOffGlobalsRareOnlyFishing    = 0xB9E; // uint8_t
+constexpr size_t kOffGlobalsPlagueState        = 0xB38; // PlagueSystemState (0x10B)
+constexpr size_t kOffGlobalsRealmDifficulty    = 0xBA0; // uint8_t (0=Resolve, 1=Cinders, 2=Torment)
+constexpr size_t kOffGlobalsIgnoreTraitReqs    = 0xBA4; // uint8_t
+constexpr size_t kOffGlobalsLosslessFishing    = 0xBA5; // uint8_t
+constexpr size_t kOffGlobalsRareOnlyFishing    = 0xBA6; // uint8_t
 
-// Wave 2: PoiseComponent & HeroComponent extended offsets (Build 36823)
+// Wave 2: PoiseComponent & HeroComponent extended offsets (Build 36880)
 constexpr size_t kPoiseComponentSize           = 0x28;
 [[maybe_unused]] constexpr size_t kOffPoiseInterruption         = 0x00;  // FP (int64_t)
 constexpr size_t kOffPoiseStagger              = 0x10;  // FP (int64_t)
@@ -335,7 +335,7 @@ inline void FillWeatherPreset(int32_t presetId, WeatherSnapshot& w) {
     ClassifyWeatherPreset(w, w.presetNameZh, w.presetNameEn);
 }
 
-// RuntimeCharacterData / KnownItemsCollection (Build 27503322 verified)
+// RuntimeCharacterData / KnownItemsCollection (Build 27544212 verified)
 constexpr size_t kOffHeroCharacterRef          = 0xCAC; // int32_t inside HeroComponent
 constexpr size_t kOffVerifiedDataCharList      = 0x1F0; // ReadOnlySpan/List { items*, int32 count }
 constexpr size_t kOffCharEntryRef              = 0x38;  // int32_t charRef
@@ -348,7 +348,7 @@ constexpr size_t kSerializedKnownItemStride    = 0x10;  // { int64_t guid; uint8
 constexpr uint8_t kKnownItemFlagRecipeLearned  = 0x01;
 constexpr size_t kOffRuntimeCfgDefaultRecipes  = 0xE8;  // starter recipes container -> +0x10 AssetRef[]
 
-constexpr size_t kOffGlobalsItemsPendingStats  = 0xB88; // QListPtr<ItemRef>
+constexpr size_t kOffGlobalsItemsPendingStats  = 0xB90; // QListPtr<ItemRef>
 
 constexpr size_t kSparseSetStride              = 0x60;
 constexpr size_t kEntityInfoStride             = 0x10;
@@ -450,7 +450,7 @@ constexpr size_t kOffAssetObjectGuid           = 0x18;
 constexpr size_t kOffSmallRefGems              = 0x10;
 constexpr size_t kOffSmallRefEnchantments      = 0x18;
 
-// Phase 3: Nearby Shortcuts ECS & StaticInstanceData offsets (verified live on Build 36823)
+// Phase 3: Nearby Shortcuts ECS & StaticInstanceData offsets (verified live on Build 36880)
 constexpr size_t kOffStorageLinkedEntityData   = 0x48; // InstanceDataStorageSystem.m_storageLinkedEntityInstanceData
 constexpr size_t kOffStorageEntityData         = 0xD8; // InstanceDataStorageSystem.m_storageEntityData
 constexpr size_t kOffTransformLPosition        = 0x00; // 3 x int32_t (Q16.16 fixed-point meters)
@@ -1660,7 +1660,7 @@ bool LoadRuntimeItemTables(
 
 constexpr uint64_t kSimBridgeMagic   = 0x314E52545746524EULL; // "NRFWTRN1"
 constexpr uint32_t kSimBridgeVersion = 9u;
-constexpr uint32_t kSimBridgeLayout = 0x344C4754u; // "TGL4": v8 toggles + shortcut checks + v9 restock/QoL
+constexpr uint32_t kSimBridgeLayout = 0x354C4754u; // "TGL5": v8 toggles + shortcut checks + v9 restock/QoL + 32-bit F7 mask
 constexpr size_t   kSimBridgePageSz  = 0x1000;
 constexpr size_t   kSimBridgeAllocSz = 0x2000;
 constexpr size_t   kSimBridgeMaxRecipeBatch = 64u;
@@ -1869,16 +1869,18 @@ struct alignas(8) BridgeToggles {
     uint32_t requested;              // enabled | Predicted clear << 8 | remaining updates << 16
     uint8_t owned[2];
     uint8_t pendingCopy;             // Verified changed these before Predicted had a chance to run
-    uint8_t upgradeMask;             // F7 journal, one bit per known site
+    uint8_t upgradeActive;           // nonzero while upgradeMask may need restore
     ToggleBinding binding;
     uint32_t upgradeBudget;
+    uint32_t upgradeMask;            // F7 journal, one bit per known site
 
-    bool NeedsRelease() const noexcept { return owned[0] || owned[1] || pendingCopy || upgradeMask; }
+    bool NeedsRelease() const noexcept { return owned[0] || owned[1] || pendingCopy || upgradeActive || upgradeMask; }
 };
 static_assert(sizeof(ToggleField) == 8 && offsetof(ToggleField, request) == 6);
 static_assert(offsetof(BridgeToggles, owned) == 4 && offsetof(BridgeToggles, pendingCopy) == 6);
 static_assert(offsetof(BridgeToggles, binding) == 8);
-static_assert(offsetof(BridgeToggles, upgradeMask) == 7 && offsetof(BridgeToggles, upgradeBudget) == 104);
+static_assert(offsetof(BridgeToggles, upgradeActive) == 7 && offsetof(BridgeToggles, upgradeBudget) == 104 &&
+              offsetof(BridgeToggles, upgradeMask) == 108 && sizeof(BridgeToggles) == 112);
 static_assert(offsetof(ToggleBinding, window) == 8 && offsetof(ToggleBinding, pid) == 16);
 static_assert(offsetof(ToggleBinding, hero) == 24 && offsetof(ToggleBinding, frames) == 32);
 static_assert(offsetof(ToggleBinding, fields) == 48 && sizeof(ToggleBinding) == 96);
@@ -2131,7 +2133,7 @@ struct UpgradeRecovery {
 
     void Append(X64Emit& e) const {
         using namespace upgrade_costs;
-        static_assert(std::size(kSites) == 8 && kWindow == 40);
+        static_assert(std::size(kSites) == 9 && kWindow == 40);
         e.Emit64(image);
         e.Emit64(writeSelf);
         e.Emit64(flushSelf);
@@ -2142,7 +2144,7 @@ struct UpgradeRecovery {
             e.Emit8(static_cast<uint8_t>(site.original.size()));
             e.Emit8(static_cast<uint8_t>(site.offset));
             e.Emit8(static_cast<uint8_t>(site.replacement.size()));
-            e.Emit8(static_cast<uint8_t>(1u << i));
+            e.Emit8(static_cast<uint8_t>(i));
             std::array<uint8_t, kWindow> bytes{};
             std::memcpy(bytes.data(), site.original.data(), site.original.size());
             e.code.insert(e.code.end(), bytes.begin(), bytes.end());
@@ -4695,7 +4697,7 @@ struct TrainerEngine::Impl {
             }
             const bool current = IsCurrentBridge(old);
             const bool legacy = (old.stubVersion >= 3 && old.stubVersion <= 7 && old.layoutTag == 0) ||
-                                (old.stubVersion == 8 && old.layoutTag == 0x334C4754u);
+                                (old.stubVersion == 8 && (old.layoutTag == 0x334C4754u || old.layoutTag == 0x344C4754u));
             if (!current && !legacy) {
                 return false;
             }
@@ -5307,16 +5309,22 @@ struct TrainerEngine::Impl {
             SimBridgeMailbox mb{};
             if ((mask & ~prev) != 0) {
                 if (!journal || !owner.ReadInstalledBridge(mb) ||
-                    !owner.proc.Write<uint8_t>(owner.ToggleAddress() + offsetof(BridgeToggles, upgradeMask),
-                                              static_cast<uint8_t>(mask))) {
+                    !owner.proc.Write<uint32_t>(owner.ToggleAddress() + offsetof(BridgeToggles, upgradeMask),
+                                                mask) ||
+                    !owner.proc.Write<uint8_t>(owner.ToggleAddress() + offsetof(BridgeToggles, upgradeActive),
+                                               1)) {
                     return false;
                 }
                 return journal->Publish(mask);
             }
             if (journal) journal->Publish(mask);
             if (owner.ReadInstalledBridge(mb)) {
-                owner.proc.Write<uint8_t>(owner.ToggleAddress() + offsetof(BridgeToggles, upgradeMask),
-                                          static_cast<uint8_t>(mask));
+                owner.proc.Write<uint32_t>(owner.ToggleAddress() + offsetof(BridgeToggles, upgradeMask),
+                                           mask);
+                if (mask == 0) {
+                    owner.proc.Write<uint8_t>(owner.ToggleAddress() + offsetof(BridgeToggles, upgradeActive),
+                                              0);
+                }
             }
             return true;
         }
@@ -7467,8 +7475,8 @@ struct TrainerEngine::Impl {
         if (caps.usesPotential && caps.maxSafeForcedRarity == 0 && newCount > 0) {
             PublishActionFeedback(
                 false,
-                Tr(L"烟斗在 Build 27503322 无附魔词条池，禁止写入词条（仅支持宝石槽与潜能）",
-                   L"Pipes have no enchantment pool in Build 27503322 (sockets/Potential only)"));
+                Tr(L"烟斗在 Build 27544212 无附魔词条池，禁止写入词条（仅支持宝石槽与潜能）",
+                   L"Pipes have no enchantment pool in Build 27544212 (sockets/Potential only)"));
             return;
         }
         if (!isUnique && caps.maxSafeForcedRarity < 0 && newCount > 0 && verSlot[kOffItemHasEnchantment] == 0) {
@@ -9219,7 +9227,7 @@ struct TrainerEngine::Impl {
                 out.combat.realmDifficulty = diff;
             }
 
-            // Pestilence / Global Plague Level (_globals_+0xAD8)
+            // Pestilence / Global Plague Level (_globals_+0xB38)
             struct RawPlagueState { int64_t globalPlagueFp; int64_t lastSpreadTick; } plague{};
             if (proc.Read<RawPlagueState>(globals + kOffGlobalsPlagueState, plague)) {
                 out.pestilence.available = true;
@@ -9229,7 +9237,7 @@ struct TrainerEngine::Impl {
                 out.pestilence.active = (out.pestilence.globalPlagueLevel > 0);
             }
 
-            // Realm Time-of-Day (_globals_+0xA80 PersistentClockData)
+            // Realm Time-of-Day (_globals_+0xAE0 PersistentClockData)
             struct RawClockData {
                 int64_t gameTimeBase;
                 int64_t realTimeOffset;
@@ -9293,7 +9301,7 @@ struct TrainerEngine::Impl {
                 }
             }
 
-            // Dynamic Weather (_globals_+0xB28 WeatherSystemState)
+            // Dynamic Weather (_globals_+0xA80 WeatherSystemState)
             int32_t wSnap[8]{};
             uint8_t wEnabled = 1;
             if (proc.ReadBytes(globals + kOffGlobalsWeatherState + kOffWeatherSnapshot, wSnap, sizeof(wSnap)) &&

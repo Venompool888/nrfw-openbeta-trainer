@@ -461,7 +461,9 @@ void ProtectedRecovery(const Image& image) {
     CHECK(e.BindToggles(sim.world));
     auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(sim.slot) + kSimBridgePageSz);
     auto& state = mb.toggles;
-    state.upgradeMask = 0xFF;
+    constexpr uint32_t kAllUpgradeSites = (1u << std::size(kSites)) - 1;
+    state.upgradeMask = kAllUpgradeSites;
+    state.upgradeActive = 1;
     state.upgradeBudget = kToggleUpdateBudget;
     for (uint32_t i = 1; i < kToggleUpdateBudget; ++i) sim.tick();
     CHECK(Changes::Matches(e.proc, sim.base, State::Free));
@@ -480,12 +482,12 @@ void ProtectedRecovery(const Image& image) {
     CHECK(Inspect(e.proc, sim.base, kSites[0]) == State::Unknown);
     for (size_t i = 1; i < std::size(kSites); ++i)
         CHECK(Inspect(e.proc, sim.base, kSites[i]) == State::Original);
-    CHECK(state.upgradeMask == 1 && state.upgradeBudget == 0);
+    CHECK(state.upgradeMask == 1 && state.upgradeActive == 1 && state.upgradeBudget == 0);
     CHECK(mb.cancelled != 0 && mb.handledSeq == 17 && mb.resultCode == kSimResCancelled);
     // Repeated conflict retry ticks must never underflow upgradeBudget to 0xFFFFFFFF.
     for (int i = 0; i < 16; ++i) {
         sim.tick();
-        CHECK(state.upgradeBudget == 0 && state.upgradeMask == 1 && mb.cancelled != 0);
+        CHECK(state.upgradeBudget == 0 && state.upgradeMask == 1 && state.upgradeActive == 1 && mb.cancelled != 0);
         CHECK(Inspect(e.proc, sim.base, kSites[0]) == State::Unknown);
     }
     // Clear the conflict; the next tick restores site 0 and drops upgradeMask.
@@ -494,7 +496,7 @@ void ProtectedRecovery(const Image& image) {
     CHECK(VirtualProtect(rx + kSites[0].rva, kSites[0].original.size(), PAGE_EXECUTE_READ, &old));
     sim.tick();
     CHECK(Changes::Matches(e.proc, sim.base, State::Original) && !state.NeedsRelease());
-    CHECK(state.upgradeMask == 0 && state.upgradeBudget == 0);
+    CHECK(state.upgradeMask == 0 && state.upgradeActive == 0 && state.upgradeBudget == 0);
     for (const auto& s : kSites) {
         MEMORY_BASIC_INFORMATION info{};
         CHECK(VirtualQuery(rx + s.rva, &info, sizeof(info)) && info.Protect == PAGE_EXECUTE_READ);
@@ -583,14 +585,16 @@ void UninstallWithPendingUpgrade(const Image& image) {
         std::memcpy(image.data + s.rva + s.offset, s.replacement.data(), s.replacement.size());
     CHECK(e.BindToggles(sim.world));
     auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(sim.slot) + kSimBridgePageSz);
-    mb.toggles.upgradeMask = 0xFF;
+    constexpr uint32_t kAllUpgradeSites = (1u << std::size(kSites)) - 1;
+    mb.toggles.upgradeMask = kAllUpgradeSites;
+    mb.toggles.upgradeActive = 1;
     mb.toggles.upgradeBudget = kToggleUpdateBudget;
     e.UninstallSimBridge();
     CHECK(sim.slot != &Original); // bridge stays hooked while upgradeMask is pending
-    CHECK(mb.toggles.upgradeBudget == 0 && mb.toggles.upgradeMask == 0xFF && mb.cancelled != 0);
+    CHECK(mb.toggles.upgradeBudget == 0 && mb.toggles.upgradeMask == kAllUpgradeSites && mb.toggles.upgradeActive == 1 && mb.cancelled != 0);
     sim.tick();
     CHECK(Changes::Matches(e.proc, image.base, State::Original));
-    CHECK(mb.toggles.upgradeMask == 0 && !mb.toggles.NeedsRelease());
+    CHECK(mb.toggles.upgradeMask == 0 && mb.toggles.upgradeActive == 0 && !mb.toggles.NeedsRelease());
     CHECK(AttachCostFixture(e));
     e.UninstallSimBridge();
     CHECK(sim.slot == &Original && DestroyWindow(HWND(e.ownerWindow)));
@@ -626,7 +630,8 @@ void PausedJobAdoption(TrainerEngine::Impl& e, const Image& image) {
     CHECK(WaitForSingleObject(child.h, 5000) == WAIT_OBJECT_0);
     // Adopt immediately before the simulation has ticked once after the kill.
     auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(sim.slot) + kSimBridgePageSz);
-    CHECK(mb.toggles.upgradeMask == 0xFF && mb.toggles.upgradeBudget > 0);
+    constexpr uint32_t kAllUpgradeSites = (1u << std::size(kSites)) - 1;
+    CHECK(mb.toggles.upgradeMask == kAllUpgradeSites && mb.toggles.upgradeActive == 1 && mb.toggles.upgradeBudget > 0);
     TrainerEngine::Impl next;
     Self(next.proc);
     next.ownerWindow = uintptr_t(CreateWindowW(L"STATIC", L"Adoption test", WS_POPUP,
@@ -640,11 +645,11 @@ void PausedJobAdoption(TrainerEngine::Impl& e, const Image& image) {
     next.simTargets.vtableSlotAddr = uintptr_t(&sim.slot);
     next.simTargets.origUpdate = uintptr_t(&Original);
     CHECK(AttachCostFixture(next));
-    CHECK(mb.toggles.upgradeBudget == 0 && mb.toggles.upgradeMask == 0xFF);
+    CHECK(mb.toggles.upgradeBudget == 0 && mb.toggles.upgradeMask == kAllUpgradeSites && mb.toggles.upgradeActive == 1);
     CHECK(!next.BindToggles(sim.world)); // must wait until upgradeMask == 0
     sim.tick();
     CHECK(Changes::Matches(e.proc, image.base, State::Original));
-    CHECK(mb.toggles.upgradeMask == 0 && !mb.toggles.NeedsRelease());
+    CHECK(mb.toggles.upgradeMask == 0 && mb.toggles.upgradeActive == 0 && !mb.toggles.NeedsRelease());
     CHECK(next.BindToggles(sim.world)); // unblocked after first resume tick
     next.UninstallSimBridge();
     CHECK(sim.slot == &Original && DestroyWindow(HWND(next.ownerWindow)));
@@ -806,7 +811,8 @@ void CombinedToggles(const Image& image) {
     cw.predicted.expect(false);
     CHECK(Changes::Matches(e.proc, image.base, State::Free));
     auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(cw.slot) + kSimBridgePageSz);
-    CHECK(mb.toggles.upgradeMask == 0xFF && mb.toggles.upgradeBudget > 0);
+    constexpr uint32_t kAllUpgradeSites = (1u << std::size(kSites)) - 1;
+    CHECK(mb.toggles.upgradeMask == kAllUpgradeSites && mb.toggles.upgradeActive == 1 && mb.toggles.upgradeBudget > 0);
     // Turning off F7 keeps F1-F5 active.
     setF1To5(true);
     cw.tick();
@@ -818,7 +824,7 @@ void CombinedToggles(const Image& image) {
     cw.tick();
     cw.verified.expect(true);
     cw.predicted.expect(true);
-    CHECK(mb.toggles.upgradeMask == 0);
+    CHECK(mb.toggles.upgradeMask == 0 && mb.toggles.upgradeActive == 0);
     // Both active -> worker budget expiry (stall) releases BOTH F1-F5 and F7 on the same tick.
     enableF7();
     mb.op = 0xFFFF;
@@ -1121,9 +1127,9 @@ int main(int argc, char** argv) {
         std::memcpy(image.data+s.rva, s.original.data(), s.original.size());
     }
     for (int n = 1; n <= int(std::size(kSites)); ++n) ForcedExit(e.proc, image, n);
-    std::puts("PASS forced exit during every one of the eight writes restores the full image");
+    std::puts("PASS forced exit during every one of the nine writes restores the full image");
     for (size_t n = 0; n <= std::size(kSites); ++n) WholeJobExit(e, image, n);
-    std::puts("PASS F7 job termination at all 8 writes and after activation, including conflicts and retries");
+    std::puts("PASS F7 job termination at all 9 writes and after activation, including conflicts and retries");
     PausedJobAdoption(e, image);
     ProtectedRecovery(image);
     DetachedPublish(image);
