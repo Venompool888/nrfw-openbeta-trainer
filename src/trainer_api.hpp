@@ -525,6 +525,9 @@ struct LiveSnapshot {
 #ifdef NRFW_COOP_DIAGNOSTICS
     uint64_t traceGiveRequests = 0; // Accepted into this trainer's queue, not a game acknowledgement
     int32_t traceLastQuantity = 0;
+    uint64_t traceResolveRetries = 0; // Cumulative transient ResolveActiveWorld retries
+    uint64_t traceResolveFailures = 0; // Cumulative ResolveActiveWorld failures (post-retry if transient)
+    const char* traceLastResolveFailure = ""; // Static literal reason code
 #endif
     SharedBagList bagItems;
 

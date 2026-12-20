@@ -1,6 +1,6 @@
 # 实验性联机功能及验证范围
 
-对应 [工单 #12](https://github.com/Venompool888/nrfw-openbeta-trainer/issues/12)。v0.3.9 测试分支沿用 v0.3.8 的联机识别。原始适配环境为 Windows Open Beta，Steam Build `27503322`，游戏 build `36823`，SVN `184862`。
+对应 [工单 #12](https://github.com/Venompool888/nrfw-openbeta-trainer/issues/12)。v0.3.9 测试分支沿用 v0.3.8 的联机识别，并已合入 `main` 的 Build `27544212`（游戏 build `36880`）`_globals_` 与 `F7` 适配。原始联机探针环境为 Windows Open Beta，Steam Build `27503322`，游戏 build `36823`，SVN `184862`；下方“Build `36880` 静态与实测复核”记录了最新构建的元数据校验与 2026-12-20 诊断结果。
 
 **F1 只验证了本机回满。** 目前没有实现单人开启、不消耗食物、队友也看见回满且重算后仍有效的联机锁血。本版按本机玩家编号识别角色。原测试只使用本机数据和静止对照副本。没有观察到真实队友端的状态、共享存档或重连后的结果。即使只写本人角色，也可能触发回滚、不同步和怪物改换目标。请使用可丢弃的角色和测试王国。
 
@@ -91,7 +91,14 @@
 
 ### 当前构建的静态证据
 
-`global-metadata.dat` v39 的 SHA-256 为 `2d54263605e631c8cb27051286b7f6d06c18bd0a561aab0cb836bc75d33f4ab9`。REA 元数据证据为 `ev_3020af592cfefe6d41d9966e4ec5a98d958c1a9092a03d0d94706f0ba4791e31`。下列编号为当前构建的类型索引，字段和方法名只能证明结构存在。
+Build `27544212` (`36880`) 的 `global-metadata.dat` v39 大小为 `28,873,764` 字节，SHA-256 为 `d73fde46b529f558e1a3b22670aac17bcb72fa29a5d81c9a98aa08638eceb606`（`GameAssembly.dll`：`TimeDateStamp=0x6b27790e`，`SizeOfImage=0x75d5000`）。相较 Build `36823`（原 SHA-256 `2d54263605e631c8cb27051286b7f6d06c18bd0a561aab0cb836bc75d33f4ab9`），高序号类型索引整体偏移约 `+56`，动态反射按名称解析不受影响；核心结构与 API 签名保持一致：`SessionType`（`1418`，9 字段）、`DeterministicGameMode`（`20527`）、`PreventDeathFlags`（`12845`）、`NonTargetableReasons`（`12921`）、`SpecialState`（`12925`）、`HealthComponent`（`12007`）、`StaminaComponent`（`12064`）、`FocusComponent`（`12003`）、`LevelComponent`（`12049`）、`PoiseComponent`（`12052`）、`InventoryItem`（`9903`）、`ItemEnchantmentComponent`（`11269`）、`PlayerControllerComponent`（`8998`）、`PlayerViewsAPI`（`2178`）、`DeterministicSession`（`20528`）、`SessionDefinition`（`1429`）、`FrameBase`（`21293`）、`Frame`（`7808`）、`ViewFrame`（`3093`）、`HeroComponent`（`9302`），以及 `CreateInto(8)`、`AddGold(5)`、`RemoveGold(3)`、`MarkItemKnown(4)`、`ForceRestockAllVendorInventories(1)`。
+
+确认发生尺寸变化的是 `WeatherSystemState`（`10033`）：新增 `ProjectSplashActive` 与 `ProjectSplashSnowstormEndTime`（`0x58B` → `0x60B`），导致下游 `_globals_` 偏移同步后移（已在 Build `27544212` 适配中修正）。以下早期 Build `36823` 静态证据与类型索引保留供对照（原 REA 元数据证据 `ev_3020af592cfefe6d41d9966e4ec5a98d958c1a9092a03d0d94706f0ba4791e31`）。
+
+### 2026-12-20 Build `36880` 联机诊断复核
+
+- **29× ~95ms `leave -> world` 闪烁根因与修复**：连续联机追踪记录（14,434 行，`tick` 单调递增 `2658 -> 170934`，期间 `Player.log` 零断线、零不同步）出现 29 次约 95.3ms（92–113ms，对应单次空闲轮询间隔）的 `leave -> world` 配对，且 29/29 次均伴随 `bagRevision +3`。根因为 `ResolveActiveWorld()` 在跨进程读取 `verifiedFrame` / `predictedFrame` 时遇帧切换出现单次撕裂，`TickOnce()` 未做重试即直接走离开世界分支，触发 `TransitionTo({}, Unavailable)`（清队列/开关、卸载 SimBridge、重置计数并递增 `worldRevision`）。现已改为区分“确定性会话退出/未运行”与“可重试的跨进程瞬态读撕裂”：瞬态撕裂最多重试 3 次（`SwitchToThread()` 轻量让出），全部失败或确定性退出仍严格 fail-closed 退出世界并停止写入；`NRFW_COOP_DIAGNOSTICS` 模式下的 `CoopTrace` CSV 新增 `resolveRetries`、`resolveFailures`、`lastResolveFailure` 三列以便后续复测定位具体子检查。
+- **日志时间线分离与 `lead` 分布**：同日较早的 `Player-prev.log`（04:51:37–12:09:38）中记录的 2 次箱子数量拒绝、1 次不同步断线/重连及 4 次丢弃缺失物品均发生于本次追踪开始（12:15:03）之前，无法归因于本次修改器活动。与追踪并发的 `Player.log`（12:13:40–13:01:46）为 0 次断线、0 次不同步且存在后续存档成功记录。全量 CSV 中 `lead >= 12` 共 162 行：14 行位于 `giveRequests=1` 区间（该字段在 `worldRevision` 变更前保持粘滞），148 行位于 `giveRequests=0` 区间，说明单次 `lead` 波动主要反映网络/帧节奏抖动。
 
 - `SessionType`（1418）依次为 Quickplay 0、PrivateRealm 1、SharedRealm 2、PrologueRealm 3、CinematicReplayRealm 4、EncounterRealm 5、CrucibleRealm 6、Reconnection 7。`DeterministicGameMode`（20471）为 Multiplayer 0、Local 1、Replay 2、Spectating 3。识别联机会话要求 Multiplayer、类型 0/2/5/6、有效网络对象且网络类与本地模拟不同。回放、观战、重连、初始化和不明归属单独处理。
 - `CharacterContents`（10975）包含物品、配方、等级、经验、金币、坩埚货币、属性及职业。`RealmContents`（8530）包含王国物品、持久库存、场景状态及建设进度。保存相关字符串要求在线角色接入远端存档。在角色档里找到字段不能证明服务器会接受对该字段的直接写入。

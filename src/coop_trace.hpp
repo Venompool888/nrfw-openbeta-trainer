@@ -21,6 +21,7 @@ class CoopTrace {
         bool f1, f4;
         uint32_t pending;
         uint64_t bagRevision, requests;
+        uint64_t resolveRetries, resolveFailures;
         bool operator==(const State&) const = default;
     };
     State prev_{};
@@ -39,11 +40,18 @@ public:
         if (!s.connected || !s.inWorld || !s.coopAvailable || s.demoMode) {
             if (!inWorld_) return {};
             inWorld_ = false;
-            return "leave," + std::to_string(session_) + ",,,,,,,,,,,";
+            char line[192]{};
+            std::snprintf(line, sizeof(line), "leave,%u,,,,,,,,,,,,,%llu,%llu,%s",
+                session_,
+                static_cast<unsigned long long>(s.traceResolveRetries),
+                static_cast<unsigned long long>(s.traceResolveFailures),
+                s.traceLastResolveFailure ? s.traceLastResolveFailure : "");
+            return line;
         }
         const bool first = !inWorld_ || world_ != s.worldRevision;
         State current{s.hp, s.maxHp, s.localPlayer, s.rosterPending ? -1 : s.playerCount,
-            s.lockHp, s.invincible, s.pendingToggleMask & 9u, s.bagRevision, s.traceGiveRequests};
+            s.lockHp, s.invincible, s.pendingToggleMask & 9u, s.bagRevision, s.traceGiveRequests,
+            s.traceResolveRetries, s.traceResolveFailures};
         if (!first && current == prev_ && now - lastMs_ < 1000) return {};
         if (first) ++session_;
         inWorld_ = true;
@@ -53,12 +61,15 @@ public:
         char health[64] = ",";
         if (std::isfinite(s.hp) && std::isfinite(s.maxHp) && s.maxHp > 0)
             std::snprintf(health, sizeof(health), "%.2f,%.2f", s.hp, s.maxHp);
-        char line[384]{};
-        std::snprintf(line, sizeof(line), "%s,%u,%d,%d,%d,%s,%s,%s,%d,%llu,%zu,%llu,%d",
+        char line[448]{};
+        std::snprintf(line, sizeof(line), "%s,%u,%d,%d,%d,%s,%s,%s,%d,%llu,%zu,%llu,%d,%llu,%llu,%s",
             first ? "world" : "sample", session_, current.player, current.count, s.combat.simTick, health,
             Flag(s.lockHp, current.pending & 1u), Flag(s.invincible, current.pending & 8u),
             s.predictionLead.value_or(-1), static_cast<unsigned long long>(s.bagRevision),
-            s.bagItems.size(), static_cast<unsigned long long>(current.requests), s.traceLastQuantity);
+            s.bagItems.size(), static_cast<unsigned long long>(current.requests), s.traceLastQuantity,
+            static_cast<unsigned long long>(current.resolveRetries),
+            static_cast<unsigned long long>(current.resolveFailures),
+            s.traceLastResolveFailure ? s.traceLastResolveFailure : "");
         return line;
     }
 
@@ -75,7 +86,7 @@ public:
             utc.wYear, utc.wMonth, utc.wDay, utc.wHour, utc.wMinute, utc.wSecond, utc.wMilliseconds);
         FILE* file = _wfopen((dir + suffix).c_str(), L"wbx");
         if (!file) return false;
-        std::fputs("utc,event,session,localPlayer,players,tick,hp,maxHp,f1,f4,lead,bagRevision,bagSlots,giveRequests,lastRequestedQuantity\n", file);
+        std::fputs("utc,event,session,localPlayer,players,tick,hp,maxHp,f1,f4,lead,bagRevision,bagSlots,giveRequests,lastRequestedQuantity,resolveRetries,resolveFailures,lastResolveFailure\n", file);
         std::fflush(file);
         reader_ = std::thread([this, &engine, file] {
             uint64_t seq = 0;

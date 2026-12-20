@@ -5100,34 +5100,106 @@ struct TrainerEngine::Impl {
         return loc.Valid() && proc.Read(loc.addr + kOffHeroCharacterRef, character) && character > 0;
     }
 
-    bool ResolveActiveWorld(ActiveWorldContext& out, bool& outHasVerified, bool& outHasPredicted) const {
+    enum class WorldResolveFailure : uint8_t {
+        None = 0,
+        // Definite / non-transient: fail closed immediately without retrying
+        NotInitialized,
+        SessionUnavailable,
+        SessionNotRunning,
+        SessionChanged,
+        // Potentially transient cross-process mid-tick read mismatches
+        FramesInvalid,
+        FrameFlagsMismatch,
+        EcsHeaderInvalid,
+        PlayerLinkMismatch,
+        LocalBitMissing,
+        HeroMismatch,
+        LocalViewMismatch,
+        HealthInvalid,
+        RecheckFramesChanged,
+    };
+
+    static constexpr int kResolveMaxAttempts = 3;
+
+    static constexpr bool IsTransientWorldResolveFailure(WorldResolveFailure f) noexcept {
+        switch (f) {
+            case WorldResolveFailure::FramesInvalid:
+            case WorldResolveFailure::FrameFlagsMismatch:
+            case WorldResolveFailure::EcsHeaderInvalid:
+            case WorldResolveFailure::PlayerLinkMismatch:
+            case WorldResolveFailure::LocalBitMissing:
+            case WorldResolveFailure::HeroMismatch:
+            case WorldResolveFailure::LocalViewMismatch:
+            case WorldResolveFailure::HealthInvalid:
+            case WorldResolveFailure::RecheckFramesChanged:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static const char* WorldResolveFailureName(WorldResolveFailure f) noexcept {
+        switch (f) {
+            case WorldResolveFailure::None:                 return "";
+            case WorldResolveFailure::NotInitialized:       return "NotInitialized";
+            case WorldResolveFailure::SessionUnavailable:   return "SessionUnavailable";
+            case WorldResolveFailure::SessionNotRunning:    return "SessionNotRunning";
+            case WorldResolveFailure::SessionChanged:       return "SessionChanged";
+            case WorldResolveFailure::FramesInvalid:        return "FramesInvalid";
+            case WorldResolveFailure::FrameFlagsMismatch:   return "FrameFlagsMismatch";
+            case WorldResolveFailure::EcsHeaderInvalid:     return "EcsHeaderInvalid";
+            case WorldResolveFailure::PlayerLinkMismatch:   return "PlayerLinkMismatch";
+            case WorldResolveFailure::LocalBitMissing:      return "LocalBitMissing";
+            case WorldResolveFailure::HeroMismatch:         return "HeroMismatch";
+            case WorldResolveFailure::LocalViewMismatch:    return "LocalViewMismatch";
+            case WorldResolveFailure::HealthInvalid:        return "HealthInvalid";
+            case WorldResolveFailure::RecheckFramesChanged: return "RecheckFramesChanged";
+        }
+        return "";
+    }
+
+#ifdef NRFW_COOP_DIAGNOSTICS
+    uint64_t traceResolveRetries = 0;
+    uint64_t traceResolveFailures = 0;
+    WorldResolveFailure traceLastResolveFailure = WorldResolveFailure::None;
+    void (*resolveAttemptHook)(void*, int) = nullptr;
+    void* resolveAttemptHookCtx = nullptr;
+#endif
+
+    bool ResolveActiveWorld(ActiveWorldContext& out, bool& outHasVerified, bool& outHasPredicted,
+                            WorldResolveFailure* outFailure = nullptr) const {
+        auto fail = [outFailure](WorldResolveFailure r) noexcept {
+            if (outFailure) *outFailure = r;
+            return false;
+        };
+        if (outFailure) *outFailure = WorldResolveFailure::None;
         out = {};
         outHasVerified = false;
         outHasPredicted = false;
 
         if (!runtimeResolved || viewFrameClass == 0) {
-            return false;
+            return fail(WorldResolveFailure::NotInitialized);
         }
 
         uintptr_t viewStatic = 0;
         if (!il2cpp.GetStaticFields(proc, viewFrameClass, viewStatic)) {
-            return false;
+            return fail(WorldResolveFailure::SessionUnavailable);
         }
         uintptr_t viewFrame = 0;
         if (!proc.ReadPointer(viewStatic + static_cast<size_t>(offActiveViewFrame), viewFrame) ||
             !ProcessMemory::IsValidUserAddress(viewFrame)) {
-            return false;
+            return fail(WorldResolveFailure::SessionUnavailable);
         }
         uintptr_t sessionHandler = 0;
         if (!proc.ReadPointer(viewFrame + static_cast<size_t>(offViewFrameSessionHandler), sessionHandler) ||
             !ProcessMemory::IsValidUserAddress(sessionHandler)) {
-            return false;
+            return fail(WorldResolveFailure::SessionUnavailable);
         }
 
         uintptr_t session = 0;
         if (!proc.ReadPointer(sessionHandler + kOffSessionHandlerBoundHandle, session) ||
             !ProcessMemory::IsValidUserAddress(session)) {
-            return false;
+            return fail(WorldResolveFailure::SessionUnavailable);
         }
         int32_t sessionState = 0;
         uint8_t insertedPlayer = 0;
@@ -5135,7 +5207,7 @@ struct TrainerEngine::Impl {
             sessionState != kSessionStateRunning ||
             !proc.Read<uint8_t>(session + kOffSessionInsertedPlayer, insertedPlayer) ||
             insertedPlayer != 1) {
-            return false;
+            return fail(WorldResolveFailure::SessionNotRunning);
         }
 
         uintptr_t game = 0;
@@ -5145,15 +5217,15 @@ struct TrainerEngine::Impl {
         if (!proc.ReadPointer(session + kOffSessionGame, game) ||
             !ProcessMemory::IsValidUserAddress(game) ||
             !proc.ReadPointer(game + kOffGameCurrentFrames, framesContainer) ||
-            !ProcessMemory::IsValidUserAddress(framesContainer) ||
-            !proc.ReadPointer(framesContainer + kOffFramesVerified, verifiedFrame) ||
-            !proc.ReadPointer(framesContainer + kOffFramesPredicted, predictedFrame)) {
-            return false;
+            !ProcessMemory::IsValidUserAddress(framesContainer)) {
+            return fail(WorldResolveFailure::SessionUnavailable);
         }
-        if (!ProcessMemory::IsValidUserAddress(verifiedFrame) ||
+        if (!proc.ReadPointer(framesContainer + kOffFramesVerified, verifiedFrame) ||
+            !proc.ReadPointer(framesContainer + kOffFramesPredicted, predictedFrame) ||
+            !ProcessMemory::IsValidUserAddress(verifiedFrame) ||
             !ProcessMemory::IsValidUserAddress(predictedFrame) ||
             verifiedFrame == predictedFrame) {
-            return false;
+            return fail(WorldResolveFailure::FramesInvalid);
         }
 
         uint8_t verFlag = 0;
@@ -5164,18 +5236,18 @@ struct TrainerEngine::Impl {
             !proc.Read<uint8_t>(predictedFrame + kOffFrameVerified, predFlag) ||
             !proc.Read<int32_t>(verifiedFrame + kOffFrameNumber, frameNum) ||
             !proc.Read<uint32_t>(verifiedFrame + kOffFrameActivePlayers, activePlayers)) {
-            return false;
+            return fail(WorldResolveFailure::FrameFlagsMismatch);
         }
         outHasVerified = (verFlag == 1);
         outHasPredicted = (predFlag == 0);
         if (!outHasVerified || !outHasPredicted || frameNum <= 0 || activePlayers == 0) {
-            return false;
+            return fail(WorldResolveFailure::FrameFlagsMismatch);
         }
 
         // Initialize cached ECS headers ONCE per frame for the entire tick
         if (!InitFrameEcsHeader(proc, verifiedFrame, out.verEcs) ||
             !InitFrameEcsHeader(proc, predictedFrame, out.predEcs)) {
-            return false;
+            return fail(WorldResolveFailure::EcsHeaderInvalid);
         }
 
         out.game = game;
@@ -5185,24 +5257,28 @@ struct TrainerEngine::Impl {
         if (!proc.Read(session + kOffSessionHandleId, out.handleId) ||
             !proc.ReadPointer(session + kOffSessionDeterministic, out.quantum) ||
             !ProcessMemory::IsValidUserAddress(out.quantum) ||
-            !proc.ReadPointer(out.quantum + kOffQuantumGame, boundGame) || boundGame != game ||
-            !ReadLocalPlayerRef(out.quantum, out.playerRef) ||
+            !proc.ReadPointer(out.quantum + kOffQuantumGame, boundGame) || boundGame != game) {
+            return fail(WorldResolveFailure::SessionUnavailable);
+        }
+        if (!ReadLocalPlayerRef(out.quantum, out.playerRef) ||
             !proc.ReadPointer(viewFrame + static_cast<size_t>(offViewFramePlayers), playersApi) ||
             !ProcessMemory::IsValidUserAddress(playersApi) ||
             !proc.ReadPointer(playersApi + kOffPlayersGame, boundGame) || boundGame != game ||
             !proc.ReadPointer(playersApi + kOffPlayersLocalPlayerState, localView) ||
             !proc.Read(predictedFrame + kOffFrameActivePlayers, predictedPlayers)) {
-            return false;
+            return fail(WorldResolveFailure::PlayerLinkMismatch);
         }
         const uint32_t localBit = 1u << (out.playerRef - 1);
-        if ((activePlayers & predictedPlayers & localBit) == 0) return false;
+        if ((activePlayers & predictedPlayers & localBit) == 0) {
+            return fail(WorldResolveFailure::LocalBitMissing);
+        }
         bool solePlayer = activePlayers == localBit && predictedPlayers == localBit;
         EntityRef predictedHero{};
         int32_t predictedCharacter = 0;
         if (!FindLocalHero(out.verEcs, out.playerRef, out.hero, out.characterRef, solePlayer) ||
             !FindLocalHero(out.predEcs, out.playerRef, predictedHero, predictedCharacter, solePlayer) ||
             out.hero != predictedHero || out.characterRef != predictedCharacter) {
-            return false;
+            return fail(WorldResolveFailure::HeroMismatch);
         }
         if (localView != 0) {
             int32_t viewPlayer = 0;
@@ -5210,7 +5286,7 @@ struct TrainerEngine::Impl {
             if (!ProcessMemory::IsValidUserAddress(localView) ||
                 !proc.Read(localView + kOffPlayerViewPlayerRef, viewPlayer) || viewPlayer != out.playerRef ||
                 !proc.Read(localView + kOffPlayerViewHeroEnt, viewHero) || viewHero != out.hero) {
-                return false;
+                return fail(WorldResolveFailure::LocalViewMismatch);
             }
         }
         out.playerCount = std::popcount(activePlayers & predictedPlayers);
@@ -5221,12 +5297,12 @@ struct TrainerEngine::Impl {
         out.verHealthLoc = GetHeroComponentLoc(proc, out.verEcs, compIds.health, 0x49);
         out.predHealthLoc = GetHeroComponentLoc(proc, out.predEcs, compIds.health, 0x49);
         if (!out.verHealthLoc.Valid() || !out.predHealthLoc.Valid()) {
-            return false;
+            return fail(WorldResolveFailure::HealthInvalid);
         }
         int64_t rawMaxHp = 0;
         if (!proc.Read<int64_t>(out.verHealthLoc.addr + kOffHealthMaxAmount, rawMaxHp) ||
             rawMaxHp <= kFpOne || rawMaxHp > (10000000LL * kFpOne)) {
-            return false;
+            return fail(WorldResolveFailure::HealthInvalid);
         }
 
         // Cross-process reads are not atomic. Reject a world that was
@@ -5234,20 +5310,67 @@ struct TrainerEngine::Impl {
         uintptr_t current = 0;
         int32_t handle = 0;
         int32_t currentPlayer = 0;
-        if (!ReadLocalPlayerRef(out.quantum, currentPlayer) || currentPlayer != out.playerRef ||
-            !proc.ReadPointer(game + kOffGameCurrentFrames, current) || current != framesContainer ||
+        if (!ReadLocalPlayerRef(out.quantum, currentPlayer) || currentPlayer != out.playerRef) {
+            return fail(WorldResolveFailure::PlayerLinkMismatch);
+        }
+        if (!proc.ReadPointer(game + kOffGameCurrentFrames, current) || current != framesContainer ||
             !proc.ReadPointer(framesContainer + kOffFramesVerified, current) || current != verifiedFrame ||
-            !proc.ReadPointer(framesContainer + kOffFramesPredicted, current) || current != predictedFrame ||
-            !proc.ReadPointer(sessionHandler + kOffSessionHandlerBoundHandle, current) || current != session ||
+            !proc.ReadPointer(framesContainer + kOffFramesPredicted, current) || current != predictedFrame) {
+            return fail(WorldResolveFailure::RecheckFramesChanged);
+        }
+        if (!proc.ReadPointer(sessionHandler + kOffSessionHandlerBoundHandle, current) || current != session ||
             !proc.Read(session + kOffSessionHandleId, handle) || handle != out.handleId ||
             !proc.ReadPointer(session + kOffSessionGame, current) || current != game ||
             !proc.ReadPointer(session + kOffSessionDeterministic, current) || current != out.quantum ||
             !proc.Read(session + kOffSessionState, sessionState) || sessionState != kSessionStateRunning) {
-            return false;
+            return fail(WorldResolveFailure::SessionChanged);
         }
         out.verifiedFrame = verifiedFrame;
         out.predictedFrame = predictedFrame;
         return true;
+    }
+
+    // Retry transient cross-process mid-tick read mismatches before treating
+    // the poll as leaving the world. Definite session exits fail closed immediately.
+    bool ResolveActiveWorldWithRetry(ActiveWorldContext& out, bool& outHasVerified, bool& outHasPredicted) {
+#ifdef NRFW_COOP_DIAGNOSTICS
+        WorldResolveFailure lastFailure = WorldResolveFailure::None;
+#endif
+        for (int attempt = 0; attempt < kResolveMaxAttempts; ++attempt) {
+#ifdef NRFW_COOP_DIAGNOSTICS
+            if (resolveAttemptHook) resolveAttemptHook(resolveAttemptHookCtx, attempt);
+#endif
+            WorldResolveFailure failure = WorldResolveFailure::None;
+            if (ResolveActiveWorld(out, outHasVerified, outHasPredicted, &failure)) {
+#ifdef NRFW_COOP_DIAGNOSTICS
+                if (attempt > 0) {
+                    traceResolveRetries += static_cast<uint64_t>(attempt);
+                    traceLastResolveFailure = lastFailure;
+                }
+#endif
+                return true;
+            }
+#ifdef NRFW_COOP_DIAGNOSTICS
+            lastFailure = failure;
+#endif
+            if (!IsTransientWorldResolveFailure(failure)) {
+#ifdef NRFW_COOP_DIAGNOSTICS
+                if (attempt > 0) traceResolveRetries += static_cast<uint64_t>(attempt);
+                ++traceResolveFailures;
+                traceLastResolveFailure = failure;
+#endif
+                return false;
+            }
+            if (attempt + 1 < kResolveMaxAttempts) {
+                SwitchToThread();
+            }
+        }
+#ifdef NRFW_COOP_DIAGNOSTICS
+        traceResolveRetries += static_cast<uint64_t>(kResolveMaxAttempts - 1);
+        ++traceResolveFailures;
+        traceLastResolveFailure = lastFailure;
+#endif
+        return false;
     }
 
     bool RefreshWritableWorld(ActiveWorldContext& world) {
@@ -9852,7 +9975,7 @@ struct TrainerEngine::Impl {
         ActiveWorldContext world{};
         bool hasVerified = false;
         bool hasPredicted = false;
-        if (!ResolveActiveWorld(world, hasVerified, hasPredicted)) {
+        if (!ResolveActiveWorldWithRetry(world, hasVerified, hasPredicted)) {
             UpdateUpgradeCosts(nullptr, next);
             next.hasVerifiedFrame = hasVerified;
             next.hasPredictedFrame = hasPredicted;
@@ -9974,6 +10097,9 @@ struct TrainerEngine::Impl {
             SrwExclusiveLock guard(snapshotLock);
             next.toggleRevision = snapshot.toggleRevision;
 #ifdef NRFW_COOP_DIAGNOSTICS
+            next.traceResolveRetries = traceResolveRetries;
+            next.traceResolveFailures = traceResolveFailures;
+            next.traceLastResolveFailure = WorldResolveFailureName(traceLastResolveFailure);
             if (next.coopAvailable && next.worldRevision == snapshot.worldRevision) {
                 next.traceGiveRequests = snapshot.traceGiveRequests;
                 next.traceLastQuantity = snapshot.traceLastQuantity;

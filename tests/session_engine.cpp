@@ -1062,12 +1062,127 @@ struct EngineFixture {
         assert(!worker.ExecutePendingCommands(w));
         assert(verified.currentLevel() == 12 && predicted.currentLevel() == 12);
     }
+
+    void resolveTransientRetry() {
+        auto snap = tick();
+        assert(snap.inWorld);
+        const uint64_t rev = snap.worldRevision;
+        const uint64_t bagRev = snap.bagRevision;
+        const bool hadBridge = worker.simBridgeInstalled;
+        assert(engine.SetLockHp(rev, true));
+        assert(engine.RequestSetLevel(rev, 33));
+        worker.simBridgeInstalled = true; // Sentinel: must not be torn down on transient retry
+
+        // (a) Single transient FrameFlagsMismatch: retry succeeds, session preserved.
+        struct HookCtx {
+            EngineFixture* self = nullptr;
+            int attempts = 0;
+            int mode = 0;
+        } ctx{this, 0, 0};
+        worker.resolveAttemptHookCtx = &ctx;
+        worker.resolveAttemptHook = [](void* raw, int attempt) {
+            auto* c = static_cast<HookCtx*>(raw);
+            ++c->attempts;
+            if (c->mode == 0) {
+                c->self->predicted.frame.put(kOffFrameVerified, uint8_t(attempt == 0 ? 1 : 0));
+            } else if (c->mode == 1) {
+                const uintptr_t target = (attempt < 2)
+                    ? c->self->verified.frame.addr()
+                    : c->self->predicted.frame.addr();
+                c->self->frames.put(kOffFramesPredicted, target);
+            } else if (c->mode == 2) {
+                c->self->verified.frame.put(kOffFrameVerified, uint8_t(0));
+            }
+        };
+
+        auto afterSingle = tick();
+        assert(ctx.attempts == 2);
+        assert(afterSingle.inWorld && afterSingle.worldRevision == rev && afterSingle.bagRevision == bagRev);
+        assert(afterSingle.lockHp && afterSingle.level == 33 && worker.simBridgeInstalled);
+        assert(afterSingle.traceResolveRetries == 1 && afterSingle.traceResolveFailures == 0);
+        assert(std::string(afterSingle.traceLastResolveFailure) == "FrameFlagsMismatch");
+
+        // (a2) Two transient FramesInvalid swaps: succeeds on 3rd attempt.
+        ctx.attempts = 0;
+        ctx.mode = 1;
+        auto afterDouble = tick();
+        assert(ctx.attempts == 3);
+        assert(afterDouble.inWorld && afterDouble.worldRevision == rev && afterDouble.bagRevision == bagRev);
+        assert(afterDouble.lockHp && worker.simBridgeInstalled);
+        assert(afterDouble.traceResolveRetries == 3 && afterDouble.traceResolveFailures == 0);
+        assert(std::string(afterDouble.traceLastResolveFailure) == "FramesInvalid");
+
+        // (b) Exhausted transient failures: fails closed after kResolveMaxAttempts.
+        ctx.attempts = 0;
+        ctx.mode = 2;
+        assert(engine.RequestSetLevel(rev, 44));
+        auto afterExhausted = tick();
+        assert(ctx.attempts == TrainerEngine::Impl::kResolveMaxAttempts);
+        assert(!afterExhausted.inWorld && afterExhausted.worldRevision != rev);
+        assert(!afterExhausted.lockHp && worker.commandQueue.empty() && !worker.simBridgeInstalled);
+        assert(verified.currentLevel() == 33 && predicted.currentLevel() == 33);
+        assert(afterExhausted.traceResolveRetries == 5 && afterExhausted.traceResolveFailures == 1);
+        assert(std::string(afterExhausted.traceLastResolveFailure) == "FrameFlagsMismatch");
+
+        // Restore valid frame and re-enter world for definite-exit checks.
+        verified.frame.put(kOffFrameVerified, uint8_t(1));
+        worker.resolveAttemptHook = [](void* raw, int) {
+            ++static_cast<HookCtx*>(raw)->attempts;
+        };
+        auto reentered = tick();
+        assert(reentered.inWorld);
+
+        // (c) Definite exits must fail closed immediately with zero retries.
+        auto expectImmediateExit = [&](auto mutate, auto restore, const char* expectedReason) {
+            const uint64_t r = engine.GetSnapshot().worldRevision;
+            assert(engine.SetLockHp(r, true));
+            assert(engine.RequestSetLevel(r, 55));
+            const uint64_t prevRetries = engine.GetSnapshot().traceResolveRetries;
+            const uint64_t prevFailures = engine.GetSnapshot().traceResolveFailures;
+            ctx.attempts = 0;
+            mutate();
+            auto out = tick();
+            assert(ctx.attempts == 1);
+            assert(!out.inWorld && out.worldRevision != r);
+            assert(!out.lockHp && worker.commandQueue.empty());
+            assert(out.traceResolveRetries == prevRetries && out.traceResolveFailures == prevFailures + 1);
+            assert(std::string(out.traceLastResolveFailure) == expectedReason);
+            restore();
+            assert(tick().inWorld);
+        };
+        expectImmediateExit(
+            [&] { session.put(kOffSessionState, 5); },
+            [&] { session.put(kOffSessionState, kSessionStateRunning); },
+            "SessionNotRunning");
+        expectImmediateExit(
+            [&] { session.put(kOffSessionInsertedPlayer, uint8_t(0)); },
+            [&] { session.put(kOffSessionInsertedPlayer, uint8_t(1)); },
+            "SessionNotRunning");
+        expectImmediateExit(
+            [&] { handler.put(kOffSessionHandlerBoundHandle, uintptr_t{0}); },
+            [&] { handler.link(kOffSessionHandlerBoundHandle, session); },
+            "SessionUnavailable");
+
+        // Verify classification invariants for recheck branches.
+        assert(TrainerEngine::Impl::IsTransientWorldResolveFailure(
+            TrainerEngine::Impl::WorldResolveFailure::RecheckFramesChanged));
+        assert(!TrainerEngine::Impl::IsTransientWorldResolveFailure(
+            TrainerEngine::Impl::WorldResolveFailure::SessionChanged));
+
+        worker.resolveAttemptHook = nullptr;
+        worker.resolveAttemptHookCtx = nullptr;
+        worker.simBridgeInstalled = hadBridge;
+        std::puts("PASS ResolveActiveWorld transient retries, exhausted fail-closed and definite exits");
+    }
 };
 }
 
 #include "session_commands.hpp"
 
 static void CheckCoopTrace() {
+    auto countCommas = [](const std::string& row) {
+        return std::count(row.begin(), row.end(), ',');
+    };
     nrfw::CoopTrace trace;
     nrfw::LiveSnapshot s{};
     assert(trace.Sample(s, 0).empty());
@@ -1081,7 +1196,9 @@ static void CheckCoopTrace() {
     s.localPlayer = 1;
     s.playerCount = 2;
     s.combat.simTick = 104;
-    assert(trace.Sample(s, 200).starts_with("world,1,1,2,104,55.00,100.00,off,off,"));
+    auto worldRow = trace.Sample(s, 200);
+    assert(worldRow.starts_with("world,1,1,2,104,55.00,100.00,off,off,"));
+    assert(countCommas(worldRow) == 16);
     assert(trace.Sample(s, 250).empty());
     s.lockHp = true;
     s.pendingToggleMask = 1;
@@ -1093,17 +1210,26 @@ static void CheckCoopTrace() {
     assert(trace.Sample(s, 330).find(",55.00,100.00,local,off,") != std::string::npos);
     s.playerCount = 1;
     assert(trace.Sample(s, 345).starts_with("sample,1,1,1,"));
+    s.traceResolveRetries = 2;
+    s.traceLastResolveFailure = "FrameFlagsMismatch";
+    auto retryRow = trace.Sample(s, 350);
+    assert(countCommas(retryRow) == 16 && retryRow.ends_with(",2,0,FrameFlagsMismatch"));
     s.worldRevision++;
     auto changed = trace.Sample(s, 360);
     assert(changed.starts_with("world,2,") && changed.find("PrivateName") == std::string::npos);
     s.inWorld = false;
-    assert(trace.Sample(s, 380).starts_with("leave,2,"));
+    s.traceResolveFailures = 1;
+    s.traceLastResolveFailure = "SessionNotRunning";
+    auto leaveRow = trace.Sample(s, 380);
+    assert(leaveRow.starts_with("leave,2,") && countCommas(leaveRow) == 16);
+    assert(leaveRow.ends_with(",2,1,SessionNotRunning"));
     assert(trace.Sample(s, 390).empty());
-    std::puts("PASS local trace: co-op only, pending vs local, HP changes, membership and session boundaries");
+    std::puts("PASS local trace: co-op only, pending vs local, HP changes, membership, retries and session boundaries");
 }
 
 int main() {
     CheckCoopTrace();
+    std::make_unique<nrfw::EngineFixture>()->resolveTransientRetry();
     std::make_unique<nrfw::EngineFixture>()->fourPlayers();
     std::make_unique<nrfw::EngineFixture>()->sharedHero();
     nrfw::EngineFixture fixture;
