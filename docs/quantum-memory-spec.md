@@ -412,15 +412,15 @@ All Quantum decimal stats (`m_amount`, `m_maxAmount`, `m_cap`, `m_experience`, e
 
 ## 6. Disassembly-Verified Mechanics for Every Trainer Feature
 
-### Real-time protection lifetime (SimBridge v6)
+### Real-time protection lifetime (SimBridge v8)
 
-The worker publishes the requested F1–F5 bits after binding the active hero, frame identities and trainer window. Only `CommandProcessingSystem.Update` can apply those bits. On each live frame it checks the owner window, process and thread. Losing the owner cancels the request for both frames. A missing bridge leaves only the worker's resource refills available.
+The worker publishes the requested F1–F5 bits after binding the active hero, frame identities and trainer window. Only `CommandProcessingSystem.Update` can apply those bits. On each live frame it checks the owner window, process and thread. Losing the owner cancels the request for both frames and any pending command. If the worker stops refreshing requests while its window is still open, a simulation update budget limits how long the protection can remain active. A missing bridge leaves only the worker's resource refills available.
 
-The bridge records which bits it set independently for `Verified` and `Predicted`. It checks the current entity version and dense slot before each change and updates `denseBlockChanged` when tracking is enabled. Unavailable components are retried. Previously set bits and unrelated reasons are preserved. Toggle-off and exit use the same release path.
+The bridge records which bits it set independently for `Verified` and `Predicted`. It also tracks changes copied from Verified to Predicted between updates so that partial copies and rollbacks do not leave protection enabled after exit. It checks the current entity version and dense slot before each change and updates `denseBlockChanged` when tracking is enabled. Unavailable components are retried. Previously set bits and unrelated reasons are preserved. Toggle-off and exit use the same release path.
 
-Normal shutdown allows up to 300 ms for cleanup before detaching. If the game is paused, the bridge stays available for cleanup on resume. Following a forced exit, the bridge passes through to the original update once cleanup finishes. Restarting the trainer cancels any stale request before reuse.
+Normal shutdown allows up to 300 ms for cleanup before detaching. If the game is paused, the bridge stays available for cleanup on resume. Following a forced exit, the bridge passes through to the original update once cleanup finishes. A new session waits for an interrupted v6 or v7 session to release its changes on live frames before taking over.
 
-Resource refills for F1–F3 and F6 stop with the worker. Already replenished amounts remain in play. Run `.\build.ps1 -TestToggles` for isolated regression tests.
+Resource refills for F1–F3 and F6 stop when the trainer begins shutting down. Already replenished amounts remain in play. Run `.\build.ps1 -TestToggles -TestUpgradeCosts -TestShortcuts` to test cleanup, F7 recovery and shortcut actions together.
 
 ### 6.1 Real-Time Lock HP (`F1`)
 - **Disassembly Proof**:

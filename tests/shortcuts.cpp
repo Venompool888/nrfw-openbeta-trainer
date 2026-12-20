@@ -89,6 +89,9 @@ struct Fixture {
     }
 
     Fixture() {
+        engine.ownerWindow = uintptr_t(CreateWindowW(L"STATIC", L"Shortcut test", WS_POPUP,
+            0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+        CHECK(engine.ownerWindow);
         engine.proc.moonknightVenompoolProcessHandle_ = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
             PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId());
         engine.proc.pid_ = GetCurrentProcessId();
@@ -148,7 +151,10 @@ struct Fixture {
         CHECK(InitFrameEcsHeader(engine.proc, world.verifiedFrame, world.verEcs));
     }
 
-    ~Fixture() { engine.UninstallSimBridge(); }
+    ~Fixture() {
+        engine.UninstallSimBridge();
+        if (engine.ownerWindow) DestroyWindow(HWND(engine.ownerWindow));
+    }
 
     bool run(ShortcutAction action, int id = gate, int version = INT32_MIN + 3) {
         TrainerCommand cmd{};
@@ -271,6 +277,24 @@ void ChangedRealm() {
     CHECK(!f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion));
     CHECK(f.scan().worldId != current.worldId); // Reloaded the same world with reused pointers.
     CHECK(!f.dispatch(f.engine.commandQueue.front()));
+    f.engine.running = false;
+}
+
+void StopWithShortcutSelected() {
+    Fixture f;
+    f.engine.running = true;
+    const auto row = f.scan();
+    CHECK(row.canClose);
+    CHECK(f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion,
+                                       ShortcutAction::Close, row.worldId));
+    const auto queued = f.engine.commandQueue.front();
+    f.engine.commandQueue.clear();
+    f.api.RequestStop();
+    CHECK(!f.api.RequestTriggerShortcut(row.instanceGuid, row.entityIndex, row.entityVersion,
+                                        ShortcutAction::Close, row.worldId));
+    CHECK(f.engine.commandQueue.empty());
+    CHECK(!f.dispatch(queued));
+    CHECK(f.triggers.empty() && f.resets.empty() && f.scan().isOpen);
     f.engine.running = false;
 }
 
@@ -578,6 +602,7 @@ int main() {
     PreOpened();
     MissingOrMovingCoordinates();
     ChangedRealm();
+    StopWithShortcutSelected();
     StaleOrUnsafe();
     LinkedOutputs();
     Standalone();

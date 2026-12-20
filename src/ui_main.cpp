@@ -2347,6 +2347,7 @@ private:
     void Shutdown() {
         if (shutdownDone_) return;
         shutdownDone_ = true;
+        moonknightEngine_.RequestStop();
         if (hLanDlg_) {
             DestroyWindow(hLanDlg_);
             hLanDlg_ = nullptr;
@@ -8040,6 +8041,10 @@ private:
 
             case WM_CLOSE:
                 DestroyWindow(hwnd);
+                return 0;
+
+            case WM_ENDSESSION:
+                if (wParam) Shutdown();
                 return 0;
 
             case WM_DESTROY:
