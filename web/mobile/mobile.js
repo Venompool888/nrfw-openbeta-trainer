@@ -973,7 +973,7 @@ function renderConnectionInfo() {
 function renderUpdaterInfo() {
   const u = state.updaterStatus;
   if (!u) {
-    $('val-upd-trainer').textContent = (api.info && api.info.version) || '0.3.8';
+    $('val-upd-trainer').textContent = (api.info && api.info.version) || '0.3.9';
     $('val-upd-zh').textContent = '--';
     $('val-upd-msg').textContent = t('点击检查更新获取最新状态', 'Tap Check for update status');
     return;
@@ -981,7 +981,7 @@ function renderUpdaterInfo() {
   const tr = u.trainer || {};
   const zh = u.zhPatch || {};
 
-  const curT = tr.localVersion || u.trainerVersion || (api.info && api.info.version) || '0.3.8';
+  const curT = tr.localVersion || u.trainerVersion || (api.info && api.info.version) || '0.3.9';
   const latT = tr.remoteVersion || u.latestTrainerVersion || '';
   const updAvailT = Boolean(tr.updateAvailable);
   $('val-upd-trainer').textContent = (latT && latT !== curT)
@@ -3784,7 +3784,7 @@ window.nrfwMobileApp = {
   refresh: () => api.getSnapshot().catch(() => {}),
   getStatus: () => ({
     tab: state.activeTab,
-    version: '0.3.8',
+    version: '0.3.9',
     connectionState: api.connectionState,
     android: state.android,
     apiBase: api.apiBase,

@@ -307,11 +307,11 @@ NrfwToggleUpdate:
     lea r12, [rip + .LcostTable]
     cmp qword ptr [r12], 0
     je .LcostDone
-    lea r13, [r12 + 24 + 7*88]          // reverse order, as in Changes::Restore
+    lea r13, [r12 + 24 + 8*88]          // reverse order, as in Changes::Restore
 .LcostSite:
-    mov al, [r13 + 7]
-    test [rbx + 7], al
-    jz .LcostNext
+    movzx eax, byte ptr [r13 + 7]
+    bt dword ptr [rbx + 108], eax
+    jnc .LcostNext
     mov r14d, [r13]                     // site RVA
     add r14, [r12]                      // current supported image
     mov rdi, r14
@@ -345,14 +345,17 @@ NrfwToggleUpdate:
     movzx ecx, byte ptr [r13 + 4]
     repe cmpsb
     jne .LcostNext
-    mov al, [r13 + 7]
-    not al
-    lock and [rbx + 7], al
+    movzx eax, byte ptr [r13 + 7]
+    lock btr dword ptr [rbx + 108], eax
 .LcostNext:
     sub r13, 88
     cmp r13, r12
     ja .LcostSite
 .LcostDone:
+    cmp dword ptr [rbx + 108], 0
+    jne .LcostKeepActive
+    mov byte ptr [rbx + 7], 0
+.LcostKeepActive:
     add rsp, 48
     pop r14
     pop r13

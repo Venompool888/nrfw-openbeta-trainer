@@ -20,7 +20,7 @@
 
 namespace nrfw::upgrade_costs {
 
-// Steam 27503322 / 36823 only. The check windows include the surrounding
+// Steam 27544212 / 36880 only. The check windows include the surrounding
 // instructions. No signature scanning, generic vendor flag or on-disk edits.
 // The settlement paths come first. Restore in reverse to close the UI first.
 struct Site {
@@ -34,46 +34,52 @@ using namespace std::string_view_literals;
 inline constexpr Site kSites[]{
     // VendorAPI.RequestUpgradeItem: TEST clears carry. SETAE supplies true
     // to TryUpgradeItem(ignoreCost), after vendor and ownership validation.
-    {0x39eeb88, "\xf6\x80\xa8\x0c\x00\x00\x01\x48\x8d\x45\x28\x48\x89\x44\x24\x28"
+    {0x3ab08f8, "\xf6\x80\xa8\x0c\x00\x00\x01\x48\x8d\x45\x28\x48\x89\x44\x24\x28"
                 "\x48\x8d\x45\xf0\x41\x0f\x97\xc1\x48\x89\x44\x24\x20\xe8\x82\x0c\x00\x00"sv,
                 22, "\x93"sv},
 
-    // ExecuteContributeBuilderResourcePlayerCommand: use the saved source
-    // [rbp-69h] (0 Danos, 1 Seneschal) XOR 1 as the local fee waiver.
-    // Same instruction boundaries, one aligned eight-byte change. Both
-    // availability and debit use [rbp-45h]. Contributions still run normally.
-    {0x37cbd00, "\x44\x89\x7d\x97\x49\x8b\xcc\x8b\x80\xa8\x0c\x00\x00\x83\xe0\x01"
-                "\x89\x45\xbb\x0f\x97\x45\x80\x41\x83\xff\x01\x0f\x94\x44\x24\x30"sv,
-                8, "\x85\x97\xff\xff\xff\x83\xf0\x01"sv},
+    // ExecuteContributeBuilderResourcePlayerCommand (skip Danos debit):
+    // Seneschal ([rbp-0x69] == 1) takes jz 0x18388cc8f untouched; Danos jumps
+    // straight to 0x18388cca6, skipping the material removal call.
+    {0x388cb68, "\x83\x7d\x97\x01\x0f\x84\x1d\x01\x00\x00\x48\x8b\x55\x67\x48\x8d\x4d\x0f"
+                "\x45\x33\xc0\xe8\x62\xa8\x13\xfd\x48"sv,
+                10, "\xe9\x2f\x01\x00\x00"sv},
+
+    // ExecuteContributeBuilderResourcePlayerCommand (Danos infinite availability):
+    // Seneschal ([rbp-0x69] == 1) takes jz 0x18388ca79 untouched; Danos jumps
+    // back to mov r14d, 0x7fffffff (0x18388ca52) for the availability check.
+    {0x388ca5a, "\x83\x7d\x97\x01\x48\x8b\x4d\x67\x74\x15\x41\xb1\x01\x48\x89\x5c\x24\x20"
+                "\x4c\x8b\xc7\x48\x8b\xd6"sv,
+                10, "\xeb\xec"sv},
 
     // VendorAPI.GetEnchantCost: return zero to both quote and payment.
-    {0x39ecbdd, "\x44\x0f\x43\xc2\x41\x8b\xc0\x48\x83\xc4\x20\x5b\xc3"sv, 4, "\x40\x33"sv},
+    {0x3aae94d, "\x44\x0f\x43\xc2\x41\x8b\xc0\x48\x83\xc4\x20\x5b\xc3"sv, 4, "\x40\x33"sv},
 
     // GetInfuseGoldCost: the same screen also checks this price. Clear
     // the price (r8d) instead of the unused hidden argument (r9d) of
     // GetServiceGoldCost. The gem itself still has to exist and is socketed.
-    {0x39ecd6d, "\x45\x8b\x80\x88\x00\x00\x00\x45\x33\xc9\x48\x83\xc4\x28\xe9\xcc\x00\x00\x00"sv,
+    {0x3aaeadd, "\x45\x8b\x80\x88\x00\x00\x00\x45\x33\xc9\x48\x83\xc4\x28\xe9\xcc\x00\x00\x00"sv,
                 9, "\xc0"sv},
 
     // VendorItemUpgradeScreen.UpdateScreenData: allow empty wallet and
     // missing materials without changing the level limit or slot filters.
-    {0x4df6e6c, "\x8b\x84\x24\x70\x02\x00\x00\x3b\x42\x10\x7c\x25\x45\x84\xed\x75\x20"sv,
+    {0x4ec82ec, "\x8b\x84\x24\x70\x02\x00\x00\x3b\x42\x10\x7c\x25\x45\x84\xed\x75\x20"sv,
                 11, "\x00"sv},
-    {0x4df6fde, "\xe8\xbd\x47\xfd\xfb\x84\xc0\x74\x10\x48\x8b\x84\x24\x70\x02\x00\x00\xff\xc6"sv,
+    {0x4ec845e, "\xe8\x55\x26\xc5\xfb\x84\xc0\x74\x10\x48\x8b\x84\x24\x70\x02\x00\x00\xff\xc6"sv,
                 8, "\x00"sv},
 
     // TryGetUpgradeAffordability: take its own free path after max-level check.
-    {0x4df6770, "\x41\xc6\x04\x24\x01\x40\x84\xed\x0f\x85\xbd\x00\x00\x00\x41\xbe\x20\x00\x00\x00"sv,
+    {0x4ec7bf0, "\x41\xc6\x04\x24\x01\x40\x84\xed\x0f\x85\xbd\x00\x00\x00\x41\xbe\x20\x00\x00\x00"sv,
                 9, "\x83"sv},
 
     // DanosProjectResourceSlot.SetNumbers: report required as available
     // only in this view. Keep contributed and required separate for the
     // original modal's min(available, required - contributed) clamp.
-    {0x4d5f82a, "\x45\x8b\xf9\x45\x8b\xf0\x8b\xf2\x48\x8b\xf9\x75\x1f"sv, 2, "\xf8"sv}
+    {0x4e2f52e, "\x45\x8b\xf9\x45\x8b\xf0\x8b\xf2\x48\x8b\xf9\x75\x1f"sv, 2, "\xf8"sv}
 };
 
-inline constexpr uint32_t kImageSize = 0x74c7000;
-inline constexpr uint32_t kTimeStamp = 0x6b251b38;
+inline constexpr uint32_t kImageSize = 0x75d5000;
+inline constexpr uint32_t kTimeStamp = 0x6b27790e;
 inline constexpr size_t kWindow = 40;
 static_assert([] {
     for (const Site& s : kSites) {

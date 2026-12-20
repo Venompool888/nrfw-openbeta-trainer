@@ -1,6 +1,6 @@
 # F7 装备升级、附魔与达诺斯建造免费
 
-对应 [工单 #13](https://github.com/Venompool888/nrfw-openbeta-trainer/issues/13)，适用于 Steam Open Beta `27503322`（游戏版本 `36823`）的本地单人王国。
+对应 [工单 #13](https://github.com/Venompool888/nrfw-openbeta-trainer/issues/13)，适用于 Steam Open Beta `27544212`（游戏版本 `36880`）的本地单人王国。
 
 ## 用法
 
@@ -28,7 +28,8 @@
 - `VendorItemUpgradeScreen` 的列表和二次确认分开判断费用。`VendorAPI.RequestUpgradeItem` 将本次免扣费参数传入 `TryUpgradeItem`，保留原有等级与归属检查。
 - `VendorAPI.GetEnchantCost` 同时供显示、余额判断和扣款使用。镶嵌界面还调用 `GetInfuseGoldCost`，因此两项服务费一起处理。
 - `DanosProjectResourceSlot.SetNumbers` 用项目需求量计算可交付数量。`ExecuteContributeBuilderResourcePlayerCommand` 按项目来源区分达诺斯与坩埚总管，继续使用游戏自身的交付上限、项目更新及施工逻辑。
-- 以本机 `GameAssembly.dll` 和 IL2CPP 元数据核对方法及调用关系。元数据证据为 `ev_3020af592cfefe6d41d9966e4ec5a98d958c1a9092a03d0d94706f0ba4791e31`。八处代码窗口按该版本逐字节校验，其他版本需重新核对。
+- Build `27544212`（`36880`）中，原达诺斯单点 8 字节改写处跨 8 字节对齐边界，现已拆分为两处各自 8 字节对齐的原子点位（跳过达诺斯扣料 + 达诺斯可用量无限，保留坩埚总管原有分支）。其余费用判断位置同步重定位，共九处代码窗口逐字节校验，其他版本需重新核对。
+- 以本机 `GameAssembly.dll` 和 IL2CPP 元数据核对方法及调用关系（元数据 v39）。九处代码窗口按 `27544212` / `36880` 逐字节校验，其他版本需重新核对。
 - 在 Windows 上运行 `./build.ps1 -TestUpgradeCosts -TestToggles` 可同时执行 F7 与 F1–F6 隔离测试。测试仅操作自建内存，覆盖版本不匹配、开关两向的写入和回读失败、刷新失败、外部改动、取消、超时、离开场景、换角色、正常退出、在各处写入期间单独强制结束主进程、整组进程树终止（Job Object）以及受保护页恢复。
 - 本次用 Node.js 24 运行 `node tests/upgrade_web.mjs` 可验证网页及安卓伴侣共用的连接逻辑。测试用模拟响应覆盖旧版修改器兼容、断开连接、切换电脑、延迟到达的旧数据及还原状态。
 - 已通过本机进程只读匹配与隔离测试。费用分支按反汇编结果做了离线核对，实际游戏中的交易、仓库余额与存档结果仍待验证。
