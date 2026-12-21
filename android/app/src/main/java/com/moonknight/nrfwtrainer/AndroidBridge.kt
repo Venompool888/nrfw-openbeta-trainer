@@ -55,10 +55,8 @@ class AndroidBridge(
                 }
                 else -> HapticFeedbackConstants.VIRTUAL_KEY
             }
-            hapticTargetView.performHapticFeedback(
-                constant,
-                HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-            )
+            // Match AndroidSfxBridge and respect the device's touch-feedback preference.
+            hapticTargetView.performHapticFeedback(constant)
         }
     }
 

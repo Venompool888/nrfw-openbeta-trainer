@@ -21,8 +21,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <objbase.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -30,6 +32,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace nrfw {
@@ -203,7 +206,7 @@ struct JsonCursor {
                     AppendUtf8Codepoint(out, cp);
                     break;
                 }
-                default: out.push_back(esc); break;
+                default: return false;
                 }
             } else {
                 out.push_back(c);
@@ -218,14 +221,20 @@ struct JsonCursor {
         if (*p == '\"') {
             std::string s;
             if (!ParseString(s)) return false;
-            char* stop = nullptr;
-            out = std::strtoll(s.c_str(), &stop, 10);
-            return stop != s.c_str();
+            const auto [stop, error] = std::from_chars(s.data(), s.data() + s.size(), out);
+            return error == std::errc{} && stop == s.data() + s.size();
         }
-        char* stop = nullptr;
-        out = std::strtoll(p, &stop, 10);
-        if (stop == p || stop > end) return false;
+        const auto [stop, error] = std::from_chars(p, end, out);
+        if (error != std::errc{}) return false;
         p = stop;
+        return true;
+    }
+
+    template<class T>
+    bool ParseBounded(T& dest, int lo, int hi) {
+        int64_t n = 0;
+        if (!ParseInt64(n) || n < lo || n > hi) return false;
+        dest = static_cast<T>(n);
         return true;
     }
 
@@ -277,9 +286,9 @@ struct JsonCursor {
         if (end - p >= 4 && std::memcmp(p, "true", 4) == 0) { p += 4; return true; }
         if (end - p >= 5 && std::memcmp(p, "false", 5) == 0) { p += 5; return true; }
         if (end - p >= 4 && std::memcmp(p, "null", 4) == 0) { p += 4; return true; }
-        char* stop = nullptr;
-        (void)std::strtod(p, &stop);
-        if (stop == p || stop > end) return false;
+        double ignored;
+        const auto [stop, error] = std::from_chars(p, end, ignored);
+        if (error != std::errc{}) return false;
         p = stop;
         return true;
     }
@@ -298,7 +307,7 @@ inline bool EnsureDirectoryRecursive(const std::wstring& dir) {
 
 inline bool ReadWholeFile(const std::wstring& path, std::string& out) {
     out.clear();
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER sz{};
     if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > 1024 * 1024) {
@@ -312,13 +321,26 @@ inline bool ReadWholeFile(const std::wstring& path, std::string& out) {
     return ok && read == out.size();
 }
 
-inline bool WriteWholeFile(const std::wstring& path, std::string_view data) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+inline std::wstring NewFileId() {
+    GUID guid{};
+    wchar_t text[39]{};
+    if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, text, 39)) return {};
+    return std::wstring(text + 1, 36); // omit braces
+}
+
+inline bool WriteWholeFile(const std::wstring& path, std::string_view data, bool replace = true) {
+    if (data.empty() || data.size() > 1024 * 1024) return false;
+    const auto unique = NewFileId();
+    if (unique.empty()) return false;
+    const auto tmp = path.substr(0, path.find_last_of(L"\\/") + 1) + unique + L".tmp";
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
-    const BOOL ok = data.empty() ? TRUE : WriteFile(h, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
-    CloseHandle(h);
-    return ok && written == data.size();
+    const BOOL ok = WriteFile(h, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
+    if (CloseHandle(h) && ok && written == data.size() &&
+        MoveFileExW(tmp.c_str(), path.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0)) return true;
+    DeleteFileW(tmp.c_str());
+    return false;
 }
 
 } // namespace detail_presets
@@ -479,15 +501,15 @@ public:
         if (!c.Consume('{')) return false;
         c.SkipWs();
         if (c.p < c.end && *c.p == '}') return false;
-        while (c.p < c.end) {
+        std::unordered_set<std::string> fields;
+        for (;;) {
             std::string key;
-            if (!c.ParseString(key) || !c.Consume(':')) return false;
+            if (!c.ParseString(key) || !fields.insert(key).second || !c.Consume(':')) return false;
             std::string s;
             int64_t n = 0;
             bool b = false;
             if (key == "id") {
-                if (!c.ParseString(s)) return false;
-                p.id = SanitizePresetId(s);
+                if (!c.ParseString(p.id) || SanitizePresetId(p.id) != p.id) return false;
             } else if (key == "nameZh") {
                 if (!c.ParseString(s)) return false;
                 p.nameZh = Utf8ToWide(s);
@@ -504,55 +526,49 @@ public:
                 if (!c.ParseBool(b)) return false;
                 p.hasHeroMeta = b;
             } else if (key == "heroLevel") {
-                if (!c.ParseInt64(n)) return false;
-                p.heroLevel = static_cast<int32_t>(std::clamp<int64_t>(n, kMinLevel, kMaxLevel));
+                if (!c.ParseBounded(p.heroLevel, kMinLevel, kMaxLevel)) return false;
             } else if (key == "activeClassId") {
-                if (!c.ParseInt64(n)) return false;
-                p.activeClassId = static_cast<int32_t>(std::clamp<int64_t>(n, 0, kMaxClassId));
+                if (!c.ParseBounded(p.activeClassId, 0, kMaxClassId)) return false;
             } else if (key == "gold") {
-                if (!c.ParseInt64(n)) return false;
-                p.gold = static_cast<int32_t>(std::clamp<int64_t>(n, 0, kMaxCurrency));
+                if (!c.ParseBounded(p.gold, 0, kMaxCurrency)) return false;
             } else if (key == "itemGuid") {
                 if (!c.ParseInt64(n)) return false;
                 p.itemGuid = n;
             } else if (key == "itemLevel") {
-                if (!c.ParseInt64(n)) return false;
-                p.itemLevel = static_cast<uint8_t>(std::clamp<int64_t>(n, kMinItemLevel, kMaxItemLevel));
+                if (!c.ParseBounded(p.itemLevel, kMinItemLevel, kMaxItemLevel)) return false;
             } else if (key == "rarity") {
-                if (!c.ParseInt64(n)) return false;
-                p.rarity = static_cast<uint8_t>(std::clamp<int64_t>(n, 0, 3));
+                if (!c.ParseBounded(p.rarity, 0, 3)) return false;
             } else if (key == "potentialGemSlots") {
-                if (!c.ParseInt64(n)) return false;
-                p.potentialGemSlots = static_cast<uint8_t>(std::clamp<int64_t>(n, 0, kMaxPotentialGemSlots));
+                if (!c.ParseBounded(p.potentialGemSlots, 0, kMaxPotentialGemSlots)) return false;
             } else if (key == "fusionLinks") {
-                if (!c.ParseInt64(n)) return false;
-                p.fusionLinks = static_cast<uint8_t>(std::clamp<int64_t>(n, 0, kMaxFusionLinks));
+                if (!c.ParseBounded(p.fusionLinks, 0, kMaxFusionLinks)) return false;
             } else if (key == "affixes") {
                 if (!c.Consume('[')) return false;
                 c.SkipWs();
                 if (c.p < c.end && *c.p == ']') {
                     ++c.p;
                 } else {
-                    while (c.p < c.end) {
+                    for (;;) {
                         if (!c.Consume('{')) return false;
                         EditAffixSpec spec{};
+                        std::unordered_set<std::string> affixFields;
                         c.SkipWs();
                         if (c.p < c.end && *c.p == '}') {
                             ++c.p;
                         } else {
-                            while (c.p < c.end) {
+                            for (;;) {
                                 std::string ak;
-                                if (!c.ParseString(ak) || !c.Consume(':')) return false;
+                                if (!c.ParseString(ak) || !affixFields.insert(ak).second || !c.Consume(':')) return false;
                                 if (ak == "guid") {
                                     if (!c.ParseInt64(spec.guid)) return false;
-                                } else if (ak == "exalt") {
-                                    int64_t v = 0;
-                                    if (!c.ParseInt64(v)) return false;
-                                    spec.exaltStacks = static_cast<int16_t>(std::clamp<int64_t>(v, 0, kMaxAffixExalt));
+                                } else if (ak == "exalt" || ak == "exaltStacks") {
+                                    int16_t stacks = 0;
+                                    if (!c.ParseBounded(stacks, 0, kMaxAffixExalt)) return false;
+                                    if (affixFields.contains("exalt") && affixFields.contains("exaltStacks") &&
+                                        stacks != spec.exaltStacks) return false;
+                                    spec.exaltStacks = stacks;
                                 } else if (ak == "level") {
-                                    int64_t v = 1;
-                                    if (!c.ParseInt64(v)) return false;
-                                    spec.level = static_cast<int16_t>(std::clamp<int64_t>(v, kMinAffixTier, kMaxAffixTier));
+                                    if (!c.ParseBounded(spec.level, kMinAffixTier, kMaxAffixTier)) return false;
                                 } else {
                                     if (!c.SkipValue()) return false;
                                 }
@@ -561,9 +577,8 @@ public:
                                 break;
                             }
                         }
-                        if (spec.guid != 0 && p.affixes.size() < kMaxItemAffixes) {
-                            p.affixes.push_back(spec);
-                        }
+                        if (!spec.guid || p.affixes.size() >= kMaxItemAffixes) return false;
+                        p.affixes.push_back(spec);
                         if (c.Consume(',')) continue;
                         if (!c.Consume(']')) return false;
                         break;
@@ -576,7 +591,8 @@ public:
             if (!c.Consume('}')) return false;
             break;
         }
-        if (p.id.empty()) return false;
+        c.SkipWs();
+        if (c.p != c.end || p.id.empty()) return false;
         p.isBuiltin = false;
         out = std::move(p);
         return true;
@@ -615,7 +631,7 @@ public:
             }
         }
         const std::string clean = detail_presets::SanitizePresetId(id);
-        if (clean.empty()) return false;
+        if (clean.empty() || clean != id) return false;
         const std::wstring path = GetPresetsDirectory() + L"\\" + detail_presets::Utf8ToWide(clean) + L".json";
         std::string raw;
         if (!detail_presets::ReadWholeFile(path, raw)) return false;
@@ -625,24 +641,30 @@ public:
     static bool SavePreset(const BuildPreset& input, std::string* outId = nullptr) {
         BuildPreset copy = input;
         copy.isBuiltin = false;
-        copy.id = detail_presets::SanitizePresetId(copy.id);
-        if (copy.id.empty() || copy.id.rfind("builtin_", 0) == 0) {
-            char gen[48];
-            std::snprintf(gen, sizeof(gen), "preset_%llu", static_cast<unsigned long long>(GetTickCount64()));
-            copy.id = gen;
+        if (detail_presets::SanitizePresetId(copy.id) != copy.id) return false;
+        // Desktop and companion imports may save several files in one clock tick.
+        const bool replace = !copy.id.empty() && !copy.id.starts_with("builtin_");
+        if (!replace) {
+            const auto unique = detail_presets::NewFileId();
+            if (unique.empty()) return false;
+            copy.id = "preset_" + detail_presets::WideToUtf8(unique);
         }
         const std::wstring dir = GetPresetsDirectory();
         if (!detail_presets::EnsureDirectoryRecursive(dir)) return false;
         const std::wstring path = dir + L"\\" + detail_presets::Utf8ToWide(copy.id) + L".json";
         const std::string json = ExportPresetJson(copy);
-        if (!detail_presets::WriteWholeFile(path, json)) return false;
+        // Native snapshots do not pass through the HTTP import validator.
+        // Never replace a usable file with one that the list cannot read back.
+        BuildPreset checked;
+        if (!ImportPresetJson(json, checked)) return false;
+        if (!detail_presets::WriteWholeFile(path, json, replace)) return false;
         if (outId) *outId = copy.id;
         return true;
     }
 
     static bool DeletePreset(std::string_view id) {
         const std::string clean = detail_presets::SanitizePresetId(id);
-        if (clean.empty() || clean.rfind("builtin_", 0) == 0) return false;
+        if (clean.empty() || clean != id || clean.rfind("builtin_", 0) == 0) return false;
         const std::wstring path = GetPresetsDirectory() + L"\\" + detail_presets::Utf8ToWide(clean) + L".json";
         return DeleteFileW(path.c_str()) != 0;
     }

@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-import { TrainerApiClient, canEditRealm, frameLabel, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
+import { TrainerApiClient, canEditRealm, frameLabel, itemCapabilities, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
 import {
   BAG_FILTER_TABS,
   ISOLA_MAP_PROJECTION,
@@ -598,10 +598,6 @@ function getSelectedBagItem() {
   if (!Array.isArray(bag) || !state.selectedBagRef) return null;
   return bag.find((bi) => bagRefKey(bi) === state.selectedBagRef) || null;
 }
-function isStackableCat(cat) {
-  const c = Number(cat);
-  return !((c >= 0 && c <= 6) || c === 12);
-}
 
 // ---- Connection Pill ----
 function renderConnectionPill() {
@@ -813,19 +809,29 @@ function renderQolToggles() {
     soloBadge.className = `badge ${s?.inWorld ? (isSolo ? 'badge-green' : 'badge-amber') : 'badge-muted'}`;
   }
 
-  const frag = document.createDocumentFragment();
+  // A 150 ms vitals update must not replace the button between press and release.
+  if (grid.lang !== getLang()) {
+    clearEl(grid);
+    grid.lang = getLang();
+  }
   for (const def of QOL_TOGGLE_DEFS) {
     const on = Boolean(qol[def.key] ?? s?.toggles?.[def.key]);
-    const disabled = !isSolo || (!on && !qol[def.availKey]);
+    const disabled = !isSolo || !s?.writeAllowed || (!on && !qol[def.availKey]);
+    const existing = grid.querySelector(`[data-qol="${def.key}"]`);
+    if (existing) {
+      existing.disabled = disabled;
+      existing.setAttribute('aria-pressed', String(on));
+      continue;
+    }
     const btn = el('button', {
       type: 'button',
+      dataset: { qol: def.key },
       className: `toggle-tile${def.danger ? ' is-danger' : ''}`,
       'aria-pressed': on ? 'true' : 'false',
       disabled,
       title: getLang() === 'en' ? def.hintEn : def.hintZh,
       onclick: () => {
-        const next = !on;
-        btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+        const next = btn.getAttribute('aria-pressed') !== 'true';
         playSfx(next ? 'toggleOn' : 'toggleOff');
         api.setQol({ [def.key]: next, worldRevision: s.worldRevision }).catch(() => {});
       },
@@ -836,10 +842,8 @@ function renderQolToggles() {
       ]),
       el('span', { className: 'switch-track' }, el('span', { className: 'switch-knob' })),
     ]);
-    frag.appendChild(btn);
+    grid.appendChild(btn);
   }
-  clearEl(grid);
-  grid.appendChild(frag);
 
   // Speed multiplier row
   const spdBtn = $('btnSpeedToggle');
@@ -1158,6 +1162,7 @@ function isCurrentFinleySpot(snapshot, spot) {
 
 function renderFinleyAndWorld() {
   const s = state.snapshot;
+  const canEditRealm = !!(s?.writeAllowed && s.realmWriteAllowed);
   const f = s?.finley || {};
   const catSpots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
   const activeSpot = catSpots.find((sp) => isCurrentFinleySpot(s, sp));
@@ -1860,7 +1865,7 @@ function renderBagGrid() {
     const bgUrl = spriteUrl(rarityBgSprite(bi.rarity));
     const iconUrl = meta ? itemIconUrl(meta.icon) : '';
     const hasExalt = Array.isArray(bi.affixes) && bi.affixes.some((a) => (a.exaltStacks || 0) > 0);
-    const stackable = isStackableCat(meta ? meta.cat : 15);
+    const { stackable } = itemCapabilities(meta, bi);
     const name = meta ? itemDisplayName(meta) : `#${String(bi.itemGuid).slice(-6)}`;
     frag.appendChild(el('button', {
       type: 'button',
@@ -1959,8 +1964,8 @@ function renderInspector() {
     return;
   }
   const meta = api.itemsByGuid.get(String(bi.itemGuid));
-  const cap = meta?.cap || { potential: false, links: false, sockets: false, maxRarity: -1 };
-  const stackable = isStackableCat(meta ? meta.cat : 15);
+  const cap = itemCapabilities(meta, bi);
+  const { stackable } = cap;
   const bgUrl = spriteUrl(rarityBgSprite(bi.rarity));
   slotBox.style.backgroundImage = bgUrl ? `url("${bgUrl}")` : '';
   const iconUrl = meta ? itemIconUrl(meta.icon) : '';
@@ -1979,8 +1984,8 @@ function renderInspector() {
   clearEl(rarSel);
   for (let r = 0; r <= Math.min(3, maxRar); r++) rarSel.appendChild(el('option', { value: String(r), textContent: rarityName(r) }));
   rarSel.value = String(Math.min(Number(bi.rarity) || 0, maxRar));
-  lvlIn.disabled = stackable; rarSel.disabled = stackable || maxRar <= 0; cntIn.disabled = !stackable;
-  btnStats.disabled = !state.snapshot?.writeAllowed;
+  lvlIn.disabled = !cap.stats; rarSel.disabled = !cap.canSetRarity; cntIn.disabled = !stackable;
+  btnStats.disabled = !state.snapshot?.writeAllowed || !(stackable || cap.stats || cap.canSetRarity);
   btnRepair.disabled = !state.snapshot?.writeAllowed || !bi.hasDurability;
 
   // Potential & Socket capability guardrails
@@ -2411,8 +2416,9 @@ function renderPresetsList() {
           },
         }),
         el('button', {
-          type: 'button', className: 'btn btn-xs btn-tonal-gold', textContent: t('直接刷入', 'Grant New'),
-          onclick: () => api.applyPreset({ id: p.id }).then(() => showToast(t('已请求发放预设物品', 'Preset requested'), true)).catch(() => {}),
+          type: 'button', className: 'btn btn-xs btn-tonal-gold', textContent: t('发放基础装备', 'Grant Base Item'),
+          disabled: !p.itemGuid || p.itemGuid === '0',
+          onclick: () => api.applyPreset({ id: p.id }).then(() => showToast(t('已提交装备发放请求', 'Grant request submitted'), true)).catch(() => {}),
         }),
         !p.isBuiltin ? el('button', {
           type: 'button', className: 'btn btn-xs btn-danger', textContent: t('删除', 'Delete'),
@@ -2933,6 +2939,16 @@ function buildCommandList() {
 
   // Toggles
   const gTg = t('核心开关 & QoL', 'Toggles & QoL');
+  // Resolve the live control at execution, including pending/cancel and
+  // availability checks. The snapshot used to label this result may be old.
+  const clickToggle = selector => {
+    const btn = document.querySelector(selector);
+    if (!btn || btn.disabled) {
+      showToast(t('该开关当前不可用', 'This toggle is unavailable'), false);
+      return;
+    }
+    btn.click();
+  };
   const coreToggles = [
     ['lockHp', 'F1', t('实时锁血', 'Lock HP')],
     ['lockStamina', 'F2', t('实时锁体力', 'Lock Stamina')],
@@ -2940,15 +2956,16 @@ function buildCommandList() {
     ['invincible', 'F4', t('无敌防死', 'Invincible')],
     ['invisible', 'F5', t('隐身模式', 'Invisibility')],
     ['infiniteDurability', 'F6', t('无限耐久', 'Inf Durability')],
+    ['freeUpgrades', 'F7', t('免费升级、附魔与建造', 'Free upgrades, enchanting and construction')],
   ];
   for (const [k, hk, lbl] of coreToggles) {
     const on = Boolean(state.snapshot?.toggles?.[k]);
-    add(gTg, `${lbl} (${on ? 'ON' : 'OFF'})`, hk, hk, `${k} ${lbl} ${hk}`, () => api.setToggles({ [k]: !on }).catch(() => {}));
+    add(gTg, `${lbl} (${on ? 'ON' : 'OFF'})`, hk, hk, `${k} ${lbl} ${hk}`, () => clickToggle(`[data-toggle="${k}"]`));
   }
   if (realm) for (const def of QOL_TOGGLE_DEFS) {
     const on = Boolean(state.snapshot?.qol?.[def.key]);
     if (!on && !state.snapshot?.qol?.[def.availKey]) continue;
-    add(gTg, `${getLang() === 'en' ? def.labelEn : def.labelZh} (${on ? 'ON' : 'OFF'})`, def.hintEn, 'QoL', `${def.key} ${def.labelZh} ${def.labelEn}`, () => api.setQol({ [def.key]: !on }).catch(() => {}));
+    add(gTg, `${getLang() === 'en' ? def.labelEn : def.labelZh} (${on ? 'ON' : 'OFF'})`, def.hintEn, 'QoL', `${def.key} ${def.labelZh} ${def.labelEn}`, () => clickToggle(`[data-qol="${def.key}"]`));
   }
 
   // Loadouts
@@ -3407,7 +3424,7 @@ function bindEvents() {
   $('btnItemStatsApply').addEventListener('click', () => {
     const bi = getSelectedBagItem(); if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
-    const stackable = isStackableCat(meta ? meta.cat : 15);
+    const { stackable } = itemCapabilities(meta, bi);
     const req = {
       ...itemTarget(bi),
     };
@@ -3433,7 +3450,7 @@ function bindEvents() {
     const bi = getSelectedBagItem();
     if (!bi) return;
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
-    const cap = meta?.cap || {};
+    const cap = itemCapabilities(meta, bi);
     const req = { ...itemTarget(bi) };
     if (cap.sockets && cap.potential && !$('selectPotSockets').disabled) {
       req.setPotentialGemSlots = true;
@@ -3568,8 +3585,8 @@ function bindEvents() {
         descEn: `${rarityName(bi.rarity)} · L${bi.level} · ${state.draftAffixes.length} affixes`,
         itemGuid: String(bi.itemGuid),
         itemLevel: clamp(bi.level || 40, 1, 40),
-        rarity: clamp(bi.rarity || 2, 0, 3),
-        potentialGemSlots: clamp(bi.potentialGemSlots || 2, 0, 4),
+        rarity: clamp(bi.rarity ?? 2, 0, 3),
+        potentialGemSlots: clamp(bi.potentialGemSlots ?? 2, 0, 4),
         fusionLinks: clamp(bi.fusionLinks || 0, 0, 2),
         affixes: state.draftAffixes,
       });
@@ -3592,19 +3609,30 @@ function bindEvents() {
     try {
       const parsed = JSON.parse(await file.text());
       const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.presets) ? parsed.presets : [parsed]);
-      let saved = 0;
+      let saved = 0, failed = 0;
+      let invalidReason = '';
       for (const p of arr) {
         if (p && (p.nameZh || p.nameEn) && !p.isBuiltin) {
-          await api.savePreset(p).catch(() => {});
-          saved++;
+          try {
+            await api.savePreset(p);
+            saved++;
+          } catch (err) {
+            if (err.authRequired) return;
+            if (err.invalidPreset && !invalidReason) invalidReason = ' · ' + err.message;
+            failed++;
+          }
+        } else if (!p?.isBuiltin) {
+          failed++;
         }
       }
       await refreshPresets();
-      showToast(t(`已导入 ${saved} 个预设`, `Imported ${saved} presets`), true);
+      if (failed) showToast(t(`已导入 ${saved} 个预设，${failed} 个失败`, `Imported ${saved} presets, ${failed} failed`) + invalidReason, false);
+      else showToast(t(`已导入 ${saved} 个预设`, `Imported ${saved} presets`), true);
     } catch {
       showToast(t('JSON 格式无效', 'Invalid JSON file'), false);
+    } finally {
+      e.target.value = '';
     }
-    e.target.value = '';
   });
 
   // Shortcuts & Radar Compass interactions
@@ -3795,6 +3823,11 @@ function wireApiEvents() {
     if (!state.snapshot || snap.worldRevision !== state.snapshot.worldRevision) {
       closeQtyPopover();
       if ($('cmdPalette')?.open) $('cmdPalette').close();
+      state.cmdItems = [];
+      state.heroTrail = [];
+      state.mapSelectedPin = state.mapHoveredPin = null;
+      if ($('mapDetailCard')) $('mapDetailCard').hidden = true;
+      if ($('mapDetailActions')) clearEl($('mapDetailActions'));
       state.selectedBagRef = state.selectedShortcutKey = state.draftForBagRef = null;
       state.draftAffixes = [];
       state.draftFacet = null;

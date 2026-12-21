@@ -79,6 +79,8 @@ int main() {
     w.snapshot_ = nrfw::BuildDemoSnapshot(0, false);
     w.CreateClassTiles();
     w.hEditClassInsight_ = w.CreateDarkEdit(w.hwnd_, ID_EDIT_CLASS_INSIGHT, L"", ID_BTN_CLASS_SET, true, 6);
+    w.hBtnAffixAdd_ = w.CreateCustomButton(w.hwnd_, ID_BTN_AFFIX_ADD, L"Add", ButtonStyle::Normal);
+    w.hBtnAffixReplace_ = w.CreateCustomButton(w.hwnd_, ID_BTN_AFFIX_REPLACE, L"Replace", ButtonStyle::Normal);
 
     const int rows[4][6] = {
         { 4, 24, 17, 10, 15, 8 }, { 31, 22, 11, 2, 34, 40 },
@@ -87,10 +89,19 @@ int main() {
     std::set<int> portraits;
     for (auto dpi : {72, 96, 120, 144, 192, 240}) {
         w.dpi_ = dpi;
-        for (SIZE size : {SIZE{kMinClientW, kMinClientH}, SIZE{kDefaultClientW, kDefaultClientH}, SIZE{1651, 923}}) {
+        for (SIZE size : {SIZE{kMinClientW, kMinClientH}, SIZE{1020, 766}, SIZE{kDefaultClientW, kDefaultClientH}, SIZE{1651, 923}}) {
             CHECK(MoveWindow(w.hwnd_, 0, 0, w.S(size.cx), w.S(size.cy), FALSE));
             w.LayoutControls();
             const auto& layout = w.layout_;
+            for (HWND button : {w.hBtnAffixAdd_, w.hBtnAffixReplace_}) {
+                RECT bounds{};
+                CHECK(GetWindowRect(button, &bounds));
+                MapWindowPoints(nullptr, w.hwnd_, reinterpret_cast<POINT*>(&bounds), 2);
+                CHECK(layout.catAffixListFrame.bottom < bounds.top);
+            }
+            CHECK(layout.catAffixListFrame.bottom - layout.catAffixListFrame.top >= w.S(40));
+            CHECK(layout.levelCard.bottom <= layout.insightsCard.bottom);
+            CHECK(layout.levelNoteRc.bottom <= layout.levelCard.bottom);
             CHECK(layout.classBoard.right <= layout.classDetails.left);
             CHECK(layout.classDetails.bottom < layout.classEditFrame.top);
             CHECK(layout.classBoard.top > layout.activeBanner.bottom);
@@ -148,5 +159,5 @@ int main() {
     CheckInsightLabels(w);
     DestroyWindow(w.hwnd_);
     w.hwnd_ = nullptr;
-    std::puts("PASS: 24 class tiles, Insight labels and colors, portraits, 18 layouts, selection, keyboard and active class");
+    std::puts("PASS: 24 class tiles, Insight labels and colors, portraits, 24 layouts, affix buttons, selection, keyboard and active class");
 }

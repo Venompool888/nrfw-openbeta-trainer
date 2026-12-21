@@ -374,14 +374,14 @@ struct CombatTelemetry {
 
 // --- Wave 2: Safe Restorable QoL Toggles (NEVER bind F8/F9 — reserved for nrfw_zh!) ---
 struct QolToggles {
-    // Verified Build 36823 toggles (restorable on off/exit/crash):
+    // Solo-only toggles. Trait and fishing settings restore on toggle-off or clean exit.
     bool infinitePoise = false;     bool infinitePoiseAvailable = false;    // PoiseComponent+0x20
     bool ignoreItemReqs = false;    bool ignoreItemReqsAvailable = false;   // HeroComponentDebugFlags 0x20
-    bool ignoreTraitReqs = false;   bool ignoreTraitReqsAvailable = false;  // _globals_+0xB9C
+    bool ignoreTraitReqs = false;   bool ignoreTraitReqsAvailable = false;
     bool keepItemsOnDeath = false;  bool keepItemsOnDeathAvailable = false; // HeroComponentDebugFlags 0x02
     bool forceTornDrops = false;    bool forceTornDropsAvailable = false;   // HeroComponentDebugFlags 0x40
-    bool losslessFishing = false;   bool losslessFishingAvailable = false;  // _globals_+0xB9D
-    bool rareOnlyFishing = false;   bool rareOnlyFishingAvailable = false;  // _globals_+0xB9E
+    bool losslessFishing = false;   bool losslessFishingAvailable = false;
+    bool rareOnlyFishing = false;   bool rareOnlyFishingAvailable = false;
     bool instagib = false;          bool instagibAvailable = false;         // HeroComponentDebugFlags 0x08 (solo caution!)
     // Deferred toggles (kept false/*Available=false in live mode until verified):
     bool weightless = false;        bool weightlessAvailable = false;
@@ -494,7 +494,7 @@ struct QolPatch {
     std::optional<float> parryWindowMultiplier;
 };
 
-// F1 through F7 in UI order. Unspecified controls keep their current value.
+// One admission check for F1 through F7 and QoL. Omitted controls keep their current value.
 struct TogglePatch {
     std::optional<bool> lockHp, lockStamina, infiniteFocus, invincible, invisible, infiniteDurability, freeUpgrades;
     std::optional<QolPatch> qol;
@@ -765,11 +765,9 @@ public:
     bool RequestSetWeather(uint64_t revision, const WeatherSnapshot& target);
     bool RequestSetWeatherPreset(uint64_t revision, int32_t presetId); // 0=Auto, 1=Clear, 2=LightRain, 3=HeavyStorm, 4=DenseFog, 5=PlagueSky
     bool RequestSetWeatherEnabled(uint64_t revision, bool enabled);
-
-    // Wave 2: God-Roll Forge helper (batches EditBagItemStats + SetBagItemAffixes)
+    // A preset validates stats and affixes together against one selected item.
     bool RequestForgeGodRoll(uint64_t revision, const ItemRefHandle& ref, int64_t expectedGuid,
-                             uint8_t targetLevel,
-                             uint8_t targetRarity, uint8_t potentialGemSlots,
+                             uint8_t targetLevel, uint8_t targetRarity, uint8_t potentialGemSlots,
                              uint8_t fusionLinks, const std::vector<EditAffixSpec>& affixes);
 
     // P2: One-click Loadout apply (solo local realm only, out-of-combat)

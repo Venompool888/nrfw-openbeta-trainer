@@ -34,7 +34,10 @@ class RadarWidget {
 public:
     struct BlipHit {
         size_t filteredRow = 0;
+        uint64_t worldId = 0;
         int32_t instanceGuid = 0;
+        int32_t entityIndex = -1;
+        int32_t entityVersion = 0;
         int cx = 0;
         int cy = 0;
         int hitR = 8;
@@ -137,13 +140,20 @@ public:
         return true;
     }
 
-    // Returns filteredRow if a blip was clicked, or -1 if none.
-    int OnClick(int mx, int my) const noexcept {
+    // A scan or filter change can land between the last paint and the click.
+    // Never redirect the stale coordinates to a different mechanism.
+    int OnClick(int mx, int my, const nrfw::LiveSnapshot& snap,
+                const std::vector<size_t>& filteredRows) const noexcept {
         const int idx = HitTest(mx, my);
-        if (idx >= 0 && static_cast<size_t>(idx) < blips_.size()) {
-            return static_cast<int>(blips_[static_cast<size_t>(idx)].filteredRow);
-        }
-        return -1;
+        if (idx < 0 || !snap.shortcuts) return -1;
+        const auto& hit = blips_[static_cast<size_t>(idx)];
+        if (hit.filteredRow >= filteredRows.size()) return -1;
+        const size_t row = filteredRows[hit.filteredRow];
+        if (row >= snap.shortcuts->size()) return -1;
+        const auto& sc = (*snap.shortcuts)[row];
+        if (sc.worldId != hit.worldId || sc.instanceGuid != hit.instanceGuid ||
+            sc.entityIndex != hit.entityIndex || sc.entityVersion != hit.entityVersion) return -1;
+        return static_cast<int>(hit.filteredRow);
     }
 
     struct FinleyRoute {
@@ -311,7 +321,10 @@ public:
                 const bool isSel = (selectedGuid != 0 && sc.instanceGuid == selectedGuid);
                 BlipHit hit;
                 hit.filteredRow = i;
+                hit.worldId = sc.worldId;
                 hit.instanceGuid = sc.instanceGuid;
+                hit.entityIndex = sc.entityIndex;
+                hit.entityVersion = sc.entityVersion;
                 hit.cx = cx + std::lround(dx * scale);
                 hit.cy = cy - std::lround(dz * scale);
                 hit.hitR = S(10);

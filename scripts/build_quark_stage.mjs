@@ -31,12 +31,7 @@ import { resolveOpenBetaRoot, resolveSharp } from './resolve_paths.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const trainerRoot = path.resolve(__dirname, '..');
-const openBetaRoot = resolveOpenBetaRoot(trainerRoot, path.join('ui-kit', 'NRFW-Open-Beta-UI'));
-const sharp = resolveSharp(trainerRoot);
-
-const uiKitRoot = path.join(openBetaRoot, 'ui-kit', 'NRFW-Open-Beta-UI');
-
-const MOONKNIGHT_VENOMPOOL_AUTHOR = 'MoonKnight (Venompool888)';
+const MOONKNIGHT_VENOMPOOL_AUTHOR = 'MoonKnight (Venompool888 / venompool)';
 const MOONKNIGHT_VENOMPOOL_FREEWARE_BANNER = `原创作者：${MOONKNIGHT_VENOMPOOL_AUTHOR} · 允许免费传播与非商用二开（须保留署名） · 严禁任何形式盈利/倒卖/收费打包 · 花钱买到的请立刻退款举报`;
 
 const LINKS = {
@@ -111,7 +106,7 @@ function writeTextCrlf(filePath, text) {
   fs.writeFileSync(filePath, normalized, 'utf8');
 }
 
-async function prepareCleanBackdropDataUrl() {
+async function prepareCleanBackdropDataUrl(uiKitRoot, sharp) {
   // Crop out the right-hand white fog strip of loadingScreenBgWide__8.png so the
   // dark hand-inked Sacrament architecture fills 2560x1440 cleanly.
   const src = path.join(uiKitRoot, '02-backgrounds-loading-realms', '加载画面', 'loadingScreenBgWide__8.png');
@@ -133,6 +128,10 @@ async function buildVisualGuidePng(opts, outPngPath) {
     }
   }
 
+  // Text-only staging also runs in clean worktrees without the artwork archive.
+  const kit = path.join('ui-kit', 'NRFW-Open-Beta-UI');
+  const uiKitRoot = path.join(resolveOpenBetaRoot(trainerRoot, kit), kit);
+  const sharp = resolveSharp(trainerRoot);
   const fontBoldUrl = pathToFileURL(
     path.join(uiKitRoot, '11-ui-fonts', '中日韩', 'NotoSerifSC-Bold.otf')
   ).href;
@@ -140,7 +139,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
     path.join(uiKitRoot, '11-ui-fonts', '中日韩', 'NotoSerifSC-Regular.otf')
   ).href;
 
-  const backdropDataUrl = await prepareCleanBackdropDataUrl();
+  const backdropDataUrl = await prepareCleanBackdropDataUrl(uiKitRoot, sharp);
   const logoDataUrl = fileToDataUrl(
     path.join(uiKitRoot, '10-official-media-kit', '标志', 'nrftw-logo-horizontal.png'),
     'image/png'
@@ -280,8 +279,8 @@ async function buildVisualGuidePng(opts, outPngPath) {
   .hotkey-bar {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 14px 20px;
+    gap: 7px;
+    padding: 14px 10px;
     background: linear-gradient(180deg, rgba(28, 23, 21, 0.92), rgba(16, 13, 14, 0.94));
     border: 1px solid rgba(212, 170, 96, 0.42);
     border-radius: 10px;
@@ -300,7 +299,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
     display: flex;
     align-items: center;
     gap: 7px;
-    padding: 5px 10px;
+    padding: 5px 6px;
     background: rgba(255, 235, 195, 0.04);
     border: 1px solid rgba(212, 170, 96, 0.22);
     border-radius: 6px;
@@ -644,7 +643,8 @@ async function buildVisualGuidePng(opts, outPngPath) {
         <div class="hk-item"><span class="hk-key">F3</span>无限专注</div>
         <div class="hk-item"><span class="hk-key">F4</span>无敌防死</div>
         <div class="hk-item"><span class="hk-key">F5</span>隐身</div>
-        <div class="hk-item"><span class="hk-key f9">F9</span>汉化热重载</div>
+        <div class="hk-item"><span class="hk-key">F6</span>无限耐久</div>
+        <div class="hk-item"><span class="hk-key">F7</span>单人免费升级</div>
       </div>
     </div>
 
@@ -660,14 +660,14 @@ async function buildVisualGuidePng(opts, outPngPath) {
           <div class="step-circle">2</div>
           <div class="card-title-group">
             <div class="card-title">基础属性与 24 职业洞察</div>
-            <div class="card-sub">页签一 · 实时状态 / F1–F5 开关 / 等级 1–60 / 全职业洞察</div>
+            <div class="card-sub">页签一 · 实时状态 / F1–F7 开关 / 等级 1–60 / 全职业洞察</div>
           </div>
         </div>
         <div class="shot-frame">
-          <img src="${tab0DataUrl}" alt="Tab 0 基础与职业" />
+          <img src="${tab0DataUrl}" alt="页签一 核心与职业" />
         </div>
         <div class="callouts">
-          <div class="callout-row"><span class="diamond">◆</span><span>20Hz 实时刷新原版手绘生命 / 体力 / 专注条，<span class="hl">F1–F5</span> 随时开关，退出自动还原。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>20Hz 实时刷新原版手绘生命 / 体力 / 专注条，<span class="hl">F1–F7</span> 控制保护与升级费用，F7 仅限本地单人。</span></div>
           <div class="callout-row"><span class="diamond">◆</span><span>角色等级 <span class="hl">1–60</span> 精准修改（支持 -1/+1/+5/设为 60），自动重算基础属性上限。</span></div>
           <div class="callout-row"><span class="diamond">◆</span><span>完整覆盖公测 <span class="hl">6 阵营 24 职业</span>实景徽章，支持单项改洞察（上限 60000）与全部解锁。</span></div>
         </div>
@@ -678,12 +678,12 @@ async function buildVisualGuidePng(opts, outPngPath) {
         <div class="card-head">
           <div class="step-circle">3</div>
           <div class="card-title-group">
-            <div class="card-title">游戏同款物品栏与词条编辑</div>
-            <div class="card-sub">页签二 · 5 列实景图标网格 / 点击改数量 / 2,246 物品 + 1,010 词条</div>
+            <div class="card-title">物品与锻造</div>
+            <div class="card-sub">页签三 · 5 列实景图标网格 / 点击改数量 / 2,246 物品 + 1,010 词条</div>
           </div>
         </div>
         <div class="shot-frame">
-          <img src="${tab1DataUrl}" alt="Tab 1 物品栏与词条" />
+          <img src="${tab1DataUrl}" alt="页签三 物品与锻造" />
         </div>
         <div class="callouts">
           <div class="callout-row"><span class="diamond">◆</span><span><span class="hl">点击可堆叠物品格子</span>即弹出浮动数量框，输入数字回车或点 <span class="hl">×10 / ×99</span> 立即生效（装备自动防误堆叠）。</span></div>
@@ -698,11 +698,11 @@ async function buildVisualGuidePng(opts, outPngPath) {
           <div class="step-circle">4</div>
           <div class="card-title-group">
             <div class="card-title">GitHub 检测更新 · 夸克永久链接 · F9 热重载</div>
-            <div class="card-sub">页签三 · 连通 GitHub 时自动显示更新按钮 / 夸克网盘永久免密</div>
+            <div class="card-sub">页签五 · 连通 GitHub 时自动显示更新按钮 / 夸克网盘永久免密</div>
           </div>
         </div>
         <div class="shot-frame">
-          <img src="${tab2DataUrl}" alt="Tab 2 检测升级" />
+          <img src="${tab2DataUrl}" alt="页签五 升级与伴侣" />
         </div>
         <div class="callouts">
           <div class="callout-row"><span class="diamond">◆</span><span>启动自动直连 <span class="hl-teal">GitHub Releases</span> 检测版本，仅连通时显示更新按钮，点击直达最新 Release。</span></div>
@@ -745,7 +745,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
               <div class="mini-badge">③</div>
               <div class="mini-step-title">实时改属性</div>
             </div>
-            <div class="mini-step-desc">按 <span class="hl">F1–F5</span> 开保护，或在物品栏点击改数量、刷装备、搜词条（重开背包即刷新图标）。</div>
+            <div class="mini-step-desc">按 <span class="hl">F1–F6</span> 开保护，或在物品栏点击改数量、刷装备、搜词条（重开背包即刷新图标）。</div>
           </div>
 
           <div class="mini-step">
@@ -865,17 +865,18 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256, apkInfo) {
    * 顶部状态栏亮绿显示「已连接 · PID · V+P」并跳出实时血量/体力/专注数值，即表示连接成功！
    * 如果一直提示「未检测到游戏」或连接失败，请右键修改器选择「以管理员身份运行」。
 
-3. 直接使用全部功能：
+3. 按当前王国可用状态选择功能：
    * 全局热键（完美避让汉化补丁的 F8 / F9）：
      - F1：实时锁血      - F2：实时锁体力      - F3：无限专注
      - F4：无敌防死      - F5：隐身模式（敌人无视玩家）
      - F6：无限耐久（持续保持装备/工具满耐久，维持耐久缩放词条最高加成）
      - F7：免费装备升级、附魔与达诺斯建造（仅限 Build 27544212 / 36880 本地单人王国，打开商人菜单前开启）
-   * 【基础与职业】：改角色等级 (1–60)、改塞利姆核心货币 (0–99,999)、改全部 24 个职业洞察（上限 60000）与解锁全职业。
-   * 【物品栏与词条】：游戏同款 5 列实景图标物品栏，【点击可堆叠格子直接弹框改数量】；
-     支持改金/银/铜币与幽光之种、直接「添加到背包」刷取 2,246 件物品（补全 360 项物品中文译名，满格自动掉脚下；烟斗仅限白装安全直出）、编辑 4 孔潜能系统与 1,010 条词条，以及抄写台 943 项配方一键静默全解锁（SimBridge v5）。
-   * 【附近捷径】：实时扫描周边 182 处全图固定捷径（235 个 InstanceGuid），支持多维筛选、独立开启和关闭，以及修复卡住的捷径。操作可能写入王国存档，请先备份。
-   * 【检测升级】：直连 GitHub 检测新版（可连通时显示更新按钮并打开最新 Release），永久保留夸克更新地址，并支持一键「F9 热重载汉化」。
+   * 【核心与职业】：改角色等级 (1–60)、改塞利姆核心货币 (0–99,999)、改全部 24 个职业洞察（上限 60000）与解锁全职业。
+   * 【芬利与世界】：查看芬利位置与圣地岛地图。补货、调整时间和天气仅限本地单人王国。
+   * 【物品与锻造】：游戏同款 5 列实景图标物品栏，【点击可堆叠格子直接弹框改数量】；
+     支持改金/银/铜币与幽光之种、直接「添加到背包」刷取 2,246 件物品（补全 360 项物品中文译名，单人模式满格时掉到脚下；烟斗仅限白装安全直出）、编辑 4 孔潜能系统与 1,010 条词条，以及抄写台 943 项配方一键静默全解锁（SimBridge v9）。
+   * 【捷径与雷达】：实时扫描周边 182 处全图固定捷径（235 个 InstanceGuid），支持多维筛选、独立开启和关闭，以及修复卡住的捷径。操作可能写入王国存档，请先备份。
+   * 【升级与伴侣】：直连 GitHub 检测新版（可连通时显示更新按钮并打开最新 Release），永久保留夸克更新地址，并支持一键「F9 热重载汉化」。
 
 ====================================================================
 【手机 App 与网页版实时遥控连接教程（推荐同一 Wi-Fi / 同一局域网）】
@@ -894,13 +895,13 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256, apkInfo) {
 ====================================================================
 点进本目录的文件夹：【01_使用图文指南与说明书】（网盘内无需下载，直接点开就能看）：
   - 01_一图看懂使用_高清功能图解.png   （2.5K 高清一图看懂全部功能与操作步骤）
-  - 02_详细使用说明与常见问题FAQ.txt    （热键、手机连接教程、Defender 误报放行与排查指南）
+  - 02_详细使用说明与常见问题FAQ.txt    （热键、手机连接教程、文件校验与排查指南）
   - 03_更新日志_v${version}.txt               （v${version} 完整更新日志与 SHA-256 校验）
 
 ====================================================================
 【配套推荐：恶意不息 Open Beta 汉化优化补丁 (nrfw_zh)】
 ====================================================================
-本修改器与《恶意不息》Open Beta 汉化优化补丁完全兼容，并在「检测升级」页签内置了
+本修改器与《恶意不息》Open Beta 汉化优化补丁完全兼容，并在「升级与伴侣」页签内置了
 本地汉化检测、双通道更新以及「一键 F9 零重启热重载汉化」：
   -> 汉化包 · 国内夸克网盘（永久免提取码）：${LINKS.zhQuark}
   -> 汉化包 · 海外 GitHub Release：        ${LINKS.zhGithub}
@@ -926,7 +927,7 @@ function buildFaqTxt(version) {
    - 只需保留 ${exeName} 这 1 个文件，放在桌面或任意常用目录即可。
    - 请勿把修改器放进游戏安装目录（本工具为纯外部进程内存工具，不修改也不向游戏目录写文件）。
    - 所有 2,234 个物品实景图标（覆盖 2,246 件物品中全部有图标资产）、25 个职业徽章、官方 UI 套件及永久夸克/GitHub 地址均已内嵌于单个 .exe。
-   - 若你在「检测升级」页签里手动指定过游戏目录或切换过语言，配置会自动保存在：
+   - 若你在「升级与伴侣」页签里手动指定过游戏目录或切换过语言，配置会自动保存在：
      %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json
      不会在修改器旁边生成任何杂乱文件。
 2. 零外部依赖：
@@ -936,7 +937,7 @@ function buildFaqTxt(version) {
    - 当你关闭 F1–F6 任意保护开关，或完全退出修改器时，会自动把游戏内的锁定/无敌/隐身标记还原为原始状态。
 4. 防多开单实例保护与管理员平滑接管：
    - 同一时间仅允许运行 1 个修改器进程，彻底避免双份模拟桥接、状态还原互相覆盖与热键冲突。
-   - 若已有普通权限窗口在运行、再以管理员权限启动（或点击「检测升级 -> 以管理员重启」），新管理员进程会自动关闭旧普通窗口并平滑接管，彻底消除“右键管理员运行却被弹回普通权限旧窗口”的假提权陷阱。
+   - 若已有普通权限窗口在运行、再以管理员权限启动（或点击「升级与伴侣 -> 以管理员重启」），新管理员进程会自动关闭旧普通窗口并平滑接管，彻底消除“右键管理员运行却被弹回普通权限旧窗口”的假提权陷阱。
    - 若同权限重复启动，新进程会立即退出并自动唤起/还原已有窗口；同时支持跨 UAC 权限唤醒与旧版本（v0.3.4 及更早）窗口检测。
 
 【二、全局热键一览（零冲突设计）】
@@ -949,17 +950,22 @@ function buildFaqTxt(version) {
   F7  -  免费装备升级、附魔与达诺斯建造（仅限 Open Beta Build 27544212 / 36880 本地单人王国；打开商人菜单前开启，保留装备等级上限、项目条件及施工时间，关闭后重开菜单恢复原费用）
   * 特意避让 F8 / F9，完全不与汉化补丁 (nrfw_zh) 的 F8 切换译文 / F9 热重载冲突。
 
-【三、四大页签核心操作详解】
-1. 页签一【基础与职业】
+【三、五个页签的使用方法】
+1. 页签一【核心与职业】
    - 实时状态：20Hz 显示原版手绘 HP / 体力 / 专注条与精确数值；支持窗口「置顶」。
    - 角色等级 (1–60) 与塞利姆核心 (0–99,999)：
      * 等级：输入目标等级按回车，或点 -1 / +1 / +5 / 设为 60；改级后自动重算血/体/专注上限。
      * 塞利姆核心：实时显示未花费塞利姆核心数量，支持手动输入或 -1 / +1 / +5 / +10（Verified + Predicted 双帧直写持久化，重开核心界面刷新显示）。
    - 职业洞察（全部 24 个 Open Beta 职业，上限 60000）：
-     顶部金色卡片实时显示当前装备职业；下方列表带实景徽章，支持单项修改、「全部职业 +10000 洞察」与「解锁全部职业发现」。
+     在 6×4 徽章网格中选择职业，支持单项修改、「全部职业 +10000 洞察」与「解锁全部职业发现」。
      * 提示：若修改洞察时游戏里正好开着职业面板，关闭重开或切一下职业标签即可看到最新数值。
 
-2. 页签二【物品栏与词条】
+2. 页签二【芬利与世界】
+   - 在圣地岛地图上查看芬利和低语点。图鉴会列出候选位置，实际位置以当前王国读取结果为准。
+   - 补货、调整时间和天气需要本地单人王国，按钮变灰时请先确认王国和角色状态。
+
+3. 页签三【物品与锻造】
+   - 选中装备后可保存预设。「锻造选中」修改所选装备，「生成新件」按模板生成基础物品。切换角色或替换物品后请重新选择目标。
    - 左侧【游戏同款 5 列可视化物品栏】：
      * 顶部可直接修改「金币」和「坩埚货币（幽光之种）」，或在搜索框输入物品名/词条名筛选背包。
      * 手绘分类图标栏支持切换「全部 / 装备 / 食物 / 消耗 / 材料 / 杂物」，当前分类带金色光环。
@@ -970,15 +976,15 @@ function buildFaqTxt(version) {
      * 【已装备安全保护】：已穿戴在身上的槽位禁止跨大类替换（例如不能把已装备的胸甲直接换成大剑），请先在游戏内卸下，或先选中背包里未装备的普通格子再替换。
    - 右下模式二【词条搜索与编辑】：内置 1,010 条词条（已自动区分新版/旧版/来源无重名歧义），支持按「暴击 / 生命 / 攻击 / 专注 / 吸血 / 护甲」等关键词搜索，自由添加/替换/移除/清空（最多 6 条）、调整阶级 (1–10) 与升华 (0–3) 或一键「全满级升华」，点「应用词条」立即重算属性。
      * 提示：若修改背包或词条时游戏里正打开着背包窗口，关闭再重开背包（或移开鼠标再悬停）即可刷新图标与浮窗说明。
-   - 底部【抄写台配方一键全解锁】：实时显示「抄写台配方：X / 943」已学进度；一键通过 SimBridge v5 调用原生 RuntimeCharacterDataAPI::MarkItemKnown 分批静默解锁（64 项/帧、无弹窗轰炸、幂等跳过已学配方，并通过 KnownItemsViewAPI 即时刷新游戏抄写台 UI）。
+   - 底部【抄写台配方一键全解锁】：实时显示「抄写台配方：X / 943」已学进度；一键通过 SimBridge v9 调用原生 RuntimeCharacterDataAPI::MarkItemKnown 分批静默解锁（64 项/帧、无弹窗轰炸、幂等跳过已学配方，并通过 KnownItemsViewAPI 即时刷新游戏抄写台 UI）。
 
-3. 页签三【附近捷径】
+4. 页签四【捷径与雷达】
    - 实时捷径雷达：仅在切入本页签且窗口未最小化时以 ~5Hz 扫描周围踢落梯子/绳索、吊桥、单向捷径门、闸门/桥梁/升降梯拉杆、活板门、钥匙门与转动舵轮；内置全图 182 处物理捷径（235 个运行时 InstanceGuid）与 56 个区域坐标框。
    - 多维筛选与搜索：支持「仅核心捷径」「仅未开启」「类型」「半径 (20m / 50m / 100m / 全图)」以及 Ctrl+F 关键词筛选。
    - 选择目标后点击「开启捷径」或「关闭/还原」。双击、Enter 和「开启最近未开捷径」只用于开启。舵轮可以单独转动或复位。
    - 旧存档中的捷径若被反向关闭，进入对应区域，保留「包含已开启」，选中拉杆后点击「开启捷径」或「修复捷径」。等机关停止移动后刷新。没有可逆机关的剧情捷径无法关闭。
 
-4. 页签四【检测升级 & 汉化联动】
+5. 页签五【升级与伴侣】
    - GitHub 直连检测：启动时自动连接 GitHub Releases API 检测修改器与汉化包最新版本；仅当 GitHub 可连通时显示「更新 (GitHub)」按钮，点击直接在默认浏览器打开最新 Release 页面。
    - 永久夸克更新地址：界面始终展示并支持一键打开修改器与汉化包的永久夸克网盘分享链接（免提取码，每次更新覆盖为最新版）。
    - 汉化包检测与 F9 热重载：
@@ -988,23 +994,20 @@ function buildFaqTxt(version) {
 【四、常见问题排查 (FAQ)】
 
 Q1：Windows Defender 或杀毒软件报毒/把 .exe 删了怎么办？
-A：所有纯外部内存修改器都会调用系统 API (OpenProcess / ReadProcessMemory / WriteProcessMemory) 读写游戏进程，未购买昂贵商业代码签名证书的开源工具经常会被杀软启发式误报。
-   处理方法：
-   1) 请务必先核对「03_更新日志_v${version}.txt」中的 SHA-256 校验值，确保文件来自官方夸克或 GitHub 渠道未被篡改；
-   2) 打开 Windows 安全中心 -> 病毒和威胁防护 -> 保护历史记录，找到被拦截项选择「还原」；
-   3) 在「管理设置 -> 排除项」中添加存放修改器的文件夹或 ${exeName} 本身即可。
+A：先暂停运行并查看 Windows 安全中心的保护历史记录。核对文件来源和更新日志中的 SHA-256。
+   如果来源或校验值有疑问，请勿运行。可将检测名称、版本和校验值反馈给作者核查。
 
 Q2：顶部一直显示「未检测到游戏」「权限被拒」或「句柄被拦截」？
 A：1) 确认正在运行的是 Steam《恶意不息》Open Beta（进程名 NoRestForTheWicked.exe），且已进入角色/游戏世界；
-   2) 若显示「权限被拒」，请前往「检测升级」页签点击「以管理员重启」（或右键 ${exeName} 选择「以管理员身份运行」）；
-   3) 若已显示「✓ 已管理员运行」但仍报「权限被拒 (E5)」或「句柄被拦截」，通常为杀软内核防护（如 360 核晶、电脑管家、火绒、卡巴斯基）或后台游戏反作弊驱动（如 ACE SGuard64）拦截了进程读写，请将修改器所在目录加入杀软信任区并关闭无关反作弊后重试；
-   4) 如仍无法连接，请在「检测升级」页签点击「复制诊断信息」并将粘贴内容反馈给作者排查。
+   2) 若显示「权限被拒」，请前往「升级与伴侣」页签点击「以管理员重启」（或右键 ${exeName} 选择「以管理员身份运行」）；
+   3) 若已显示「✓ 已管理员运行」但仍报「权限被拒 (E5)」或「句柄被拦截」，请核对游戏版本并记录完整错误码。
+   4) 如仍无法连接，请在「升级与伴侣」页签点击「复制诊断信息」并将粘贴内容反馈给作者排查。
 
 Q3：游戏小更新后还能用吗？
-A：本修改器以 IL2CPP / Quantum 动态元数据解析为主，配合 Build 27544212 (36880) 实机校验过的 W^X 模拟桥安全保护，常规小补丁通常可继续兼容；如遇大版本数据结构变动，打开「检测升级」页签一键探测新版即可。
+A：本版面向 Build 27544212（36880）。游戏更新后部分功能可能不可用，请在「升级与伴侣」页查看适配说明。
 
 Q4：会破坏存档或影响联机吗？
-A：本工具仅用于【单人 / 离线存档体验与测试】，请勿在多人公共联机中影响他人体验。大幅修改角色等级、职业洞察、物品替换或词条前，建议先备份个人存档文件夹以防误操作。
+A：建议使用本地单人王国。共享王国支持仍在实验阶段，本机显示的效果可能在同步后回滚。F7、便利开关、世界操作和捷径操作仅限本地单人。大幅修改角色等级、职业洞察、物品替换或词条前，建议先备份个人存档文件夹以防误操作。
 
 Q5：手机 App 和网页版怎么连接？（推荐同一 Wi-Fi / 同一局域网）
 A：1) 电脑与手机连接到【同一个 Wi-Fi / 同一局域网】（电脑插网线 + 手机连同路由器 Wi-Fi 属于同一局域网；请确保路由器未开启 AP 隔离 / 访客网络）。

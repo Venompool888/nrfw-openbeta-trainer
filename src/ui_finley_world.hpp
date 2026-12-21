@@ -358,9 +358,12 @@ public:
         bool dirty = (hoveredHit_.kind != HitRect::None || hoveredPinIdx_ != -1);
         hoveredHit_ = {};
         hoveredPinIdx_ = -1;
+        return dirty;
+    }
+
+    void CancelDrag() noexcept {
         draggingMap_ = false;
         draggingTimeSlider_ = false;
-        return dirty;
     }
 
     bool OnMouseWheel(int mx, int my, int delta) noexcept {
@@ -401,12 +404,11 @@ public:
     ActionEvent OnLButtonDown(int mx, int my, const nrfw::LiveSnapshot& snap, bool isEn) noexcept {
         ActionEvent ev;
 
-        // Check Time slider first
-        if (PtInRect(&timeSliderRc_, { mx, my }) && snap.realmWriteAllowed && snap.realmTime.writable) {
+        // Scrubbing is a preview until capture ends with a valid release.
+        if (PtInRect(&timeSliderRc_, { mx, my })) {
+            if (!snap.realmWriteAllowed || !snap.realmTime.available || !snap.realmTime.writable) return ev;
             draggingTimeSlider_ = true;
             hoverTimePreview_ = ComputeTimeSliderValue(mx);
-            ev.kind = ActionKind::SetTimeNormalized;
-            ev.floatVal = hoverTimePreview_;
             return ev;
         }
 
@@ -505,7 +507,7 @@ public:
                     return ev;
                 }
                 case HitRect::TimeChip: {
-                    static constexpr float kPresets[4] = { 0.25f, 0.50f, 0.75f, 0.04f };
+                    static constexpr float kPresets[4] = { 0.25f, 0.50f, 0.75f, 1.f / 24.f };
                     if (h.id >= 0 && h.id < 4) {
                         ev.kind = ActionKind::SetTimeNormalized;
                         ev.floatVal = kPresets[h.id];
@@ -757,6 +759,11 @@ private:
     float ComputeTimeSliderValue(int mx) const noexcept {
         const int w = std::max(1, static_cast<int>(timeSliderRc_.right - timeSliderRc_.left));
         return std::clamp(static_cast<float>(mx - timeSliderRc_.left) / static_cast<float>(w), 0.0f, 1.0f);
+    }
+
+    float MapBaseSize() const noexcept {
+        const auto side = std::min(mapCanvasRc_.right - mapCanvasRc_.left, mapCanvasRc_.bottom - mapCanvasRc_.top);
+        return std::max(1.f, static_cast<float>(side) * 1.18f);
     }
 
     void WorldToMapScreen(float wx, float wz, int& outX, int& outY) const noexcept {

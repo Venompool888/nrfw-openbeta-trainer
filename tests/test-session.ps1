@@ -14,6 +14,10 @@ try {
     }
     if (!$zig) { throw 'Set ZIG_EXE or install Zig.' }
     New-Item -ItemType Directory -Path obj -Force | Out-Null
+    & $zig c++ -std=c++20 -Wall -Wextra -DUNICODE -D_UNICODE -Isrc -O0 tests/presets.cpp -o obj/presets.exe -lole32
+    if ($LASTEXITCODE -ne 0) { throw 'Preset test build failed.' }
+    & .\obj\presets.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Preset storage tests failed.' }
     $sources = @('tests/session_engine.cpp', 'tests/session_http.cpp', 'src/il2cpp_resolver.cpp',
                  'src/item_catalog.cpp', 'src/shortcut_catalog.cpp', 'src/finley_catalog.cpp',
                  'src/whisper_catalog.cpp', 'src/updater.cpp',
