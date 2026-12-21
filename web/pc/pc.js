@@ -833,7 +833,7 @@ function renderQolToggles() {
       onclick: () => {
         const next = btn.getAttribute('aria-pressed') !== 'true';
         playSfx(next ? 'toggleOn' : 'toggleOff');
-        api.setQol({ [def.key]: next, worldRevision: s.worldRevision }).catch(() => {});
+        api.setQol({ [def.key]: next }).catch(() => {});
       },
     }, [
       el('span', { className: 'toggle-text' }, [
@@ -1162,7 +1162,6 @@ function isCurrentFinleySpot(snapshot, spot) {
 
 function renderFinleyAndWorld() {
   const s = state.snapshot;
-  const canEditRealm = !!(s?.writeAllowed && s.realmWriteAllowed);
   const f = s?.finley || {};
   const catSpots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
   const activeSpot = catSpots.find((sp) => isCurrentFinleySpot(s, sp));

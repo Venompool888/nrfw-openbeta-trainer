@@ -844,14 +844,13 @@ function applyTranslations() {
   renderAffixTypeChips();
   renderShortcutFilterChips();
   updateStatusPill();
-  if (api.lastSnapshot) {
-    renderVitals(api.lastSnapshot);
-    renderFinleyWorld(api.lastSnapshot, true);
-  }
   const topPill = $('top-ver-pill');
   if (topPill) topPill.textContent = formatVersionBadge(getClientVersion());
   document.title = `NRFW Open Beta Trainer ${formatVersionBadge(getClientVersion())} — Mobile Companion`;
   if (state.versionMismatch) renderVersionMismatchModal();
+  if (api.lastSnapshot) {
+    renderVitals(api.lastSnapshot);
+    renderFinleyWorld(api.lastSnapshot, true);
     renderClasses(api.lastSnapshot);
     renderBag(api.lastSnapshot, true);
     renderShortcuts(api.lastSnapshot, true);

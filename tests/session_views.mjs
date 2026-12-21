@@ -235,7 +235,7 @@ const id = (mobileId, pcId) => document.getElementById(mobile ? mobileId : pcId)
 const world = { ...solo, worldRevision: 3001, isSoloRealm: true,
   qol: { infinitePoise: false, infinitePoiseAvailable: true }, realmTime: { writable: true },
   weather: { writable: true }, finley: { canRestock: true }, danosCanInstantFinish: true,
-  whispersCanUnlockAll: true, shortcuts: [] };
+  danosProjects: [{ completed: false }], whispersCanUnlockAll: true, shortcuts: [] };
 api._handleSnapshot(world);
 const qolButton = () => document.querySelector(mobile ? '#qol-infinitePoise' : '#qolTogglesGrid button');
 const poise = qolButton();
