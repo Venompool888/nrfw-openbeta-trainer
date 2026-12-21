@@ -21,9 +21,13 @@
 #endif
 
 #include <windows.h>
+#include <dwmapi.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <list>
+#include <unordered_map>
 
 namespace trainer::theme {
 
@@ -60,17 +64,18 @@ inline constexpr COLORREF kTextMuted       = RGB(0x73, 0x6A, 0x5F); // #736A5F q
 inline constexpr COLORREF kTextDark        = RGB(0x14, 0x11, 0x0D); // #14110D crisp deep-obsidian ink on burnished brass CTA
 inline constexpr COLORREF kTextAlert       = RGB(0xDF, 0x80, 0x80); // #DF8080 calm muted crimson alert text
 
-// Vitals Fallback Colors (used when painterly sprites unavailable or for smooth progress tracks)
-inline constexpr COLORREF kBarTrack         = RGB(0x12, 0x10, 0x0E);
-inline constexpr COLORREF kHpColor          = RGB(0xBD, 0x46, 0x44);
-inline constexpr COLORREF kHpHighlight      = RGB(0xD6, 0x5F, 0x5B);
-inline constexpr COLORREF kHpTrail          = RGB(0xE8, 0xC6, 0xB0); // trailing damage-delta ghost
-inline constexpr COLORREF kStaminaColor     = RGB(0x55, 0x9B, 0x61);
-inline constexpr COLORREF kStaminaHighlight = RGB(0x70, 0xB4, 0x7B);
-inline constexpr COLORREF kStaminaTrail     = RGB(0xC8, 0xE0, 0xCC);
-inline constexpr COLORREF kFocusColor       = RGB(0xC9, 0x97, 0x44); // warm burnished amber matching official focus bar
-inline constexpr COLORREF kFocusHighlight   = RGB(0xDF, 0xB2, 0x62);
-inline constexpr COLORREF kFocusTrail       = RGB(0xF0, 0xD5, 0x9C);
+// Vitals Progress Bar Colors (sleek modern RPG palette)
+inline constexpr COLORREF kBarTrack         = RGB(0x14, 0x12, 0x10);
+inline constexpr COLORREF kBarBorder        = RGB(0x2F, 0x2B, 0x26);
+inline constexpr COLORREF kHpColor          = RGB(0xC6, 0x3D, 0x39);
+inline constexpr COLORREF kHpHighlight      = RGB(0xE0, 0x61, 0x5B);
+inline constexpr COLORREF kHpTrail          = RGB(0xE8, 0x9C, 0x96); // trailing damage-delta ghost
+inline constexpr COLORREF kStaminaColor     = RGB(0x43, 0xA2, 0x52);
+inline constexpr COLORREF kStaminaHighlight = RGB(0x68, 0xC6, 0x72);
+inline constexpr COLORREF kStaminaTrail     = RGB(0x9E, 0xDF, 0xA4);
+inline constexpr COLORREF kFocusColor       = RGB(0xD4, 0x86, 0x2E);
+inline constexpr COLORREF kFocusHighlight   = RGB(0xEC, 0xA6, 0x4E);
+inline constexpr COLORREF kFocusTrail       = RGB(0xF0, 0xCB, 0x8E);
 
 // Status Indicators (softened for long-session eye comfort)
 inline constexpr COLORREF kStatusConnected = RGB(0x63, 0xAD, 0x77);
@@ -219,6 +224,109 @@ inline int Scale(int px96, UINT dpi) noexcept {
     return MulDiv(px96, static_cast<int>(dpi), 96);
 }
 
+inline COLORREF LerpColor(COLORREF a, COLORREF b, float t) noexcept {
+    t = std::clamp(t, 0.0f, 1.0f);
+    const int ar = GetRValue(a), ag = GetGValue(a), ab = GetBValue(a);
+    const int br = GetRValue(b), bg = GetGValue(b), bb = GetBValue(b);
+    const int r = ar + static_cast<int>(static_cast<float>(br - ar) * t + (br >= ar ? 0.5f : -0.5f));
+    const int g = ag + static_cast<int>(static_cast<float>(bg - ag) * t + (bg >= ag ? 0.5f : -0.5f));
+    const int bl = ab + static_cast<int>(static_cast<float>(bb - ab) * t + (bb >= ab ? 0.5f : -0.5f));
+    return RGB(std::clamp(r, 0, 255), std::clamp(g, 0, 255), std::clamp(bl, 0, 255));
+}
+
+struct DisplayRefreshInfo {
+    double hz = 60.0;
+    double dwmHz = 0.0;
+    double monitorHz = 0.0;
+    bool dwmMatchesMonitor = false;
+    HMONITOR monitor = nullptr;
+};
+
+inline bool DwmFlushSafe() noexcept {
+    using DwmFlushFn = HRESULT(WINAPI*)();
+    static HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static DwmFlushFn flushFn = dwm
+        ? reinterpret_cast<DwmFlushFn>(GetProcAddress(dwm, "DwmFlush"))
+        : nullptr;
+    return flushFn && SUCCEEDED(flushFn());
+}
+
+inline DisplayRefreshInfo QueryWindowRefreshRate(HWND hwnd) noexcept {
+    DisplayRefreshInfo info{};
+
+    // 1. Query DWM compositor timing (exact fractional Hz: 59.94, 143.998, 239.76, 360, etc.)
+    using DwmGetTimingFn = HRESULT(WINAPI*)(HWND, DWM_TIMING_INFO*);
+    static HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static DwmGetTimingFn getTiming = dwm
+        ? reinterpret_cast<DwmGetTimingFn>(GetProcAddress(dwm, "DwmGetCompositionTimingInfo"))
+        : nullptr;
+    if (getTiming) {
+        DWM_TIMING_INFO dti{};
+        dti.cbSize = sizeof(dti);
+        // Per Win8+ MSDN, hwnd must be nullptr for DwmGetCompositionTimingInfo.
+        if (SUCCEEDED(getTiming(nullptr, &dti))) {
+            double hz = 0.0;
+            if (dti.rateRefresh.uiDenominator > 0 && dti.rateRefresh.uiNumerator > 0) {
+                hz = static_cast<double>(dti.rateRefresh.uiNumerator) /
+                     static_cast<double>(dti.rateRefresh.uiDenominator);
+            }
+            if (!(hz >= 24.0 && hz <= 1000.0) && dti.qpcRefreshPeriod > 0) {
+                LARGE_INTEGER freq{};
+                if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
+                    hz = static_cast<double>(freq.QuadPart) / static_cast<double>(dti.qpcRefreshPeriod);
+                }
+            }
+            if (hz >= 24.0 && hz <= 1000.0) {
+                info.dwmHz = hz;
+            }
+        }
+    }
+
+    // 2. Query the specific monitor containing hwnd via EnumDisplaySettingsW
+    HMONITOR hMon = hwnd
+        ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        : MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    info.monitor = hMon;
+    if (hMon) {
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hMon, &mi)) {
+            DEVMODEW dm{};
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
+                if (dm.dmDisplayFrequency >= 24 && dm.dmDisplayFrequency <= 1000) {
+                    info.monitorHz = static_cast<double>(dm.dmDisplayFrequency);
+                }
+            }
+        }
+    }
+
+    const bool hasDwm = (info.dwmHz >= 24.0 && info.dwmHz <= 1000.0);
+    const bool hasMon = (info.monitorHz >= 24.0 && info.monitorHz <= 1000.0);
+    if (hasDwm && hasMon) {
+        if (std::fabs(info.dwmHz - info.monitorHz) <= 2.0) {
+            info.hz = info.dwmHz;
+            info.dwmMatchesMonitor = true;
+        } else {
+            // Multi-monitor with heterogeneous refresh rates: honor the window's active display.
+            info.hz = info.monitorHz;
+            info.dwmMatchesMonitor = false;
+        }
+    } else if (hasDwm) {
+        info.hz = info.dwmHz;
+        info.dwmMatchesMonitor = true;
+    } else if (hasMon) {
+        info.hz = info.monitorHz;
+        info.dwmMatchesMonitor = false;
+    } else {
+        info.hz = 60.0;
+        info.dwmMatchesMonitor = false;
+    }
+
+    info.hz = std::clamp(info.hz, 30.0, 500.0);
+    return info;
+}
+
 inline UINT GetWindowDpiSafe(HWND hwnd) noexcept {
     using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
     static GetDpiForWindowFn fn = []() -> GetDpiForWindowFn {
@@ -328,6 +436,12 @@ inline void DrawHLine(HDC hdc, int x1, int x2, int y, COLORREF color) noexcept {
     SelectObject(hdc, oldPen);
 }
 
+inline void DrawVLine(HDC hdc, int x, int y1, int y2, COLORREF color) noexcept {
+    if (y2 <= y1) return;
+    RECT rc = { x, y1, x + 1, y2 };
+    FillSolidRect(hdc, rc, color);
+}
+
 inline void DrawDiamond(HDC hdc, int cx, int cy, int r, COLORREF fill) noexcept {
     if (r <= 0) return;
     POINT pts[4] = {
@@ -409,89 +523,293 @@ inline void DrawCardPanel(HDC hdc, const RECT& rc, const wchar_t* title, const F
     }
 }
 
+inline void AlphaFillRect(HDC hdc, const RECT& rc, COLORREF color, BYTE alpha) noexcept;
+
 inline void DrawVitalBar(
     HDC hdc,
     const RECT& trackRc,
     float ratio,
     COLORREF fillMain,
     COLORREF fillTop,
-    UINT dpi) noexcept
+    UINT dpi,
+    float ghostRatio = 0.0f,
+    COLORREF trailColor = CLR_INVALID) noexcept
 {
     ratio = std::clamp(ratio, 0.0f, 1.0f);
-    const int trackH = std::max(1, static_cast<int>(trackRc.bottom - trackRc.top));
-    const int rad = std::min(Scale(5, dpi), trackH / 2);
-    // Borderless recessed pill track
-    DrawRoundRect(hdc, trackRc, rad, kBarTrack, CLR_INVALID, 0);
+    ghostRatio = std::clamp(ghostRatio, ratio, 1.0f);
+    const LONG trackH = std::max<LONG>(1, trackRc.bottom - trackRc.top);
+    const int rad = std::min(Scale(6, dpi), static_cast<int>(trackH / 2));
 
-    const int innerW = (trackRc.right - trackRc.left) - 2;
-    const int innerH = (trackRc.bottom - trackRc.top) - 2;
-    if (innerW <= 0 || innerH <= 0 || ratio <= 0.001f) return;
+    // Recessed rounded pill track with subtle 1px border
+    DrawRoundRect(hdc, trackRc, rad, kBarTrack, kBarBorder, 1);
 
-    int fillW = static_cast<int>(static_cast<float>(innerW) * ratio + 0.5f);
-    if (fillW < Scale(4, dpi) && ratio > 0.0f) {
-        fillW = std::min(innerW, Scale(4, dpi));
-    }
+    const LONG innerL = trackRc.left + 1;
+    const LONG innerT = trackRc.top + 1;
+    const LONG innerR = trackRc.right - 1;
+    const LONG innerB = trackRc.bottom - 1;
+    const LONG innerW = innerR - innerL;
+    const LONG innerH = innerB - innerT;
+    if (innerW <= 0 || innerH <= 0) return;
 
-    RECT fillRc = {
-        trackRc.left + 1,
-        trackRc.top + 1,
-        trackRc.left + 1 + fillW,
-        trackRc.bottom - 1
-    };
-
+    const int innerDiam = std::max(2, rad * 2 - 2);
     HRGN clipRgn = CreateRoundRectRgn(
-        trackRc.left + 1, trackRc.top + 1, trackRc.right, trackRc.bottom,
-        std::max(2, rad * 2 - 2), std::max(2, rad * 2 - 2));
-    int saved = SaveDC(hdc);
+        static_cast<int>(innerL), static_cast<int>(innerT),
+        static_cast<int>(trackRc.right), static_cast<int>(trackRc.bottom),
+        innerDiam, innerDiam);
+    if (!clipRgn) return;
+
+    const int saved = SaveDC(hdc);
     SelectClipRgn(hdc, clipRgn);
 
-    const LONG splitY = fillRc.top + std::max<LONG>(1, (fillRc.bottom - fillRc.top) * 2 / 5);
-    RECT topBand = { fillRc.left, fillRc.top, fillRc.right, splitY };
-    RECT botBand = { fillRc.left, splitY, fillRc.right, fillRc.bottom };
-    FillSolidRect(hdc, topBand, fillTop);
-    FillSolidRect(hdc, botBand, fillMain);
+    // Subtle inset top shadow inside empty track for recessed depth
+    AlphaFillRect(hdc, { innerL, innerT, innerR, std::min<LONG>(innerB, innerT + 1) }, RGB(0x00, 0x00, 0x00), 85);
+
+    const LONG minFillW = static_cast<LONG>(std::min(static_cast<int>(innerW), Scale(4, dpi)));
+    LONG fillW = 0;
+    if (ratio > 0.001f) {
+        fillW = static_cast<LONG>(static_cast<float>(innerW) * ratio + 0.5f);
+        fillW = std::clamp<LONG>(fillW, minFillW, innerW);
+    }
+
+    // Trailing delta ghost segment (only visible when trailing past live fill)
+    if (trailColor != CLR_INVALID && ghostRatio > ratio + 0.005f) {
+        LONG ghostW = static_cast<LONG>(static_cast<float>(innerW) * ghostRatio + 0.5f);
+        ghostW = std::clamp<LONG>(ghostW, minFillW, innerW);
+        const LONG gx0 = innerL + fillW;
+        const LONG gx1 = innerL + ghostW;
+        if (gx1 > gx0) {
+            AlphaFillRect(hdc, { gx0, innerT, gx1, innerB }, trailColor, 140);
+        }
+    }
+
+    // Smooth vertical two-tone gradient fill inside rounded pill clip
+    if (fillW > 0) {
+        const LONG fillR = innerL + fillW;
+        const LONG bands = std::clamp<LONG>(innerH, 1, 12);
+        for (LONG b = 0; b < bands; ++b) {
+            const LONG y0 = innerT + (innerH * b) / bands;
+            const LONG y1 = innerT + (innerH * (b + 1)) / bands;
+            if (y1 <= y0) continue;
+            const float t = (bands > 1)
+                ? static_cast<float>(b) / static_cast<float>(bands - 1)
+                : 0.0f;
+            FillSolidRect(hdc, { innerL, y0, fillR, y1 }, LerpColor(fillTop, fillMain, t));
+        }
+        // Soft 1px top specular sheen
+        AlphaFillRect(hdc, { innerL, innerT, fillR, std::min<LONG>(innerB, innerT + 1) },
+                      RGB(0xFF, 0xFF, 0xFF), 36);
+    }
 
     RestoreDC(hdc, saved);
     DeleteObject(clipRgn);
 }
+
+namespace detail {
+
+struct GdiAlphaCache {
+    static constexpr int kGlowDim = 64;
+    static constexpr size_t kMaxGlowColors = 32;
+    static constexpr size_t kMaxSmallRings = 96;
+    static constexpr size_t kMaxLargeRings = 16;
+
+    struct CachedBmp {
+        HBITMAP bmp = nullptr;
+        int dim = 0;
+        int pad = 0;
+        std::list<uint64_t>::iterator lruIt{};
+    };
+
+    HDC memDc = nullptr;
+    HBITMAP pixelBmp = nullptr;
+    uint32_t* pixelBits = nullptr;
+
+    std::unordered_map<uint32_t, HBITMAP> glowByColor;
+    std::list<uint64_t> smallLru;
+    std::unordered_map<uint64_t, CachedBmp> smallRings;
+    std::list<uint64_t> largeLru;
+    std::unordered_map<uint64_t, CachedBmp> largeRings;
+
+    ~GdiAlphaCache() {
+        Clear();
+    }
+
+    void Clear() noexcept {
+        for (auto& kv : glowByColor) {
+            if (kv.second) DeleteObject(kv.second);
+        }
+        glowByColor.clear();
+        for (auto& kv : smallRings) {
+            if (kv.second.bmp) DeleteObject(kv.second.bmp);
+        }
+        smallRings.clear();
+        smallLru.clear();
+        for (auto& kv : largeRings) {
+            if (kv.second.bmp) DeleteObject(kv.second.bmp);
+        }
+        largeRings.clear();
+        largeLru.clear();
+        if (pixelBmp) {
+            DeleteObject(pixelBmp);
+            pixelBmp = nullptr;
+            pixelBits = nullptr;
+        }
+        if (memDc) {
+            DeleteDC(memDc);
+            memDc = nullptr;
+        }
+    }
+
+    bool EnsureMemDc(HDC refDc) noexcept {
+        if (!memDc) {
+            memDc = CreateCompatibleDC(refDc);
+        }
+        return memDc != nullptr;
+    }
+
+    bool EnsurePixelDib(HDC refDc) noexcept {
+        if (!EnsureMemDc(refDc)) return false;
+        if (pixelBmp && pixelBits) return true;
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth       = 1;
+        bmi.bmiHeader.biHeight      = -1;
+        bmi.bmiHeader.biPlanes      = 1;
+        bmi.bmiHeader.biBitCount    = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        pixelBmp = CreateDIBSection(refDc, &bmi, DIB_RGB_COLORS,
+                                    reinterpret_cast<void**>(&pixelBits), nullptr, 0);
+        if (!pixelBmp || !pixelBits) {
+            if (pixelBmp) { DeleteObject(pixelBmp); pixelBmp = nullptr; }
+            pixelBits = nullptr;
+            return false;
+        }
+        return true;
+    }
+
+    HBITMAP GetOrCreateGlowDisc(HDC refDc, COLORREF color) noexcept {
+        const uint32_t key = static_cast<uint32_t>(color) & 0x00FFFFFFu;
+        auto it = glowByColor.find(key);
+        if (it != glowByColor.end()) return it->second;
+
+        if (glowByColor.size() >= kMaxGlowColors) {
+            auto victim = glowByColor.begin();
+            if (victim->second) DeleteObject(victim->second);
+            glowByColor.erase(victim);
+        }
+
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth       = kGlowDim;
+        bmi.bmiHeader.biHeight      = -kGlowDim;
+        bmi.bmiHeader.biPlanes      = 1;
+        bmi.bmiHeader.biBitCount    = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        uint32_t* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(refDc, &bmi, DIB_RGB_COLORS,
+                                       reinterpret_cast<void**>(&bits), nullptr, 0);
+        if (!bmp || !bits) {
+            if (bmp) DeleteObject(bmp);
+            return nullptr;
+        }
+
+        const float cr = static_cast<float>(GetRValue(color));
+        const float cg = static_cast<float>(GetGValue(color));
+        const float cb = static_cast<float>(GetBValue(color));
+        constexpr float kCenter = (static_cast<float>(kGlowDim) - 1.0f) * 0.5f;
+        constexpr float kInvR = 1.0f / (kCenter - 0.5f);
+
+        for (int y = 0; y < kGlowDim; ++y) {
+            const float dy = static_cast<float>(y) - kCenter;
+            const float dySq = dy * dy;
+            uint32_t* row = bits + y * kGlowDim;
+            for (int x = 0; x < kGlowDim; ++x) {
+                const float dx = static_cast<float>(x) - kCenter;
+                const float dSq = dx * dx + dySq;
+                const float t = std::sqrt(dSq) * kInvR;
+                if (t < 1.0f) {
+                    const float falloff = 1.0f - t;
+                    const float a = falloff * falloff;
+                    const uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
+                    const uint32_t ri = static_cast<uint32_t>(cr * a + 0.5f);
+                    const uint32_t gi = static_cast<uint32_t>(cg * a + 0.5f);
+                    const uint32_t bi = static_cast<uint32_t>(cb * a + 0.5f);
+                    row[x] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
+                } else {
+                    row[x] = 0;
+                }
+            }
+        }
+        glowByColor.emplace(key, bmp);
+        return bmp;
+    }
+
+    const CachedBmp* FindRing(uint64_t key, bool isLarge) noexcept {
+        auto& map = isLarge ? largeRings : smallRings;
+        auto& lru = isLarge ? largeLru : smallLru;
+        auto it = map.find(key);
+        if (it == map.end()) return nullptr;
+        lru.splice(lru.begin(), lru, it->second.lruIt);
+        return &it->second;
+    }
+
+    const CachedBmp* InsertRing(uint64_t key, HBITMAP bmp, int dim, int pad, bool isLarge) noexcept {
+        auto& map = isLarge ? largeRings : smallRings;
+        auto& lru = isLarge ? largeLru : smallLru;
+        const size_t cap = isLarge ? kMaxLargeRings : kMaxSmallRings;
+        while (lru.size() >= cap) {
+            const uint64_t victimKey = lru.back();
+            lru.pop_back();
+            auto vit = map.find(victimKey);
+            if (vit != map.end()) {
+                if (vit->second.bmp) DeleteObject(vit->second.bmp);
+                map.erase(vit);
+            }
+        }
+        lru.push_front(key);
+        CachedBmp entry{};
+        entry.bmp = bmp;
+        entry.dim = dim;
+        entry.pad = pad;
+        entry.lruIt = lru.begin();
+        auto [insIt, _] = map.emplace(key, entry);
+        return &insIt->second;
+    }
+
+    static GdiAlphaCache& Instance() noexcept {
+        thread_local GdiAlphaCache cache;
+        return cache;
+    }
+};
+
+inline uint64_t MixHash64(uint64_t h, uint64_t v) noexcept {
+    h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    return h;
+}
+
+} // namespace detail
 
 inline void AlphaFillRect(HDC hdc, const RECT& rc, COLORREF color, BYTE alpha) noexcept {
     const int w = rc.right - rc.left;
     const int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0 || alpha == 0) return;
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth       = 1;
-    bmi.bmiHeader.biHeight      = -1;
-    bmi.bmiHeader.biPlanes      = 1;
-    bmi.bmiHeader.biBitCount    = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
+    auto& cache = detail::GdiAlphaCache::Instance();
+    if (!cache.EnsurePixelDib(hdc)) return;
 
-    uint32_t* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
-    if (!bmp || !bits) {
-        if (bmp) DeleteObject(bmp);
-        return;
-    }
     const uint32_t r = GetRValue(color);
     const uint32_t g = GetGValue(color);
     const uint32_t b = GetBValue(color);
-    bits[0] = (0xFFu << 24) | (r << 16) | (g << 8) | b;
+    cache.pixelBits[0] = (0xFFu << 24) | (r << 16) | (g << 8) | b;
 
-    HDC srcDc = CreateCompatibleDC(hdc);
-    if (srcDc) {
-        HGDIOBJ old = SelectObject(srcDc, bmp);
-        BLENDFUNCTION bf{};
-        bf.BlendOp             = AC_SRC_OVER;
-        bf.BlendFlags          = 0;
-        bf.SourceConstantAlpha = alpha;
-        bf.AlphaFormat         = 0;
-        AlphaBlend(hdc, rc.left, rc.top, w, h, srcDc, 0, 0, 1, 1, bf);
-        SelectObject(srcDc, old);
-        DeleteDC(srcDc);
-    }
-    DeleteObject(bmp);
+    HGDIOBJ old = SelectObject(cache.memDc, cache.pixelBmp);
+    BLENDFUNCTION bf{};
+    bf.BlendOp             = AC_SRC_OVER;
+    bf.BlendFlags          = 0;
+    bf.SourceConstantAlpha = alpha;
+    bf.AlphaFormat         = 0;
+    AlphaBlend(hdc, rc.left, rc.top, w, h, cache.memDc, 0, 0, 1, 1, bf);
+    SelectObject(cache.memDc, old);
 }
 
 inline void DrawBurnishedBrassButton(
@@ -598,199 +916,213 @@ inline void DrawPillBadge(HDC hdc, const RECT& rc, const wchar_t* text, HFONT fo
     }
 }
 
-// Smooth translucent concentric ring drawn via 32bpp premultiplied DIBSection (zero aliasing)
+// Smooth translucent concentric ring drawn via cached 32bpp premultiplied DIBSection (zero aliasing)
 inline void DrawAlphaRing(HDC hdc, int cx, int cy, float radius, float thickness, COLORREF color, BYTE alpha) noexcept {
     if (radius <= 1.0f || thickness <= 0.25f || alpha == 0) return;
-    const int pad = static_cast<int>(radius + thickness + 2.0f);
+    const uint32_t radQ = static_cast<uint32_t>(std::lround(radius * 2.0f));
+    const uint32_t thkQ = static_cast<uint32_t>(std::lround(thickness * 4.0f));
+    const float qRadius = static_cast<float>(radQ) * 0.5f;
+    const float qThick  = static_cast<float>(thkQ) * 0.25f;
+
+    const int pad = static_cast<int>(qRadius + qThick + 2.0f);
     const int dim = pad * 2 + 1;
     if (dim <= 0 || dim > 512) return;
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth       = dim;
-    bmi.bmiHeader.biHeight      = -dim;
-    bmi.bmiHeader.biPlanes      = 1;
-    bmi.bmiHeader.biBitCount    = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
+    auto& cache = detail::GdiAlphaCache::Instance();
+    if (!cache.EnsureMemDc(hdc)) return;
 
-    uint32_t* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
-    if (!bmp || !bits) {
-        if (bmp) DeleteObject(bmp);
-        return;
-    }
+    const bool isLarge = (dim > 128);
+    uint64_t key = 0x52494E47ULL; // "RING"
+    key = detail::MixHash64(key, radQ);
+    key = detail::MixHash64(key, thkQ);
+    key = detail::MixHash64(key, static_cast<uint32_t>(color) & 0x00FFFFFFu);
 
-    const float halfT = thickness * 0.5f;
-    const float cr = static_cast<float>(GetRValue(color));
-    const float cg = static_cast<float>(GetGValue(color));
-    const float cb = static_cast<float>(GetBValue(color));
-    const float baseA = static_cast<float>(alpha) / 255.0f;
+    const auto* cached = cache.FindRing(key, isLarge);
+    if (!cached) {
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth       = dim;
+        bmi.bmiHeader.biHeight      = -dim;
+        bmi.bmiHeader.biPlanes      = 1;
+        bmi.bmiHeader.biBitCount    = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
 
-    for (int y = 0; y < dim; ++y) {
-        const float dy = static_cast<float>(y - pad);
-        uint32_t* row = bits + y * dim;
-        for (int x = 0; x < dim; ++x) {
-            const float dx = static_cast<float>(x - pad);
-            const float d = std::sqrt(dx * dx + dy * dy);
-            const float edgeDist = std::fabs(d - radius);
-            if (edgeDist <= halfT + 1.0f) {
-                float cov = std::clamp(halfT + 0.5f - edgeDist, 0.0f, 1.0f);
-                float a = cov * baseA;
-                uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
-                uint32_t ri = static_cast<uint32_t>(cr * a + 0.5f);
-                uint32_t gi = static_cast<uint32_t>(cg * a + 0.5f);
-                uint32_t bi = static_cast<uint32_t>(cb * a + 0.5f);
-                row[x] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
-            } else {
-                row[x] = 0;
+        uint32_t* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
+        if (!bmp || !bits) {
+            if (bmp) DeleteObject(bmp);
+            return;
+        }
+        std::memset(bits, 0, static_cast<size_t>(dim) * static_cast<size_t>(dim) * sizeof(uint32_t));
+
+        const float halfT = qThick * 0.5f;
+        const float outerR = qRadius + halfT + 1.0f;
+        const float innerR = std::max(0.0f, qRadius - halfT - 1.0f);
+        const float outerSq = outerR * outerR;
+        const float innerSq = innerR * innerR;
+        const float cr = static_cast<float>(GetRValue(color));
+        const float cg = static_cast<float>(GetGValue(color));
+        const float cb = static_cast<float>(GetBValue(color));
+
+        for (int y = 0; y < dim; ++y) {
+            const float dy = static_cast<float>(y - pad);
+            const float dySq = dy * dy;
+            if (dySq > outerSq) continue;
+            uint32_t* row = bits + y * dim;
+            const int xSpan = static_cast<int>(std::sqrt(std::max(0.0f, outerSq - dySq))) + 1;
+            const int xMin = std::max(0, pad - xSpan);
+            const int xMax = std::min(dim - 1, pad + xSpan);
+            for (int x = xMin; x <= xMax; ++x) {
+                const float dx = static_cast<float>(x - pad);
+                const float dSq = dx * dx + dySq;
+                if (dSq < innerSq || dSq > outerSq) continue;
+                const float d = std::sqrt(dSq);
+                const float edgeDist = std::fabs(d - qRadius);
+                if (edgeDist <= halfT + 1.0f) {
+                    const float a = std::clamp(halfT + 0.5f - edgeDist, 0.0f, 1.0f);
+                    const uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
+                    const uint32_t ri = static_cast<uint32_t>(cr * a + 0.5f);
+                    const uint32_t gi = static_cast<uint32_t>(cg * a + 0.5f);
+                    const uint32_t bi = static_cast<uint32_t>(cb * a + 0.5f);
+                    row[x] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
+                }
             }
         }
+        cached = cache.InsertRing(key, bmp, dim, pad, isLarge);
     }
 
-    HDC srcDc = CreateCompatibleDC(hdc);
-    if (srcDc) {
-        HGDIOBJ old = SelectObject(srcDc, bmp);
-        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        AlphaBlend(hdc, cx - pad, cy - pad, dim, dim, srcDc, 0, 0, dim, dim, bf);
-        SelectObject(srcDc, old);
-        DeleteDC(srcDc);
+    if (cached && cached->bmp) {
+        HGDIOBJ old = SelectObject(cache.memDc, cached->bmp);
+        BLENDFUNCTION bf{ AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
+        AlphaBlend(hdc, cx - cached->pad, cy - cached->pad, cached->dim, cached->dim,
+                   cache.memDc, 0, 0, cached->dim, cached->dim, bf);
+        SelectObject(cache.memDc, old);
     }
-    DeleteObject(bmp);
 }
 
-// Smooth translucent filled glow circle via 32bpp premultiplied DIBSection
+// Smooth translucent filled glow circle via cached per-color 64x64 32bpp DIBSection (O(1) at any radius/alpha)
 inline void DrawAlphaGlowDisc(HDC hdc, int cx, int cy, float radius, COLORREF color, BYTE centerAlpha) noexcept {
     if (radius <= 1.0f || centerAlpha == 0) return;
-    const int pad = static_cast<int>(radius + 2.0f);
-    const int dim = pad * 2 + 1;
-    if (dim <= 0 || dim > 512) return;
+    const int rPx = static_cast<int>(radius + 1.5f);
+    if (rPx <= 0 || rPx > 512) return;
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth       = dim;
-    bmi.bmiHeader.biHeight      = -dim;
-    bmi.bmiHeader.biPlanes      = 1;
-    bmi.bmiHeader.biBitCount    = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
+    auto& cache = detail::GdiAlphaCache::Instance();
+    if (!cache.EnsureMemDc(hdc)) return;
+    HBITMAP bmp = cache.GetOrCreateGlowDisc(hdc, color);
+    if (!bmp) return;
 
-    uint32_t* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
-    if (!bmp || !bits) {
-        if (bmp) DeleteObject(bmp);
-        return;
-    }
-
-    const float cr = static_cast<float>(GetRValue(color));
-    const float cg = static_cast<float>(GetGValue(color));
-    const float cb = static_cast<float>(GetBValue(color));
-    const float baseA = static_cast<float>(centerAlpha) / 255.0f;
-    const float invR = 1.0f / radius;
-
-    for (int y = 0; y < dim; ++y) {
-        const float dy = static_cast<float>(y - pad);
-        uint32_t* row = bits + y * dim;
-        for (int x = 0; x < dim; ++x) {
-            const float dx = static_cast<float>(x - pad);
-            const float t = std::sqrt(dx * dx + dy * dy) * invR;
-            if (t < 1.0f) {
-                float falloff = (1.0f - t);
-                float a = falloff * falloff * baseA;
-                uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
-                uint32_t ri = static_cast<uint32_t>(cr * a + 0.5f);
-                uint32_t gi = static_cast<uint32_t>(cg * a + 0.5f);
-                uint32_t bi = static_cast<uint32_t>(cb * a + 0.5f);
-                row[x] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
-            } else {
-                row[x] = 0;
-            }
-        }
-    }
-
-    HDC srcDc = CreateCompatibleDC(hdc);
-    if (srcDc) {
-        HGDIOBJ old = SelectObject(srcDc, bmp);
-        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        AlphaBlend(hdc, cx - pad, cy - pad, dim, dim, srcDc, 0, 0, dim, dim, bf);
-        SelectObject(srcDc, old);
-        DeleteDC(srcDc);
-    }
-    DeleteObject(bmp);
+    const int dstDim = rPx * 2 + 1;
+    HGDIOBJ old = SelectObject(cache.memDc, bmp);
+    BLENDFUNCTION bf{ AC_SRC_OVER, 0, centerAlpha, AC_SRC_ALPHA };
+    AlphaBlend(hdc, cx - rPx, cy - rPx, dstDim, dstDim,
+               cache.memDc, 0, 0, detail::GdiAlphaCache::kGlowDim, detail::GdiAlphaCache::kGlowDim, bf);
+    SelectObject(cache.memDc, old);
 }
 
-// Smooth anti-aliased CW circular countdown / progress ring starting at 12 o'clock
+// Smooth anti-aliased CW circular countdown / progress ring starting at 12 o'clock (cached + annulus-culled)
 inline void DrawProgressRing(HDC hdc, int cx, int cy, float radius, float thickness,
                              float progress, COLORREF trackCol, COLORREF arcCol, BYTE trackAlpha = 140) noexcept {
     if (radius <= 2.0f || thickness <= 0.5f) return;
     progress = std::clamp(progress, 0.0f, 1.0f);
-    const int pad = static_cast<int>(radius + thickness + 2.0f);
+    const uint32_t radQ  = static_cast<uint32_t>(std::lround(radius * 2.0f));
+    const uint32_t thkQ  = static_cast<uint32_t>(std::lround(thickness * 4.0f));
+    const uint32_t progQ = static_cast<uint32_t>(std::lround(progress * 1000.0f));
+    const float qRadius  = static_cast<float>(radQ) * 0.5f;
+    const float qThick   = static_cast<float>(thkQ) * 0.25f;
+    const float qProg    = static_cast<float>(progQ) * 0.001f;
+
+    const int pad = static_cast<int>(qRadius + qThick + 2.0f);
     const int dim = pad * 2 + 1;
     if (dim <= 0 || dim > 512) return;
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth       = dim;
-    bmi.bmiHeader.biHeight      = -dim;
-    bmi.bmiHeader.biPlanes      = 1;
-    bmi.bmiHeader.biBitCount    = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
+    auto& cache = detail::GdiAlphaCache::Instance();
+    if (!cache.EnsureMemDc(hdc)) return;
 
-    uint32_t* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
-    if (!bmp || !bits) {
-        if (bmp) DeleteObject(bmp);
-        return;
-    }
+    const bool isLarge = (dim > 128);
+    uint64_t key = 0x50524F47ULL; // "PROG"
+    key = detail::MixHash64(key, radQ);
+    key = detail::MixHash64(key, thkQ);
+    key = detail::MixHash64(key, progQ);
+    key = detail::MixHash64(key, static_cast<uint32_t>(trackCol) & 0x00FFFFFFu);
+    key = detail::MixHash64(key, static_cast<uint32_t>(arcCol) & 0x00FFFFFFu);
+    key = detail::MixHash64(key, trackAlpha);
 
-    const float halfT = thickness * 0.5f;
-    const float tr = static_cast<float>(GetRValue(trackCol));
-    const float tg = static_cast<float>(GetGValue(trackCol));
-    const float tb = static_cast<float>(GetBValue(trackCol));
-    const float taBase = static_cast<float>(trackAlpha) / 255.0f;
+    const auto* cached = cache.FindRing(key, isLarge);
+    if (!cached) {
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth       = dim;
+        bmi.bmiHeader.biHeight      = -dim;
+        bmi.bmiHeader.biPlanes      = 1;
+        bmi.bmiHeader.biBitCount    = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
 
-    const float ar = static_cast<float>(GetRValue(arcCol));
-    const float ag = static_cast<float>(GetGValue(arcCol));
-    const float ab = static_cast<float>(GetBValue(arcCol));
-    constexpr float kTwoPi = 6.28318530717958647692f;
-    constexpr float kHalfPi = 1.57079632679489661923f;
-    const float arcAngle = progress * kTwoPi;
+        uint32_t* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
+        if (!bmp || !bits) {
+            if (bmp) DeleteObject(bmp);
+            return;
+        }
+        std::memset(bits, 0, static_cast<size_t>(dim) * static_cast<size_t>(dim) * sizeof(uint32_t));
 
-    for (int y = 0; y < dim; ++y) {
-        const float dy = static_cast<float>(y - pad);
-        uint32_t* row = bits + y * dim;
-        for (int x = 0; x < dim; ++x) {
-            const float dx = static_cast<float>(x - pad);
-            const float d = std::sqrt(dx * dx + dy * dy);
-            const float edgeDist = std::fabs(d - radius);
-            if (edgeDist <= halfT + 1.0f) {
-                const float cov = std::clamp(halfT + 0.5f - edgeDist, 0.0f, 1.0f);
-                // Angle CW from 12 o'clock (dx=0, dy=-1)
-                float ang = std::atan2(dy, dx) + kHalfPi;
-                if (ang < 0.0f) ang += kTwoPi;
-                const bool inArc = (progress >= 0.999f) || (progress > 0.001f && ang <= arcAngle);
-                const float a = cov * (inArc ? 1.0f : taBase);
-                const float rr = inArc ? ar : tr;
-                const float gg = inArc ? ag : tg;
-                const float bb = inArc ? ab : tb;
-                uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
-                uint32_t ri = static_cast<uint32_t>(rr * a + 0.5f);
-                uint32_t gi = static_cast<uint32_t>(gg * a + 0.5f);
-                uint32_t bi = static_cast<uint32_t>(bb * a + 0.5f);
-                row[x] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
-            } else {
-                row[x] = 0;
+        const float halfT = qThick * 0.5f;
+        const float outerR = qRadius + halfT + 1.0f;
+        const float innerR = std::max(0.0f, qRadius - halfT - 1.0f);
+        const float outerSq = outerR * outerR;
+        const float innerSq = innerR * innerR;
+        const float tr = static_cast<float>(GetRValue(trackCol));
+        const float tg = static_cast<float>(GetGValue(trackCol));
+        const float tb = static_cast<float>(GetBValue(trackCol));
+        const float taBase = static_cast<float>(trackAlpha) / 255.0f;
+
+        const float ar = static_cast<float>(GetRValue(arcCol));
+        const float ag = static_cast<float>(GetGValue(arcCol));
+        const float ab = static_cast<float>(GetBValue(arcCol));
+        constexpr float kTwoPi = 6.28318530717958647692f;
+        constexpr float kHalfPi = 1.57079632679489661923f;
+        const float arcAngle = qProg * kTwoPi;
+
+        for (int y = 0; y < dim; ++y) {
+            const float dy = static_cast<float>(y - pad);
+            const float dySq = dy * dy;
+            if (dySq > outerSq) continue;
+            uint32_t* row = bits + y * dim;
+            const int xSpan = static_cast<int>(std::sqrt(std::max(0.0f, outerSq - dySq))) + 1;
+            const int xMin = std::max(0, pad - xSpan);
+            const int xMax = std::min(dim - 1, pad + xSpan);
+            for (int x = xMin; x <= xMax; ++x) {
+                const float dx = static_cast<float>(x - pad);
+                const float dSq = dx * dx + dySq;
+                if (dSq < innerSq || dSq > outerSq) continue;
+                const float d = std::sqrt(dSq);
+                const float edgeDist = std::fabs(d - qRadius);
+                if (edgeDist <= halfT + 1.0f) {
+                    const float cov = std::clamp(halfT + 0.5f - edgeDist, 0.0f, 1.0f);
+                    float ang = std::atan2(dy, dx) + kHalfPi;
+                    if (ang < 0.0f) ang += kTwoPi;
+                    const bool inArc = (qProg >= 0.999f) || (qProg > 0.001f && ang <= arcAngle);
+                    const float a = cov * (inArc ? 1.0f : taBase);
+                    const float rr = inArc ? ar : tr;
+                    const float gg = inArc ? ag : tg;
+                    const float bb = inArc ? ab : tb;
+                    const uint32_t ai = static_cast<uint32_t>(a * 255.0f + 0.5f);
+                    const uint32_t ri = static_cast<uint32_t>(rr * a + 0.5f);
+                    const uint32_t gi = static_cast<uint32_t>(gg * a + 0.5f);
+                    const uint32_t bi = static_cast<uint32_t>(bb * a + 0.5f);
+                    row[x] = (ai << 24) | (ri << 16) | (gi << 8) | bi;
+                }
             }
         }
+        cached = cache.InsertRing(key, bmp, dim, pad, isLarge);
     }
 
-    HDC srcDc = CreateCompatibleDC(hdc);
-    if (srcDc) {
-        HGDIOBJ old = SelectObject(srcDc, bmp);
+    if (cached && cached->bmp) {
+        HGDIOBJ old = SelectObject(cache.memDc, cached->bmp);
         BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        AlphaBlend(hdc, cx - pad, cy - pad, dim, dim, srcDc, 0, 0, dim, dim, bf);
-        SelectObject(srcDc, old);
-        DeleteDC(srcDc);
+        AlphaBlend(hdc, cx - cached->pad, cy - cached->pad, cached->dim, cached->dim,
+                   cache.memDc, 0, 0, cached->dim, cached->dim, bf);
+        SelectObject(cache.memDc, old);
     }
-    DeleteObject(bmp);
 }
 
 } // namespace trainer::theme

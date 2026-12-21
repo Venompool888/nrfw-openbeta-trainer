@@ -11,13 +11,18 @@
 # ============================================================================
 param(
     [switch]$Debug,
+    [switch]$Dev,
+    [switch]$Release,
+    [switch]$CoopDiagnostics,
+    [switch]$CoopSyncProto,
     [switch]$RebuildAssets,
     [switch]$RebuildWeb,
     [switch]$TestUpgradeCosts,
     [string]$OutputPath = "",
     [switch]$TestToggles,
     [switch]$TestShortcuts,
-    [switch]$TestClassGrid
+    [switch]$TestClassGrid,
+    [switch]$TestCoopSyncProto
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,8 +41,49 @@ if (Test-Path $UpdaterApiPath) {
         $TrainerVersion = $Matches[1]
     }
 }
-$ExeName    = "NRFW_OpenBeta_Trainer_v$TrainerVersion.exe"
-$OutExe     = if ($OutputPath -ne "") { $OutputPath } else { Join-Path $DistDir $ExeName }
+
+if ($Release -and ($TrainerVersion -match '-dev')) {
+    throw "Cannot run -Release build on dev version '$TrainerVersion'. Run 'node scripts/bump_version.mjs X.Y.Z' first."
+}
+$IsDevBuild = $Dev -or ((-not $Release) -and ($TrainerVersion -match '-dev'))
+
+function Resolve-GitShortSha {
+    $candidates = @()
+    $cmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += $cmd.Source }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Git\cmd\git.exe") }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles "Git\cmd\git.exe") }
+    $gitExe = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $gitExe) { return "" }
+    try {
+        $sha = (& $gitExe rev-parse --short HEAD 2>$null | Out-String).Trim()
+        if (-not $sha -or $LASTEXITCODE -ne 0) { return "" }
+        $dirty = (& $gitExe status --porcelain 2>$null | Out-String).Trim()
+        if ($dirty) { $sha = "$sha+dirty" }
+        return $sha
+    } catch {
+        return ""
+    }
+}
+$GitSha = Resolve-GitShortSha
+
+if ($IsDevBuild) {
+    $ExeName = "NRFW_OpenBeta_Trainer_DEV.exe"
+    if ($CoopSyncProto) {
+        $ExeName = "NRFW_OpenBeta_Trainer_DEV_coop_proto.exe"
+    } elseif ($CoopDiagnostics) {
+        $ExeName = "NRFW_OpenBeta_Trainer_DEV_coop_trace.exe"
+    }
+    $OutExe = if ($OutputPath -ne "") { $OutputPath } else { Join-Path (Join-Path $DistDir "dev") $ExeName }
+} else {
+    $ExeName = "NRFW_OpenBeta_Trainer_v$TrainerVersion.exe"
+    if ($CoopSyncProto) {
+        $ExeName = "NRFW_OpenBeta_Trainer_v${TrainerVersion}_coop_proto.exe"
+    } elseif ($CoopDiagnostics) {
+        $ExeName = "NRFW_OpenBeta_Trainer_v${TrainerVersion}_coop_trace.exe"
+    }
+    $OutExe = if ($OutputPath -ne "") { $OutputPath } else { Join-Path $DistDir $ExeName }
+}
 $StageExe   = Join-Path $ObjDir "NRFW_OpenBeta_Trainer.stage.exe"
 
 function Resolve-ZigCompiler {
@@ -129,7 +175,28 @@ function Invoke-TrainerFixture([string]$FixtureName) {
     if ($LASTEXITCODE -ne 0) { throw "$FixtureName failed ($LASTEXITCODE)" }
 }
 
-if ($TestUpgradeCosts -or $TestToggles -or $TestShortcuts -or $TestClassGrid) {
+if ($TestUpgradeCosts -or $TestToggles -or $TestShortcuts -or $TestClassGrid -or $TestCoopSyncProto) {
+    if ($TestCoopSyncProto) {
+        $TestExe = Join-Path $ObjDir "coop_sync_proto.exe"
+        $TestSources = @(
+            (Join-Path $RootDir "tests\coop_sync_proto.cpp"),
+            (Join-Path $SrcDir "coop_sync_proto.S"),
+            (Join-Path $SrcDir "toggle_update.S"),
+            (Join-Path $SrcDir "shortcut_check.S"),
+            (Join-Path $SrcDir "il2cpp_resolver.cpp"),
+            (Join-Path $SrcDir "item_catalog.cpp"),
+            (Join-Path $SrcDir "shortcut_catalog.cpp"),
+            (Join-Path $SrcDir "finley_catalog.cpp"),
+            (Join-Path $SrcDir "whisper_catalog.cpp")
+        )
+        & $ZigExe c++ -target x86_64-windows-gnu -std=c++20 -O2 -UNDEBUG -s -static -Wall -Wextra `
+            -DNRFW_COOP_SYNC_PROTO -DNRFW_COOP_DIAGNOSTICS `
+            -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -fno-access-control `
+            "-I$SrcDir" @TestSources -o $TestExe -luser32 -ladvapi32
+        if ($LASTEXITCODE -ne 0) { throw "coop_sync_proto failed to build ($LASTEXITCODE)" }
+        & $TestExe
+        if ($LASTEXITCODE -ne 0) { throw "coop_sync_proto failed ($LASTEXITCODE)" }
+    }
     if ($TestClassGrid) { Invoke-TrainerFixture "class_grid_ui" }
     if ($TestUpgradeCosts) { Invoke-TrainerFixture "upgrade_costs" }
     if ($TestToggles) { Invoke-TrainerFixture "toggle_lifetime" }
@@ -163,16 +230,21 @@ if ((Test-Path $PackScript) -and ($RebuildAssets -or -not (Test-Path $AssetPak) 
     }
 }
 
-# 0b. Ensure embedded LAN Web companion asset pack exists when pack_web.mjs is present
+# 0b. Ensure embedded LAN Web companion asset pack exists and is up to date
 $PackWebScript = Join-Path $ScriptsDir "pack_web.mjs"
 $WebAssetPak   = Join-Path $SrcDir "web_assets.pak"
 $AppIcoFile    = Join-Path $SrcDir "app.ico"
-if ((Test-Path $PackWebScript) -and ($RebuildWeb -or $RebuildAssets -or -not (Test-Path $WebAssetPak) -or -not (Test-Path $AppIcoFile))) {
+if (Test-Path $PackWebScript) {
     if ($NodeExe -eq "") {
         throw "Node.js not found to run $PackWebScript"
     }
-    Write-Host "[0b/3] Packing LAN Web companion assets (web_assets.pak)..."
-    & $NodeExe $PackWebScript
+    if ($RebuildWeb -or $RebuildAssets -or -not (Test-Path $AppIcoFile)) {
+        Write-Host "[0b/3] Packing LAN Web companion assets (web_assets.pak)..."
+        & $NodeExe $PackWebScript
+    } else {
+        Write-Host "[0b/3] Checking LAN Web companion assets (web_assets.pak)..."
+        & $NodeExe $PackWebScript --skip-icons --if-stale
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Web asset packing failed with exit code $LASTEXITCODE"
     }
@@ -218,6 +290,16 @@ foreach ($optional in @(
 }
 
 $OptFlags = if ($Debug) { @("-O0", "-g") } else { @("-O2", "-s") }
+$OptFlags += "-DNRFW_BUILD_IS_DEV=$(if ($IsDevBuild) { 1 } else { 0 })"
+if ($GitSha -ne "") {
+    $OptFlags += "-DNRFW_BUILD_GIT_SHA=\`"$GitSha\`""
+}
+if ($CoopSyncProto) {
+    $Sources += (Join-Path $SrcDir "coop_sync_proto.S")
+    $OptFlags += @("-DNRFW_COOP_SYNC_PROTO", "-DNRFW_COOP_DIAGNOSTICS")
+} elseif ($CoopDiagnostics) {
+    $OptFlags += "-DNRFW_COOP_DIAGNOSTICS"
+}
 
 $CompileArgs = @(
     "c++",

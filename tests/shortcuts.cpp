@@ -241,7 +241,13 @@ struct Fixture {
         std::thread tick([&] {
             while (!stop.load()) {
                 const auto* mb = reinterpret_cast<volatile SimBridgeMailbox*>(uintptr_t(slot) + kSimBridgePageSz);
-                if (beforeTick && mb->pendingSeq != mb->handledSeq) {
+                if (beforeTick) {
+                    // Don't let a request published between this poll and slot()
+                    // get consumed before the simulated world change.
+                    if (mb->pendingSeq == mb->handledSeq) {
+                        Sleep(1);
+                        continue;
+                    }
                     beforeTick();
                     beforeTick = {};
                 }
@@ -253,6 +259,7 @@ struct Fixture {
         engine.ExecuteTriggerShortcut(world, cmd);
         stop.store(true);
         tick.join();
+        CHECK(!beforeTick);
         CHECK(engine.snapshot.lastActionSeq == seq + 1);
         return engine.snapshot.lastActionSuccess;
     }
@@ -575,6 +582,169 @@ void LanRequests() {
     bool open = true, canClose = false;
     CHECK(TryGetBool(rows->arrVal[0], "canOpen", open) && !open);
     CHECK(TryGetBool(rows->arrVal[0], "canClose", canClose) && canClose);
+    bool refreshing = true;
+    int64_t scanSeq = -1;
+    CHECK(TryGetBool(json, "shortcutsRefreshing", refreshing) && !refreshing);
+    CHECK(TryGetInt64(json, "shortcutsScanSeq", scanSeq) && scanSeq >= 0);
+
+    JsonValue shortOnly;
+    CHECK(ParseJson(SerializeShortcutsOnly(snap), shortOnly));
+    const auto* shortRows = shortOnly.Find("shortcuts");
+    CHECK(shortRows && shortRows->arrVal.size() == rows->arrVal.size());
+    CHECK(TryGetBool(shortOnly, "shortcutsRefreshing", refreshing) && !refreshing);
+}
+
+void FinleyLiveLocations() {
+    TrainerEngine trainer;
+    auto& engine = *trainer.impl_;
+    engine.proc.moonknightVenompoolProcessHandle_ = OpenProcess(PROCESS_VM_READ, FALSE, GetCurrentProcessId());
+    CHECK(engine.proc.IsAttached());
+    engine.compIds.activityAttachments = 2;
+    Bytes<0x400> frame{}, data{}, realm{}, prime{}, list{}, array{};
+    frame.put(kOffFrameNumber, 50);
+    frame.put(kOffFrameVerified, uint8_t(1));
+    frame.put(kOffFrameVerifiedData, &data);
+    data.put(0x1e8, &realm);
+    realm.put(0x28, &prime);
+    prime.put(0x10, &list);
+    list.put(0x10, &array);
+    list.put(0x18, 1);
+    array.put(0x18, uint64_t(1));
+    array.put(0x20, int64_t(123)); // unrelated, no prison event yet
+
+    SparseSetRaw sets[3]{};
+    Bytes<0x70> entries[8]{};
+    uintptr_t blocks[] = {uintptr_t(entries), uintptr_t(entries + 4)};
+    auto& ss = sets[2];
+    ss.componentId = 2;
+    ss.componentStride = 0x70;
+    ss.count = 8;
+    ss.denseBlockCapacity = 4;
+    ss.denseBlockArray = uintptr_t(blocks);
+    ss.denseBlockArrayCount = 2;
+    ActiveWorldContext world{};
+    auto& ecs = world.verEcs;
+    world.verifiedFrame = ecs.frame = uintptr_t(&frame);
+    ecs.valid = true;
+    ecs.capacity = 32;
+    ecs.pSparseSets = uintptr_t(sets);
+    ecs.ssLen = 3;
+    auto read = [&]() {
+        LiveSnapshot snap{};
+        snap.inWorld = snap.heroPosValid = true;
+        engine.nextFinleyReadMs = 0;
+        engine.UpdateFinleyLocation(world, snap);
+        return snap;
+    };
+    const auto* spots = GetFinleySpots();
+    for (int i = 0; i < 7; ++i) {
+        entries[7 - i].put(0x60, spots[i].activityGuid);
+        entries[7 - i].put(0x6c, 40);
+    }
+    entries[0].put(0x68, 2); // a different activity type must be ignored
+    entries[3].put(0x68, 1); // scheduled stop, still inactive
+    auto trapped = read();
+    CHECK(trapped.finley.LocationIndex() == 7 && trapped.finley.activeSpotIndex == -1);
+    CHECK(trapped.finley.x == spots[7].x && !trapped.finley.trappedUnlockedBit);
+    array.put(0x20, kFinleyInteractionStatesEventGuid);
+    array.put(0x28, uint64_t(4096)); // key found, door not yet opened
+    CHECK(read().finley.state == FinleyState::Trapped);
+    array.put(0x28, uint64_t(4096 | kFinleyOpenedCellDoorMask));
+    CHECK(read().finley.state == FinleyState::Absent);
+
+    for (int i = 0; i < 7; ++i) {
+        entries[7 - i].put(0x68, 2);
+        auto snap = read();
+        const auto& f = snap.finley;
+        CHECK(f.LocationIndex() == i && f.activeActivityGuid == spots[i].activityGuid);
+        CHECK(f.x == spots[i].x && f.y == spots[i].y && f.z == spots[i].z);
+        CHECK(f.nearestWhisperId == spots[i].nearestWhisperId && f.distanceToHero > 0);
+        for (bool full : {false, true}) {
+            JsonValue json;
+            CHECK(ParseJson(SerializeSnapshot(snap, full), json));
+            const auto* payload = json.Find("finley");
+            bool resolved = false;
+            int32_t idx = -1;
+            CHECK(payload && TryGetBool(*payload, "liveStateResolved", resolved) && resolved);
+            CHECK(TryGetInt32(*payload, "activeSpotIndex", idx) && idx == i);
+        }
+        entries[7 - i].put(0x68, 0);
+    }
+    // Never mix readings from two worlds or aim at a stale, ambiguous stop.
+    engine.TransitionTo(world, WorldAccess::Unverified);
+    CHECK(!engine.nextFinleyReadMs && !engine.finleyLocation.spot);
+    entries[2].put(0x68, 2);
+    entries[4].put(0x68, 2);
+    CHECK(read().finley.state == FinleyState::Unknown);
+    entries[2].put(0x68, 0);
+    frame.put(kOffFrameVerified, uint8_t(0));
+    CHECK(!read().finley.liveStateResolved);
+    frame.put(kOffFrameVerified, uint8_t(1));
+    entries[4].put(0x68, 0);
+    list.put(0x18, 3); // size greater than the underlying array
+    CHECK(!read().finley.liveStateResolved);
+    list.put(0x18, 1);
+    ss.count = 7;
+    CHECK(!read().finley.liveStateResolved);
+    ss.count = 8;
+    entries[7].put(0x60, spots[1].activityGuid);
+    CHECK(!read().finley.liveStateResolved);
+    std::puts("PASS: Finley prison, release, 7 roaming stops, missing/duplicate state, realm switch and LAN snapshots");
+}
+
+void RefreshCachingAndDemo() {
+    Fixture f;
+    const auto row1 = f.scan();
+    CHECK(row1.isOpen);
+    CHECK(!f.engine.staticObjKindCache.empty());
+    const uint64_t rev1 = f.engine.shortcutsRevision;
+    const uint64_t seq1 = f.engine.shortcutsScanSeq;
+    CHECK(seq1 >= 1);
+
+    // Repeating an identical periodic scan increments shortcutsScanSeq without bumping shortcutsRevision.
+    f.engine.RefreshShortcuts(f.world, true, 0, 0, 0, false);
+    CHECK(f.engine.shortcutsScanSeq == seq1 + 1);
+    CHECK(f.engine.shortcutsRevision == rev1);
+
+    // An explicit manual refresh always bumps both shortcutsScanSeq and shortcutsRevision.
+    f.engine.RefreshShortcuts(f.world, true, 0, 0, 0, true);
+    CHECK(f.engine.shortcutsScanSeq == seq1 + 2);
+    CHECK(f.engine.shortcutsRevision == rev1 + 1);
+
+    // Snapshot sequence notification for high-Hz UI and low-latency SSE.
+    const uint64_t snapSeqBefore = f.api.GetSnapshotSeq();
+    LiveSnapshot next{};
+    next.inWorld = true;
+    f.engine.CommitSnapshot(next);
+    const uint64_t snapSeqAfter = f.api.GetSnapshotSeq();
+    CHECK(snapSeqAfter == snapSeqBefore + 1);
+    CHECK(f.api.WaitForSnapshotSeq(snapSeqBefore, 50) == snapSeqAfter);
+
+    // Demo mode must grant solo local access so Open/Close shortcut buttons work in preview mode.
+    TrainerEngine demo;
+    demo.SetDemoMode(true);
+    demo.impl_->running = true;
+    demo.impl_->TickDemoOnce();
+    const auto demoSnap = demo.GetSnapshot();
+    CHECK(demoSnap.demoMode && demoSnap.inWorld && demoSnap.writeAllowed && demoSnap.realmWriteAllowed);
+    CHECK(demoSnap.shortcutBridgeReady && demoSnap.shortcuts && !demoSnap.shortcuts->empty());
+    const auto firstClosed = std::find_if(demoSnap.shortcuts->begin(), demoSnap.shortcuts->end(),
+        [](const ShortcutSnapshot& s) { return !s.isOpen && s.canOpen && !s.isDisabled; });
+    CHECK(firstClosed != demoSnap.shortcuts->end());
+    CHECK(firstClosed->entityVersion < 0 && firstClosed->worldId > 0);
+    CHECK(demo.RequestTriggerShortcut(demoSnap.worldRevision, firstClosed->instanceGuid,
+        firstClosed->entityIndex, firstClosed->entityVersion, ShortcutAction::Open, firstClosed->worldId));
+    demo.impl_->TickDemoOnce();
+    const auto afterOpen = demo.GetSnapshot();
+    CHECK(afterOpen.shortcutsRevision > demoSnap.shortcutsRevision);
+    const auto opened = std::find_if(afterOpen.shortcuts->begin(), afterOpen.shortcuts->end(),
+        [&](const ShortcutSnapshot& s) { return s.instanceGuid == firstClosed->instanceGuid; });
+    CHECK(opened != afterOpen.shortcuts->end() && opened->isOpen && opened->canClose);
+    demo.RequestRefreshShortcuts();
+    demo.impl_->TickDemoOnce();
+    const auto afterRefresh = demo.GetSnapshot();
+    CHECK(!afterRefresh.shortcutsRefreshing && afterRefresh.shortcutsScanSeq > afterOpen.shortcutsScanSeq);
+    demo.impl_->running = false;
 }
 
 void Catalog() {
@@ -711,5 +881,7 @@ int main() {
     Standalone();
     ChangedBeforeTick();
     LanRequests();
-    std::puts("PASS: all 12 variants, native overloads, repair, idempotence, linked targets, races and LAN requests");
+    FinleyLiveLocations();
+    RefreshCachingAndDemo();
+    std::puts("PASS: all 12 variants, native overloads, repair, idempotence, linked targets, races, caching, demo and LAN requests");
 }

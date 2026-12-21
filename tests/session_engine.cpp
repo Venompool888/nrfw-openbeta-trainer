@@ -3,6 +3,7 @@
 
 // In-process Quantum fixtures. No game is launched, located or modified.
 #include "../src/memory_engine.cpp"
+#include "../src/coop_trace.hpp"
 #ifdef NDEBUG
 #error Session tests require assertions
 #endif
@@ -853,12 +854,35 @@ struct EngineFixture {
         auto online = tick();
         assert(online.coopAvailable && online.writeAllowed && !online.realmWriteAllowed && online.inWorld);
         assert(online.localPlayer == 1 && online.playerCount == 1);
+        assert(online.predictionLead == 0 && !online.rosterPending);
+        predicted.frame.put(kOffFrameNumber, 13);
+        predicted.frame.put(kOffFrameActivePlayers, 3);
+        auto joining = tick();
+        assert(joining.rosterPending && joining.playerCount == 1 && joining.predictionLead == 3);
+        assert(joining.worldRevision == online.worldRevision && !joining.isSoloRealm);
+        predicted.frame.put(kOffFrameActivePlayers, 1);
+        predicted.frame.put(kOffFrameNumber, 9);
+        assert(!tick().predictionLead);
+        predicted.frame.put(kOffFrameNumber, 10);
+        online = tick();
+        assert(!online.isSoloRealm && !online.realmTime.writable && !online.weather.writable);
+        assert(!online.vendorsCanRestock && !online.finley.canRestock && !online.qol.losslessFishingAvailable);
         assert(!online.simBridgeReady && !online.shortcutBridgeReady);
         auto rev = online.worldRevision;
         CheckHttp(engine);
         assert(tick().lastActionSuccess && verified.items.number(kOffItemCount) == 4);
         assert(predicted.items.number(kOffItemCount) == 4);
         assert(online.bagItems.size() == 1 && online.bagItems[0].equipped);
+        const auto& item = online.bagItems[0];
+        assert(!engine.RequestForgeGodRoll(rev - 1, item.itemRef, item.itemGuid, 1, 0, 0, 0, {}));
+        assert(!engine.RequestForgeGodRoll(rev, item.itemRef, item.itemGuid + 1, 1, 0, 0, 0, {}));
+        assert(worker.commandQueue.empty());
+        assert(engine.RequestForgeGodRoll(rev, item.itemRef, item.itemGuid, 1, 0, 0, 0, {}));
+        assert(worker.commandQueue.size() == 1 &&
+               worker.commandQueue.front().type == TrainerCommand::Type::ForgeGodRoll &&
+               worker.commandQueue.front().statsReq.expectedGuid == item.itemGuid &&
+               worker.commandQueue.front().affixesReq.expectedGuid == item.itemGuid);
+        worker.commandQueue.clear(); // Admission only. No simulated item changes here.
         verified.wallet.put(32 + kOffHeroInvGold, 447);
         verified.entries.put(kOffIl2CppArrData + 0x18, 2); // temporary count > capacity
         engine.RequestRefreshBag();
@@ -886,8 +910,243 @@ struct EngineFixture {
         quantum.put(0x90, 1);
         net.link(0, localClass);
         auto back = tick();
-        assert(!back.coopAvailable && back.writeAllowed);
+        assert(!back.coopAvailable && back.writeAllowed && back.realmWriteAllowed && back.isSoloRealm);
+        assert(!back.predictionLead && !back.rosterPending);
+        assert(!engine.RequestSetClockPaused(rev, true) && !engine.RequestRestockFinley(rev));
+        assert(!engine.RequestSetWeatherPreset(rev, 1) && worker.commandQueue.empty());
+        TogglePatch stale{};
+        stale.qol.emplace().infinitePoise = true;
+        assert(!engine.SetToggles(rev, stale) && !worker.qolInfinitePoise);
+        std::puts("PASS shared P1, roster changes, local prediction lead and stale realm requests");
 
+    }
+
+    void pollFrameChanges() {
+        const auto before = tick();
+        assert(before.writeAllowed && before.inWorld);
+        assert(engine.SetLockHp(before.worldRevision, true));
+        assert(engine.RequestSetLevel(before.worldRevision, 33));
+        // Advance the in-process frame pair at the scheduler yield, without
+        // timing races or changing the application's session checks.
+        int yields = 0;
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        worker.TickOnce([&] {
+            ++yields;
+            verified.frame.put(kOffFrameVerified, uint8_t{1});
+        });
+        const auto recovered = engine.GetSnapshot();
+        assert(recovered.inWorld && recovered.worldRevision == before.worldRevision);
+        assert(yields == 1 && recovered.lockHp && recovered.level == 33);
+        assert(recovered.bagRevision == before.bagRevision);
+
+        frames.link(kOffFramesPredicted, verified.frame);
+        yields = 0;
+        worker.TickOnce([&] {
+            if (++yields == 2) frames.link(kOffFramesPredicted, predicted.frame);
+        });
+        assert(yields == 2 && engine.GetSnapshot().worldRevision == before.worldRevision);
+        assert(engine.GetSnapshot().lockHp);
+
+        // Exhausted transient samples respect solo grace, then drop the old batch and controls.
+        assert(engine.RequestSetLevel(before.worldRevision, 40));
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        for (uint32_t g = 0; g < TrainerEngine::Impl::kMaxTransientGraceTicks; ++g) {
+            yields = 0;
+            worker.TickOnce([&] { ++yields; });
+            const auto graced = engine.GetSnapshot();
+            assert(yields == TrainerEngine::Impl::kResolveMaxAttempts - 1);
+            assert(graced.inWorld && graced.worldRevision == before.worldRevision && graced.lockHp);
+            assert(verified.currentLevel() == 33 && predicted.currentLevel() == 33);
+        }
+        yields = 0;
+        worker.TickOnce([&] { ++yields; });
+        const auto exhausted = engine.GetSnapshot();
+        assert(yields == TrainerEngine::Impl::kResolveMaxAttempts - 1 && !exhausted.inWorld && !exhausted.lockHp);
+        assert(exhausted.worldRevision != before.worldRevision && worker.commandQueue.empty());
+        assert(verified.currentLevel() == 33 && predicted.currentLevel() == 33);
+
+        verified.frame.put(kOffFrameVerified, uint8_t{1});
+        const auto again = tick();
+        assert(again.writeAllowed && engine.SetLockHp(again.worldRevision, true));
+        session.put(kOffSessionState, 5);
+        yields = 0;
+        worker.TickOnce([&] { ++yields; });
+        assert(yields == 0 && !engine.GetSnapshot().inWorld && !engine.GetSnapshot().lockHp);
+
+        // A rebound session after a transient sample must not inherit edits.
+        session.put(kOffSessionState, kSessionStateRunning);
+        const auto previous = tick();
+        assert(engine.RequestSetLevel(previous.worldRevision, 40));
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        worker.TickOnce([&] {
+            verified.frame.put(kOffFrameVerified, uint8_t{1});
+            session.put(kOffSessionHandleId, 77);
+        });
+        const auto rebound = engine.GetSnapshot();
+        assert(rebound.inWorld && rebound.worldRevision != previous.worldRevision);
+        assert(rebound.level == 33 && worker.commandQueue.empty());
+        // Transient reads still block writes; non-graceable identity changes invalidate immediately.
+        ActiveWorldContext world{};
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        assert(!worker.RefreshWritableWorld(world));
+        verified.frame.put(kOffFrameVerified, uint8_t{1});
+        session.put(kOffSessionHandleId, 78);
+        assert(!worker.RefreshWritableWorld(world) && worker.writeInvalidated);
+        session.put(kOffSessionHandleId, 77);
+        assert(!worker.RefreshWritableWorld(world) && worker.writeInvalidated);
+        std::puts("PASS transient poll resampling, bounded failure, definite exit, rebound and strict write checks");
+    }
+
+    void soloControls() {
+        auto setLossless = [&](uint64_t rev, bool on) {
+            TogglePatch p{};
+            p.qol.emplace().losslessFishing = on;
+            return engine.SetToggles(rev, p);
+        };
+        auto setIgnoreTrait = [&](uint64_t rev, bool on) {
+            TogglePatch p{};
+            p.qol.emplace().ignoreTraitReqs = on;
+            return engine.SetToggles(rev, p);
+        };
+        auto setRareOnly = [&](uint64_t rev, bool on) {
+            TogglePatch p{};
+            p.qol.emplace().rareOnlyFishing = on;
+            return engine.SetToggles(rev, p);
+        };
+        Block globalsV, globalsP;
+        verified.frame.link(kOffFrameGlobals, globalsV);
+        const auto partial = tick();
+        assert(partial.realmTime.available && partial.weather.available);
+        assert(!partial.realmTime.writable && !partial.weather.writable && !partial.qol.losslessFishingAvailable);
+        assert(!setLossless(partial.worldRevision, true));
+        predicted.frame.link(kOffFrameGlobals, globalsP);
+        globalsP.put(kOffGlobalsRareOnlyFishing, uint8_t{1});
+        auto solo = tick();
+        assert(solo.realmWriteAllowed && solo.qol.ignoreTraitReqsAvailable);
+        TogglePatch mixed{};
+        mixed.lockHp = true;
+        auto& mixedQol = mixed.qol.emplace();
+        mixedQol.losslessFishing = true;
+        mixedQol.infinitePoise = true;
+        assert(!engine.SetToggles(solo.worldRevision, mixed)); // unsupported poise vetoes the entire request
+        const auto rejected = tick();
+        assert(!rejected.lockHp && !rejected.qol.losslessFishing && !rejected.qol.infinitePoise);
+        assert(globalsV.data[kOffGlobalsLosslessFishing] == 0);
+        assert(setIgnoreTrait(solo.worldRevision, true));
+        assert(setLossless(solo.worldRevision, true));
+        assert(setRareOnly(solo.worldRevision, true));
+        const auto on = tick();
+        assert(on.qol.ignoreTraitReqs && on.qol.losslessFishing && on.qol.rareOnlyFishing);
+        for (auto* block : {&globalsV, &globalsP}) {
+            assert(block->data[kOffGlobalsIgnoreTraitReqs] == 1);
+            assert(block->data[kOffGlobalsLosslessFishing] == 1);
+            assert(block->data[kOffGlobalsRareOnlyFishing] == 1);
+        }
+        assert(setIgnoreTrait(solo.worldRevision, false));
+        assert(setLossless(solo.worldRevision, false));
+        assert(setRareOnly(solo.worldRevision, false));
+        const auto off = tick();
+        assert(!off.qol.ignoreTraitReqs && !off.qol.losslessFishing && !off.qol.rareOnlyFishing);
+        for (auto* block : {&globalsV, &globalsP}) {
+            assert(block->data[kOffGlobalsIgnoreTraitReqs] == 0);
+            assert(block->data[kOffGlobalsLosslessFishing] == 0);
+        }
+        assert(globalsV.data[kOffGlobalsRareOnlyFishing] == 0);
+        assert(globalsP.data[kOffGlobalsRareOnlyFishing] == 1);
+        session.put(kOffSessionDefinitionType, 2);
+        const auto readOnly = tick();
+        assert(!readOnly.writeAllowed && !readOnly.isSoloRealm);
+        assert(!readOnly.realmTime.writable && !readOnly.weather.writable && !readOnly.qol.losslessFishingAvailable);
+        quantum.put(kOffQuantumMode, 0);
+        net.link(0, view);
+        const auto shared = tick();
+        assert(shared.coopAvailable && shared.writeAllowed && !shared.realmWriteAllowed);
+        assert(!shared.isSoloRealm && !shared.realmTime.writable && !shared.weather.writable);
+        assert(!shared.qol.ignoreTraitReqsAvailable && !shared.qol.losslessFishingAvailable);
+        assert(!setLossless(shared.worldRevision, true));
+        assert(!engine.GetSnapshot().lastActionSuccess && !tick().qol.losslessFishing);
+        net.link(0, localClass);
+        quantum.put(kOffQuantumMode, 1);
+        session.put(kOffSessionDefinitionType, 1);
+        const auto returned = tick();
+        assert(returned.realmWriteAllowed && returned.worldRevision != solo.worldRevision);
+        assert(!setLossless(solo.worldRevision, true));
+        assert(!engine.RequestSetTimeOfDayHour(solo.worldRevision, 6));
+        assert(!engine.RequestSetWeatherPreset(solo.worldRevision, 3));
+        assert(!engine.RequestRestockAllVendors(solo.worldRevision));
+        assert(worker.commandQueue.empty());
+        mixedQol.infinitePoise.reset();
+        assert(engine.SetToggles(returned.worldRevision, mixed));
+        const auto accepted = engine.GetSnapshot();
+        assert(accepted.lockHp && accepted.qol.losslessFishing && accepted.toggleRevision > returned.toggleRevision);
+        assert(tick().qol.losslessFishing && globalsV.data[kOffGlobalsLosslessFishing] == 1);
+        session.put(kOffSessionDefinitionType, 2);
+        const auto disconnected = tick();
+        assert(!disconnected.lockHp && !disconnected.qol.losslessFishing);
+        assert(globalsV.data[kOffGlobalsLosslessFishing] == 0 && globalsP.data[kOffGlobalsLosslessFishing] == 0);
+        std::puts("PASS solo-only capabilities and independent frame restoration after switching off the last control");
+    }
+
+    void forgedItemIdentity() {
+        worker.compIds.inventory = 5;
+        worker.compIds.heroInventory = 6;
+        worker.compIds.equipment = 7;
+        constexpr int64_t weapon = 3531758029158791863LL;
+        constexpr int64_t other = 3950237475393754292LL;
+        for (auto* f : {&verified, &predicted}) {
+            f->items.put(kOffItemDataGuid, weapon);
+            f->items.put(kOffItemCount, uint16_t{1});
+            f->items.put(kOffItemHasStats, uint8_t{1});
+            f->items.put(kOffItemHasEnchantment, uint8_t{1});
+            f->items.put(kOffItemLevel, uint8_t{12});
+        }
+        const auto snap = tick();
+        assert(snap.bagItems.size() == 1 && snap.bagItems[0].itemGuid == weapon);
+        const auto ref = snap.bagItems[0].itemRef;
+        assert(!engine.RequestForgeGodRoll(snap.worldRevision + 1, ref, weapon, 25, 2, 1, 0, {}));
+        assert(!engine.RequestForgeGodRoll(snap.worldRevision, ref, other, 25, 2, 1, 0, {}));
+        assert(worker.commandQueue.empty());
+        // The attributes half of a preset must stay untouched when the
+        // enchantment table cannot resolve an affix.
+        verified.frame.link(kOffFrameArmamentSystem, game);
+        worker.itemTables.cachedGame = game.addr();
+        worker.itemTables.cachedArmamentSys = game.addr();
+        worker.itemTables.ready = true;
+        assert(engine.RequestForgeGodRoll(snap.worldRevision, ref, weapon, 25, 2, 1, 0, {{91, 1, 5}}));
+        assert(!tick().lastActionSuccess);
+        for (auto* f : {&verified, &predicted}) assert(f->items.data[kOffItemLevel] == 12);
+        worker.itemTables.enchGuidToId[91] = 12;
+        worker.itemTables.enchIdToGuid[12] = 91;
+        assert(engine.RequestForgeGodRoll(snap.worldRevision, ref, weapon, 25, 2, 1, 0, {{91, 1, 5}}));
+        const auto forged = tick();
+        assert(forged.lastActionSuccess && forged.bagItems[0].level == 25);
+        assert(forged.bagItems[0].affixCount == 1 && forged.bagItems[0].affixes[0].guid == 91);
+        assert(engine.RequestForgeGodRoll(snap.worldRevision, ref, weapon, 27, 2, 1, 0, {}));
+        for (auto* f : {&verified, &predicted}) f->items.put(kOffItemDataGuid, other);
+        assert(!tick().lastActionSuccess);
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->items.data[kOffItemLevel] == 25 && f->items.data[kOffItemEnchantCount] == 1);
+            f->items.put(kOffItemDataGuid, weapon);
+        }
+        engine.RequestRefreshBag();
+        assert(tick().itemTablesReady);
+        // A registry replacement within the reload backoff window must
+        // invalidate old small IDs before either display or mutation.
+        worker.lastTablesAttemptMs = GetTickCount64();
+        verified.frame.link(kOffFrameArmamentSystem, view);
+        assert(engine.RequestForgeGodRoll(snap.worldRevision, ref, weapon, 30, 2, 1, 0, {{91, 1, 5}}));
+        engine.RequestRefreshBag();
+        const auto reloaded = tick();
+        assert(!reloaded.lastActionSuccess && !reloaded.itemTablesReady);
+        assert(reloaded.bagItems[0].level == 25 && reloaded.bagItems[0].affixes[0].guid == 0);
+        verified.entries.put(kOffIl2CppArrData + 0x10, uintptr_t{0});
+        engine.RequestRefreshBag();
+        const auto unavailable = tick();
+        assert(unavailable.bagItems.empty() && unavailable.bagRevision > reloaded.bagRevision);
+        assert(!engine.RequestForgeGodRoll(snap.worldRevision, ref, weapon, 25, 2, 1, 0, {}));
+        verified.entries.link(kOffIl2CppArrData + 0x10, verified.items);
+        assert(tick().bagItems.size() == 1);
+        std::puts("PASS forge preflight, stale item handles and changed affix registry during backoff");
     }
 
     void run() {
@@ -1033,12 +1292,749 @@ struct EngineFixture {
         assert(!worker.ExecutePendingCommands(w));
         assert(verified.currentLevel() == 12 && predicted.currentLevel() == 12);
     }
+
+    void resolveTransientRetry() {
+        auto snap = tick();
+        assert(snap.inWorld);
+        const uint64_t rev = snap.worldRevision;
+        const uint64_t bagRev = snap.bagRevision;
+        const bool hadBridge = worker.simBridgeInstalled;
+        assert(engine.SetLockHp(rev, true));
+        assert(engine.RequestSetLevel(rev, 33));
+        worker.simBridgeInstalled = true; // Sentinel: must not be torn down on transient retry
+
+        // (a) Single transient FrameFlagsMismatch: retry succeeds, session preserved.
+        struct HookCtx {
+            EngineFixture* self = nullptr;
+            int attempts = 0;
+            int mode = 0;
+        } ctx{this, 0, 0};
+        worker.resolveAttemptHookCtx = &ctx;
+        worker.resolveAttemptHook = [](void* raw, int /*attempt*/) {
+            auto* c = static_cast<HookCtx*>(raw);
+            ++c->attempts;
+            if (c->mode == 0) {
+                c->self->predicted.frame.put(kOffFrameVerified, uint8_t(c->attempts == 1 ? 1 : 0));
+            } else if (c->mode == 1) {
+                const uintptr_t target = (c->attempts <= 2)
+                    ? c->self->verified.frame.addr()
+                    : c->self->predicted.frame.addr();
+                c->self->frames.put(kOffFramesPredicted, target);
+            } else if (c->mode == 2) {
+                c->self->verified.frame.put(kOffFrameVerified, uint8_t(0));
+            } else if (c->mode == 3) {
+                // Transient DetectAccess read failure (null network ptr on attempts 1..2)
+                if (c->attempts <= 2) c->self->quantum.put(kOffQuantumNetwork, uintptr_t{0});
+                else c->self->quantum.link(kOffQuantumNetwork, c->self->net);
+            } else if (c->mode == 4) {
+                // Transient local predictedPlayers multi-bit tear on attempts 1..2
+                c->self->predicted.frame.put(kOffFrameActivePlayers, uint32_t(c->attempts <= 2 ? 3 : 1));
+            }
+        };
+
+        auto afterSingle = tick();
+        assert(ctx.attempts >= 2);
+        assert(afterSingle.inWorld && afterSingle.worldRevision == rev && afterSingle.bagRevision == bagRev);
+        assert(afterSingle.lockHp && afterSingle.level == 33 && worker.simBridgeInstalled);
+        assert(afterSingle.traceResolveRetries == 1 && afterSingle.traceResolveFailures == 0);
+        assert(std::string(afterSingle.traceLastResolveFailure) == "FrameFlagsMismatch");
+
+        // (a1) RefreshWritableWorld itself must retry transient FrameFlagsMismatch without TransitionTo.
+        ctx.attempts = 0;
+        ctx.mode = 0;
+        ActiveWorldContext refreshed{};
+        assert(worker.RefreshWritableWorld(refreshed));
+        assert(ctx.attempts == 2 && worker.lockHp && worker.worldRevision == rev && worker.simBridgeInstalled);
+        assert(worker.traceResolveRetries == 2);
+
+        // (a2) Two transient FramesInvalid swaps: succeeds on 3rd attempt.
+        ctx.attempts = 0;
+        ctx.mode = 1;
+        auto afterDouble = tick();
+        assert(ctx.attempts >= 3);
+        assert(afterDouble.inWorld && afterDouble.worldRevision == rev && afterDouble.bagRevision == bagRev);
+        assert(afterDouble.lockHp && worker.simBridgeInstalled);
+        assert(afterDouble.traceResolveRetries == 4 && afterDouble.traceResolveFailures == 0);
+        assert(std::string(afterDouble.traceLastResolveFailure) == "FramesInvalid");
+
+        // (a3) DetectAccess transient read failure -> AccessReadTorn retries without TransitionTo or toggle reset.
+        ctx.attempts = 0;
+        ctx.mode = 3;
+        auto afterAccessReadTorn = tick();
+        assert(ctx.attempts >= 3);
+        assert(afterAccessReadTorn.inWorld && afterAccessReadTorn.worldRevision == rev && afterAccessReadTorn.lockHp);
+        assert(afterAccessReadTorn.isSoloRealm && worker.simBridgeInstalled);
+        assert(std::string(afterAccessReadTorn.traceLastResolveFailure) == "AccessReadTorn");
+
+        // (a4) Local predictedPlayers transient multi-bit tear -> AccessReadTorn retries without dropping to Multiplayer.
+        ctx.attempts = 0;
+        ctx.mode = 4;
+        auto afterSoleTear = tick();
+        assert(ctx.attempts >= 3);
+        assert(afterSoleTear.inWorld && afterSoleTear.worldRevision == rev && afterSoleTear.lockHp);
+        assert(afterSoleTear.isSoloRealm && worker.simBridgeInstalled);
+        assert(std::string(afterSoleTear.traceLastResolveFailure) == "AccessReadTorn");
+
+        // (b) Exhausted transient FrameFlagsMismatch in Local mode:
+        // Graced for up to kMaxTransientGraceTicks (3) consecutive ticks (skips writes, keeps toggles/rev),
+        // recovers cleanly if next tick succeeds, and fails closed once consecutive misses exceed grace.
+        ctx.attempts = 0;
+        ctx.mode = 2;
+        assert(engine.RequestSetLevel(rev, 44));
+        const uint64_t retriesBeforeGrace = engine.GetSnapshot().traceResolveRetries;
+        const uint64_t failuresBeforeGrace = engine.GetSnapshot().traceResolveFailures;
+        auto grace1 = tick();
+        assert(ctx.attempts == TrainerEngine::Impl::kResolveMaxAttempts);
+        assert(grace1.inWorld && grace1.worldRevision == rev && grace1.lockHp && worker.simBridgeInstalled);
+        assert(verified.currentLevel() == 33 && predicted.currentLevel() == 33); // write skipped during grace
+        assert(grace1.traceResolveRetries == retriesBeforeGrace + static_cast<uint64_t>(TrainerEngine::Impl::kResolveMaxAttempts - 1));
+        assert(grace1.traceResolveFailures == failuresBeforeGrace + 1);
+        assert(std::string(grace1.traceLastResolveFailure) == "FrameFlagsMismatch");
+
+        // Recover on next tick: consecutiveTransientMisses resets and queued level write completes.
+        verified.frame.put(kOffFrameVerified, uint8_t(1));
+        worker.resolveAttemptHook = [](void* raw, int) {
+            ++static_cast<HookCtx*>(raw)->attempts;
+        };
+        auto recovered = tick();
+        assert(recovered.inWorld && recovered.worldRevision == rev && recovered.lockHp && worker.simBridgeInstalled);
+        assert(recovered.level == 44 && verified.currentLevel() == 44);
+
+        // Exceeding kMaxTransientGraceTicks (4th consecutive exhausted tick) must fail closed.
+        worker.resolveAttemptHook = [](void* raw, int) {
+            auto* c = static_cast<HookCtx*>(raw);
+            ++c->attempts;
+            c->self->verified.frame.put(kOffFrameVerified, uint8_t(0));
+        };
+        assert(engine.RequestSetLevel(rev, 50));
+        for (uint32_t g = 0; g < TrainerEngine::Impl::kMaxTransientGraceTicks; ++g) {
+            ctx.attempts = 0;
+            auto gr = tick();
+            assert(ctx.attempts == TrainerEngine::Impl::kResolveMaxAttempts);
+            assert(gr.inWorld && gr.worldRevision == rev && gr.lockHp && worker.simBridgeInstalled);
+            assert(verified.currentLevel() == 44);
+        }
+        ctx.attempts = 0;
+        auto afterExhausted = tick();
+        assert(ctx.attempts == TrainerEngine::Impl::kResolveMaxAttempts);
+        assert(!afterExhausted.inWorld && afterExhausted.worldRevision != rev);
+        assert(!afterExhausted.lockHp && worker.commandQueue.empty() && !worker.simBridgeInstalled);
+        assert(verified.currentLevel() == 44 && predicted.currentLevel() == 44);
+        assert(std::string(afterExhausted.traceLastResolveFailure) == "FrameFlagsMismatch");
+
+        // Restore valid frame and re-enter world for definite-exit checks.
+        verified.frame.put(kOffFrameVerified, uint8_t(1));
+        worker.resolveAttemptHook = [](void* raw, int) {
+            ++static_cast<HookCtx*>(raw)->attempts;
+        };
+        auto reentered = tick();
+        assert(reentered.inWorld);
+
+        // (c) Definite exits must fail closed immediately with zero retries.
+        auto expectImmediateExit = [&](auto mutate, auto restore, const char* expectedReason) {
+            const uint64_t r = engine.GetSnapshot().worldRevision;
+            assert(engine.SetLockHp(r, true));
+            assert(engine.RequestSetLevel(r, 55));
+            const uint64_t prevRetries = engine.GetSnapshot().traceResolveRetries;
+            const uint64_t prevFailures = engine.GetSnapshot().traceResolveFailures;
+            ctx.attempts = 0;
+            mutate();
+            auto out = tick();
+            assert(ctx.attempts == 1);
+            assert(!out.inWorld && out.worldRevision != r);
+            assert(!out.lockHp && worker.commandQueue.empty());
+            assert(out.traceResolveRetries == prevRetries && out.traceResolveFailures == prevFailures + 1);
+            assert(std::string(out.traceLastResolveFailure) == expectedReason);
+            restore();
+            assert(tick().inWorld);
+        };
+        expectImmediateExit(
+            [&] { session.put(kOffSessionState, 5); },
+            [&] { session.put(kOffSessionState, kSessionStateRunning); },
+            "SessionNotRunning");
+        expectImmediateExit(
+            [&] { session.put(kOffSessionInsertedPlayer, uint8_t(0)); },
+            [&] { session.put(kOffSessionInsertedPlayer, uint8_t(1)); },
+            "SessionNotRunning");
+        expectImmediateExit(
+            [&] { handler.put(kOffSessionHandlerBoundHandle, uintptr_t{0}); },
+            [&] { handler.link(kOffSessionHandlerBoundHandle, session); },
+            "SessionUnavailable");
+
+        // Verify classification invariants for recheck & access-torn branches.
+        assert(TrainerEngine::Impl::IsTransientWorldResolveFailure(
+            TrainerEngine::Impl::WorldResolveFailure::RecheckFramesChanged));
+        assert(TrainerEngine::Impl::IsTransientWorldResolveFailure(
+            TrainerEngine::Impl::WorldResolveFailure::AccessReadTorn));
+        assert(TrainerEngine::Impl::IsSoloGraceableFailure(
+            TrainerEngine::Impl::WorldResolveFailure::AccessReadTorn));
+        assert(!TrainerEngine::Impl::IsTransientWorldResolveFailure(
+            TrainerEngine::Impl::WorldResolveFailure::SessionChanged));
+
+        worker.resolveAttemptHook = nullptr;
+        worker.resolveAttemptHookCtx = nullptr;
+        worker.simBridgeInstalled = hadBridge;
+        std::puts("PASS ResolveActiveWorld transient retries, AccessReadTorn, grace window, exhausted fail-closed and definite exits");
+    }
+
+    void potentialAffixCapAndSockets() {
+        auto solo = tick();
+        assert(solo.inWorld && solo.writeAllowed && solo.realmWriteAllowed);
+        worker.compIds.inventory = 5;
+        worker.compIds.heroInventory = 6;
+        worker.compIds.equipment = 7;
+
+        // Real Open Beta GUIDs from item_catalog.cpp:
+        // - 3 regular (enchType=0)
+        // - 1 class trait (enchType=6 in catalog, rawType=1 in game)
+        // - 1 plagued curse (enchType=2, rawType=2)
+        // - 1 unknown GUID not in catalog (runtime rawType=1)
+        constexpr int64_t kItemMayhem   = 1803458902118588703LL; // Non-unique Greatsword (usesPotential=true)
+        constexpr int64_t kReg1         = 2322257165694503480LL; // enchType=0
+        constexpr int64_t kReg2         = 1497191308546585326LL; // enchType=0
+        constexpr int64_t kReg3         = 1454564697787309264LL; // enchType=0
+        constexpr int64_t kReg4         = 3492237639222721057LL; // enchType=0
+        constexpr int64_t kClassTrait   = 6976721160919060LL;    // enchType=6 (rawType=1)
+        constexpr int64_t kCurse        = 2059140138951548617LL; // enchType=2 (or fallback rawType=2)
+        constexpr int64_t kUnknownBuff  = 987654321098765432LL;  // absent from static catalog
+
+        // Verify static fallback excludes enchType=6 (Class Trait).
+        assert(CountsTowardPotentialAffixCap(kReg1));
+        assert(!CountsTowardPotentialAffixCap(kClassTrait));
+        assert(IsPurpleAffixStaticFallback(kClassTrait));
+
+        // Populate RuntimeItemTables (also caching authoritative rawTypes).
+        verified.frame.link(kOffFrameArmamentSystem, game);
+        worker.itemTables.Reset();
+        worker.itemTables.cachedGame = game.addr();
+        worker.itemTables.cachedArmamentSys = game.addr();
+        worker.itemTables.ready = true;
+        worker.lastTablesAttemptMs = GetTickCount64();
+        auto addEnch = [&](uint16_t sid, int64_t guid, int32_t rawType, bool storeRawType) {
+            worker.itemTables.enchIdToGuid[sid] = guid;
+            worker.itemTables.enchGuidToId[guid] = sid;
+            if (storeRawType) {
+                worker.itemTables.enchIdToRawType[sid] = rawType;
+                worker.itemTables.enchGuidToRawType[guid] = rawType;
+            }
+        };
+        addEnch(1, kReg1, 0, true);
+        addEnch(2, kReg2, 0, true);
+        addEnch(3, kReg3, 0, true);
+        addEnch(4, kReg4, 0, true);
+        addEnch(5, kClassTrait, 1, false); // test static fallback for ui=6 without rawType first!
+        addEnch(6, kCurse, 2, true);
+        addEnch(7, kUnknownBuff, 1, true); // unknown GUID, authoritative runtime rawType=1
+
+        // Helper to seed an item in both frames' inventory slot 0.
+        auto seedItem = [&](uint8_t rarity, uint8_t potSlots, std::initializer_list<uint16_t> sids) {
+            for (auto* f : {&verified, &predicted}) {
+                std::memset(f->items.data, 0, kInventoryItemStride);
+                f->items.put(kOffItemRef, ItemRefHandle{1, 1});
+                f->items.put(kOffItemDataGuid, kItemMayhem);
+                f->items.put(kOffItemCreationLevel, uint8_t(40));
+                f->items.put(kOffItemLevel, uint8_t(40));
+                f->items.put(kOffItemRarity, rarity);
+                f->items.put(kOffItemCount, uint16_t(1));
+                f->items.put(kOffItemHasEnchantment, uint8_t(1));
+                f->items.put(kOffItemPotentialGemSlots, potSlots);
+                f->items.put(kOffItemEnchantCount, static_cast<uint8_t>(sids.size()));
+                size_t idx = 0;
+                for (uint16_t sid : sids) {
+                    RawEnchantment raw{};
+                    raw.exaltStacks = 1;
+                    raw.level = 10;
+                    raw.smallRefId = sid;
+                    f->items.put(kOffItemEnchantments + idx * sizeof(RawEnchantment), raw);
+                    ++idx;
+                }
+            }
+        };
+
+        // Case 1: 3 regular + 1 class trait (ui=6) + 1 curse (raw=2) -> nonPurple == 3 -> 1 gem slot allowed!
+        seedItem(2, 0, {1, 2, 3, 5, 6});
+        std::vector<uint8_t> rawSlot(verified.items.data, verified.items.data + kInventoryItemStride);
+        assert(CountNonPurpleAffixesInRawSlot(rawSlot, worker.itemTables) == 3);
+
+        // EditBagItemStats(potentialGemSlots=1) must write 1 without clamping.
+        ActiveWorldContext w{};
+        assert(worker.RefreshWritableWorld(w));
+        EditItemStatsRequest req1{};
+        req1.itemRef = {1, 1};
+        req1.expectedGuid = kItemMayhem;
+        req1.setPotentialGemSlots = true;
+        req1.potentialGemSlots = 1;
+        worker.ExecuteEditBagItemStats(w, req1);
+        assert(verified.items.data[kOffItemPotentialGemSlots] == 1);
+        assert(predicted.items.data[kOffItemPotentialGemSlots] == 1);
+
+        // EditBagItemStats(potentialGemSlots=2) must clamp to 1 (4 - 3 = 1).
+        EditItemStatsRequest req2 = req1;
+        req2.potentialGemSlots = 2;
+        worker.ExecuteEditBagItemStats(w, req2);
+        assert(verified.items.data[kOffItemPotentialGemSlots] == 1);
+        assert(predicted.items.data[kOffItemPotentialGemSlots] == 1);
+
+        // Case 2: 4 regular + 1 class trait (ui=6) + 1 curse = 6 affixes -> accepted & potentialGemSlots clamped to 0.
+        EditItemAffixesRequest affixReq{};
+        affixReq.itemRef = {1, 1};
+        affixReq.expectedGuid = kItemMayhem;
+        affixReq.autoUpgradeRarity = true;
+        affixReq.affixes = {
+            {kReg1, 3, 10}, {kReg2, 3, 10}, {kReg3, 3, 10}, {kReg4, 3, 10},
+            {kClassTrait, 0, 10}, {kCurse, 0, 10}
+        };
+        worker.ExecuteSetBagItemAffixes(w, affixReq);
+        assert(verified.items.data[kOffItemEnchantCount] == 6);
+        assert(predicted.items.data[kOffItemEnchantCount] == 6);
+        assert(verified.items.data[kOffItemPotentialGemSlots] == 0);
+        assert(verified.items.data[kOffItemRarity] == 2);
+
+        // Case 3: Unknown GUID (not in catalog) with runtime enchIdToRawType == 1 does NOT count toward cap.
+        assert(CountsTowardPotentialAffixCap(kUnknownBuff)); // static fallback conservatively true
+        assert(!CountsTowardPotentialAffixCapRuntime(7, kUnknownBuff, worker.itemTables));
+        assert(IsPurpleAffixRuntime(7, kUnknownBuff, worker.itemTables));
+        seedItem(2, 0, {1, 2, 3, 7});
+        rawSlot.assign(verified.items.data, verified.items.data + kInventoryItemStride);
+        assert(CountNonPurpleAffixesInRawSlot(rawSlot, worker.itemTables) == 3);
+
+        // Restore fixture inventory slot 0 and compIds.
+        worker.itemTables.Reset();
+        worker.compIds.inventory = worker.compIds.heroInventory = worker.compIds.equipment = 0;
+        std::puts("PASS Bug 2 potential affix cap (ui=6 class trait, 6-affix purple gear, runtime rawType=1)");
+    }
+
+    void coreUnlockAndParry() {
+        auto solo = tick();
+        assert(solo.inWorld && solo.writeAllowed);
+        const uint64_t rev = solo.worldRevision;
+
+        // Core Unlock All rejects stale revision and non-writable/read-only state.
+        assert(!engine.RequestUnlockAllCerimCores(rev + 1));
+        assert(worker.commandQueue.empty());
+
+        refs.put(0x20, 2); // Another player controls the entity -> Waiting/ReadOnly
+        auto noWrite = tick();
+        assert(!noWrite.writeAllowed);
+        assert(!engine.RequestUnlockAllCerimCores(noWrite.worldRevision));
+        assert(worker.commandQueue.empty());
+
+        refs.put(0x20, 1);
+        auto backSolo = tick();
+        assert(backSolo.inWorld && backSolo.writeAllowed && backSolo.realmWriteAllowed);
+        const uint64_t r = backSolo.worldRevision;
+
+        // Parry window multiplier clamping, NaN rejection, solo gating, and session reset.
+        {
+            SrwExclusiveLock lk(worker.snapshotLock);
+            worker.snapshot.qol.parryWindowAvailable = true;
+        }
+        TogglePatch nanPatch{};
+        nanPatch.qol.emplace().parryWindowMultiplier = std::numeric_limits<float>::quiet_NaN();
+        assert(!engine.SetToggles(r, nanPatch));
+
+        TogglePatch hiPatch{};
+        hiPatch.qol.emplace().parryWindowMultiplier = 5.0f;
+        assert(engine.SetToggles(r, hiPatch));
+        assert(std::fabs(worker.qolParryWindowMult.load() - 3.0f) < 0.001f);
+
+        TogglePatch loPatch{};
+        loPatch.qol.emplace().parryWindowMultiplier = 0.25f;
+        assert(engine.SetToggles(r, loPatch));
+        assert(std::fabs(worker.qolParryWindowMult.load() - 1.0f) < 0.001f);
+
+        TogglePatch midPatch{};
+        midPatch.qol.emplace().parryWindowMultiplier = 2.25f;
+        assert(engine.SetToggles(r, midPatch));
+        assert(std::fabs(worker.qolParryWindowMult.load() - 2.25f) < 0.001f);
+
+        // Switching to shared/co-op realm resets parry multiplier back to 1.0x and rejects changes.
+        session.put(0x2b4, 2);
+        auto online = tick();
+        assert(online.worldRevision != r);
+        assert(std::fabs(worker.qolParryWindowMult.load() - 1.0f) < 0.001f);
+        assert(!online.qol.parryWindowAvailable);
+        assert(!engine.SetToggles(online.worldRevision, midPatch));
+        assert(std::fabs(worker.qolParryWindowMult.load() - 1.0f) < 0.001f);
+
+        session.put(0x2b4, 1);
+        assert(tick().realmWriteAllowed);
+        std::puts("PASS Cerim core unlock validation and parry window clamp/reset");
+    }
+
+    void accessModeOverrides() {
+        Block globalsV, globalsP;
+        verified.frame.link(kOffFrameGlobals, globalsV);
+        predicted.frame.link(kOffFrameGlobals, globalsP);
+
+        // EngineFixture starts in a solo local realm.
+        auto solo = tick();
+        assert(solo.inWorld && solo.writeAllowed && solo.realmWriteAllowed);
+        assert(solo.accessMode == AccessMode::Default && !solo.riskModeActive && !solo.readOnlyForced);
+
+        // Force ReadOnly in solo: blocks writes, clears active toggles, bumps worldRevision.
+        assert(engine.SetLockHp(solo.worldRevision, true));
+        engine.SetAccessMode(AccessMode::ReadOnly);
+        auto ro = tick();
+        assert(ro.worldRevision != solo.worldRevision);
+        assert(ro.readOnlyForced && !ro.riskModeActive && ro.accessMode == AccessMode::ReadOnly);
+        assert(!ro.writeAllowed && !ro.realmWriteAllowed && !ro.isSoloRealm && !ro.coopAvailable);
+        assert(!ro.lockHp);
+        assert(!engine.SetLockHp(ro.worldRevision, true));
+        assert(!engine.RequestSetLevel(ro.worldRevision, 20));
+
+        // Switch to a multiplayer/shared realm (read-only by default).
+        engine.SetAccessMode(AccessMode::Default);
+        session.put(0x2b4, 2);
+        auto mp = tick();
+        assert(mp.inWorld && !mp.writeAllowed && !mp.realmWriteAllowed && !mp.riskModeActive);
+
+        // Enable RiskAll: unlocks hero & realm edits, clears coopAvailable, bumps worldRevision.
+        engine.SetAccessMode(AccessMode::RiskAll);
+        auto risk = tick();
+        assert(risk.worldRevision != mp.worldRevision);
+        assert(risk.riskModeActive && !risk.readOnlyForced && risk.accessMode == AccessMode::RiskAll);
+        assert(risk.writeAllowed && risk.realmWriteAllowed && risk.isSoloRealm && !risk.coopAvailable);
+        assert(engine.SetLockHp(risk.worldRevision, true));
+        assert(engine.SetFreeUpgrades(risk.worldRevision, true));
+        TogglePatch qolPatch{};
+        qolPatch.qol.emplace().ignoreTraitReqs = true;
+        assert(engine.SetToggles(risk.worldRevision, qolPatch));
+        assert(engine.RequestSetTimeOfDayHour(risk.worldRevision, 12.0f));
+        assert(engine.RequestRestockAllVendors(risk.worldRevision));
+
+        // Restoring Default re-locks the multiplayer realm and clears risk flags.
+        engine.SetAccessMode(AccessMode::Default);
+        auto back = tick();
+        assert(back.worldRevision != risk.worldRevision);
+        assert(back.accessMode == AccessMode::Default && !back.riskModeActive && !back.readOnlyForced);
+        assert(!back.writeAllowed && !back.realmWriteAllowed);
+        std::puts("PASS AccessMode ReadOnly/RiskAll/Default overrides and lifecycle");
+    }
 };
 }
 
 #include "session_commands.hpp"
 
+static void CheckCoopTrace() {
+    auto countCommas = [](const std::string& row) {
+        return std::count(row.begin(), row.end(), ',');
+    };
+    nrfw::CoopTrace trace;
+    nrfw::LiveSnapshot s{};
+    assert(trace.Sample(s, 0).empty());
+    s.connected = s.inWorld = s.writeAllowed = true;
+    s.worldRevision = 23;
+    s.lastActionMessage = L"PrivateName";
+    s.hp = 55;
+    s.maxHp = 100;
+    assert(trace.Sample(s, 100).empty()); // Solo
+    s.coopAvailable = true;
+    s.localPlayer = 1;
+    s.playerCount = 2;
+    s.combat.simTick = 104;
+    auto worldRow = trace.Sample(s, 200);
+    assert(worldRow.starts_with("world,1,1,2,104,55.00,100.00,off,off,"));
+    assert(countCommas(worldRow) == 16);
+    assert(trace.Sample(s, 250).empty());
+    s.lockHp = true;
+    s.pendingToggleMask = 1;
+    assert(trace.Sample(s, 300).find(",pending,off,") != std::string::npos);
+    s.pendingToggleMask = 0;
+    s.hp = 100;
+    assert(trace.Sample(s, 315).find(",100.00,100.00,local,off,") != std::string::npos);
+    s.hp = 55;
+    assert(trace.Sample(s, 330).find(",55.00,100.00,local,off,") != std::string::npos);
+    s.playerCount = 1;
+    assert(trace.Sample(s, 345).starts_with("sample,1,1,1,"));
+    s.traceResolveRetries = 2;
+    s.traceLastResolveFailure = "FrameFlagsMismatch";
+    auto retryRow = trace.Sample(s, 350);
+    assert(countCommas(retryRow) == 16 && retryRow.ends_with(",2,0,FrameFlagsMismatch"));
+    s.worldRevision++;
+    auto changed = trace.Sample(s, 360);
+    assert(changed.starts_with("world,2,") && changed.find("PrivateName") == std::string::npos);
+    s.inWorld = false;
+    s.traceResolveFailures = 1;
+    s.traceLastResolveFailure = "SessionNotRunning";
+    auto leaveRow = trace.Sample(s, 380);
+    assert(leaveRow.starts_with("leave,2,") && countCommas(leaveRow) == 16);
+    assert(leaveRow.ends_with(",2,1,SessionNotRunning"));
+    assert(trace.Sample(s, 390).empty());
+    std::puts("PASS local trace: co-op only, pending vs local, HP changes, membership, retries and session boundaries");
+}
+
+static void CheckSimBridgeRestockAndLoadoutStub() {
+    using namespace nrfw;
+    struct FakeCallCapture {
+        int restockCount = 0;
+        uintptr_t restockFrame = 0;
+        uintptr_t restockMi = 0;
+        int loadoutCount = 0;
+        struct Rec {
+            uint64_t rcx, rdx, r8, r9, a4, a5, a6, a7;
+        } recs[8]{};
+    };
+    static FakeCallCapture gCap{};
+    gCap = {};
+
+    auto fnRestock = +[](uintptr_t f, uintptr_t mi) {
+        ++gCap.restockCount;
+        gCap.restockFrame = f;
+        gCap.restockMi = mi;
+    };
+    auto fnLoadout7 = +[](uint64_t rcx, uint64_t rdx, uint64_t r8, uint64_t r9,
+                          uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+        if (gCap.loadoutCount < 8) {
+            gCap.recs[gCap.loadoutCount++] = {rcx, rdx, r8, r9, a4, a5, a6, a7};
+        }
+    };
+    auto fnOrig = +[](void*, void*, void*) {};
+
+    const auto stub = BuildSimBridgeStub();
+    assert(!stub.empty() && stub.size() <= kSimBridgeCodeSz);
+    auto* page = static_cast<uint8_t*>(VirtualAlloc(
+        nullptr, kSimBridgeAllocSz, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    assert(page != nullptr);
+    std::memset(page, 0xCC, kSimBridgeCodeSz);
+    std::memcpy(page, stub.data(), stub.size());
+    std::memset(page + kSimBridgePageSz, 0, kSimBridgeDataSz);
+
+    auto& mb = *reinterpret_cast<SimBridgeMailbox*>(page + kSimBridgePageSz);
+    mb.magic = kSimBridgeMagic;
+    mb.stubVersion = kSimBridgeVersion;
+    mb.layoutTag = kSimBridgeLayout;
+    mb.origUpdate = reinterpret_cast<uintptr_t>(fnOrig);
+    mb.fnForceRestockVendors = reinterpret_cast<uintptr_t>(fnRestock);
+    mb.miForceRestockVendors = 0x1122334455667788ULL;
+    mb.loadoutFns[kLoadoutFnChangeEquipment] = reinterpret_cast<uintptr_t>(fnLoadout7);
+    mb.loadoutFns[kLoadoutFnSetAttributeCoreAtSlot] = reinterpret_cast<uintptr_t>(fnLoadout7);
+
+    // Construct a minimal Verified Frame with 1 live heroEntity {index=1, version=INT32_MIN+7}
+    alignas(8) uint8_t fakeFrame[0x400]{};
+    EntityRef info[4]{};
+    const EntityRef validHero{1, INT32_MIN + 7};
+    info[2] = validHero; // index 1 -> slot 1*16 bytes = 2 EntityRefs
+    fakeFrame[kOffFrameVerified] = 1;
+    const int32_t cap = 2;
+    const uintptr_t pInfo = reinterpret_cast<uintptr_t>(info);
+    std::memcpy(fakeFrame + 0x94, &cap, sizeof(cap));
+    std::memcpy(fakeFrame + 0xA0, &pInfo, sizeof(pInfo));
+
+    using HookFn = void (*)(void*, void*, void*);
+    auto hook = reinterpret_cast<HookFn>(page);
+
+    // Bug 3 (a): heroEntity == 0 reproduces kSimResInvalidEnt (-5) and never calls restock.
+    mb.op = kSimOpForceRestockAllVendors;
+    mb.heroEntity = 0;
+    mb.resultCode = 0;
+    mb.pendingSeq = 1;
+    hook(nullptr, fakeFrame, nullptr);
+    assert(mb.handledSeq == 1 && mb.resultCode == kSimResInvalidEnt && gCap.restockCount == 0);
+
+    // Bug 3 (b): valid heroEntity calls fnForceRestockVendors(frame, mi) once and returns kSimResOk (1).
+    std::memcpy(&mb.heroEntity, &validHero, sizeof(validHero));
+    mb.resultCode = 0;
+    mb.pendingSeq = 2;
+    hook(nullptr, fakeFrame, nullptr);
+    assert(mb.handledSeq == 2 && mb.resultCode == kSimResOk && gCap.restockCount == 1);
+    assert(gCap.restockFrame == reinterpret_cast<uintptr_t>(fakeFrame));
+    assert(gCap.restockMi == 0x1122334455667788ULL);
+
+    // P2: kSimOpLoadoutBatch packs 3 entries (2 valid + 1 out-of-range fnIdx skipped).
+    mb.op = kSimOpLoadoutBatch;
+    mb.count = 3;
+    std::memset(mb.recipeGuids, 0, sizeof(mb.recipeGuids));
+    // Entry 0: ChangeEquipment(f, slot=9, makeCurrent=1, hero, itemRef, mode=3, force=0, mi=0)
+    uint64_t heroRaw = 0;
+    std::memcpy(&heroRaw, &validHero, sizeof(heroRaw));
+    mb.recipeGuids[0] = kLoadoutFnChangeEquipment;
+    mb.recipeGuids[1] = 9;
+    mb.recipeGuids[2] = 1;
+    mb.recipeGuids[3] = static_cast<int64_t>(heroRaw);
+    mb.recipeGuids[4] = 0x0000000100000064LL; // itemRef
+    mb.recipeGuids[5] = 3;
+    mb.recipeGuids[6] = 0;
+    mb.recipeGuids[7] = 0;
+    // Entry 1: SetAttributeCoreAtSlot(f, hero, slot=2, coreGuid)
+    mb.recipeGuids[8]  = kLoadoutFnSetAttributeCoreAtSlot;
+    mb.recipeGuids[9]  = static_cast<int64_t>(heroRaw);
+    mb.recipeGuids[10] = 2;
+    mb.recipeGuids[11] = 310001000000000009LL;
+    // Entry 2: out-of-range fnIdx=9 -> safely skipped
+    mb.recipeGuids[16] = 9;
+    mb.resultCode = 0;
+    mb.pendingSeq = 3;
+    hook(nullptr, fakeFrame, nullptr);
+    assert(mb.handledSeq == 3 && mb.resultCode == kSimResOk && mb.recipeProcessedCount == 2);
+    assert(gCap.loadoutCount == 2);
+    assert(gCap.recs[0].rcx == reinterpret_cast<uintptr_t>(fakeFrame));
+    assert(gCap.recs[0].rdx == 9 && gCap.recs[0].r8 == 1 && gCap.recs[0].r9 == heroRaw);
+    assert(gCap.recs[0].a4 == 0x0000000100000064ULL && gCap.recs[0].a5 == 3 && gCap.recs[0].a6 == 0 && gCap.recs[0].a7 == 0);
+    assert(gCap.recs[1].rcx == reinterpret_cast<uintptr_t>(fakeFrame));
+    assert(gCap.recs[1].rdx == heroRaw && gCap.recs[1].r8 == 2 && gCap.recs[1].r9 == 310001000000000009ULL);
+
+    VirtualFree(page, 0, MEM_RELEASE);
+    std::puts("PASS SimBridge stub kSimOpForceRestockAllVendors (Bug 3) & kSimOpLoadoutBatch (P2)");
+}
+
+static void CheckLoadoutStoreMatchingAndDemo() {
+    using namespace nrfw;
+    // 1) Atomic loadouts.json save/load/rename/delete with 64-bit GUID decimal strings.
+    wchar_t tmpDir[MAX_PATH]{};
+    assert(GetTempPathW(MAX_PATH, tmpDir) > 0);
+    const std::wstring testPath = std::wstring(tmpDir) + L"nrfw_test_loadouts_" +
+        std::to_wstring(GetCurrentProcessId()) + L".json";
+    DeleteFileW(testPath.c_str());
+
+    LiveSnapshot demo = BuildDemoSnapshot(0, false);
+    assert(demo.loadoutsAvailable && !demo.inCombat);
+    LoadoutPreset p1 = CaptureLoadoutFromSnapshot(demo, L"圣骑主力", "paladin_main", true);
+    assert(p1.equipment.size() == kLoadoutCoreEquipSlots.size());
+    assert(p1.cores[0] == 310001000000000001LL);
+    assert(p1.utilityRunes[0] == 744077238790708544LL);
+    assert(p1.classTraits[0] == 6976721160919060LL);
+
+    std::string savedId;
+    assert(SaveLoadout(p1, &savedId, testPath) && savedId == "paladin_main");
+    auto loaded = LoadLoadouts(testPath);
+    assert(loaded.size() == 1 && loaded[0].id == "paladin_main" && loaded[0].name == L"圣骑主力");
+    assert(loaded[0].cores == p1.cores && loaded[0].utilityRunes == p1.utilityRunes && loaded[0].classTraits == p1.classTraits);
+    assert(loaded[0].equipment.size() == p1.equipment.size());
+    for (size_t i = 0; i < p1.equipment.size(); ++i) {
+        assert(loaded[0].equipment[i].slot == p1.equipment[i].slot);
+        assert(loaded[0].equipment[i].empty == p1.equipment[i].empty);
+        assert(loaded[0].equipment[i].itemGuid == p1.equipment[i].itemGuid);
+        assert(loaded[0].equipment[i].affixSig == p1.equipment[i].affixSig);
+    }
+    assert(RenameLoadout("paladin_main", L"圣骑终局", testPath));
+    loaded = LoadLoadouts(testPath);
+    assert(loaded.size() == 1 && loaded[0].name == L"圣骑终局");
+    assert(DeleteLoadout("paladin_main", testPath));
+    assert(LoadLoadouts(testPath).empty());
+    DeleteFileW(testPath.c_str());
+
+    // 2) 3-tier bag item matching fallback + no duplicate binding.
+    std::vector<BagItemSnapshot> bag(4);
+    bag[0].slotIndex = 0; bag[0].itemRef = {10, 1}; bag[0].itemGuid = 1803458902118588703LL;
+    bag[0].level = 30; bag[0].rarity = 2; bag[0].affixCount = 1; bag[0].affixes[0] = {111LL, 1, 1, 5};
+    bag[1].slotIndex = 1; bag[1].itemRef = {20, 2}; bag[1].itemGuid = 1803458902118588703LL;
+    bag[1].level = 40; bag[1].rarity = 2; bag[1].affixCount = 1; bag[1].affixes[0] = {222LL, 2, 3, 10};
+    bag[2].slotIndex = 2; bag[2].itemRef = {30, 3}; bag[2].itemGuid = 1803458902118588703LL;
+    bag[2].level = 40; bag[2].rarity = 2; bag[2].affixCount = 1; bag[2].affixes[0] = {333LL, 3, 3, 10};
+    bag[3].slotIndex = 3; bag[3].itemRef = {40, 4}; bag[3].itemGuid = 4058128398977305389LL;
+    bag[3].level = 35; bag[3].rarity = 3;
+
+    LoadoutEquipmentSlot target{};
+    target.slot = 9;
+    target.empty = false;
+    target.itemRef = {10, 1};
+    target.itemGuid = 1803458902118588703LL;
+    target.level = 30;
+    target.rarity = 2;
+    target.affixSig = ComputeBagItemAffixSignature(bag[0]);
+
+    std::vector<ItemRefHandle> used;
+    // Tier 1: exact itemRef + itemGuid
+    auto m1 = MatchLoadoutItemInBag(target, bag.data(), bag.size(), used);
+    assert(m1.tier == LoadoutMatchTier::ExactRef && m1.resolvedRef == ItemRefHandle({10, 1}));
+
+    // Tier 2: itemRef changed (relog), exact guid+rarity+level+affixSig picks bag[1] (222) over bag[2] (333)
+    target.itemRef = {999, 9};
+    target.level = 40;
+    target.affixSig = ComputeBagItemAffixSignature(bag[1]);
+    auto m2 = MatchLoadoutItemInBag(target, bag.data(), bag.size(), used);
+    assert(m2.tier == LoadoutMatchTier::ExactRoll && m2.resolvedRef == ItemRefHandle({20, 2}));
+
+    // Tier 3: affixSig changed too -> fallback to highest level unclaimed item (bag[2] lv40 over bag[0] lv30)
+    used.push_back(m2.resolvedRef);
+    target.affixSig = 0xDEADBEEFULL;
+    auto m3 = MatchLoadoutItemInBag(target, bag.data(), bag.size(), used);
+    assert(m3.tier == LoadoutMatchTier::FallbackBestLv && m3.resolvedRef == ItemRefHandle({30, 3}));
+
+    // Missing item returns None
+    target.itemGuid = 777777777777777777LL;
+    auto m4 = MatchLoadoutItemInBag(target, bag.data(), bag.size(), used);
+    assert(m4.tier == LoadoutMatchTier::None);
+
+    // 3) Demo mode RequestApplyLoadout updates demoSnap cleanly.
+    TrainerEngine demoEngine;
+    demoEngine.SetDemoMode(true);
+    demoEngine.impl_->running.store(true);
+    demoEngine.impl_->TickDemoOnce();
+    const LiveSnapshot before = demoEngine.GetSnapshot();
+    assert(before.demoMode && before.loadoutsAvailable && before.worldRevision > 0);
+
+    LoadoutPreset alt = CaptureLoadoutFromSnapshot(before, L"暗影双匕", "shadow_dagger", true);
+    alt.boundClassId = 15; // Assassin
+    alt.activeHandIndex = 1;
+    alt.cores = {990001LL, 990002LL, 0LL, 0LL, 0LL, 0LL};
+    alt.utilityRunes = {880001LL, 0LL, 0LL, 0LL, 0LL, 0LL, 0LL, 0LL};
+    alt.classTraits = {770001LL, 770002LL, 0LL, 0LL, 0LL, 0LL};
+    // Swap RightHand1 (slot 9) to Braided Anelaces (bag index 8)
+    for (auto& eq : alt.equipment) {
+        if (eq.slot == 9) {
+            eq.empty = false;
+            eq.itemRef = before.bagItems[8].itemRef;
+            eq.itemGuid = before.bagItems[8].itemGuid;
+            eq.level = before.bagItems[8].level;
+            eq.rarity = before.bagItems[8].rarity;
+            eq.affixSig = ComputeBagItemAffixSignature(before.bagItems[8]);
+        }
+    }
+    assert(demoEngine.RequestApplyLoadout(before.worldRevision, alt));
+    demoEngine.impl_->TickDemoOnce();
+    const LiveSnapshot after = demoEngine.GetSnapshot();
+    assert(after.activeClassId == 15 && after.activeHandIndex == 1);
+    assert(after.equippedCores == alt.cores);
+    assert(after.utilityRunes == alt.utilityRunes);
+    assert(after.classTraits == alt.classTraits);
+    bool foundDaggerEquipped = false;
+    for (const auto& it : after.bagItems) {
+        if (it.itemGuid == before.bagItems[8].itemGuid && it.equipped && it.equipSlotIndex == 9) {
+            foundDaggerEquipped = true;
+        }
+    }
+    assert(foundDaggerEquipped);
+    demoEngine.impl_->running.store(false);
+    std::puts("PASS loadout_store atomic JSON, 3-tier bag fallback matching, and demo RequestApplyLoadout");
+}
+
+void checkDemo() {
+    nrfw::TrainerEngine engine;
+    engine.SetDemoMode(true);
+    auto& worker = *engine.impl_;
+    worker.running = true;
+    worker.TickDemoOnce();
+    const auto demo = engine.GetSnapshot();
+    assert(demo.demoMode && demo.writeAllowed && demo.realmWriteAllowed && demo.isSoloRealm);
+    assert(demo.bagRevision && demo.shortcutsRevision);
+    assert(!worker.proc.IsAttached());
+    assert(engine.RequestSetLevel(demo.worldRevision, 23));
+    assert(engine.SetLockHp(demo.worldRevision, true));
+    assert(engine.SetFreeUpgrades(demo.worldRevision, true));
+    assert(engine.RequestUnlockAllScribeRecipes(demo.worldRevision));
+    worker.TickDemoOnce();
+    const auto updated = engine.GetSnapshot();
+    assert(updated.level == 23 && updated.lockHp && updated.freeUpgrades);
+    assert(!updated.pendingToggleMask && !updated.unlockRecipesInFlight);
+    assert(!worker.proc.IsAttached());
+    engine.Stop();
+    std::puts("PASS demo controls and snapshot revisions work without a game session");
+}
+
 int main() {
+    CheckCoopTrace();
+    CheckSimBridgeRestockAndLoadoutStub();
+    CheckLoadoutStoreMatchingAndDemo();
+    std::make_unique<nrfw::EngineFixture>()->resolveTransientRetry();
+    std::make_unique<nrfw::EngineFixture>()->potentialAffixCapAndSockets();
+    std::make_unique<nrfw::EngineFixture>()->coreUnlockAndParry();
+    std::make_unique<nrfw::EngineFixture>()->pollFrameChanges();
+    std::make_unique<nrfw::EngineFixture>()->soloControls();
+    std::make_unique<nrfw::EngineFixture>()->accessModeOverrides();
+    std::make_unique<nrfw::EngineFixture>()->forgedItemIdentity();
+    checkDemo();
     std::make_unique<nrfw::EngineFixture>()->fourPlayers();
     std::make_unique<nrfw::EngineFixture>()->sharedHero();
     nrfw::EngineFixture fixture;

@@ -277,6 +277,11 @@ export function soundToggleToast(enabled) {
     : t('已关闭界面音效', 'UI sound effects muted');
 }
 
+export const exportLog = Object.freeze(['导出诊断日志', 'Export Log']);
+export const exportLogOk = Object.freeze(['诊断日志已导出', 'Diagnostic log exported']);
+export const exportLogCopied = Object.freeze(['诊断日志已复制到剪贴板', 'Diagnostic log copied to clipboard']);
+export const exportLogFail = Object.freeze(['导出诊断日志失败', 'Failed to export diagnostic log']);
+
 // ============================================================================
 // v0.4.0 Shared Constants & Helpers (Finley / Isola Sacra / QoL / World / Time)
 // ============================================================================
@@ -399,22 +404,6 @@ export const QOL_TOGGLE_DEFS = Object.freeze([
     hintEn: 'Bypass level & attribute equip checks',
   }),
   Object.freeze({
-    key: 'ignoreTraitReqs',
-    availKey: 'ignoreTraitReqsAvailable',
-    labelZh: '无视特质要求',
-    labelEn: 'Ignore Trait Reqs',
-    hintZh: '忽略武器/护甲特质激活门槛',
-    hintEn: 'Bypass trait unlock requirements',
-  }),
-  Object.freeze({
-    key: 'keepItemsOnDeath',
-    availKey: 'keepItemsOnDeathAvailable',
-    labelZh: '死亡不掉落',
-    labelEn: 'Keep Items on Death',
-    hintZh: '死亡时保留背包与战利品',
-    hintEn: 'Prevent losing items on death',
-  }),
-  Object.freeze({
     key: 'forceTornDrops',
     availKey: 'forceTornDropsAvailable',
     labelZh: '必掉撕裂材料',
@@ -474,4 +463,211 @@ export function finleyStateLabel(state) {
     case 3: return { zh: '在场 · 可交互', en: 'Active · Present', cls: 'badge-green' };
     default: return { zh: '状态未知', en: 'Unknown', cls: 'badge-muted' };
   }
+}
+
+// ============================================================================
+// Loadouts (Build Presets & One-Click Swap) Helpers
+// ============================================================================
+
+export function countNonZeroGuids(list) {
+  if (!Array.isArray(list)) return 0;
+  let count = 0;
+  for (const raw of list) {
+    if (raw === undefined || raw === null) continue;
+    const s = String(raw).trim();
+    if (s !== '' && s !== '0') count++;
+  }
+  return count;
+}
+
+export function loadoutHandLabel(index) {
+  const idx = Number(index);
+  if (!Number.isInteger(idx) || idx < 0 || idx > 2) return t('主手 —', 'Hand —');
+  return t(`主手 #${idx + 1}`, `Hand #${idx + 1}`);
+}
+
+export function loadoutCountsLabel(lo) {
+  const eq = Number(lo?.equipmentCount) || 0;
+  const core = Number(lo?.coreCount) || 0;
+  const rune = Number(lo?.runeCount) || 0;
+  const trait = Number(lo?.traitCount) || 0;
+  return t(
+    `装备 ${eq} · 核心 ${core} · 符文 ${rune} · 特质 ${trait}`,
+    `Gear ${eq} · Cores ${core} · Runes ${rune} · Traits ${trait}`
+  );
+}
+
+export function loadoutSwapState(snap, isSolo) {
+  if (!snap?.inWorld) {
+    return {
+      canSwap: false,
+      badgeCls: 'badge-muted',
+      badgeText: t('未入世界', 'Not In World'),
+      reason: t('进入游戏世界后可使用配装切换', 'Enter the game world to swap loadouts'),
+    };
+  }
+  if (!isSolo) {
+    return {
+      canSwap: false,
+      badgeCls: 'badge-amber',
+      badgeText: t('仅限单人王国', 'Solo Realm Only'),
+      reason: t('配装一键切换仅限单人本地王国（仍可查看与保存）', 'One-click swap requires a solo local realm (viewing & saving still available)'),
+    };
+  }
+  if (!snap.loadoutsAvailable) {
+    return {
+      canSwap: false,
+      badgeCls: 'badge-muted',
+      badgeText: t('未就绪', 'Unavailable'),
+      reason: t('配装切换未就绪（等待 SimBridge 或新版修改器）', 'Loadout swap not ready (waiting for SimBridge or updated trainer)'),
+    };
+  }
+  if (snap.inCombat) {
+    return {
+      canSwap: false,
+      badgeCls: 'badge-red',
+      badgeText: t('战斗中', 'In Combat'),
+      reason: t('战斗中不可切换配装，请脱战后再试（仍可保存当前配装）', 'Cannot swap loadouts in combat — leave combat first (saving still works)'),
+    };
+  }
+  return {
+    canSwap: true,
+    badgeCls: 'badge-green',
+    badgeText: t('可一键切换', 'Ready'),
+    reason: '',
+  };
+}
+
+export function formatLoadoutUpdatedAt(raw) {
+  if (!raw) return '';
+  const d = typeof raw === 'number'
+    ? new Date(raw > 1e12 ? raw : raw * 1000)
+    : new Date(String(raw));
+  if (Number.isNaN(d.getTime())) return '';
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+// ============================================================================
+// Gear Forge Studio Helpers
+// ============================================================================
+
+export const ENCH_GROUP_SPRITES = Object.freeze({
+  1: 'EnchantGroupA',
+  2: 'EnchantGroupB',
+  3: 'EnchantGroupC',
+  5: 'EnchantGroupE',
+  8: 'EnchantGroupH',
+  10: 'EnchantGroupJ',
+  11: 'EnchantGroupK',
+  12: 'EnchantGroupL',
+});
+
+export const ENCH_GROUP_LABELS = Object.freeze({
+  0: ['无互斥', 'No Group'],
+  1: ['A · 增伤', 'A · Offense'],
+  2: ['B · 专注', 'B · Focus'],
+  3: ['C · 耐力', 'C · Stamina'],
+  5: ['E · 元素', 'E · Elemental'],
+  8: ['H · 回复', 'H · Healing'],
+  9: ['I · 转化', 'I · Override'],
+  10: ['J · 移速', 'J · Speed'],
+  11: ['K · 暴击', 'K · Crit'],
+  12: ['L · 防御', 'L · Defense'],
+  20: ['T · 增益态', 'T · Boon'],
+  24: ['X · 专注上限', 'X · Max Focus'],
+  25: ['Y · 生命上限', 'Y · Max Health'],
+  26: ['Z · 耐力上限', 'Z · Max Stamina'],
+});
+
+export function enchantGroupLabel(groupId) {
+  const g = Number(groupId) || 0;
+  const pair = ENCH_GROUP_LABELS[g];
+  if (!pair) return _lang === 'en' ? `Group ${g}` : `组 ${g}`;
+  return _lang === 'en' ? pair[1] : pair[0];
+}
+
+export function enchantGroupSprite(groupId) {
+  return ENCH_GROUP_SPRITES[Number(groupId)] || 'EnchantGroupNone';
+}
+
+export const ARMOR_MATERIAL_LABELS = Object.freeze({
+  1: ['布甲', 'Cloth'],
+  2: ['皮甲', 'Leather'],
+  3: ['锁甲', 'Mesh'],
+  4: ['板甲', 'Plate'],
+});
+
+export function armorMaterialName(matType) {
+  const pair = ARMOR_MATERIAL_LABELS[Number(matType)];
+  if (!pair) return '';
+  return _lang === 'en' ? pair[1] : pair[0];
+}
+
+export const DAMAGE_SCHOOL_INFO = Object.freeze({
+  0: { zh: '物理', en: 'Physical', elemSprite: 'ElemPhysical', dmgSprite: 'DmgTypeSlash', color: '#CBC3B6' },
+  1: { zh: '流血', en: 'Bleed', elemSprite: 'ElemPhysical', dmgSprite: 'DmgTypeSlash', color: '#C95A5A' },
+  4: { zh: '火焰', en: 'Fire', elemSprite: 'ElemFire', dmgSprite: 'DmgTypeFire', color: '#E8834A' },
+  5: { zh: '冰霜', en: 'Cold', elemSprite: 'ElemCold', dmgSprite: 'DmgTypeCold', color: '#6FB4E6' },
+  6: { zh: '雷电', en: 'Lightning', elemSprite: 'ElemLightning', dmgSprite: 'DmgTypeLightning', color: '#D9C25B' },
+  7: { zh: '瘟疫', en: 'Plague', elemSprite: 'ElemPlague', dmgSprite: 'DmgTypePlague', color: '#B87FD6' },
+  9: { zh: '物理', en: 'Physical', elemSprite: 'ElemPhysical', dmgSprite: 'DmgTypeSlash', color: '#CBC3B6' },
+});
+
+export function damageSchoolInfo(school) {
+  return DAMAGE_SCHOOL_INFO[Number(school)] || DAMAGE_SCHOOL_INFO[9];
+}
+
+export function forgeRarityLabel(rarity) {
+  const r = Number(rarity);
+  if (r === 1) return _lang === 'en' ? 'Magical' : '魔法';
+  if (r === 2) return _lang === 'en' ? 'Plagued' : '瘟疫';
+  if (r === 3) return _lang === 'en' ? 'Unique' : '独特';
+  return _lang === 'en' ? 'Common' : '普通';
+}
+
+export const GEM_FAMILY_LABELS = Object.freeze({
+  Amethyst: ['紫水晶', 'Amethyst'],
+  BlackPearl: ['黑珍珠', 'Black Pearl'],
+  BloodStone: ['血石', 'Bloodstone'],
+  Diamond: ['钻石', 'Diamond'],
+  Dianite: ['蓝玉', 'Dianite'],
+  Emerald: ['翡翠', 'Emerald'],
+  Fang: ['兽牙', 'Fang'],
+  Feather: ['羽毛', 'Feather'],
+  Granite: ['花岗石', 'Granite'],
+  Jade: ['玉石', 'Jade'],
+  Jewel: ['宝石', 'Jewel'],
+  Marble: ['大理石', 'Marble'],
+  Meteorite: ['陨石', 'Meteorite'],
+  MoonStone: ['月光石', 'Moonstone'],
+  Quartz: ['石英', 'Quartz'],
+  Ruby: ['红宝石', 'Ruby'],
+  Sapphire: ['蓝宝石', 'Sapphire'],
+  ShieldEmblem: ['盾徽', 'Shield Emblem'],
+  Skull: ['头骨', 'Skull'],
+  Spike: ['金属钉', 'Spike'],
+  Topaz: ['黄玉', 'Topaz'],
+});
+
+export function gemFamilyName(familyKey, memberNamesZh = []) {
+  const key = String(familyKey || '').trim();
+  const pair = GEM_FAMILY_LABELS[key];
+  if (pair) return _lang === 'en' ? pair[1] : pair[0];
+  if (_lang === 'en') return key || 'Gem';
+  if (Array.isArray(memberNamesZh)) {
+    for (const raw of memberNamesZh) {
+      const s = String(raw || '').trim();
+      if (!s) continue;
+      const cleaned = s
+        .replace(/^(纯净|澄净|无瑕|完美|纯洁|精致|杂色|碎裂|小颗|小片)\s*/u, '')
+        .replace(/(碎片|[（(][小中大][）)])\s*$/u, '')
+        .trim();
+      if (cleaned) return cleaned;
+    }
+  }
+  return key || '宝石';
 }

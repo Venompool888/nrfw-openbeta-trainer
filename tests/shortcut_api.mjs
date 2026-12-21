@@ -49,6 +49,19 @@ try {
   ]);
   await assert.rejects(async () => api.triggerShortcut(row, 'bogus'));
   assert.equal(requests.length, 2);
+  // A vital update carries the live location even without the offer list.
+  const cell = { state: 1, liveStateResolved: true, activeSpotIndex: -1, offers: [] };
+  api._handleSnapshot({ ...ready, finley: cell });
+  for (let activeSpotIndex = 0; activeSpotIndex < 7; activeSpotIndex++) {
+    api._handleVitals({ worldRevision: 18, finley: { state: 2, liveStateResolved: true, activeSpotIndex } });
+    assert.equal(api.lastSnapshot.finley.activeSpotIndex, activeSpotIndex);
+    assert.equal(api.lastSnapshot.finley.state, 2);
+  }
+  api._handleVitals({ worldRevision: 18, finley: { state: 3, liveStateResolved: true, activeSpotIndex: -1 } });
+  assert.equal(api.lastSnapshot.finley.state, 3);
+  api._handleVitals({ worldRevision: 19, inWorld: true, finley: { state: 0, liveStateResolved: false } });
+  assert.equal(api.lastSnapshot.finley.activeSpotIndex, undefined);
+  assert.equal(api.lastSnapshot.finley.liveStateResolved, false);
   // A client may switch hosts while the radar is visible. The next connection
   // must acquire a fresh lease, even if the selected tab hasn't changed.
   const scans = [];

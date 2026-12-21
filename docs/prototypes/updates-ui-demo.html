@@ -1,0 +1,2631 @@
+<!DOCTYPE html>
+<!-- ============================================================================
+     Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+     NON-COMMERCIAL ATTRIBUTION LICENSE - 100% FREE / NOT FOR SALE.
+     Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+                        https://pan.quark.cn/s/1815c6081126
+     Free non-commercial sharing & derivative works are permitted ONLY if 100%
+     free with full MoonKnight / Venompool888 attribution preserved. Commercial
+     use, monetization, resale, paid bundling, or removing author attribution
+     (manually or via automated/AI tools) is strictly prohibited.
+     See LICENSE and NOTICE in the repository root.
+     ============================================================================ -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>检查更新与汉化升级原型对比 (方案 A / B / C) · NRFW Open Beta Trainer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+
+      /* Calm Sacrament Obsidian/Umber Tokens (from web/shared/tokens.css) */
+      --bg-window: #131211;
+      --bg-card: #1a1816;
+      --bg-card-elevated: #211e1b;
+      --bg-input: #141210;
+      --bg-subtle-strip: #171513;
+      --bg-row-hover: rgba(232, 224, 210, 0.03);
+
+      /* Ultra-subtle hairlines (no box-in-box cages) */
+      --border-subtle: rgba(232, 224, 210, 0.07);
+      --border-hover: rgba(232, 224, 210, 0.16);
+      --border-gold: rgba(207, 166, 91, 0.42);
+      --border-green: rgba(99, 173, 119, 0.34);
+
+      /* Burnished Brass & Ivory Text */
+      --accent-gold: #cfa65b;
+      --accent-gold-hover: #dfb96f;
+      --accent-gold-dim: #2b2317;
+      --text-primary: #e8e0d2;
+      --text-secondary: #a39889;
+      --text-muted-lift: #8a8072;
+      --text-dark: #14110d;
+
+      /* Semantic Status Only */
+      --status-connected: #63ad77;
+      --status-waiting: #d4a454;
+      --status-offline: #c25a5a;
+
+      /* Primary CTA */
+      --btn-bg: #23201c;
+      --btn-hover: #2e2923;
+      --btn-primary-gradient: linear-gradient(180deg, #c9a45a 0%, #9f7d3e 100%);
+      --btn-primary-gradient-hover: linear-gradient(180deg, #d7b268 0%, #ae8b49 100%);
+
+      /* Strictly 2 font families + tabular-nums */
+      --font-display: 'Palatino Linotype', 'Book Antiqua', Georgia, 'Microsoft YaHei UI', 'PingFang SC', serif;
+      --font-ui: 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, sans-serif;
+
+      /* Strict 3 body size tiers inside workspace (nothing < 13px) */
+      --text-heading: 1.05rem;
+      --text-body: 0.875rem;
+      --text-sm: 0.8125rem;
+
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 16px;
+      --radius-pill: 999px;
+
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --motion-fast: 150ms;
+      --motion-med: 220ms;
+
+      accent-color: var(--accent-gold);
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      font-size: 16px;
+      background-color: #0d0c0b;
+    }
+
+    body {
+      margin: 0;
+      padding: 18px 16px 36px;
+      min-height: 100dvh;
+      background:
+        radial-gradient(ellipse 1000px 440px at 50% -140px, rgba(207, 166, 91, 0.08), transparent 68%),
+        #0d0c0b;
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      font-size: var(--text-body);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    button,
+    input {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.45;
+    }
+
+    a {
+      color: var(--accent-gold);
+      text-decoration: none;
+    }
+
+    a:hover {
+      color: var(--accent-gold-hover);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    :where(button, a, input, summary, [tabindex]):focus-visible {
+      outline: 2px solid var(--accent-gold);
+      outline-offset: 2px;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* ==================== PROTOTYPE SANDBOX BAR (OUTSIDE WINDOW) ==================== */
+    .sandbox-wrap {
+      max-width: 1120px;
+      margin: 0 auto 16px;
+    }
+
+    .sandbox-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      padding: 10px 14px;
+      border-radius: var(--radius-md);
+      background: rgba(26, 24, 22, 0.9);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .sandbox-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .sandbox-label {
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .seg-control {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      max-width: 100%;
+      padding: 3px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      gap: 2px;
+    }
+
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      padding: 5px 11px;
+      border-radius: 6px;
+      white-space: nowrap;
+      transition: background-color var(--motion-fast) var(--ease-out),
+                  color var(--motion-fast) var(--ease-out);
+    }
+
+    .seg-btn:hover {
+      color: var(--text-primary);
+      background: rgba(232, 224, 210, 0.05);
+    }
+
+    .seg-btn[aria-pressed="true"] {
+      background: var(--accent-gold-dim);
+      color: var(--accent-gold-hover);
+      box-shadow: inset 0 0 0 1px rgba(207, 166, 91, 0.34);
+    }
+
+    .sandbox-reset {
+      border: 1px solid var(--border-subtle);
+      background: var(--btn-bg);
+      color: var(--text-primary);
+      font-size: var(--text-sm);
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+      transition: background-color var(--motion-fast) var(--ease-out),
+                  border-color var(--motion-fast) var(--ease-out);
+    }
+
+    .sandbox-reset:hover {
+      background: var(--btn-hover);
+      border-color: var(--border-hover);
+    }
+
+    .sandbox-takeaway {
+      margin: 8px 4px 0;
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    .sandbox-takeaway strong {
+      color: var(--accent-gold);
+      font-weight: 600;
+    }
+
+    /* ==================== TRAINER WINDOW SHELL ==================== */
+    .trainer-window {
+      position: relative;
+      max-width: 1120px;
+      margin: 0 auto;
+      background:
+        radial-gradient(ellipse 800px 260px at 50% -80px, rgba(207, 166, 91, 0.075), transparent 72%),
+        var(--bg-window);
+      border: 1px solid rgba(232, 224, 210, 0.11);
+      border-radius: var(--radius-lg);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Top Header */
+    .win-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 14px 22px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: rgba(20, 18, 16, 0.72);
+    }
+
+    .win-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-sigil {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: radial-gradient(circle at 35% 30%, #3a2f1d, #1b1713);
+      border: 1px solid rgba(207, 166, 91, 0.35);
+      display: grid;
+      place-items: center;
+      flex: none;
+      color: var(--accent-gold);
+    }
+
+    .brand-text {
+      min-width: 0;
+    }
+
+    .win-title {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: var(--text-heading);
+      font-weight: 700;
+      color: var(--text-primary);
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .win-subtitle {
+      font-size: var(--text-sm);
+      color: var(--text-muted-lift);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .win-status-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex: none;
+    }
+
+    .live-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      padding: 5px 12px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-subtle-strip);
+      border: 1px solid var(--border-subtle);
+      white-space: nowrap;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex: none;
+    }
+
+    .dot-green {
+      background: var(--status-connected);
+      box-shadow: 0 0 8px rgba(99, 173, 119, 0.5);
+    }
+
+    .dot-amber {
+      background: var(--status-waiting);
+      box-shadow: 0 0 8px rgba(212, 164, 84, 0.45);
+    }
+
+    .dot-red {
+      background: var(--status-offline);
+    }
+
+    .dot-muted {
+      background: var(--text-muted-lift);
+    }
+
+    /* 5-Tab Bar */
+    .tab-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 8px 22px 0;
+      border-bottom: 1px solid var(--border-subtle);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .tab-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .tab-item {
+      position: relative;
+      border: none;
+      background: transparent;
+      color: var(--text-muted-lift);
+      font-size: var(--text-body);
+      font-weight: 500;
+      padding: 9px 14px 11px;
+      white-space: nowrap;
+      border-bottom: 2px solid transparent;
+      transition: color var(--motion-fast) var(--ease-out);
+    }
+
+    .tab-item[aria-selected="false"] {
+      cursor: default;
+    }
+
+    .tab-item[aria-selected="true"] {
+      color: var(--accent-gold-hover);
+      font-weight: 600;
+      border-bottom-color: var(--accent-gold);
+    }
+
+    .tab-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent-gold);
+      margin-left: 6px;
+      vertical-align: middle;
+    }
+
+    /* Main Workspace */
+    .win-workspace {
+      padding: 22px 24px 24px;
+      min-height: 520px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* Shared Buttons & Controls */
+    .btn-primary,
+    a.btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid rgba(223, 185, 111, 0.35);
+      background: var(--btn-primary-gradient);
+      color: var(--text-dark);
+      font-size: var(--text-body);
+      font-weight: 700;
+      padding: 8px 18px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+      text-decoration: none;
+      transition: background var(--motion-fast) var(--ease-out),
+                  transform var(--motion-fast) var(--ease-out);
+    }
+
+    .btn-primary:hover:not(:disabled),
+    a.btn-primary:hover {
+      background: var(--btn-primary-gradient-hover);
+      color: var(--text-dark);
+      text-decoration: none;
+    }
+
+    .btn-primary:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn-quiet {
+      border: 1px solid var(--border-subtle);
+      background: var(--btn-bg);
+      color: var(--text-primary);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      padding: 7px 13px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+      transition: background-color var(--motion-fast) var(--ease-out),
+                  border-color var(--motion-fast) var(--ease-out);
+    }
+
+    .btn-quiet:hover:not(:disabled) {
+      background: var(--btn-hover);
+      border-color: var(--border-hover);
+    }
+
+    .btn-ghost-link {
+      border: none;
+      background: transparent;
+      color: var(--accent-gold);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      padding: 6px 4px;
+      white-space: nowrap;
+      transition: color var(--motion-fast) var(--ease-out);
+    }
+
+    .btn-ghost-link:hover:not(:disabled) {
+      color: var(--accent-gold-hover);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .btn-tonal-done {
+      border: 1px solid var(--border-green);
+      background: rgba(99, 173, 119, 0.12);
+      color: #8fd4a0;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      padding: 8px 16px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+      cursor: default;
+    }
+
+    /* Native <details> & <summary> Disclosure Styling */
+    details.disclosure {
+      margin-top: 4px;
+    }
+
+    details.disclosure > summary {
+      list-style: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      cursor: pointer;
+      padding: 3px 0;
+      user-select: none;
+      transition: color var(--motion-fast) var(--ease-out);
+    }
+
+    details.disclosure > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.disclosure > summary:hover {
+      color: var(--text-primary);
+    }
+
+    details.disclosure > summary::before {
+      content: "";
+      inline-size: 0.9em;
+      block-size: 0.9em;
+      flex: none;
+      background-color: currentColor;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='black' d='M4.2 5.6a.75.75 0 0 1 1.06 0L8 8.34l2.74-2.74a.75.75 0 1 1 1.06 1.06l-3.27 3.27a.75.75 0 0 1-1.06 0L4.2 6.66a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E") no-repeat center / contain;
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='black' d='M4.2 5.6a.75.75 0 0 1 1.06 0L8 8.34l2.74-2.74a.75.75 0 1 1 1.06 1.06l-3.27 3.27a.75.75 0 0 1-1.06 0L4.2 6.66a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E") no-repeat center / contain;
+      rotate: -90deg;
+    }
+
+    details.disclosure[open] > summary::before {
+      rotate: 0deg;
+    }
+
+    details.disclosure::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      contain: layout;
+    }
+
+    details.disclosure:not([open])::details-content {
+      block-size: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      details.disclosure > summary::before {
+        transition: rotate 0.2s var(--ease-out);
+      }
+
+      details.disclosure::details-content {
+        transition: block-size 0.26s var(--ease-out),
+                    content-visibility 0.26s var(--ease-out),
+                    display 0.26s var(--ease-out);
+        transition-behavior: allow-discrete;
+      }
+    }
+
+    .disclosure-body {
+      padding: 8px 0 4px 20px;
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      line-height: 1.6;
+    }
+
+    .changelog-list {
+      margin: 0;
+      padding-left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .sha-line {
+      margin-top: 6px;
+      font-size: var(--text-sm);
+      color: var(--text-muted-lift);
+      word-break: break-all;
+    }
+
+    /* Progress Bar (shown only while updating) */
+    .progress-block {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .progress-block[hidden] {
+      display: none;
+    }
+
+    .progress-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: var(--text-sm);
+      color: var(--text-primary);
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      border-radius: var(--radius-pill);
+      background: rgba(232, 224, 210, 0.08);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: var(--radius-pill);
+      background: linear-gradient(90deg, #a78240, #e1bd73);
+      transition: width 120ms linear;
+    }
+
+    .progress-fill.is-emerald {
+      background: linear-gradient(90deg, #4b8c5c, #79c48d);
+    }
+
+    /* Status Text Colors */
+    .status-ok {
+      color: #8fd4a0;
+      font-size: var(--text-sm);
+      font-weight: 500;
+    }
+
+    .status-warn {
+      color: #e8bd72;
+      font-size: var(--text-sm);
+      font-weight: 500;
+    }
+
+    .status-neutral {
+      color: var(--text-secondary);
+      font-size: var(--text-sm);
+    }
+
+    /* Shared Utility Controls (Game Dir / Companion / Diagnostics) */
+    .dir-input-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .input-well {
+      width: 100%;
+      min-width: 0;
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 7px 11px;
+      font-size: var(--text-sm);
+      color: var(--text-primary);
+      transition: border-color var(--motion-fast) var(--ease-out);
+    }
+
+    .dir-input-row > .input-well {
+      flex: 1 1 220px;
+      width: auto;
+    }
+
+    .input-well:focus {
+      outline: none;
+      border-color: var(--border-gold);
+    }
+
+    /* ==================== SCHEME A: SMART AUTO-ROUTE & FOCUS LIST ==================== */
+    .a-header-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .a-summary-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .a-heading {
+      margin: 0;
+      font-size: var(--text-heading);
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .a-subline {
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .a-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .a-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .a-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 18px;
+      align-items: start;
+      padding: 18px 6px;
+      border-bottom: 1px solid var(--border-subtle);
+      transition: background-color var(--motion-fast) var(--ease-out);
+    }
+
+    .a-row:hover {
+      background: var(--bg-row-hover);
+    }
+
+    .a-row-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .a-row-title-line {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .row-title {
+      margin: 0;
+      font-size: var(--text-heading);
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .ver-delta {
+      font-size: var(--text-body);
+      color: var(--accent-gold);
+      font-weight: 600;
+    }
+
+    .ver-current {
+      font-size: var(--text-body);
+      color: #8fd4a0;
+      font-weight: 600;
+    }
+
+    .row-meta {
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+    }
+
+    .a-row-actions {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+      padding-top: 2px;
+    }
+
+    .action-inline-links {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Secondary Drawer in Scheme A */
+    .a-drawer {
+      margin-top: 4px;
+      background: var(--bg-subtle-strip);
+      border-radius: var(--radius-md);
+      padding: 11px 16px;
+    }
+
+    .a-drawer > summary {
+      display: flex;
+      width: 100%;
+      font-size: var(--text-body);
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .a-drawer-grid {
+      padding-top: 14px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+      border-top: 1px solid var(--border-subtle);
+      margin-top: 10px;
+    }
+
+    .drawer-col {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .drawer-col-title {
+      margin: 0;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    /* Popover for Corner Quark Menu in Scheme A */
+    [popover].quark-popover {
+      margin: 0;
+      inset: auto;
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: min(440px, calc(100vw - 32px));
+      padding: 20px;
+      border-radius: var(--radius-md);
+      background: var(--bg-card-elevated);
+      border: 1px solid var(--border-gold);
+      color: var(--text-primary);
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72);
+    }
+
+    [popover].quark-popover::backdrop {
+      background: rgba(10, 9, 8, 0.6);
+      backdrop-filter: blur(2px);
+    }
+
+    .popover-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .popover-title {
+      margin: 0;
+      font-size: var(--text-heading);
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .popover-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .popover-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    /* ==================== SCHEME B: REMEMBERED CHANNEL + ASYMMETRIC SPLIT ==================== */
+    .b-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .b-title-block {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .b-channel-wrap {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .b-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 316px;
+      gap: 20px;
+      align-items: start;
+    }
+
+    .b-primary-stage {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .b-surface {
+      background: var(--bg-card);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      border: 1px solid var(--border-subtle);
+    }
+
+    .b-surface-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .b-bullets {
+      margin: 2px 0 0;
+      padding-left: 18px;
+      color: var(--text-secondary);
+      font-size: var(--text-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .b-surface-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .b-rail {
+      background: var(--bg-subtle-strip);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .b-rail-section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .b-rail-section:last-child {
+      padding-bottom: 0;
+      border-bottom: none;
+    }
+
+    .rail-heading {
+      margin: 0;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .rail-text {
+      margin: 0;
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+    }
+
+    .rail-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* ==================== SCHEME C: UNIFIED COMMAND DECK ==================== */
+    .c-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+      padding: 16px 20px;
+      border-radius: var(--radius-md);
+      background: linear-gradient(90deg, rgba(207, 166, 91, 0.12), rgba(26, 24, 22, 0.85));
+      border-left: 3px solid var(--accent-gold);
+    }
+
+    .c-banner.is-clean {
+      background: linear-gradient(90deg, rgba(99, 173, 119, 0.11), rgba(23, 21, 19, 0.8));
+      border-left-color: var(--status-connected);
+    }
+
+    .c-banner-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .c-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .c-table {
+      display: flex;
+      flex-direction: column;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .c-row {
+      padding: 16px 6px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: background-color var(--motion-fast) var(--ease-out);
+    }
+
+    .c-row:hover {
+      background: var(--bg-row-hover);
+    }
+
+    .c-row-cols {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr) auto;
+      gap: 16px;
+      align-items: center;
+    }
+
+    .c-col-name {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .c-col-ver {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .c-col-act {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    .c-utility-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle-strip);
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+    }
+
+    .c-util-path {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1 1 280px;
+    }
+
+    .c-path-text {
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 340px;
+    }
+
+    .c-util-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .c-quark-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: rgba(207, 166, 91, 0.06);
+      border: 1px solid rgba(207, 166, 91, 0.22);
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+    }
+
+    .c-quark-bar[hidden] {
+      display: none;
+    }
+
+    /* ==================== FOOTER & TOAST ==================== */
+    .win-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 11px 22px;
+      border-top: 1px solid var(--border-subtle);
+      background: rgba(18, 16, 14, 0.9);
+      font-size: var(--text-sm);
+      color: var(--text-muted-lift);
+    }
+
+    .toast-inline {
+      font-size: var(--text-sm);
+      color: var(--accent-gold);
+      min-height: 1.4em;
+    }
+
+    /* ==================== SELF-UPDATE RESTART OVERLAY ==================== */
+    .restart-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      background: rgba(19, 18, 17, 0.94);
+      backdrop-filter: blur(6px);
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+
+    .restart-overlay[hidden] {
+      display: none;
+    }
+
+    .restart-card {
+      max-width: 420px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .spinner-ring {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: 3px solid rgba(207, 166, 91, 0.2);
+      border-top-color: var(--accent-gold);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .spinner-ring {
+        animation: spinRing 0.85s linear infinite;
+      }
+      @keyframes spinRing {
+        to { transform: rotate(360deg); }
+      }
+    }
+
+    /* ==================== NATIVE <dialog> FOR version.dll UPDATE ==================== */
+    dialog#dllUpdateModal {
+      margin: auto;
+      padding: 0;
+      border: 1px solid var(--border-gold);
+      border-radius: var(--radius-md);
+      background: var(--bg-card-elevated);
+      color: var(--text-primary);
+      width: min(540px, calc(100vw - 32px));
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.78);
+    }
+
+    dialog#dllUpdateModal[open] {
+      display: flex;
+      flex-direction: column;
+    }
+
+    dialog#dllUpdateModal:modal {
+      overscroll-behavior: contain;
+    }
+
+    dialog#dllUpdateModal::backdrop {
+      overflow: hidden;
+      overscroll-behavior: contain;
+      background: rgba(10, 9, 8, 0.72);
+      backdrop-filter: blur(4px);
+    }
+
+    .modal-inner {
+      padding: 22px 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .modal-title {
+      margin: 0;
+      font-size: var(--text-heading);
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .modal-desc {
+      margin: 0;
+      font-size: var(--text-body);
+      color: var(--text-secondary);
+      line-height: 1.55;
+    }
+
+    .modal-status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 11px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-input);
+    }
+
+    .modal-status-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: var(--text-body);
+    }
+
+    .modal-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      padding-top: 6px;
+    }
+
+    /* ==================== RESPONSIVE BREAKPOINTS ==================== */
+    @media (max-width: 860px) {
+      .b-split {
+        grid-template-columns: 1fr;
+      }
+      .a-drawer-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 720px) {
+      body {
+        padding: 10px 10px 28px;
+      }
+      .sandbox-group {
+        width: 100%;
+      }
+      .seg-control {
+        width: 100%;
+      }
+      .seg-btn {
+        white-space: normal;
+        text-align: left;
+      }
+      .sandbox-takeaway {
+        overflow-wrap: anywhere;
+      }
+      .win-header {
+        padding: 12px 14px;
+        flex-wrap: wrap;
+      }
+      .live-indicator {
+        max-width: 100%;
+        white-space: normal;
+      }
+      .tab-bar {
+        padding: 6px 14px 4px;
+        flex-wrap: wrap;
+        gap: 2px 4px;
+      }
+      .tab-item {
+        padding: 7px 9px;
+        font-size: var(--text-sm);
+      }
+      .win-workspace {
+        padding: 16px 14px 18px;
+      }
+      .a-row {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .a-row-actions {
+        align-items: flex-start;
+        flex-direction: row;
+        flex-wrap: wrap;
+      }
+      .c-row-cols {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .c-col-act {
+        justify-content: flex-start;
+      }
+      .win-footer {
+        padding: 10px 14px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Prototype Sandbox Control Strip -->
+  <section class="sandbox-wrap" aria-label="交互原型控制台">
+    <div class="sandbox-bar">
+      <div class="sandbox-group">
+        <span class="sandbox-label">界面方案</span>
+        <div class="seg-control" id="schemeSwitcher" role="group" aria-label="切换设计方案">
+          <button type="button" class="seg-btn" data-scheme="A" aria-pressed="true">方案 A · 智能自动分流</button>
+          <button type="button" class="seg-btn" data-scheme="B" aria-pressed="false">方案 B · 渠道记忆双栏</button>
+          <button type="button" class="seg-btn" data-scheme="C" aria-pressed="false">方案 C · 极简启动器清单</button>
+        </div>
+      </div>
+
+      <div class="sandbox-group">
+        <span class="sandbox-label">网络</span>
+        <div class="seg-control" id="netSwitcher" role="group" aria-label="模拟网络环境">
+          <button type="button" class="seg-btn" data-net="github" aria-pressed="true">GitHub 可达</button>
+          <button type="button" class="seg-btn" data-net="domestic" aria-pressed="false">国内网络 (GitHub 超时)</button>
+        </div>
+      </div>
+
+      <div class="sandbox-group">
+        <span class="sandbox-label">游戏</span>
+        <div class="seg-control" id="gameSwitcher" role="group" aria-label="模拟游戏进程状态">
+          <button type="button" class="seg-btn" data-game="running" aria-pressed="true">运行中</button>
+          <button type="button" class="seg-btn" data-game="stopped" aria-pressed="false">未运行</button>
+        </div>
+      </div>
+
+      <div class="sandbox-group">
+        <span class="sandbox-label">汉化更新</span>
+        <div class="seg-control" id="zhKindSwitcher" role="group" aria-label="模拟汉化包更新类型">
+          <button type="button" class="seg-btn" data-zhkind="json" aria-pressed="true">仅词库 JSON</button>
+          <button type="button" class="seg-btn" data-zhkind="dll" aria-pressed="false">含 version.dll</button>
+          <button type="button" class="seg-btn" data-zhkind="none" aria-pressed="false">已是最新</button>
+        </div>
+      </div>
+
+      <button type="button" id="btnSandboxReset" class="sandbox-reset">重置演示</button>
+    </div>
+    <p id="sandboxTakeaway" class="sandbox-takeaway"></p>
+  </section>
+
+  <!-- Authentic Trainer Window Frame -->
+  <div class="trainer-window">
+    <header class="win-header">
+      <div class="win-brand">
+        <div class="brand-sigil" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l3 5 5 4-5 4-3 5-3-5-5-4 5-4 3-5z"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1 class="win-title">恶意不息 Open Beta 修改器</h1>
+          <div class="win-subtitle tabular">
+            <span id="winHeaderVer">当前版本 v0.3.9</span>
+            <span>·</span>
+            <span>LAN Web Studio</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="win-status-group">
+        <div id="winGameIndicator" class="live-indicator" aria-live="polite">
+          <span class="dot dot-green" id="winGameDot"></span>
+          <span id="winGameLabel">游戏运行中 (NoRestForTheWicked.exe)</span>
+        </div>
+      </div>
+    </header>
+
+    <nav class="tab-bar" role="tablist" aria-label="修改器主功能页签">
+      <button type="button" class="tab-item" role="tab" aria-selected="false">核心与职业</button>
+      <button type="button" class="tab-item" role="tab" aria-selected="false">芬利与世界</button>
+      <button type="button" class="tab-item" role="tab" aria-selected="false">物品与锻造</button>
+      <button type="button" class="tab-item" role="tab" aria-selected="false">捷径与雷达</button>
+      <button type="button" class="tab-item" role="tab" aria-selected="true" id="navTabUpdates">
+        <span>检查更新</span><span class="tab-dot" id="navUpdateDot" aria-hidden="true"></span>
+      </button>
+    </nav>
+
+    <main id="workspaceHost" class="win-workspace" aria-live="polite"></main>
+
+    <footer class="win-footer">
+      <span>MoonKnight (Venompool888 / venompool) · 永久免费开源 · 严禁倒卖或商业捆绑</span>
+      <span id="toastInline" class="toast-inline" role="status" aria-live="polite"></span>
+    </footer>
+
+    <!-- Simulated Self-Update Restart Overlay -->
+    <div id="restartOverlay" class="restart-overlay" hidden>
+      <div class="restart-card">
+        <div class="spinner-ring" aria-hidden="true"></div>
+        <h2 class="row-title" id="restartTitle">修改器已自动关闭，正在启动新版 v0.4.0…</h2>
+        <p class="status-neutral" id="restartSub">已校验 SHA-256 签名并替换 NRFW_OpenBeta_Trainer_v0.4.0.exe</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scheme A Quark Popover (light-dismiss native popover) -->
+  <div id="quarkPopover" class="quark-popover" popover>
+    <div class="popover-head">
+      <h2 class="popover-title">国内备用：官方夸克网盘（免提取码）</h2>
+      <button type="button" class="btn-quiet" popovertarget="quarkPopover" popovertargetaction="hide">关闭</button>
+    </div>
+    <p class="status-neutral" style="margin: 0;">所有正式版修改器与汉化包均同步存档于永久分享链接，无需提取码。</p>
+    <div class="popover-list">
+      <div class="popover-item">
+        <div>
+          <div style="font-weight: 600;">修改器与安卓伴侣</div>
+          <div class="status-neutral tabular">NRFW_OpenBeta_Trainer_v0.4.0.exe</div>
+        </div>
+        <div class="action-inline-links">
+          <button type="button" class="btn-quiet" data-copy-link="trainer">复制链接</button>
+          <a class="btn-primary" style="padding: 6px 12px; font-size: var(--text-sm);" href="https://pan.quark.cn/s/1815c6081126" target="_blank" rel="noopener noreferrer" data-quark-open="trainer">打开网盘</a>
+        </div>
+      </div>
+      <div class="popover-item">
+        <div>
+          <div style="font-weight: 600;">nrfw_zh 汉化包</div>
+          <div class="status-neutral tabular">version.dll + runtime_patch_delta.json</div>
+        </div>
+        <div class="action-inline-links">
+          <button type="button" class="btn-quiet" data-copy-link="zh">复制链接</button>
+          <a class="btn-primary" style="padding: 6px 12px; font-size: var(--text-sm);" href="https://pan.quark.cn/s/41f4b68413eb" target="_blank" rel="noopener noreferrer" data-quark-open="zh">打开网盘</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Native Modal <dialog> for version.dll Close-Game Update Flow -->
+  <dialog id="dllUpdateModal" closedby="any" aria-labelledby="dllModalTitle">
+    <div class="modal-inner">
+      <div class="modal-head">
+        <h2 id="dllModalTitle" class="modal-title">更新核心文件 version.dll</h2>
+        <button type="button" id="btnDllCloseX" class="btn-quiet" aria-label="关闭窗口">关闭</button>
+      </div>
+
+      <p id="dllModalDesc" class="modal-desc">
+        本次汉化更新包含核心注入模块 version.dll。由于游戏进程正在占用该文件，请先退出《恶意不息》，再点击「继续更新」完成替换。
+      </p>
+
+      <div id="dllStatusRow" class="modal-status-row">
+        <span class="modal-status-label">
+          <span class="dot dot-amber" id="dllGameDot"></span>
+          <span id="dllGameStateText">检测到游戏正在运行 (NoRestForTheWicked.exe)</span>
+        </span>
+        <button type="button" id="btnSimCloseGame" class="btn-quiet">模拟关闭游戏</button>
+      </div>
+
+      <div id="dllProgBlock" class="progress-block" hidden>
+        <div class="progress-head">
+          <span id="dllProgStage">正在连接 GitHub Release…</span>
+          <span id="dllProgPct" class="tabular">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="dllProgFill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" id="btnDllCancel" class="btn-quiet" autofocus>取消</button>
+        <button type="button" id="btnDllContinue" class="btn-primary" disabled>继续更新</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const LINKS = {
+        githubRepo: 'https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest',
+        zhGithub: 'https://github.com/Venompool888/nrfw_zh/releases/latest',
+        quarkTrainer: 'https://pan.quark.cn/s/1815c6081126',
+        quarkZh: 'https://pan.quark.cn/s/41f4b68413eb'
+      };
+
+      const TAKEAWAYS = {
+        A: '方案 A（智能自动分流）：不打扰海外或直连玩家，默认直接热更新，把夸克网盘收在角落；GitHub 不通时自动切换为国内网盘引导。目录、伴侣、诊断默认折叠在最底部。',
+        B: '方案 B（渠道记忆双栏）：在右上角明确提供「自动 / GitHub / 夸克网盘」并记住选择，适合常年切换或固定走国内网盘的玩家；左侧专注升级，右侧静音放置路径与工具。',
+        C: '方案 C（极简启动器清单）：借鉴 Steam 与系统更新列表，完全去掉卡片边框，用单行列表与动态顶部横幅突出重点；国内加速通道以轻提示条驻留在最下方，不通时自动置顶。'
+      };
+
+      const state = {
+        scheme: 'A',
+        networkMode: 'github',   // 'github' | 'domestic'
+        bChannelPref: 'auto',    // 'auto' | 'github' | 'quark'
+        gameRunning: true,
+        zhPresetKind: 'json',    // 'json' | 'dll' | 'none'
+        gameDir: 'D:\\SteamLibrary\\steamapps\\common\\NoRestForTheWicked',
+        lanPort: '51824',
+        cNoticeDismissed: false,
+        trainer: {
+          localVer: '0.3.9',
+          remoteVer: '0.4.0',
+          status: 'available',   // 'available' | 'checking' | 'updating' | 'uptodate'
+          progress: 0,
+          stage: '',
+          pkgName: 'NRFW_OpenBeta_Trainer_v0.4.0.exe',
+          pkgSize: '4.82 MB',
+          sha256: '8f3a9d2c71e04b51a9427c3d10f9a21b4e65c87190ab3c2d81e4f05216a3c91e',
+          notes: [
+            '新增 GitHub Release 真正安装包直连下载、SHA-256 校验与自动关闭重启',
+            '新增汉化包词库 JSON 游戏内进度条热更新（更新后自动发送 F9 热重载）',
+            '优化 24 职业领悟切换稳定性与局域网 Web Studio 同步速度'
+          ]
+        },
+        zh: {
+          localVer: '0.3.11',
+          remoteVer: '0.3.12',
+          kind: 'json',          // 'json' | 'dll' | 'none'
+          status: 'available',
+          progress: 0,
+          stage: '',
+          completionNote: '',
+          sha256Json: '4b92e1a08c73f2d56e91b8a42c0178f3e59d204a6c118b7e340f2d98c12a5e03',
+          sha256Dll: 'd27c84f1903a5e6b1c8274d09f3e61a8b542c90177e83a2d4f901b5c82e74a19'
+        },
+        dllModal: {
+          phase: 'wait',         // 'wait' | 'updating' | 'done'
+          progress: 0,
+          stage: ''
+        }
+      };
+
+      const timers = new Set();
+      let toastTimeout = null;
+
+      function clearAllTimers() {
+        for (const id of timers) {
+          clearInterval(id);
+          clearTimeout(id);
+        }
+        timers.clear();
+      }
+
+      function showToast(msg) {
+        const el = document.getElementById('toastInline');
+        el.textContent = msg;
+        if (toastTimeout) clearTimeout(toastTimeout);
+        toastTimeout = setTimeout(() => {
+          el.textContent = '';
+        }, 4200);
+      }
+
+      function effectiveChannel() {
+        if (state.scheme === 'B') {
+          if (state.bChannelPref === 'github') return 'github';
+          if (state.bChannelPref === 'quark') return 'quark';
+        }
+        return state.networkMode === 'domestic' ? 'quark' : 'github';
+      }
+
+      function zhPkgMeta() {
+        if (state.zh.kind === 'dll') {
+          return {
+            pkgName: 'version.dll + runtime_patch_delta.json',
+            pkgSize: '1.42 MB',
+            sha: state.zh.sha256Dll,
+            modeHint: state.gameRunning
+              ? '含核心 version.dll，需先关闭游戏再替换'
+              : '含核心 version.dll（游戏未运行，可直接更新）',
+            notes: [
+              '更新核心注入模块 version.dll：修复新版本字体回退与长文本换行截断',
+              '同步升级 runtime_patch_delta.json 至 v0.3.12（新增 DLC 装备词缀译名）'
+            ]
+          };
+        }
+        return {
+          pkgName: 'runtime_patch_delta.json',
+          pkgSize: '186 KB',
+          sha: state.zh.sha256Json,
+          modeHint: '仅词库 JSON，支持游戏中进度条直接热更新与自动 F9 重载',
+          notes: [
+            '补全最新补丁新增词缀、商人界面与达诺斯建造描述翻译（+148 条）',
+            '无需退出游戏，写入目录后自动触发 F9 游戏内热重载'
+          ]
+        };
+      }
+
+      function countPendingUpdates() {
+        let count = 0;
+        if (state.trainer.status !== 'uptodate') count += 1;
+        if (state.zh.status !== 'uptodate' && state.zh.kind !== 'none') count += 1;
+        return count;
+      }
+
+      function syncWindowChrome() {
+        const hdrVer = document.getElementById('winHeaderVer');
+        hdrVer.textContent = '当前版本 v' + state.trainer.localVer;
+
+        const gameDot = document.getElementById('winGameDot');
+        const gameLabel = document.getElementById('winGameLabel');
+        if (state.gameRunning) {
+          gameDot.className = 'dot dot-green';
+          gameLabel.textContent = '游戏运行中 (NoRestForTheWicked.exe)';
+        } else {
+          gameDot.className = 'dot dot-muted';
+          gameLabel.textContent = '游戏未运行';
+        }
+
+        const pending = countPendingUpdates();
+        document.getElementById('navUpdateDot').hidden = pending === 0;
+
+        // Sync sandbox buttons
+        for (const btn of document.querySelectorAll('#schemeSwitcher .seg-btn')) {
+          btn.setAttribute('aria-pressed', String(btn.dataset.scheme === state.scheme));
+        }
+        for (const btn of document.querySelectorAll('#netSwitcher .seg-btn')) {
+          btn.setAttribute('aria-pressed', String(btn.dataset.net === state.networkMode));
+        }
+        for (const btn of document.querySelectorAll('#gameSwitcher .seg-btn')) {
+          const isMatch = (btn.dataset.game === 'running') === state.gameRunning;
+          btn.setAttribute('aria-pressed', String(isMatch));
+        }
+        for (const btn of document.querySelectorAll('#zhKindSwitcher .seg-btn')) {
+          btn.setAttribute('aria-pressed', String(btn.dataset.zhkind === state.zhPresetKind));
+        }
+
+        const takeaway = document.getElementById('sandboxTakeaway');
+        takeaway.innerHTML = '<strong>设计要点：</strong>' + TAKEAWAYS[state.scheme].replace(/^方案 [A-C]（[^）]+）：/, '');
+      }
+
+      function renderDetailsChangelog(notes, sha, idKey) {
+        const items = notes.map((n) => `<li>${n}</li>`).join('');
+        return `
+          <details class="disclosure" data-detail-key="${idKey}">
+            <summary>查看更新说明与校验信息</summary>
+            <div class="disclosure-body">
+              <ul class="changelog-list">${items}</ul>
+              <div class="sha-line tabular">SHA-256: ${sha}</div>
+            </div>
+          </details>
+        `;
+      }
+
+      function renderProgressBlock(itemKey, status, progress, stage, isEmerald) {
+        const isHidden = status !== 'updating';
+        return `
+          <div class="progress-block" data-prog-block="${itemKey}" ${isHidden ? 'hidden' : ''}>
+            <div class="progress-head">
+              <span data-prog-stage="${itemKey}">${stage || '准备更新…'}</span>
+              <span class="tabular" data-prog-pct="${itemKey}">${progress}%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill ${isEmerald ? 'is-emerald' : ''}" data-prog-fill="${itemKey}" style="width: ${progress}%"></div>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderTrainerActionHtml(channel) {
+        const tr = state.trainer;
+        if (tr.status === 'uptodate') {
+          return `<button type="button" class="btn-tonal-done" disabled>已是最新版</button>`;
+        }
+        if (tr.status === 'updating') {
+          return `<button type="button" class="btn-quiet" disabled>更新中…</button>`;
+        }
+        if (tr.status === 'checking') {
+          return `<button type="button" class="btn-quiet" disabled>检测中…</button>`;
+        }
+        if (channel === 'quark') {
+          return `
+            <a class="btn-primary" href="${LINKS.quarkTrainer}" target="_blank" rel="noopener noreferrer" data-action="quark-trainer">前往夸克网盘下载</a>
+            <div class="action-inline-links">
+              <button type="button" class="btn-ghost-link" data-copy-link="trainer">复制网盘链接</button>
+              <button type="button" class="btn-ghost-link" data-action="retry-github">重试 GitHub</button>
+            </div>
+          `;
+        }
+        return `<button type="button" class="btn-primary" data-action="update-trainer">更新并重启</button>`;
+      }
+
+      function renderZhActionHtml(channel) {
+        const zh = state.zh;
+        if (zh.status === 'uptodate' || zh.kind === 'none') {
+          return `
+            <button type="button" class="btn-tonal-done" disabled>已是最新版</button>
+            <button type="button" class="btn-ghost-link" data-action="hot-reload">F9 手动热重载</button>
+          `;
+        }
+        if (zh.status === 'updating') {
+          return `<button type="button" class="btn-quiet" disabled>正在更新…</button>`;
+        }
+        if (zh.status === 'checking') {
+          return `<button type="button" class="btn-quiet" disabled>检测中…</button>`;
+        }
+        if (channel === 'quark') {
+          return `
+            <a class="btn-primary" href="${LINKS.quarkZh}" target="_blank" rel="noopener noreferrer" data-action="quark-zh">前往夸克网盘下载</a>
+            <div class="action-inline-links">
+              <button type="button" class="btn-ghost-link" data-copy-link="zh">复制网盘链接</button>
+              <button type="button" class="btn-ghost-link" data-action="hot-reload">F9 热重载</button>
+            </div>
+          `;
+        }
+        const label = zh.kind === 'dll' ? '更新汉化包' : '立即热更新';
+        return `
+          <button type="button" class="btn-primary" data-action="update-zh">${label}</button>
+          <button type="button" class="btn-ghost-link" data-action="hot-reload">F9 热重载</button>
+        `;
+      }
+
+      /* -------------------- SCHEME A RENDER -------------------- */
+      function renderSchemeA() {
+        const ch = effectiveChannel();
+        const pending = countPendingUpdates();
+        const tr = state.trainer;
+        const zh = state.zh;
+        const zhMeta = zhPkgMeta();
+
+        let summaryHeading = '';
+        let summarySub = '';
+        if (ch === 'quark') {
+          summaryHeading = pending > 0
+            ? `检测到 ${pending} 项可更新版本，已切换国内夸克通道`
+            : '当前已切换至国内夸克通道';
+          summarySub = 'GitHub 直连超时，以下提供免提取码官方夸克永久网盘入口';
+        } else if (pending > 0) {
+          summaryHeading = `发现 ${pending} 项更新`;
+          summarySub = 'GitHub 直连就绪 · 汉化词库支持游戏内热重载';
+        } else {
+          summaryHeading = '全部组件均为最新版';
+          summarySub = `修改器 v${tr.localVer} · 汉化包 v${zh.localVer}`;
+        }
+
+        const trVerHtml = tr.status === 'uptodate'
+          ? `<span class="ver-current tabular">v${tr.localVer} · 已是最新版</span>`
+          : `<span class="ver-delta tabular">v${tr.localVer} → v${tr.remoteVer}</span>`;
+
+        const zhVerHtml = (zh.status === 'uptodate' || zh.kind === 'none')
+          ? `<span class="ver-current tabular">v${zh.localVer} · 已是最新版</span>`
+          : `<span class="ver-delta tabular">v${zh.localVer} → v${zh.remoteVer}</span>`;
+
+        const zhModeClass = zh.kind === 'dll' && zh.status !== 'uptodate' && state.gameRunning ? 'status-warn' : (zh.status === 'uptodate' ? 'status-ok' : 'status-neutral');
+        const zhModeText = zh.status === 'uptodate'
+          ? (zh.completionNote || '已与最新汉化版本同步')
+          : (zh.kind === 'none' ? '当前已安装最新词库与核心文件' : zhMeta.modeHint);
+
+        return `
+          <div class="a-header-strip">
+            <div class="a-summary-wrap">
+              <h2 class="a-heading">${summaryHeading}</h2>
+              <div class="a-subline">
+                <span class="dot ${ch === 'github' ? 'dot-green' : 'dot-amber'}"></span>
+                <span>${summarySub}</span>
+              </div>
+            </div>
+            <div class="a-header-actions">
+              <button type="button" class="btn-ghost-link" popovertarget="quarkPopover">国内备用：夸克网盘</button>
+              <button type="button" class="btn-quiet" data-action="check-all">重新检测</button>
+            </div>
+          </div>
+
+          <div class="a-list">
+            <article class="a-row">
+              <div class="a-row-main">
+                <div class="a-row-title-line">
+                  <h3 class="row-title">修改器本体</h3>
+                  ${trVerHtml}
+                </div>
+                <div class="row-meta tabular">
+                  <span>${tr.pkgName}</span>
+                  <span>·</span>
+                  <span>${tr.pkgSize}</span>
+                  <span>·</span>
+                  <span>${tr.status === 'uptodate' ? '已完成自动重启并更新至最新' : '点击后下载真正安装包，自动关闭并重启为新版'}</span>
+                </div>
+                ${renderProgressBlock('trainer', tr.status, tr.progress, tr.stage, false)}
+                ${renderDetailsChangelog(tr.notes, tr.sha256, 'a-trainer-notes')}
+              </div>
+              <div class="a-row-actions">
+                ${renderTrainerActionHtml(ch)}
+              </div>
+            </article>
+
+            <article class="a-row">
+              <div class="a-row-main">
+                <div class="a-row-title-line">
+                  <h3 class="row-title">nrfw_zh 汉化包</h3>
+                  ${zhVerHtml}
+                </div>
+                <div class="row-meta tabular">
+                  <span>${zhMeta.pkgName}</span>
+                  <span>·</span>
+                  <span>${zhMeta.pkgSize}</span>
+                  <span>·</span>
+                  <span class="${zhModeClass}">${zhModeText}</span>
+                </div>
+                ${renderProgressBlock('zh', zh.status, zh.progress, zh.stage, zh.kind === 'json')}
+                ${renderDetailsChangelog(zhMeta.notes, zhMeta.sha, 'a-zh-notes')}
+              </div>
+              <div class="a-row-actions">
+                ${renderZhActionHtml(ch)}
+              </div>
+            </article>
+          </div>
+
+          <details class="disclosure a-drawer" data-detail-key="a-tools">
+            <summary>次要设置与维护工具（游戏目录 · 局域网伴侣 · 诊断与权限）</summary>
+            <div class="a-drawer-grid">
+              <div class="drawer-col">
+                <h4 class="drawer-col-title">游戏根目录</h4>
+                <div class="dir-input-row">
+                  <input type="text" class="input-well tabular" id="inputGameDir" value="${escapeHtml(state.gameDir)}" aria-label="游戏根目录路径" />
+                  <button type="button" class="btn-quiet" data-action="save-dir">保存</button>
+                </div>
+              </div>
+              <div class="drawer-col">
+                <h4 class="drawer-col-title">局域网 Web 与手机伴侣</h4>
+                <div class="status-neutral tabular">监听端口 ${state.lanPort} · 局域网访问正常</div>
+                <div class="rail-actions">
+                  <button type="button" class="btn-quiet" data-action="open-web">打开 Web 控制台</button>
+                  <button type="button" class="btn-quiet" data-action="config-pin">设置 PIN</button>
+                </div>
+              </div>
+              <div class="drawer-col">
+                <h4 class="drawer-col-title">故障排查与权限</h4>
+                <div class="status-neutral">仅在附加游戏进程受限时使用</div>
+                <div class="rail-actions">
+                  <button type="button" class="btn-quiet" data-action="copy-diag">复制诊断信息</button>
+                  <button type="button" class="btn-quiet" data-action="restart-admin">以管理员重启</button>
+                </div>
+              </div>
+            </div>
+          </details>
+        `;
+      }
+
+      /* -------------------- SCHEME B RENDER -------------------- */
+      function renderSchemeB() {
+        const ch = effectiveChannel();
+        const tr = state.trainer;
+        const zh = state.zh;
+        const zhMeta = zhPkgMeta();
+
+        const prefNotice = state.bChannelPref === 'auto'
+          ? (state.networkMode === 'domestic' ? '自动探测为国内网络，已切换夸克网盘' : '自动探测 GitHub 连通，已记住偏好')
+          : (state.bChannelPref === 'quark' ? '已记住偏好：国内网盘（免提取码）' : '已记住偏好：海外 GitHub 直连');
+
+        const trVerHtml = tr.status === 'uptodate'
+          ? `<span class="ver-current tabular">v${tr.localVer} · 已是最新版</span>`
+          : `<span class="ver-delta tabular">v${tr.localVer} → v${tr.remoteVer}</span>`;
+
+        const zhVerHtml = (zh.status === 'uptodate' || zh.kind === 'none')
+          ? `<span class="ver-current tabular">v${zh.localVer} · 已是最新版</span>`
+          : `<span class="ver-delta tabular">v${zh.localVer} → v${zh.remoteVer}</span>`;
+
+        const zhSubtitle = zh.status === 'uptodate'
+          ? (zh.completionNote || '当前汉化包已是最新版')
+          : (zh.kind === 'none' ? '本地版本与远程一致' : zhMeta.modeHint);
+
+        return `
+          <div class="b-topbar">
+            <div class="b-title-block">
+              <h2 class="a-heading">软件与汉化更新</h2>
+              <span class="status-neutral">${prefNotice}</span>
+            </div>
+            <div class="b-channel-wrap">
+              <div class="seg-control" role="group" aria-label="下载渠道偏好">
+                <button type="button" class="seg-btn" data-bpref="auto" aria-pressed="${state.bChannelPref === 'auto'}">自动</button>
+                <button type="button" class="seg-btn" data-bpref="github" aria-pressed="${state.bChannelPref === 'github'}">海外直连 (GitHub)</button>
+                <button type="button" class="seg-btn" data-bpref="quark" aria-pressed="${state.bChannelPref === 'quark'}">国内网盘 (夸克)</button>
+              </div>
+              <button type="button" class="btn-quiet" data-action="check-all">重新检测</button>
+            </div>
+          </div>
+
+          <div class="b-split">
+            <div class="b-primary-stage">
+              <section class="b-surface" aria-label="修改器本体更新">
+                <div class="b-surface-head">
+                  <div>
+                    <div class="a-row-title-line">
+                      <h3 class="row-title">修改器本体</h3>
+                      ${trVerHtml}
+                    </div>
+                    <div class="row-meta tabular" style="margin-top: 4px;">
+                      <span>${tr.pkgName}</span>
+                      <span>·</span>
+                      <span>${tr.pkgSize}</span>
+                    </div>
+                  </div>
+                  <div class="a-row-actions">
+                    ${renderTrainerActionHtml(ch)}
+                  </div>
+                </div>
+                <ul class="b-bullets">
+                  <li>${tr.notes[0]}</li>
+                  <li>${tr.notes[1]}</li>
+                </ul>
+                ${renderProgressBlock('trainer', tr.status, tr.progress, tr.stage, false)}
+                <div class="b-surface-foot">
+                  <span class="status-neutral tabular">SHA-256: ${tr.sha256.slice(0, 16)}…${tr.sha256.slice(-8)}</span>
+                  <a href="${LINKS.githubRepo}" target="_blank" rel="noopener noreferrer" style="font-size: var(--text-sm);">查看 GitHub Release 页面</a>
+                </div>
+              </section>
+
+              <section class="b-surface" aria-label="汉化包更新">
+                <div class="b-surface-head">
+                  <div>
+                    <div class="a-row-title-line">
+                      <h3 class="row-title">nrfw_zh 汉化包</h3>
+                      ${zhVerHtml}
+                    </div>
+                    <div class="row-meta tabular" style="margin-top: 4px;">
+                      <span>${zhMeta.pkgName}</span>
+                      <span>·</span>
+                      <span>${zhMeta.pkgSize}</span>
+                    </div>
+                  </div>
+                  <div class="a-row-actions">
+                    ${renderZhActionHtml(ch)}
+                  </div>
+                </div>
+                <div class="${zh.kind === 'dll' && zh.status !== 'uptodate' && state.gameRunning ? 'status-warn' : (zh.status === 'uptodate' ? 'status-ok' : 'status-neutral')}">
+                  ${zhSubtitle}
+                </div>
+                <ul class="b-bullets">
+                  <li>${zhMeta.notes[0]}</li>
+                  <li>${zhMeta.notes[1]}</li>
+                </ul>
+                ${renderProgressBlock('zh', zh.status, zh.progress, zh.stage, zh.kind === 'json')}
+                <div class="b-surface-foot">
+                  <span class="status-neutral tabular">SHA-256: ${zhMeta.sha.slice(0, 16)}…${zhMeta.sha.slice(-8)}</span>
+                  <a href="${LINKS.zhGithub}" target="_blank" rel="noopener noreferrer" style="font-size: var(--text-sm);">汉化发布说明</a>
+                </div>
+              </section>
+            </div>
+
+            <aside class="b-rail" aria-label="次要配置与工具">
+              <div class="b-rail-section">
+                <h3 class="rail-heading">游戏根目录</h3>
+                <input type="text" class="input-well tabular" id="inputGameDir" value="${escapeHtml(state.gameDir)}" aria-label="游戏根目录路径" />
+                <div class="rail-actions">
+                  <button type="button" class="btn-quiet" data-action="save-dir">保存目录</button>
+                  <button type="button" class="btn-ghost-link" data-action="auto-dir">自动检测</button>
+                </div>
+              </div>
+
+              <div class="b-rail-section">
+                <h3 class="rail-heading">局域网 Web 与手机伴侣</h3>
+                <p class="rail-text tabular">动态端口 ${state.lanPort} · 局域网已就绪</p>
+                <div class="rail-actions">
+                  <button type="button" class="btn-quiet" data-action="open-web">打开网页端</button>
+                  <button type="button" class="btn-quiet" data-action="config-pin">设置 PIN</button>
+                </div>
+              </div>
+
+              <div class="b-rail-section">
+                <h3 class="rail-heading">诊断与权限</h3>
+                <p class="rail-text">如遇权限受阻可尝试提升进程权限。</p>
+                <div class="rail-actions">
+                  <button type="button" class="btn-quiet" data-action="copy-diag">复制诊断信息</button>
+                  <button type="button" class="btn-quiet" data-action="restart-admin">管理员重启</button>
+                </div>
+              </div>
+            </aside>
+          </div>
+        `;
+      }
+
+      /* -------------------- SCHEME C RENDER -------------------- */
+      function renderSchemeC() {
+        const ch = effectiveChannel();
+        const pending = countPendingUpdates();
+        const tr = state.trainer;
+        const zh = state.zh;
+        const zhMeta = zhPkgMeta();
+
+        let bannerClass = 'c-banner';
+        let bannerTitle = '';
+        let bannerSub = '';
+        let bannerActionHtml = '';
+
+        if (ch === 'quark') {
+          bannerTitle = '当前处于国内网络模式，已自动置顶夸克网盘极速通道';
+          bannerSub = '官方永久分享免提取码，包含最新版修改器与 nrfw_zh 汉化包';
+          bannerActionHtml = `
+            <a class="btn-primary" href="${LINKS.quarkTrainer}" target="_blank" rel="noopener noreferrer" data-action="quark-trainer">打开夸克网盘</a>
+            <button type="button" class="btn-quiet" data-action="retry-github">重试 GitHub 直连</button>
+          `;
+        } else if (pending === 0) {
+          bannerClass = 'c-banner is-clean';
+          bannerTitle = '一切均为最新';
+          bannerSub = `修改器 v${tr.localVer} 与汉化包 v${zh.localVer} 均已完成校验`;
+          bannerActionHtml = `<button type="button" class="btn-quiet" data-action="check-all">重新检测</button>`;
+        } else if (zh.status !== 'uptodate' && zh.kind === 'json') {
+          bannerTitle = `发现 ${pending} 项更新`;
+          bannerSub = '汉化包仅为词库 JSON 更新，可直接在游戏中热更完成';
+          bannerActionHtml = `
+            <button type="button" class="btn-primary" data-action="update-zh">先热更汉化词库</button>
+            <button type="button" class="btn-quiet" data-action="check-all">重新检测</button>
+          `;
+        } else if (tr.status !== 'uptodate') {
+          bannerTitle = `发现 ${pending} 项更新`;
+          bannerSub = '修改器支持后台下载并自动重启为新版';
+          bannerActionHtml = `
+            <button type="button" class="btn-primary" data-action="update-trainer">更新修改器</button>
+            <button type="button" class="btn-quiet" data-action="check-all">重新检测</button>
+          `;
+        } else {
+          bannerTitle = '汉化核心文件可更新';
+          bannerSub = state.gameRunning ? '包含 version.dll，更新前需先退出游戏' : '游戏未运行，可直接替换 version.dll';
+          bannerActionHtml = `
+            <button type="button" class="btn-primary" data-action="update-zh">更新汉化包</button>
+            <button type="button" class="btn-quiet" data-action="check-all">重新检测</button>
+          `;
+        }
+
+        const trVerHtml = tr.status === 'uptodate'
+          ? `<span class="ver-current tabular">v${tr.localVer} · 已是最新版</span>`
+          : `<span class="ver-delta tabular">v${tr.localVer} → v${tr.remoteVer}</span>`;
+
+        const zhVerHtml = (zh.status === 'uptodate' || zh.kind === 'none')
+          ? `<span class="ver-current tabular">v${zh.localVer} · 已是最新版</span>`
+          : `<span class="ver-delta tabular">v${zh.localVer} → v${zh.remoteVer}</span>`;
+
+        const showBottomQuarkBar = ch === 'github' && !state.cNoticeDismissed;
+
+        return `
+          <section class="${bannerClass}" aria-label="更新状态总览">
+            <div class="c-banner-text">
+              <h2 class="a-heading">${bannerTitle}</h2>
+              <span class="status-neutral">${bannerSub}</span>
+            </div>
+            <div class="c-banner-actions">
+              ${bannerActionHtml}
+            </div>
+          </section>
+
+          <div class="c-table">
+            <article class="c-row">
+              <div class="c-row-cols">
+                <div class="c-col-name">
+                  <h3 class="row-title">修改器本体</h3>
+                  <span class="status-neutral">${tr.status === 'uptodate' ? '已自动重启并运行最新版' : '点击后下载安装包并自动重启替换'}</span>
+                </div>
+                <div class="c-col-ver">
+                  ${trVerHtml}
+                  <span class="status-neutral tabular">${tr.pkgName} · ${tr.pkgSize}</span>
+                </div>
+                <div class="c-col-act">
+                  ${renderTrainerActionHtml(ch)}
+                </div>
+              </div>
+              ${renderProgressBlock('trainer', tr.status, tr.progress, tr.stage, false)}
+              ${renderDetailsChangelog(tr.notes, tr.sha256, 'c-trainer-notes')}
+            </article>
+
+            <article class="c-row">
+              <div class="c-row-cols">
+                <div class="c-col-name">
+                  <h3 class="row-title">nrfw_zh 汉化包</h3>
+                  <span class="${zh.kind === 'dll' && zh.status !== 'uptodate' && state.gameRunning ? 'status-warn' : (zh.status === 'uptodate' ? 'status-ok' : 'status-neutral')}">
+                    ${zh.status === 'uptodate' ? (zh.completionNote || '已是最新版') : (zh.kind === 'none' ? '词库与核心文件均为最新' : zhMeta.modeHint)}
+                  </span>
+                </div>
+                <div class="c-col-ver">
+                  ${zhVerHtml}
+                  <span class="status-neutral tabular">${zhMeta.pkgName} · ${zhMeta.pkgSize}</span>
+                </div>
+                <div class="c-col-act">
+                  ${renderZhActionHtml(ch)}
+                </div>
+              </div>
+              ${renderProgressBlock('zh', zh.status, zh.progress, zh.stage, zh.kind === 'json')}
+              ${renderDetailsChangelog(zhMeta.notes, zhMeta.sha, 'c-zh-notes')}
+            </article>
+          </div>
+
+          <div class="c-utility-strip">
+            <div class="c-util-path">
+              <span>游戏目录</span>
+              <span class="c-path-text tabular" title="${escapeHtml(state.gameDir)}">${escapeHtml(state.gameDir)}</span>
+              <button type="button" class="btn-ghost-link" data-action="change-dir-prompt">更改</button>
+            </div>
+            <div class="c-util-actions">
+              <button type="button" class="btn-quiet" data-action="open-web">LAN 伴侣 (${state.lanPort})</button>
+              <button type="button" class="btn-quiet" data-action="copy-diag">复制诊断</button>
+              <button type="button" class="btn-quiet" data-action="restart-admin">管理员重启</button>
+            </div>
+          </div>
+
+          <div class="c-quark-bar" ${showBottomQuarkBar ? '' : 'hidden'}>
+            <span>国内网络不便直连 GitHub？可使用官方夸克永久网盘（免提取码，同步更新修改器与汉化包）</span>
+            <div class="action-inline-links">
+              <a href="${LINKS.quarkTrainer}" target="_blank" rel="noopener noreferrer" data-action="quark-trainer">修改器网盘</a>
+              <a href="${LINKS.quarkZh}" target="_blank" rel="noopener noreferrer" data-action="quark-zh">汉化包网盘</a>
+              <button type="button" class="btn-ghost-link" data-action="dismiss-c-quark" style="color: var(--text-secondary);">收起</button>
+            </div>
+          </div>
+        `;
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function renderWorkspace() {
+        syncWindowChrome();
+        const host = document.getElementById('workspaceHost');
+        // Preserve open <details> keys across re-renders
+        const openKeys = new Set();
+        for (const d of host.querySelectorAll('details[data-detail-key][open]')) {
+          openKeys.add(d.dataset.detailKey);
+        }
+
+        if (state.scheme === 'A') {
+          host.innerHTML = renderSchemeA();
+        } else if (state.scheme === 'B') {
+          host.innerHTML = renderSchemeB();
+        } else {
+          host.innerHTML = renderSchemeC();
+        }
+
+        for (const d of host.querySelectorAll('details[data-detail-key]')) {
+          if (openKeys.has(d.dataset.detailKey)) {
+            d.open = true;
+          }
+        }
+      }
+
+      /* -------------------- INTERACTIVE SIMULATIONS -------------------- */
+      function updateInlineProgress(key, pct, stage) {
+        const block = document.querySelector(`[data-prog-block="${key}"]`);
+        const fill = document.querySelector(`[data-prog-fill="${key}"]`);
+        const pctEl = document.querySelector(`[data-prog-pct="${key}"]`);
+        const stageEl = document.querySelector(`[data-prog-stage="${key}"]`);
+        if (block) block.hidden = false;
+        if (fill) fill.style.width = pct + '%';
+        if (pctEl) pctEl.textContent = pct + '%';
+        if (stageEl) stageEl.textContent = stage;
+      }
+
+      function runTrainerSelfUpdate() {
+        if (state.trainer.status === 'updating' || state.trainer.status === 'uptodate') return;
+        state.trainer.status = 'updating';
+        state.trainer.progress = 4;
+        state.trainer.stage = '正在连接 GitHub Release…';
+        renderWorkspace();
+
+        const steps = [
+          { pct: 24, stage: '正在下载 NRFW_OpenBeta_Trainer_v0.4.0.exe (1.2 / 4.8 MB)…', delay: 280 },
+          { pct: 58, stage: '正在下载 NRFW_OpenBeta_Trainer_v0.4.0.exe (3.1 / 4.8 MB)…', delay: 620 },
+          { pct: 86, stage: '正在校验 SHA-256 与数字指纹…', delay: 980 },
+          { pct: 100, stage: '准备替换旧版并自动重启…', delay: 1320 }
+        ];
+
+        for (const s of steps) {
+          const tid = setTimeout(() => {
+            state.trainer.progress = s.pct;
+            state.trainer.stage = s.stage;
+            updateInlineProgress('trainer', s.pct, s.stage);
+          }, s.delay);
+          timers.add(tid);
+        }
+
+        const tOverlay = setTimeout(() => {
+          document.getElementById('restartOverlay').hidden = false;
+        }, 1600);
+        timers.add(tOverlay);
+
+        const tFinish = setTimeout(() => {
+          document.getElementById('restartOverlay').hidden = true;
+          state.trainer.localVer = state.trainer.remoteVer;
+          state.trainer.status = 'uptodate';
+          state.trainer.progress = 100;
+          state.trainer.stage = '';
+          renderWorkspace();
+          showToast('修改器已升级至 v0.4.0，当前已是最新版');
+        }, 2900);
+        timers.add(tFinish);
+      }
+
+      function runZhJsonUpdate() {
+        if (state.zh.status === 'updating' || state.zh.status === 'uptodate') return;
+        state.zh.status = 'updating';
+        state.zh.progress = 6;
+        state.zh.stage = '正在下载 runtime_patch_delta.json (186 KB)…';
+        renderWorkspace();
+
+        const steps = [
+          { pct: 42, stage: '正在下载 runtime_patch_delta.json (186 / 186 KB)…', delay: 320 },
+          { pct: 76, stage: '正在写入游戏目录并校验词库完整性…', delay: 680 },
+          { pct: 100, stage: '正在向游戏发送 F9 热重载指令…', delay: 1040 }
+        ];
+
+        for (const s of steps) {
+          const tid = setTimeout(() => {
+            state.zh.progress = s.pct;
+            state.zh.stage = s.stage;
+            updateInlineProgress('zh', s.pct, s.stage);
+          }, s.delay);
+          timers.add(tid);
+        }
+
+        const tDone = setTimeout(() => {
+          state.zh.localVer = state.zh.remoteVer;
+          state.zh.status = 'uptodate';
+          state.zh.completionNote = state.gameRunning
+            ? '已完成游戏内 F9 热重载，无需重启，可继续游玩'
+            : '词库 JSON 已更新至最新，可直接启动游戏';
+          renderWorkspace();
+          showToast(state.zh.completionNote);
+        }, 1480);
+        timers.add(tDone);
+      }
+
+      function runZhDllDirectWithoutGame() {
+        state.zh.status = 'updating';
+        state.zh.progress = 5;
+        state.zh.stage = '游戏未运行，正在下载 version.dll + 词库 (1.42 MB)…';
+        renderWorkspace();
+
+        const steps = [
+          { pct: 48, stage: '正在下载 version.dll 与词库 (1.42 MB)…', delay: 380 },
+          { pct: 82, stage: '正在校验 SHA-256 并替换游戏目录文件…', delay: 780 },
+          { pct: 100, stage: '替换完成', delay: 1160 }
+        ];
+        for (const s of steps) {
+          const tid = setTimeout(() => {
+            state.zh.progress = s.pct;
+            state.zh.stage = s.stage;
+            updateInlineProgress('zh', s.pct, s.stage);
+          }, s.delay);
+          timers.add(tid);
+        }
+        const tDone = setTimeout(() => {
+          state.zh.localVer = state.zh.remoteVer;
+          state.zh.status = 'uptodate';
+          state.zh.completionNote = '核心汉化 version.dll 已更新完成，现在可以启动游戏';
+          renderWorkspace();
+          showToast(state.zh.completionNote);
+        }, 1520);
+        timers.add(tDone);
+      }
+
+      /* -------------------- NATIVE <dialog> MODAL FLOW -------------------- */
+      const dllModal = document.getElementById('dllUpdateModal');
+
+      function syncDllModalView() {
+        const phase = state.dllModal.phase;
+        const dot = document.getElementById('dllGameDot');
+        const txt = document.getElementById('dllGameStateText');
+        const simBtn = document.getElementById('btnSimCloseGame');
+        const statusRow = document.getElementById('dllStatusRow');
+        const progBlock = document.getElementById('dllProgBlock');
+        const progStage = document.getElementById('dllProgStage');
+        const progPct = document.getElementById('dllProgPct');
+        const progFill = document.getElementById('dllProgFill');
+        const btnCancel = document.getElementById('btnDllCancel');
+        const btnContinue = document.getElementById('btnDllContinue');
+        const btnCloseX = document.getElementById('btnDllCloseX');
+        const desc = document.getElementById('dllModalDesc');
+
+        if (phase === 'wait') {
+          dllModal.setAttribute('closedby', 'any');
+          statusRow.hidden = false;
+          progBlock.hidden = true;
+          btnCancel.hidden = false;
+          btnCancel.disabled = false;
+          btnCloseX.disabled = false;
+
+          if (state.gameRunning) {
+            dot.className = 'dot dot-amber';
+            txt.textContent = '检测到游戏正在运行 (NoRestForTheWicked.exe)';
+            simBtn.hidden = false;
+            btnContinue.disabled = true;
+            btnContinue.textContent = '请先关闭游戏';
+            desc.textContent = '本次汉化更新包含核心注入模块 version.dll。由于游戏进程正在占用该文件，请先退出《恶意不息》，再点击「继续更新」完成替换。';
+          } else {
+            dot.className = 'dot dot-green';
+            txt.textContent = '游戏已关闭，文件占用已解除';
+            simBtn.hidden = true;
+            btnContinue.disabled = false;
+            btnContinue.textContent = '继续更新';
+            desc.textContent = '已确认游戏进程退出，现在可以安全下载并替换 version.dll 与最新词库。';
+          }
+        } else if (phase === 'updating') {
+          dllModal.setAttribute('closedby', 'none');
+          statusRow.hidden = true;
+          progBlock.hidden = false;
+          progStage.textContent = state.dllModal.stage;
+          progPct.textContent = state.dllModal.progress + '%';
+          progFill.style.width = state.dllModal.progress + '%';
+          progFill.classList.remove('is-emerald');
+          btnCancel.disabled = true;
+          btnCloseX.disabled = true;
+          btnContinue.disabled = true;
+          btnContinue.textContent = '正在更新…';
+        } else {
+          dllModal.setAttribute('closedby', 'any');
+          statusRow.hidden = true;
+          progBlock.hidden = false;
+          progStage.textContent = 'version.dll 与最新词库已替换完成';
+          progPct.textContent = '100%';
+          progFill.style.width = '100%';
+          progFill.classList.add('is-emerald');
+          btnCancel.hidden = true;
+          btnCloseX.disabled = false;
+          btnContinue.disabled = false;
+          btnContinue.textContent = '完成并关闭';
+          desc.textContent = '核心汉化模块已升级至 v' + state.zh.remoteVer + '，现在可以重新启动游戏。';
+        }
+      }
+
+      function openDllModal() {
+        state.dllModal.phase = 'wait';
+        state.dllModal.progress = 0;
+        state.dllModal.stage = '';
+        syncDllModalView();
+        dllModal.showModal();
+      }
+
+      function startDllModalUpdate() {
+        if (state.gameRunning || state.dllModal.phase !== 'wait') return;
+        state.dllModal.phase = 'updating';
+        state.dllModal.progress = 8;
+        state.dllModal.stage = '正在从 GitHub 下载 version.dll + 词库 (1.42 MB)…';
+        syncDllModalView();
+
+        const steps = [
+          { pct: 38, stage: '正在下载 version.dll + runtime_patch_delta.json (1.42 MB)…', delay: 360 },
+          { pct: 76, stage: '正在校验 SHA-256 哈希…', delay: 740 },
+          { pct: 95, stage: '正在写入游戏目录并替换旧版 version.dll…', delay: 1120 }
+        ];
+
+        for (const s of steps) {
+          const tid = setTimeout(() => {
+            state.dllModal.progress = s.pct;
+            state.dllModal.stage = s.stage;
+            syncDllModalView();
+          }, s.delay);
+          timers.add(tid);
+        }
+
+        const tDone = setTimeout(() => {
+          state.dllModal.phase = 'done';
+          state.dllModal.progress = 100;
+          state.zh.localVer = state.zh.remoteVer;
+          state.zh.status = 'uptodate';
+          state.zh.completionNote = '核心汉化 version.dll 已更新完成，现在可以启动游戏';
+          syncDllModalView();
+          renderWorkspace();
+          showToast(state.zh.completionNote);
+        }, 1520);
+        timers.add(tDone);
+      }
+
+      // Mandatory closedby fallback for browsers without HTMLDialogElement.prototype.closedBy
+      if (!('closedBy' in HTMLDialogElement.prototype)) {
+        const isOutside = (e, dlg) => {
+          const r = dlg.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        let pressedOutside = false;
+        dllModal.addEventListener('pointerdown', (e) => {
+          pressedOutside = isOutside(e, dllModal);
+        });
+        dllModal.addEventListener('pointerup', (e) => {
+          if (pressedOutside && isOutside(e, dllModal) && dllModal.getAttribute('closedby') === 'any') {
+            dllModal.close('backdrop');
+          }
+        });
+      }
+
+      dllModal.addEventListener('cancel', (e) => {
+        if (state.dllModal.phase === 'updating') {
+          e.preventDefault();
+        }
+      });
+
+      dllModal.addEventListener('close', () => {
+        dllModal.returnValue = '';
+      });
+
+      document.getElementById('btnDllCloseX').addEventListener('click', () => {
+        if (state.dllModal.phase !== 'updating') dllModal.close('close-x');
+      });
+
+      document.getElementById('btnDllCancel').addEventListener('click', () => {
+        if (state.dllModal.phase !== 'updating') dllModal.close('cancel');
+      });
+
+      document.getElementById('btnSimCloseGame').addEventListener('click', () => {
+        state.gameRunning = false;
+        syncWindowChrome();
+        syncDllModalView();
+        renderWorkspace();
+        showToast('已模拟退出游戏，可点击「继续更新」');
+      });
+
+      document.getElementById('btnDllContinue').addEventListener('click', () => {
+        if (state.dllModal.phase === 'wait' && !state.gameRunning) {
+          startDllModalUpdate();
+        } else if (state.dllModal.phase === 'done') {
+          dllModal.close('done');
+        }
+      });
+
+      /* -------------------- GLOBAL EVENT DELEGATION -------------------- */
+      function resetDemo() {
+        clearAllTimers();
+        document.getElementById('restartOverlay').hidden = true;
+        if (dllModal.open) dllModal.close('reset');
+        state.trainer.localVer = '0.3.9';
+        state.trainer.status = 'available';
+        state.trainer.progress = 0;
+        state.trainer.stage = '';
+        state.zh.kind = state.zhPresetKind;
+        state.zh.localVer = state.zhPresetKind === 'none' ? '0.3.12' : '0.3.11';
+        state.zh.status = state.zhPresetKind === 'none' ? 'uptodate' : 'available';
+        state.zh.progress = 0;
+        state.zh.stage = '';
+        state.zh.completionNote = state.zhPresetKind === 'none' ? '已是最新版' : '';
+        state.cNoticeDismissed = false;
+        renderWorkspace();
+        showToast('已重置演示状态，可重新体验全部热更新流程');
+      }
+
+      document.getElementById('schemeSwitcher').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-scheme]');
+        if (!btn) return;
+        state.scheme = btn.dataset.scheme;
+        renderWorkspace();
+      });
+
+      document.getElementById('netSwitcher').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-net]');
+        if (!btn) return;
+        state.networkMode = btn.dataset.net;
+        renderWorkspace();
+        showToast(state.networkMode === 'domestic'
+          ? '已模拟国内网络：GitHub 检测超时，切换为夸克网盘通道'
+          : '已模拟 GitHub 直连可达');
+      });
+
+      document.getElementById('gameSwitcher').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-game]');
+        if (!btn) return;
+        state.gameRunning = btn.dataset.game === 'running';
+        if (dllModal.open) syncDllModalView();
+        renderWorkspace();
+      });
+
+      document.getElementById('zhKindSwitcher').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-zhkind]');
+        if (!btn) return;
+        state.zhPresetKind = btn.dataset.zhkind;
+        state.zh.kind = state.zhPresetKind;
+        state.zh.localVer = state.zhPresetKind === 'none' ? '0.3.12' : '0.3.11';
+        state.zh.status = state.zhPresetKind === 'none' ? 'uptodate' : 'available';
+        state.zh.progress = 0;
+        state.zh.completionNote = '';
+        renderWorkspace();
+      });
+
+      document.getElementById('btnSandboxReset').addEventListener('click', resetDemo);
+
+      document.addEventListener('click', (e) => {
+        const bPrefBtn = e.target.closest('[data-bpref]');
+        if (bPrefBtn) {
+          state.bChannelPref = bPrefBtn.dataset.bpref;
+          renderWorkspace();
+          showToast('已记住下载渠道偏好：' + bPrefBtn.textContent);
+          return;
+        }
+
+        const copyBtn = e.target.closest('[data-copy-link]');
+        if (copyBtn) {
+          const kind = copyBtn.dataset.copyLink;
+          const url = kind === 'trainer' ? LINKS.quarkTrainer : LINKS.quarkZh;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(url).catch(() => {});
+          }
+          showToast('已复制夸克永久网盘链接：' + url);
+          return;
+        }
+
+        const actEl = e.target.closest('[data-action]');
+        if (!actEl) return;
+        const action = actEl.dataset.action;
+
+        if (action === 'update-trainer') {
+          runTrainerSelfUpdate();
+        } else if (action === 'update-zh') {
+          if (state.zh.kind === 'dll') {
+            if (state.gameRunning) {
+              openDllModal();
+            } else {
+              runZhDllDirectWithoutGame();
+            }
+          } else {
+            runZhJsonUpdate();
+          }
+        } else if (action === 'hot-reload') {
+          showToast(state.gameRunning
+            ? '已向游戏窗口发送 F9 热重载指令，词库已刷新'
+            : '当前未检测到游戏运行，启动游戏后按 F9 即可生效');
+        } else if (action === 'check-all') {
+          const prevTr = state.trainer.status;
+          const prevZh = state.zh.status;
+          if (prevTr !== 'uptodate') state.trainer.status = 'checking';
+          if (prevZh !== 'uptodate' && state.zh.kind !== 'none') state.zh.status = 'checking';
+          renderWorkspace();
+          const tid = setTimeout(() => {
+            state.trainer.status = prevTr;
+            state.zh.status = prevZh;
+            renderWorkspace();
+            showToast(effectiveChannel() === 'quark'
+              ? 'GitHub 连接超时，当前显示官方夸克网盘通道'
+              : '检测完毕，版本状态已同步');
+          }, 620);
+          timers.add(tid);
+        } else if (action === 'retry-github') {
+          state.networkMode = 'github';
+          if (state.scheme === 'B') state.bChannelPref = 'auto';
+          renderWorkspace();
+          showToast('GitHub 直连已恢复');
+        } else if (action === 'save-dir') {
+          const inp = document.getElementById('inputGameDir');
+          if (inp && inp.value.trim()) state.gameDir = inp.value.trim();
+          showToast('已保存游戏根目录并刷新汉化检测');
+        } else if (action === 'auto-dir') {
+          state.gameDir = 'D:\\SteamLibrary\\steamapps\\common\\NoRestForTheWicked';
+          renderWorkspace();
+          showToast('已恢复自动检测游戏目录');
+        } else if (action === 'change-dir-prompt') {
+          const next = window.prompt('输入或粘贴《恶意不息》游戏根目录路径：', state.gameDir);
+          if (next && next.trim()) {
+            state.gameDir = next.trim();
+            renderWorkspace();
+            showToast('已更新游戏根目录');
+          }
+        } else if (action === 'open-web') {
+          showToast('已在默认浏览器打开局域网控制台 (127.0.0.1:' + state.lanPort + ')');
+        } else if (action === 'config-pin') {
+          showToast('PIN 安全验证弹窗（演示按钮）');
+        } else if (action === 'copy-diag') {
+          showToast('已复制进程附加诊断信息到剪贴板');
+        } else if (action === 'restart-admin') {
+          showToast('将触发 UAC 请求以管理员身份重启修改器');
+        } else if (action === 'dismiss-c-quark') {
+          state.cNoticeDismissed = true;
+          renderWorkspace();
+        } else if (action === 'quark-trainer' || action === 'quark-zh') {
+          showToast('正在浏览器打开官方夸克永久网盘（免提取码）');
+        }
+      });
+
+      const params = new URLSearchParams(location.search);
+      const qScheme = params.get('scheme');
+      if (qScheme === 'A' || qScheme === 'B' || qScheme === 'C') {
+        state.scheme = qScheme;
+      }
+      const qNet = params.get('net');
+      if (qNet === 'github' || qNet === 'domestic') {
+        state.networkMode = qNet;
+      }
+      const qZh = params.get('zh');
+      if (qZh === 'json' || qZh === 'dll' || qZh === 'none') {
+        state.zhPresetKind = qZh;
+        state.zh.kind = qZh;
+        state.zh.localVer = qZh === 'none' ? '0.3.12' : '0.3.11';
+        state.zh.status = qZh === 'none' ? 'uptodate' : 'available';
+      }
+
+      renderWorkspace();
+
+      if (params.get('modal') === 'dll') {
+        openDllModal();
+      }
+    })();
+  </script>
+</body>
+</html>

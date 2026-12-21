@@ -14,6 +14,15 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveOpenBetaRoot } from './resolve_paths.mjs';
+import {
+  resolveNrfwZhDir,
+  loadNrfwZhMaps,
+  indexQdbMessages,
+  lookupId,
+  resolveMsgByPid,
+  resolveFacetFromDescMsg,
+  resolveClassLabel,
+} from './nrfw_zh_loader.mjs';
 
 const MOONKNIGHT_VENOMPOOL_AUTHOR = 'MoonKnight (Venompool888)';
 
@@ -229,6 +238,66 @@ const CAT_SORT_ORDER = {
   'ItemCat::Other': 15,
 };
 
+const SOURCE_FOLDER_ZH = {
+  blackpearl: '黑珍珠',
+  bloodstone: '血石',
+  diamond: '钻石',
+  dianite: '蓝玉',
+  emerald: '翡翠',
+  fang: '兽牙',
+  feather: '羽毛',
+  granite: '花岗石',
+  jade: '玉石',
+  jewel: '宝石',
+  marble: '大理石',
+  meteorite: '陨石',
+  moonstone: '月光石',
+  quartz: '石英',
+  ruby: '红宝石',
+  sapphire: '蓝宝石',
+  amethyst: '紫水晶',
+  shieldemblem: '盾徽',
+  skull: '头骨',
+  spike: '金属钉',
+  topaz: '黄玉',
+  elemental: '元素',
+  defense: '防御',
+  focus: '专注',
+  health: '生命',
+  stamina: '体力',
+  survivability: '生存',
+  magical: '魔法',
+  plagued: '染疫',
+  unique: '独特',
+  weapons: '武器',
+  shields: '盾牌',
+  armor: '护甲',
+  tobeassigned: '待分配',
+  bows: '弓箭',
+  ring: '戒指',
+  rings: '戒指',
+  tradeoffs: '负面',
+  crowring: '乌鸦戒',
+  stonetuskring: '石牙戒',
+  thornring: '荆棘戒',
+  willowcapring: '柳帽戒',
+  serpentring: '巨蛇戒',
+  bandofcalmness: '宁静指环',
+  rune: '符文',
+  runering: '符文戒',
+  agile: '敏捷',
+  fierce: '凶猛',
+  thistle: '蓟草',
+  cerim: '塞利姆',
+};
+
+function translateSourceFolderZh(seg) {
+  if (!seg) return '';
+  const low = seg.toLowerCase();
+  if (SOURCE_FOLDER_ZH[low]) return SOURCE_FOLDER_ZH[low];
+  return humanizeCamel(seg);
+}
+
 function deriveAffixSourceTag(rawPath, dropLevel, internalName, sameClassZh) {
   const p = (rawPath || '').replace(/\\/g, '/');
   const pl = p.toLowerCase();
@@ -237,7 +306,7 @@ function deriveAffixSourceTag(rawPath, dropLevel, internalName, sameClassZh) {
   if (pl.includes('/new/gems/tradeoffs/')) return '新宝石负面';
   if (pl.includes('/new/gems/')) {
     const m = p.match(/\/new\/gems\/([^/]+)\//i);
-    if (m) return `新宝石·${m[1]}`;
+    if (m) return `新宝石·${translateSourceFolderZh(m[1])}`;
     return '新宝石';
   }
   if (pl.includes('/gems/')) {
@@ -246,21 +315,24 @@ function deriveAffixSourceTag(rawPath, dropLevel, internalName, sameClassZh) {
     else if (baseName.endsWith('.major')) tier = '中宝石';
     else if (baseName.endsWith('.great')) tier = '大宝石';
     const m = p.match(/\/gems\/([^/]+)\//i);
-    if (m && m[1].toLowerCase() !== 'tradeoffs') return `${tier}·${m[1]}`;
+    if (m && m[1].toLowerCase() !== 'tradeoffs') return `${tier}·${translateSourceFolderZh(m[1])}`;
     return tier;
   }
   if (pl.includes('/new/tradeoff')) return '新负面';
   if (pl.includes('/plaguedtradeoff/')) return '旧负面';
   if (pl.includes('/new/plagued/')) return '新染疫';
   if (pl.includes('/new/magical/')) return '新版';
-  if (pl.includes('/facets/')) return '刻面';
+  if (pl.includes('/facets/')) {
+    const m = p.match(/\/facets\/([^/]+)\//i);
+    return m ? `刻面·${translateSourceFolderZh(m[1])}` : '刻面';
+  }
   if (pl.includes('/rings/')) {
     const m = p.match(/\/rings\/([^/]+)\//i);
-    return m ? `戒指·${m[1]}` : '戒指';
+    return m ? `戒指·${translateSourceFolderZh(m[1])}` : '戒指';
   }
   if (pl.includes('/unique/')) {
     const m = p.match(/\/unique\/([^/]+)\//i);
-    return m ? `独特·${m[1]}` : '独特';
+    return m ? `独特·${translateSourceFolderZh(m[1])}` : '独特';
   }
   if (pl.includes('/traits/') || sameClassZh) {
     return sameClassZh ? `特质·${sameClassZh}` : '特质';
@@ -322,7 +394,19 @@ function affixVersionRank(rawPath) {
   return 4; // Legacy magical/plagued last
 }
 
-// 1. Load localization keys
+// Optional latest nrfw_zh pack (v0.3.4 / BuildID 36880 authoritative override) + qdb.jsonl reference index
+const nrfwZhDir = resolveNrfwZhDir(trainerRoot);
+const zhMaps = loadNrfwZhMaps(nrfwZhDir, runtimePatchDeltaPath);
+if (nrfwZhDir) {
+  console.log(`[generate_catalog] Loaded nrfw_zh (${zhMaps.patchVersion || 'local'}) from ${nrfwZhDir}: raw=${zhMaps.stats.rawCount}, patch=${zhMaps.stats.patchCount}, delta=${zhMaps.stats.deltaCount}, totalIds=${zhMaps.stats.totalIds}, classes=${zhMaps.classNameByFolder.size}`);
+} else {
+  console.warn('[generate_catalog] WARN: nrfw_zh directory not found; set NRFW_ZH_DIR or --nrfw-zh-dir <path> for latest Chinese pack overrides.');
+}
+const patchQdbPath = path.join(patch27503322Dir, 'raw', 'qdb.jsonl');
+const qdbIndex = await indexQdbMessages(patchQdbPath);
+console.log(`[generate_catalog] Indexed qdb.jsonl: msgs=${qdbIndex.msgByPid.size}, mods=${qdbIndex.modByGuid.size}, items=${qdbIndex.itemByGuid.size}`);
+
+// 1. Load localization keys (then overlay nrfw_zh so all fallback maps stay up to date)
 const keyRows = parseTsv(keysPath);
 const keysLocMap = new Map();
 const keysLocLowerMap = new Map();
@@ -427,6 +511,20 @@ for (const r of keyRows) {
   if (!r.id) continue;
   indexLocKey(r.id, r.zh_cn, r.en);
 }
+if (zhMaps.byId.size > 0) {
+  for (const [id, entry] of zhMaps.byId.entries()) {
+    if (!id || !entry?.zh || !hasCjk(entry.zh)) continue;
+    const kl = id.toLowerCase();
+    const prev = locMap.get(id) || locLowerMap.get(kl);
+    const merged = { zh: entry.zh, en: entry.en || prev?.en || '' };
+    locMap.set(id, merged);
+    locLowerMap.set(kl, merged);
+    keysLocMap.set(id, merged);
+    keysLocLowerMap.set(kl, merged);
+    indexItemNameSegment(id, merged.zh, merged.en);
+    indexLocKey(id, entry.zhTpl || entry.zh, entry.enTpl || merged.en);
+  }
+}
 if (patchDeltaById) {
   for (const [id, rawZh] of Object.entries(patchDeltaById)) {
     if (!id || typeof rawZh !== 'string') continue;
@@ -516,6 +614,8 @@ let oldZhLocalizedCount = 0;
 let oldEnFilledCount = 0;
 let oldZhMismatchSkippedCount = 0;
 
+let nrfwZhItemOverrideCount = 0;
+let nrfwZhItemRecoveredCount = 0;
 for (const r of itemRows) {
   if (r.state === '剔除' || r.inDB !== 'true') continue;
   if (r.cls === 'WeaponStaticDataAsset' && r.weaponGroup === 'unarmed') {
@@ -538,8 +638,31 @@ for (const r of itemRows) {
 
   let zh = stripRichText(r.zh);
   let en = stripRichText(r.en);
+  const prevZhValid = !isPlaceholderZh(zh) && hasCjk(zh);
   const keyLower = r.key ? r.key.toLowerCase() : '';
   const guidLower = r.guid.toLowerCase();
+
+  // (0) Authoritative nrfw_zh via qdb.jsonl ItemNameMsg -> LocalizedMessage.Id, then r.key in nrfw_zh
+  const qit = qdbIndex.itemByGuid.get(r.guid);
+  const qNameMsg = qit ? resolveMsgByPid(qit.namePid, qdbIndex.msgByPid, zhMaps) : null;
+  const qDescMsg = qit ? resolveMsgByPid(qit.descPid, qdbIndex.msgByPid, zhMaps) : null;
+  const nrfwKeyHit = r.key ? lookupId(r.key, zhMaps) : null;
+  const authZh = (qNameMsg && !isPlaceholderZh(qNameMsg.zh) && hasCjk(qNameMsg.zh) && qNameMsg.fromPatch)
+    ? qNameMsg.zh
+    : (nrfwKeyHit && !isPlaceholderZh(nrfwKeyHit.zh) && hasCjk(nrfwKeyHit.zh) && nrfwKeyHit.fromPatch)
+      ? nrfwKeyHit.zh
+      : (qNameMsg && !isPlaceholderZh(qNameMsg.zh) && hasCjk(qNameMsg.zh))
+        ? qNameMsg.zh
+        : (nrfwKeyHit && !isPlaceholderZh(nrfwKeyHit.zh) && hasCjk(nrfwKeyHit.zh))
+          ? nrfwKeyHit.zh
+          : '';
+  if (authZh) {
+    if (!prevZhValid) nrfwZhItemRecoveredCount++;
+    else if (authZh !== zh) nrfwZhItemOverrideCount++;
+    zh = authZh;
+  }
+  if (!en && qNameMsg?.en) en = qNameMsg.en;
+  if (!en && nrfwKeyHit?.en) en = nrfwKeyHit.en;
 
   // (1) r.zh (non-placeholder CJK) — already assigned above
   const needZh = () => isPlaceholderZh(zh) || !hasCjk(zh);
@@ -632,7 +755,9 @@ for (const r of itemRows) {
     if (!tagParts.includes('已废弃')) tagParts.push('已废弃');
     if (!tagParts.includes('obsolete')) tagParts.push('obsolete');
   }
-  const descZh = stripRichText(r.descZh);
+  let descZh = (qDescMsg && !isPlaceholderZh(qDescMsg.zh) && hasCjk(qDescMsg.zh))
+    ? qDescMsg.zh
+    : stripRichText(r.descZh);
   if (descZh && !isPlaceholderZh(descZh)) {
     tagParts.push(descZh.length <= 64 ? descZh : descZh.slice(0, 64));
   }
@@ -702,7 +827,6 @@ let patchAddedCount = 0;
 let patchChangedAppliedCount = 0;
 const hiddenAffixGuids = new Set();
 const patchBetaRawPath = path.join(patch27503322Dir, 'beta.raw');
-const patchQdbPath = path.join(patch27503322Dir, 'raw', 'qdb.jsonl');
 if (fs.existsSync(patchBetaRawPath) && fs.existsSync(patchQdbPath) && fs.existsSync(quantumParserPath)) {
   const { Stream, readHeader } = await import(pathToFileURL(quantumParserPath).href);
   const patchQdbEntries = new Map();
@@ -818,7 +942,11 @@ if (fs.existsSync(patchBetaRawPath) && fs.existsSync(patchQdbPath) && fs.existsS
       let zh = stripRichText(nameFields.SimplifiedChinese || '');
       let en = stripRichText(nameFields.English || '');
       const nameKey = nameFields.Id || '';
-      if (isPlaceholderZh(zh) && nameKey && patchDeltaById && patchDeltaById[nameKey]) {
+      const nrfwPatchName = nameKey ? lookupId(nameKey, zhMaps) : null;
+      if (nrfwPatchName && !isPlaceholderZh(nrfwPatchName.zh) && hasCjk(nrfwPatchName.zh)) {
+        zh = nrfwPatchName.zh;
+        if (!en && nrfwPatchName.en) en = nrfwPatchName.en;
+      } else if (isPlaceholderZh(zh) && nameKey && patchDeltaById && patchDeltaById[nameKey]) {
         const dZh = stripRichText(patchDeltaById[nameKey]);
         if (!isPlaceholderZh(dZh)) {
           zh = dZh;
@@ -839,7 +967,10 @@ if (fs.existsSync(patchBetaRawPath) && fs.existsSync(patchQdbPath) && fs.existsS
         for (const al of EXTRA_ALIASES_BY_NAME[o.name]) tagParts.push(al);
       }
       let descZh = stripRichText(descFields.SimplifiedChinese || '');
-      if (isPlaceholderZh(descZh) && descFields.Id && patchDeltaById && patchDeltaById[descFields.Id]) {
+      const nrfwPatchDesc = descFields.Id ? lookupId(descFields.Id, zhMaps) : null;
+      if (nrfwPatchDesc && !isPlaceholderZh(nrfwPatchDesc.zh) && hasCjk(nrfwPatchDesc.zh)) {
+        descZh = nrfwPatchDesc.zh;
+      } else if (isPlaceholderZh(descZh) && descFields.Id && patchDeltaById && patchDeltaById[descFields.Id]) {
         descZh = stripRichText(patchDeltaById[descFields.Id]);
       }
       if (descZh && !isPlaceholderZh(descZh)) {
@@ -881,6 +1012,10 @@ const enchRows = parseTsv(enchPath);
 const affixes = [];
 const seenAffixGuids = new Set();
 let localizedZhCount = 0;
+let modResolvedAffixCount = 0;
+const FACET_FALLBACK = {
+  regular: { zh: '常规：无特殊词缀效果', en: 'Regular: No special facet modifier' },
+};
 
 for (const r of enchRows) {
   const state = r['状态'] || '';
@@ -896,6 +1031,7 @@ for (const r of enchRows) {
   const dropLevel = Math.max(0, Math.min(255, parseInt(r['新等级'] || '0', 10) || 0));
   const groupType = Math.max(0, Math.min(255, parseInt(r['新组'] || '0', 10) || 0));
   const rawEnchType = Math.max(0, Math.min(255, parseInt(r['新型'] || '0', 10) || 0));
+  const modGuid = r['新效果ID'] || '';
   const sameClassZh = stripRichText(r['同效果职业'] || '');
   const traitName = stripRichText(r['特质名'] || '');
   const traitDesc = stripRichText(r['特质说明'] || '');
@@ -905,18 +1041,65 @@ for (const r of enchRows) {
   let zh = '';
   let en = '';
 
+  // 0) Authoritative ModifierDataAsset -> LocalizedName / DescriptionData -> nrfw_zh (v0.3.4 / BuildID 36880)
+  const mod = modGuid ? qdbIndex.modByGuid.get(modGuid) : null;
+  if (mod) {
+    const modNameMsg = resolveMsgByPid(mod.namePid, qdbIndex.msgByPid, zhMaps);
+    const modDescMsg = resolveMsgByPid(mod.descPid, qdbIndex.msgByPid, zhMaps);
+    const isFacetAsset = assetPath.includes('/facets/') || rawEnchType === 4;
+    const isTraitAsset = assetPath.includes('/traits/') || Boolean(modNameMsg && hasCjk(modNameMsg.zh));
+
+    if (isFacetAsset) {
+      const facetLoc = resolveFacetFromDescMsg(modDescMsg, zhMaps);
+      if (facetLoc && hasCjk(facetLoc.zh)) {
+        zh = facetLoc.zh;
+        en = facetLoc.en;
+        modResolvedAffixCount++;
+      } else if (FACET_FALLBACK[internalName]) {
+        zh = FACET_FALLBACK[internalName].zh;
+        en = FACET_FALLBACK[internalName].en;
+        modResolvedAffixCount++;
+      }
+    } else if (isTraitAsset) {
+      const cls = resolveClassLabel(rawPath, zhMaps);
+      const clsZh = cls?.zh || sameClassZh || '';
+      const clsEn = cls?.en || '';
+      const nameZh = (modNameMsg && hasCjk(modNameMsg.zh)) ? modNameMsg.zh : '';
+      const descZh = (modDescMsg && hasCjk(modDescMsg.zh)) ? modDescMsg.zh : '';
+      const nameEn = modNameMsg?.en || humanizeCamel(internalName);
+      const descEn = modDescMsg?.en || '';
+      if (nameZh || descZh) {
+        const coreZh = [nameZh, descZh].filter(Boolean).join('：');
+        zh = clsZh ? `${clsZh}·${coreZh}` : coreZh;
+        const coreEn = [nameEn, descEn].filter(Boolean).join(': ');
+        en = clsEn ? `${clsEn} · ${coreEn}` : coreEn;
+        modResolvedAffixCount++;
+      }
+    } else if (modDescMsg && hasCjk(modDescMsg.zh)) {
+      zh = modDescMsg.zh;
+      en = modDescMsg.en || '';
+      modResolvedAffixCount++;
+    }
+  } else if (assetPath.includes('/facets/') && FACET_FALLBACK[internalName]) {
+    zh = FACET_FALLBACK[internalName].zh;
+    en = FACET_FALLBACK[internalName].en;
+    modResolvedAffixCount++;
+  }
+
   // 1) Exact key: enchantments.<internalName>.Description (plus typo-tolerant ^desc match for Moon Studios typos)
-  const k1 = `enchantments.${internalName}.Description`;
-  if (locMap.has(k1) && hasCjk(locMap.get(k1).zh)) {
-    zh = locMap.get(k1).zh;
-    en = locMap.get(k1).en;
-  } else if (locLowerMap.has(k1.toLowerCase()) && hasCjk(locLowerMap.get(k1.toLowerCase()).zh)) {
-    zh = locLowerMap.get(k1.toLowerCase()).zh;
-    en = locLowerMap.get(k1.toLowerCase()).en;
-  } else if (internalName && enchDescTypoMap.has(internalName.toLowerCase())) {
-    const th = enchDescTypoMap.get(internalName.toLowerCase());
-    zh = th.zh;
-    en = th.en;
+  if (!zh) {
+    const k1 = `enchantments.${internalName}.Description`;
+    if (locMap.has(k1) && hasCjk(locMap.get(k1).zh)) {
+      zh = locMap.get(k1).zh;
+      en = locMap.get(k1).en;
+    } else if (locLowerMap.has(k1.toLowerCase()) && hasCjk(locLowerMap.get(k1.toLowerCase()).zh)) {
+      zh = locLowerMap.get(k1.toLowerCase()).zh;
+      en = locLowerMap.get(k1.toLowerCase()).en;
+    } else if (internalName && enchDescTypoMap.has(internalName.toLowerCase())) {
+      const th = enchDescTypoMap.get(internalName.toLowerCase());
+      zh = th.zh;
+      en = th.en;
+    }
   }
 
   // 2) Facet key: keywords.facets.<internalName>.Name / Description
@@ -1070,6 +1253,17 @@ function disambiguateAffixField(listAll, field, tagField) {
         const parts = p.split('/').filter(Boolean);
         const file = path.posix.basename(p, '.asset');
         const parent = parts.length >= 2 ? parts[parts.length - 2] : '';
+        if (field === 'nameZh') {
+          const parentZh = parent ? translateSourceFolderZh(parent) : '';
+          const fileZh = file
+            .replace(/\.minor$/i, '·小')
+            .replace(/\.major$/i, '·中')
+            .replace(/\.great$/i, '·大');
+          if (/^at(Full|Low)(Health|Focus)/i.test(fileZh)) {
+            return parentZh ? `${parentZh}/${fileZh.split('·')[1] || fileZh}` : fileZh;
+          }
+          return parentZh ? `${parentZh}/${fileZh}` : fileZh;
+        }
         return parent ? `${parent}/${file}` : file;
       });
       if (new Set(baseNames).size === sub.length) {
@@ -1345,4 +1539,4 @@ fs.writeFileSync(outCppPath, cppLines.join('\n'), 'utf8');
 
 console.log(`Generated ${outHppPath} and ${outCppPath}`);
 console.log(`Open Beta root: ${openBetaRoot}`);
-console.log(`Items: ${items.length} (JSONL matched: ${itemMetaByGuid.size}, patch 27503322 added: ${patchAddedCount}, changed: ${patchChangedAppliedCount}, removed: ${removedPatchCount}, keys zh: ${keysLocalizedCount}, delta zh: ${deltaLocalizedCount}, msgRaw zh: ${msgRawLocalizedCount}, oldZh: ${oldZhLocalizedCount}, oldZh skipped mismatch: ${oldZhMismatchSkippedCount}, oldEn filled: ${oldEnFilledCount}, no-CJK: ${itemsWithoutCjkCount}, unique: ${uniqueItemCount}, non-stackable in stackable cats: ${nonStackableInStackCat}), Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, hidden tagged: ${hiddenAffixGuids.size}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);
+console.log(`Items: ${items.length} (JSONL matched: ${itemMetaByGuid.size}, nrfw_zh recovered: ${nrfwZhItemRecoveredCount}, nrfw_zh upgraded: ${nrfwZhItemOverrideCount}, patch 27503322 added: ${patchAddedCount}, changed: ${patchChangedAppliedCount}, removed: ${removedPatchCount}, keys zh: ${keysLocalizedCount}, delta zh: ${deltaLocalizedCount}, msgRaw zh: ${msgRawLocalizedCount}, oldZh: ${oldZhLocalizedCount}, oldZh skipped mismatch: ${oldZhMismatchSkippedCount}, oldEn filled: ${oldEnFilledCount}, no-CJK: ${itemsWithoutCjkCount}, unique: ${uniqueItemCount}, non-stackable in stackable cats: ${nonStackableInStackCat}), Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, via ModifierDataAsset: ${modResolvedAffixCount}, hidden tagged: ${hiddenAffixGuids.size}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);

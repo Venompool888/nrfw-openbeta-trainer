@@ -33,6 +33,16 @@ inline constexpr int32_t kMaxCerimCoreCurrency = 99999; // Safe clamp (native At
 
 inline constexpr size_t kMaxItemAffixes = 6;
 inline constexpr size_t kMaxItemGems = 4;
+inline constexpr size_t kMaxItemRunes = 8;
+inline constexpr size_t kMaxLoadoutCores = 6;
+inline constexpr size_t kMaxLoadoutUtilityRunes = 8;
+inline constexpr size_t kMaxLoadoutClassTraits = 6;
+inline constexpr std::array<int32_t, 13> kLoadoutCoreEquipSlots = {
+    0, 1, 2, 3,       // Helm, Body, Pants, Gloves
+    5, 6, 7,          // LeftHand1..3
+    9, 10, 11,        // RightHand1..3
+    12, 13, 14        // Ring1..3
+};
 inline constexpr int32_t kMinItemLevel = 1;
 inline constexpr int32_t kMaxItemLevel = 40;
 inline constexpr int32_t kMaxAffixExalt = 3;
@@ -133,6 +143,14 @@ struct ItemGemEntry {
     ItemAffixEntry enchantment{};
 };
 
+struct ItemRuneEntry {
+    uint8_t slot = 0;        // 0..7
+    int64_t runeGuid = 0;    // Resolved via SmallAssetRefStorage (+0x20, 0 if empty/unresolved)
+    uint16_t smallRefId = 0; // Runtime 1-based SmallRefHeroRuneData
+    uint8_t flags = 0;       // HeroRuneSlotFlags: IsStaticSlot=1, Unlocked=2, SlotOverwritten=4
+    bool unlocked = false;   // (flags & 0x02) != 0
+};
+
 struct BagItemSnapshot {
     int32_t slotIndex = 0;       // Index inside Inventory.items[]
     ItemRefHandle itemRef{};     // Stable handle used for mutations & equipped cross-ref
@@ -164,6 +182,7 @@ struct BagItemSnapshot {
 
     bool hasWeapon = false;
     int32_t armamentIdx = 0;
+    std::array<ItemRuneEntry, kMaxItemRunes> runes{};
 };
 
 // Zero-copy refcounted snapshot list (O(1) copy across worker/UI snapshots;
@@ -240,7 +259,7 @@ struct FinleyShopOffer {
 
 struct FinleySnapshot {
     bool dataReady = false;
-    bool liveStateResolved = false;   // true only when managed ActivitySystem dict walk succeeded
+    bool liveStateResolved = false;   // verified activity set, plus prison event when no stop is active
     bool liveStockReadOnly = true;    // live stock collection is read-only
     bool canRelocate = false;         // DEFER until streaming-node live verification
     bool canRestock = false;          // VERIFIED (SimBridge v7 ForceRestockAllVendorInventories)
@@ -258,6 +277,14 @@ struct FinleySnapshot {
     int32_t rotationGroup = -1;
     std::wstring statusNoteZh, statusNoteEn;
     std::vector<FinleyShopOffer> offers;
+
+    // The prison is catalog entry 7, outside the rotating activity indices.
+    int32_t LocationIndex() const noexcept {
+        if (!liveStateResolved) return -1;
+        if (state == FinleyState::Trapped) return 7;
+        return state == FinleyState::ActiveAtSpot && activeSpotIndex >= 0 && activeSpotIndex < 7
+            ? activeSpotIndex : -1;
+    }
 };
 
 // --- Wave 2: Whispers (31 active Open Beta Whispers) ---
@@ -265,7 +292,8 @@ struct WhisperStateEntry {
     int32_t catalogIndex = 0;
     int32_t whisperId = 0;
     int64_t guid = 0;
-    bool unlocked = false;
+    bool unlocked = false;           // Activated (can rest here)
+    bool fastTravelUnlocked = false; // Fast-travelable (primary or upgraded bit 2) — Yellow icon
     bool unlockStateKnown = false;
     float distanceToHero = 0.0f;
 };
@@ -357,20 +385,22 @@ struct CombatTelemetry {
 
 // --- Wave 2: Safe Restorable QoL Toggles (NEVER bind F8/F9 — reserved for nrfw_zh!) ---
 struct QolToggles {
-    // Verified Build 36823 toggles (restorable on off/exit/crash):
+    // Solo-only toggles. Trait and fishing settings restore on toggle-off or clean exit.
     bool infinitePoise = false;     bool infinitePoiseAvailable = false;    // PoiseComponent+0x20
     bool ignoreItemReqs = false;    bool ignoreItemReqsAvailable = false;   // HeroComponentDebugFlags 0x20
-    bool ignoreTraitReqs = false;   bool ignoreTraitReqsAvailable = false;  // _globals_+0xB9C
+    bool ignoreTraitReqs = false;   bool ignoreTraitReqsAvailable = false;
     bool keepItemsOnDeath = false;  bool keepItemsOnDeathAvailable = false; // HeroComponentDebugFlags 0x02
     bool forceTornDrops = false;    bool forceTornDropsAvailable = false;   // HeroComponentDebugFlags 0x40
-    bool losslessFishing = false;   bool losslessFishingAvailable = false;  // _globals_+0xB9D
-    bool rareOnlyFishing = false;   bool rareOnlyFishingAvailable = false;  // _globals_+0xB9E
+    bool losslessFishing = false;   bool losslessFishingAvailable = false;
+    bool rareOnlyFishing = false;   bool rareOnlyFishingAvailable = false;
     bool instagib = false;          bool instagibAvailable = false;         // HeroComponentDebugFlags 0x08 (solo caution!)
     // Deferred toggles (kept false/*Available=false in live mode until verified):
     bool weightless = false;        bool weightlessAvailable = false;
     bool speedMultEnabled = false;  bool speedMultAvailable = false;
     float speedMultiplier = 1.0f;
     bool noFallDamage = false;      bool noFallDamageAvailable = false;
+    float parryWindowMultiplier = 1.0f;
+    bool parryWindowAvailable = false;
 };
 
 struct TransformItemRequest {
@@ -430,6 +460,82 @@ struct EditItemAffixesRequest {
     EditAffixSpec facet{};              // guid == 0 clears facet
 };
 
+struct EditRuneSpec {
+    uint8_t slot = 0;        // 0..kMaxItemRunes-1
+    int64_t runeGuid = 0;    // 0 clears slot
+    bool unlocked = true;
+};
+
+struct EditItemRunesRequest {
+    ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0;
+    std::vector<EditRuneSpec> runes;
+};
+
+struct EditGemSpec {
+    int64_t gemGuid = 0;
+    int64_t enchGuid = 0;
+    int16_t level = 1;       // 1..10 (or item drop-level curve for gems)
+    int16_t exaltStacks = 0; // 0..3
+};
+
+struct EditItemGemsRequest {
+    ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0;
+    std::vector<EditGemSpec> gems;
+};
+
+struct CustomizeGearRequest {
+    std::string mode; // "edit" | "transform" | "grant_and_forge"
+    ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0;
+    int64_t targetGuid = 0;
+    bool setLevel = true;
+    uint8_t level = 1;
+    bool setRarity = true;
+    uint8_t rarity = 0;
+    bool repairDurability = false;
+    bool setPotentialGemSlots = false;
+    uint8_t potentialGemSlots = 1;
+    bool setFusionLinks = false;
+    uint8_t fusionLinks = 0;
+    bool setStoredPotential = false;
+    int32_t storedPotential = 0;
+    bool setExtraGemSlots = false;
+    uint8_t extraGemSlots = 0;
+    bool setAffixes = false;
+    std::vector<EditAffixSpec> affixes;
+    bool hasFacet = false;
+    EditAffixSpec facet{};
+    bool setGems = false;
+    std::vector<EditGemSpec> gems;
+    bool setRunes = false;
+    std::vector<EditRuneSpec> runes;
+};
+
+struct LoadoutEquipmentSlot {
+    int32_t slot = -1;       // Quantum.EquipmentSlot (0..35)
+    bool empty = true;       // true = explicitly empty (unequip on apply)
+    ItemRefHandle itemRef{}; // Tier-1 exact match
+    int64_t itemGuid = 0;    // Tier-2/3 match key
+    uint8_t level = 0;       // Tier-2 match key
+    uint8_t rarity = 0;      // Tier-2 match key
+    uint64_t affixSig = 0;   // Tier-2 FNV-1a affix signature
+};
+
+struct LoadoutPreset {
+    int32_t schemaVersion = 1;
+    std::string id;
+    std::wstring name;
+    int32_t boundClassId = 0;
+    int32_t activeHandIndex = 0; // 0..2 (RightHand1..3)
+    bool includeTraits = true;
+    std::vector<LoadoutEquipmentSlot> equipment;
+    std::array<int64_t, kMaxLoadoutCores> cores{};
+    std::array<int64_t, kMaxLoadoutUtilityRunes> utilityRunes{};
+    std::array<int64_t, kMaxLoadoutClassTraits> classTraits{};
+};
+
 enum class AttachError : uint8_t {
     None = 0,
     ProcessNotFound = 1,
@@ -442,9 +548,27 @@ enum class AttachError : uint8_t {
     WaitingForWorld = 8,
 };
 
-// F1 through F7 in UI order. Unspecified controls keep their current value.
+// Group solo-only controls with the originating toggle request so scope and
+// availability are checked before changing any part of a mixed request.
+struct QolPatch {
+    std::optional<bool> infinitePoise, ignoreItemReqs, ignoreTraitReqs, keepItemsOnDeath;
+    std::optional<bool> forceTornDrops, losslessFishing, rareOnlyFishing, instagib;
+    std::optional<bool> weightless, speedMultEnabled, noFallDamage;
+    std::optional<float> speedMultiplier;
+    std::optional<float> parryWindowMultiplier;
+};
+
+// One admission check for F1 through F7 and QoL. Omitted controls keep their current value.
 struct TogglePatch {
     std::optional<bool> lockHp, lockStamina, infiniteFocus, invincible, invisible, infiniteDurability, freeUpgrades;
+    std::optional<QolPatch> qol;
+};
+
+// Runtime-only access mode override (never persisted; defaults to auto-detect on launch).
+enum class AccessMode : uint8_t {
+    Default = 0,  // Auto-detect: Local = full, Coop = self-only, Multiplayer/Unverified = read-only
+    ReadOnly = 1, // Force read-only: block all memory writes and restore active toggles/patches
+    RiskAll = 2,  // Risk override: unlock all hero & realm/world/QoL/F7/shortcut/loadout operations (player assumes all risk)
 };
 
 struct LiveSnapshot {
@@ -454,8 +578,13 @@ struct LiveSnapshot {
     bool coopAvailable = false;
     int32_t localPlayer = 0;
     int32_t playerCount = 0;
+    bool rosterPending = false; // Local verified and predicted player sets differ
+    std::optional<int32_t> predictionLead; // Local frame difference, never network latency
     bool writeAllowed = false; // Personal edits on a positively identified local hero
     bool realmWriteAllowed = false; // World triggers and process-wide changes need a solo realm
+    AccessMode accessMode = AccessMode::Default;
+    bool riskModeActive = false;
+    bool readOnlyForced = false;
     uint64_t worldRevision = 0; // Bind edits to the snapshot that populated the controls
     bool hasVerifiedFrame = false;
     bool hasPredictedFrame = false;
@@ -502,14 +631,38 @@ struct LiveSnapshot {
     bool itemTablesReady = false;
     bool simBridgeReady = false;
     uint64_t bagRevision = 0;
+#ifdef NRFW_COOP_DIAGNOSTICS
+    uint64_t traceGiveRequests = 0; // Accepted into this trainer's queue, not a game acknowledgement
+    int32_t traceLastQuantity = 0;
+    uint64_t traceResolveRetries = 0; // Cumulative transient ResolveActiveWorld retries
+    uint64_t traceResolveFailures = 0; // Cumulative ResolveActiveWorld failures (post-retry if transient)
+    const char* traceLastResolveFailure = ""; // Static literal reason code
+#endif
+#ifdef NRFW_COOP_SYNC_PROTO
+    bool coopSyncReady = false;
+    int32_t coopSyncSelfTest = 0; // 0=pending, 1=ok, <0=fail code
+    uint32_t coopSyncWireBytes = 0;
+    uint32_t coopSyncMaxBytes = 0;
+    uint32_t coopSyncTxCount = 0;
+    int32_t coopSyncLastTxResult = 0;
+    uint32_t coopSyncRxCount = 0;
+    int32_t coopSyncLastRxTick = 0;
+    int32_t coopSyncLastRxSender = 0;
+    uint32_t coopSyncLastRxOp = 0;
+    int32_t coopSyncLastRxResult = 0;
+#endif
     SharedBagList bagItems;
 
     // Live Hero Position & Nearby Shortcuts Radar (Phase 3)
     bool heroPosValid = false;
     float heroPosX = 0.0f, heroPosY = 0.0f, heroPosZ = 0.0f;
+    bool heroYawValid = false;
+    float heroYaw = 0.0f; // radians: 0=+Z (North), +PI/2=+X (East)
     bool shortcutBridgeReady = false;
     SharedShortcutList shortcuts;
     uint64_t shortcutsRevision = 0;
+    bool shortcutsRefreshing = false;
+    uint64_t shortcutsScanSeq = 0;
 
     // Active toggle states
     uint64_t toggleRevision = 0; // Monotonic F1-F6 intent, independent of local readback
@@ -537,12 +690,20 @@ struct LiveSnapshot {
     SharedDanosList danosProjects;
     bool danosCanInstantFinish = false;
     bool vendorsCanRestock = false;
-    bool isSoloRealm = true;
+    bool isSoloRealm = false;
     PestilenceSnapshot pestilence;
     RealmTimeSnapshot realmTime;
     WeatherSnapshot weather;
     CombatTelemetry combat;
     QolToggles qol;
+
+    // P2: One-click Class / Equipment / Cores / Runes / Traits Loadout MVP
+    bool loadoutsAvailable = false;
+    bool inCombat = false;
+    int32_t activeHandIndex = 0;
+    std::array<int64_t, kMaxLoadoutCores> equippedCores{};
+    std::array<int64_t, kMaxLoadoutUtilityRunes> utilityRunes{};
+    std::array<int64_t, kMaxLoadoutClassTraits> classTraits{};
 
     // Monotonic action feedback for UI toast display
     uint64_t lastActionSeq = 0;
@@ -591,8 +752,25 @@ public:
     // Language switch for live statusMessage & action toast messages (thread-safe)
     void SetEnglishUi(bool english);
 
+    // Runtime-only access mode override (Default / ReadOnly / RiskAll)
+    void SetAccessMode(AccessMode mode);
+    AccessMode GetAccessMode() const noexcept;
+
     // Thread-safe snapshot copy for UI rendering (~20Hz)
     LiveSnapshot GetSnapshot() const;
+
+    // Lock-free monotonic sequence incremented on every committed snapshot.
+    // High-Hz UI loops can compare this before calling GetSnapshot().
+    uint64_t GetSnapshotSeq() const noexcept;
+
+    // Blocks until GetSnapshotSeq() != lastSeq, Stop() is requested, or timeoutMs elapses.
+    // Returns the latest sequence number.
+    uint64_t WaitForSnapshotSeq(uint64_t lastSeq, uint32_t timeoutMs) const noexcept;
+
+    // Thread-safe runtime diagnostic ring buffer & comprehensive UTF-8 report export
+    // (noexcept-safe internally; never throws C++ exceptions; omits PINs/secrets).
+    void AppendDiagnosticLog(const char* category, const char* level, std::wstring message);
+    std::string BuildDiagnosticReportUtf8(const std::string& extraContextUtf8 = "") const;
 
     // Pass the originating snapshot's worldRevision to all mutations. False
     // rejects stale or read-only submissions before queueing anything.
@@ -613,6 +791,7 @@ public:
     bool RequestSetLevel(uint64_t revision, int32_t level);
     bool RequestSetCerimCoreCurrency(uint64_t revision, int32_t amount);
     bool RequestAddCerimCoreCurrency(uint64_t revision, int32_t delta);
+    bool RequestUnlockAllCerimCores(uint64_t revision);
     bool RequestSetClassInsight(uint64_t revision, int32_t classId, int32_t currentPoints, bool setDiscovered = true);
     bool RequestAddClassInsight(uint64_t revision, int32_t classId, int32_t delta);
     bool RequestAddAllClassesInsight(uint64_t revision, int32_t delta);
@@ -625,11 +804,17 @@ public:
     bool RequestTransformBagItem(uint64_t revision, const TransformItemRequest& req);
     bool RequestEditBagItemStats(uint64_t revision, const EditItemStatsRequest& req);
     bool RequestSetBagItemAffixes(uint64_t revision, const EditItemAffixesRequest& req);
+    bool RequestSetBagItemRunes(uint64_t revision, const EditItemRunesRequest& req);
+    bool RequestSetBagItemGems(uint64_t revision, const EditItemGemsRequest& req);
+    bool RequestCustomizeGear(uint64_t revision, const CustomizeGearRequest& req);
     bool RequestSetGold(uint64_t revision, int32_t gold);
     bool RequestAddGold(uint64_t revision, int32_t deltaCopper);
     bool RequestSetCrucibleCurrency(uint64_t revision, int32_t amount);
     bool RequestUnlockAllScribeRecipes(uint64_t revision);
     void RequestRefreshBag();
+#ifdef NRFW_COOP_SYNC_PROTO
+    bool RequestCoopSyncPing(uint64_t revision);
+#endif
 
     // Phase 3: Nearby Shortcuts Radar & Native Interaction Trigger
     void SetShortcutsScanEnabled(bool enabled);
@@ -643,42 +828,31 @@ public:
         uint64_t worldId = 0);
 
     // Wave 2: Finley World Dashboard & Vendors
-    bool RequestRelocateFinley(int32_t spotIndex); // 0..6, rejected unless finley.canRelocate
-    bool RequestRestockFinley();
-    bool RequestTeleportToFinley();
-    bool RequestRestockAllVendors();
+    bool RequestRelocateFinley(uint64_t revision, int32_t spotIndex); // 0..6, rejected unless finley.canRelocate
+    bool RequestRestockFinley(uint64_t revision);
+    bool RequestTeleportToFinley(uint64_t revision);
+    bool RequestRestockAllVendors(uint64_t revision);
 
     // Wave 2: Whispers
     void RequestRefreshWhispers();
-    bool RequestUnlockAllWhispers();
-    bool RequestTeleportToWhisper(int32_t catalogIndex);
+    bool RequestUnlockAllWhispers(uint64_t revision);
+    bool RequestTeleportToWhisper(uint64_t revision, int32_t catalogIndex);
 
     // Wave 2: World Systems (Danos, Time-of-Day, Dynamic Weather)
-    bool RequestFinishDanosProjects();
-    bool RequestSetTimeOfDay(float normalizedTime); // 0.0..1.0
-    bool RequestSetTimeOfDayHour(float hourOfDay);  // 0.0..24.0
-    bool RequestSetClockPaused(bool paused);
-    bool RequestSetWeather(const WeatherSnapshot& target);
-    bool RequestSetWeatherPreset(int32_t presetId); // 0=Auto, 1=Clear, 2=LightRain, 3=HeavyStorm, 4=DenseFog, 5=PlagueSky
-    bool RequestSetWeatherEnabled(bool enabled);
-
-    // Wave 2: Safe Restorable QoL Toggles (NO F8/F9 hotkeys!)
-    void SetInfinitePoise(bool enabled);
-    void SetIgnoreItemReqs(bool enabled);
-    void SetIgnoreTraitReqs(bool enabled);
-    void SetKeepItemsOnDeath(bool enabled);
-    void SetForceTornDrops(bool enabled);
-    void SetLosslessFishing(bool enabled);
-    void SetRareOnlyFishing(bool enabled);
-    void SetInstagib(bool enabled);
-    void SetWeightless(bool enabled);
-    void SetSpeedMultiplier(bool enabled, float multiplier);
-    void SetNoFallDamage(bool enabled);
-
-    // Wave 2: God-Roll Forge helper (batches EditBagItemStats + SetBagItemAffixes)
-    bool RequestForgeGodRoll(const ItemRefHandle& ref, uint8_t targetLevel,
-                             uint8_t targetRarity, uint8_t potentialGemSlots,
+    bool RequestFinishDanosProjects(uint64_t revision);
+    bool RequestSetTimeOfDay(uint64_t revision, float normalizedTime); // 0.0..1.0
+    bool RequestSetTimeOfDayHour(uint64_t revision, float hourOfDay);  // 0.0..24.0
+    bool RequestSetClockPaused(uint64_t revision, bool paused);
+    bool RequestSetWeather(uint64_t revision, const WeatherSnapshot& target);
+    bool RequestSetWeatherPreset(uint64_t revision, int32_t presetId); // 0=Auto, 1=Clear, 2=LightRain, 3=HeavyStorm, 4=DenseFog, 5=PlagueSky
+    bool RequestSetWeatherEnabled(uint64_t revision, bool enabled);
+    // A preset validates stats and affixes together against one selected item.
+    bool RequestForgeGodRoll(uint64_t revision, const ItemRefHandle& ref, int64_t expectedGuid,
+                             uint8_t targetLevel, uint8_t targetRarity, uint8_t potentialGemSlots,
                              uint8_t fusionLinks, const std::vector<EditAffixSpec>& affixes);
+
+    // P2: One-click Loadout apply (solo local realm only, out-of-combat)
+    bool RequestApplyLoadout(uint64_t revision, const LoadoutPreset& preset);
 
 private:
     struct Impl;

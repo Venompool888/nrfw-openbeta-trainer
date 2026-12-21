@@ -366,71 +366,26 @@ NrfwToggleUpdate:
 .LcostTable:
 NrfwToggleUpdateEnd:
 
-// Wave 2 QoL toggle updater (self-contained, position-independent, no relocations).
+// Wave 2 QoL toggle updater + Weightless updater (self-contained, position-independent, no relocations).
 // Separate from NrfwToggleUpdate so BridgeToggles[6] stays 100% ABI-compatible.
-// Win64: rcx = BridgeQolToggles*, rdx = live Frame*. Called under inHookCount.
-// Supports uint16_t component offsets (needed for HeroComponent.DebugFlags at +0xCA8).
+// Win64: rcx = BridgeQolToggles* / BridgeWeightless*, rdx = live Frame*. Called under inHookCount.
+// Both share identical 0x00..0x37 header layout so .LqInitFrame/.LqResolveComp/.LqMarkDirty are reused.
 .globl NrfwQolToggleUpdate
 .globl NrfwQolToggleUpdateEnd
+.globl NrfwWeightlessUpdate
+.globl NrfwWeightlessUpdateEnd
 NrfwQolToggleUpdate:
     push rbx
     push rsi
     push rdi
-    sub rsp, 48                         // shadow space + PID / block index
+    push r12
+    push r13
+    push r14
+    sub rsp, 40                         // keep 16-byte stack alignment
     mov rbx, rcx
     mov rsi, rdx
-    mov r11d, [rbx]                     // requested
-    test r11d, r11d
-    jz .Lqframe
-
-    // Validate trainer HWND + PID + TID (same crash/taskkill safety invariant).
-    mov rcx, [rbx + 16]
-    lea rdx, [rsp + 32]
-    call qword ptr [rbx + 8]            // GetWindowThreadProcessId
-    cmp eax, [rbx + 28]
-    jne .Lqexpired
-    mov eax, [rsp + 32]
-    cmp eax, [rbx + 24]
-    jne .Lqexpired
-    mov r11d, [rbx]
-    jmp .Lqframe
-.Lqexpired:
-    xor r11d, r11d
-    mov [rbx], r11d                     // latch off for BOTH frames
-.Lqframe:
-    xor eax, eax
-    cmp byte ptr [rsi + 0x18], 0
-    sete al                             // 0 = Verified, 1 = Predicted
-    cmp [rbx + 40 + rax*8], rsi
-    jne .Lqreturn
-    lea rdi, [rbx + 4 + rax]            // per-frame owned bits
-    mov eax, [rbx + 32]                 // EntityRef.Index
-    cmp dword ptr [rsi + 0x94], 1048576
-    ja .Lqreturn
-    cmp eax, [rsi + 0x94]
-    jae .Lqreturn
-    mov rdx, [rsi + 0xA0]
-    test rdx, rdx
-    jz .Lqreturn
-    shl rax, 4
-    mov ecx, [rdx + rax + 4]            // EntityRef.Version
-    cmp ecx, [rbx + 36]
-    je .Lqentity
-    test ecx, ecx                       // only retire on a different LIVE entity
-    jns .Lqreturn
-    mov byte ptr [rdi], 0
-    jmp .Lqreturn
-.Lqentity:
-    mov ecx, [rsi + 0xBC]               // component mask shift
-    cmp ecx, 16
-    ja .Lqreturn
-    mov rdx, [rsi + 0xB0]
-    test rdx, rdx
-    jz .Lqreturn
-    mov eax, [rbx + 32]
-    shl rax, cl
-    lea rdx, [rdx + rax*8]
-    mov [rsp + 40], rdx                 // start of this hero's mask words
+    call .LqInitFrame
+    jc .Lqreturn
     lea r8, [rbx + 56]                  // QolToggleField[5]
 .Lqfield:
     movzx r10d, byte ptr [r8 + 7]       // request bit
@@ -440,55 +395,12 @@ NrfwQolToggleUpdate:
     jz .Lqnext
 
     mov eax, [r8]                       // componentId
-    test eax, eax
-    jle .Lqnext
-    cmp eax, [rsi + 0xD0]
-    jae .Lqnext
-    mov rdx, [rsp + 40]
-    bt qword ptr [rdx], rax
-    jnc .Lqnext
-    mov r9, [rsi + 0xC8]
-    test r9, r9
-    jz .Lqnext
-    imul ecx, eax, 0x60
-    add r9, rcx
-    cmp [r9], eax
-    jne .Lqnext
-    test byte ptr [r9 + 8], 1           // no singleton components
-    jnz .Lqnext
     movzx ecx, word ptr [r8 + 4]        // uint16_t offset (e.g. 0xCA8)
-    cmp [r9 + 4], ecx                   // stride must include the target byte
-    jle .Lqnext
-    cmp dword ptr [r9 + 0x14], 0
-    jl .Lqnext
-    mov rdx, [r9 + 0x18]
-    test rdx, rdx
+    inc ecx                             // stride must include target byte
+    call .LqResolveComp
+    test rax, rax
     jz .Lqnext
-    mov eax, [rbx + 32]
-    movzx eax, word ptr [rdx + rax*2]
-    cmp eax, 0xFFFF
-    je .Lqnext
-    mov ecx, [r9 + 0x0C]
-    test ecx, ecx
-    jle .Lqnext
-    xor edx, edx
-    div ecx                             // eax = block, edx = slot
-    cmp eax, [r9 + 0x40]
-    jge .Lqnext
-    mov [rsp + 36], eax
-    mov rcx, [r9 + 0x38]
-    test rcx, rcx
-    jz .Lqnext
-    mov rcx, [rcx + rax*8]
-    test rcx, rcx
-    jz .Lqnext
-    mov rax, [rbx + 32]
-    cmp [rcx + rdx*8], rax              // dense slot still belongs to this hero
-    jne .Lqnext
-    imul edx, [r9 + 4]
-    add edx, [r9 + 0x14]
-    add rcx, rdx
-    movzx eax, word ptr [r8 + 4]        // uint16_t offset
+    movzx ecx, word ptr [r8 + 4]
     add rcx, rax
     mov al, [r8 + 6]                    // mask byte
 
@@ -498,29 +410,274 @@ NrfwQolToggleUpdate:
     jnz .Lqnext                         // already set: never claim game-owned bits
     or [rdi], r10b
     lock or [rcx], al
-    jmp .Lqdirty
+    call .LqMarkDirty
+    jmp .Lqnext
 .Lqrelease:
     not r10b
     and [rdi], r10b
     not al
     lock and [rcx], al                  // clear only trainer-owned bits
-.Lqdirty:
-    cmp byte ptr [r9 + 0x5D], 0
-    je .Lqnext
-    mov rcx, [r9 + 0x48]
-    test rcx, rcx
-    jz .Lqnext
-    mov eax, [rsp + 36]
-    lock bts qword ptr [rcx], rax
+    call .LqMarkDirty
 .Lqnext:
     add r8, 8
     lea rax, [rbx + 96]
     cmp r8, rax
     jb .Lqfield
 .Lqreturn:
-    add rsp, 48
+    add rsp, 40
+    pop r14
+    pop r13
+    pop r12
     pop rdi
     pop rsi
     pop rbx
     ret
+
+// Shared header + owner HWND/PID/TID + frame + EntityRef + ECS mask setup.
+// Inputs: rbx = Bridge*, rsi = Frame*. Outputs (CF=0): r11d=requested, rdi=&owned[f], r12=maskPtr, r13d=maskBits.
+.LqInitFrame:
+    sub rsp, 40                         // 32B shadow space + 8B PID scratch; RSP%16==0
+    mov r11d, [rbx]                     // requested
+    test r11d, r11d
+    jz .Lqif_frame
+    mov rcx, [rbx + 16]
+    lea rdx, [rsp + 32]
+    call qword ptr [rbx + 8]            // GetWindowThreadProcessId
+    cmp eax, [rbx + 28]
+    jne .Lqif_exp
+    mov eax, [rsp + 32]
+    cmp eax, [rbx + 24]
+    jne .Lqif_exp
+    mov r11d, [rbx]
+    jmp .Lqif_frame
+.Lqif_exp:
+    xor r11d, r11d
+    mov [rbx], r11d                     // latch off for BOTH frames
+.Lqif_frame:
+    xor eax, eax
+    cmp byte ptr [rsi + 0x18], 0
+    sete al                             // 0 = Verified, 1 = Predicted
+    cmp [rbx + 40 + rax*8], rsi
+    jne .Lqif_fail
+    lea rdi, [rbx + 4 + rax]            // per-frame owned bits
+    mov eax, [rbx + 32]                 // EntityRef.Index
+    cmp dword ptr [rsi + 0x94], 1048576
+    ja .Lqif_fail
+    cmp eax, [rsi + 0x94]
+    jae .Lqif_fail
+    mov rdx, [rsi + 0xA0]
+    test rdx, rdx
+    jz .Lqif_fail
+    shl rax, 4
+    mov ecx, [rdx + rax + 4]            // EntityRef.Version
+    cmp ecx, [rbx + 36]
+    je .Lqif_ent
+    test ecx, ecx                       // only retire on a different LIVE entity
+    jns .Lqif_fail
+    mov byte ptr [rdi], 0
+    jmp .Lqif_fail
+.Lqif_ent:
+    cmp dword ptr [rsi + 0xD0], 4096    // component table upper bound (rejects negatives)
+    ja .Lqif_fail
+    mov ecx, [rsi + 0xBC]               // component mask shift
+    cmp ecx, 16
+    ja .Lqif_fail
+    mov rdx, [rsi + 0xB0]
+    test rdx, rdx
+    jz .Lqif_fail
+    mov eax, [rbx + 32]
+    shl rax, cl
+    lea r12, [rdx + rax*8]              // start of this hero's mask words
+    mov r13d, 64
+    shl r13d, cl                        // bits in this hero's mask
+    add rsp, 40
+    clc
+    ret
+.Lqif_fail:
+    add rsp, 40
+    stc
+    ret
+
+// Shared sparse-set component resolver with full 4096 / block-offset / 64-bit bounds guards.
+// Inputs: rbx=Bridge*, rsi=Frame*, r12=maskPtr, r13d=maskBits, eax=compId, ecx=minStrideEnd.
+// Outputs: rax=component payload ptr (0 on failure), r9=sparseSet*, r14d=blockIdx.
+// Preserves: rbx, rsi, rdi, r8, r10, r11, r12, r13.
+.LqResolveComp:
+    test eax, eax
+    jle .Lqrc_zero
+    cmp eax, [rsi + 0xD0]
+    jae .Lqrc_zero
+    cmp eax, r13d
+    jae .Lqrc_zero
+    bt qword ptr [r12], rax
+    jnc .Lqrc_zero
+    mov r9, [rsi + 0xC8]
+    test r9, r9
+    jz .Lqrc_zero
+    imul edx, eax, 0x60
+    add r9, rdx
+    cmp [r9], eax
+    jne .Lqrc_zero
+    test byte ptr [r9 + 8], 1           // no singleton components
+    jnz .Lqrc_zero
+    cmp [r9 + 4], ecx                   // stride must include entire written field
+    jl .Lqrc_zero
+    movsxd rcx, dword ptr [r9 + 0x0C]   // block capacity
+    test ecx, ecx
+    jle .Lqrc_zero
+    lea rdx, [rcx*8]                    // EntityRef[] must precede payload
+    movsxd rax, dword ptr [r9 + 0x14]
+    cmp rax, rdx
+    jl .Lqrc_zero
+    movsxd rdx, dword ptr [r9 + 4]
+    imul rdx, rcx                       // 64-bit bounds, including last slot
+    add rdx, rax
+    movsxd rax, dword ptr [r9 + 0x10]
+    cmp rax, rdx
+    jl .Lqrc_zero
+    mov rdx, [r9 + 0x18]
+    test rdx, rdx
+    jz .Lqrc_zero
+    mov eax, [rbx + 32]
+    movzx eax, word ptr [rdx + rax*2]
+    cmp eax, 0xFFFF
+    je .Lqrc_zero
+    cmp eax, [r9 + 0x50]                // dense index < current component count
+    jge .Lqrc_zero
+    xor edx, edx
+    div ecx                             // eax = block, edx = slot
+    cmp eax, [r9 + 0x40]
+    jge .Lqrc_zero
+    mov r14d, eax
+    mov rcx, [r9 + 0x38]
+    test rcx, rcx
+    jz .Lqrc_zero
+    mov rcx, [rcx + rax*8]
+    test rcx, rcx
+    jz .Lqrc_zero
+    mov rax, [rbx + 32]
+    cmp [rcx + rdx*8], rax              // dense slot still belongs to this hero
+    jne .Lqrc_zero
+    imul edx, [r9 + 4]
+    add edx, [r9 + 0x14]
+    lea rax, [rcx + rdx]
+    ret
+.Lqrc_zero:
+    xor eax, eax
+    ret
+
+.LqMarkDirty:
+    cmp byte ptr [r9 + 0x5D], 0
+    je .Lqmd_ret
+    mov rcx, [r9 + 0x48]
+    test rcx, rcx
+    jz .Lqmd_ret
+    mov eax, r14d
+    lock bts qword ptr [rcx], rax
+.Lqmd_ret:
+    ret
 NrfwQolToggleUpdateEnd:
+
+// P1 Weightless updater (SimBridge v11): 5-field featherweight override + native StatsSystem self-heal restore.
+// Win64: rcx = BridgeWeightless*, rdx = live Frame*. Called under inHookCount.
+NrfwWeightlessUpdate:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    sub rsp, 40
+    mov rbx, rcx
+    mov rsi, rdx
+    call .LqInitFrame
+    jc .Lqreturn
+    test r11d, r11d
+    jz .Lwrelease
+
+    xor r10d, r10d                      // non-zero if at least one target component resolved
+    // 1) StatsComponent._Stats_[53] (EquippedWeight) = 0ULL
+    mov eax, [rbx + 0x38]
+    movzx ecx, word ptr [rbx + 0x44]
+    add ecx, 8
+    call .LqResolveComp
+    test rax, rax
+    jz .LwHero
+    mov r10b, 1
+    movzx ecx, word ptr [rbx + 0x44]
+    cmp qword ptr [rax + rcx], 0
+    je .LwHero
+    mov qword ptr [rax + rcx], 0
+    call .LqMarkDirty
+
+.LwHero:
+    // 2) HeroComponent: LoadRatio=0, MovementSpeedMultiplier=72090(1.10x), WeightClass=0
+    movzx ecx, word ptr [rbx + 0x48]
+    add ecx, 8
+    movzx edx, word ptr [rbx + 0x4A]
+    add edx, 8
+    cmp edx, ecx
+    cmova ecx, edx
+    movzx edx, word ptr [rbx + 0x4C]
+    add edx, 4
+    cmp edx, ecx
+    cmova ecx, edx
+    mov eax, [rbx + 0x3C]
+    call .LqResolveComp
+    test rax, rax
+    jz .LwStam
+    mov r10b, 1
+    movzx ecx, word ptr [rbx + 0x48]
+    mov r8, [rax + rcx]
+    mov qword ptr [rax + rcx], 0
+    movzx ecx, word ptr [rbx + 0x4A]
+    mov rdx, [rbx + 0x50]
+    mov r11, [rax + rcx]
+    mov [rax + rcx], rdx
+    xor r11, rdx
+    or r8, r11
+    movzx ecx, word ptr [rbx + 0x4C]
+    mov edx, [rax + rcx]
+    mov dword ptr [rax + rcx], 0
+    or r8, rdx
+    jz .LwStam
+    call .LqMarkDirty
+
+.LwStam:
+    // 3) StaminaComponent.m_weightClassRegen = 65536 (1.00x)
+    mov eax, [rbx + 0x40]
+    movzx ecx, word ptr [rbx + 0x4E]
+    add ecx, 8
+    call .LqResolveComp
+    test rax, rax
+    jz .LwClaim
+    mov r10b, 1
+    movzx ecx, word ptr [rbx + 0x4E]
+    mov rdx, [rbx + 0x58]
+    cmp [rax + rcx], rdx
+    je .LwClaim
+    mov [rax + rcx], rdx
+    call .LqMarkDirty
+
+.LwClaim:
+    test r10b, r10b
+    jz .Lqreturn
+    mov byte ptr [rdi], 1
+    jmp .Lqreturn
+
+.Lwrelease:
+    // Native self-heal restore: clear owned[frameIdx] and trigger StatsComponent.m_updateRequested = 1.
+    cmp byte ptr [rdi], 0
+    je .Lqreturn
+    mov byte ptr [rdi], 0
+    mov eax, [rbx + 0x38]
+    movzx ecx, word ptr [rbx + 0x46]
+    inc ecx
+    call .LqResolveComp
+    test rax, rax
+    jz .Lqreturn
+    movzx ecx, word ptr [rbx + 0x46]
+    mov byte ptr [rax + rcx], 1
+    call .LqMarkDirty
+    jmp .Lqreturn
+NrfwWeightlessUpdateEnd:

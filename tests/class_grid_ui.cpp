@@ -79,6 +79,10 @@ int main() {
     w.snapshot_ = nrfw::BuildDemoSnapshot(0, false);
     w.CreateClassTiles();
     w.hEditClassInsight_ = w.CreateDarkEdit(w.hwnd_, ID_EDIT_CLASS_INSIGHT, L"", ID_BTN_CLASS_SET, true, 6);
+    w.hBtnGiveItem_ = w.CreateCustomButton(w.hwnd_, ID_BTN_GIVE_ITEM, L"Give", ButtonStyle::PrimaryGold);
+    w.hBtnTransformItem_ = w.CreateCustomButton(w.hwnd_, ID_BTN_TRANSFORM_ITEM, L"Replace", ButtonStyle::Normal);
+    w.hBtnItemRepair_ = w.CreateCustomButton(w.hwnd_, ID_BTN_ITEM_REPAIR, L"Repair All", ButtonStyle::Normal);
+    w.hBtnUnlockRecipes_ = w.CreateCustomButton(w.hwnd_, ID_BTN_UNLOCK_RECIPES, L"Recipes", ButtonStyle::AccentTonal);
 
     const int rows[4][6] = {
         { 4, 24, 17, 10, 15, 8 }, { 31, 22, 11, 2, 34, 40 },
@@ -87,10 +91,31 @@ int main() {
     std::set<int> portraits;
     for (auto dpi : {72, 96, 120, 144, 192, 240}) {
         w.dpi_ = dpi;
-        for (SIZE size : {SIZE{kMinClientW, kMinClientH}, SIZE{kDefaultClientW, kDefaultClientH}, SIZE{1651, 923}}) {
+        for (SIZE size : {SIZE{kMinClientW, kMinClientH}, SIZE{1020, 766}, SIZE{kDefaultClientW, kDefaultClientH}, SIZE{1651, 923}}) {
             CHECK(MoveWindow(w.hwnd_, 0, 0, w.S(size.cx), w.S(size.cy), FALSE));
             w.LayoutControls();
             const auto& layout = w.layout_;
+            CHECK(layout.invPanel.right <= layout.rightDetailCard.left);
+            CHECK(layout.catListFrame.bottom - layout.catListFrame.top >= w.S(80));
+            CHECK(layout.catListFrame.bottom <= layout.favBarRc.top);
+            CHECK(layout.favBarRc.bottom <= layout.giveCountFrame.top);
+            CHECK(layout.giveCountFrame.bottom <= layout.selectedSlotBarRc.top);
+            for (HWND button : {w.hBtnGiveItem_, w.hBtnTransformItem_}) {
+                RECT bounds{};
+                CHECK(GetWindowRect(button, &bounds));
+                MapWindowPoints(nullptr, w.hwnd_, reinterpret_cast<POINT*>(&bounds), 2);
+                CHECK(bounds.top >= layout.selectedSlotBarRc.top && bounds.bottom <= layout.selectedSlotBarRc.bottom);
+                CHECK(bounds.right <= layout.selectedSlotBarRc.right);
+            }
+            for (HWND button : {w.hBtnItemRepair_, w.hBtnUnlockRecipes_}) {
+                RECT bounds{};
+                CHECK(GetWindowRect(button, &bounds));
+                MapWindowPoints(nullptr, w.hwnd_, reinterpret_cast<POINT*>(&bounds), 2);
+                CHECK(layout.invGridFrame.bottom < bounds.top);
+                CHECK(bounds.bottom <= layout.invPanel.bottom);
+            }
+            CHECK(layout.levelCard.bottom <= layout.insightsCard.bottom);
+            CHECK(layout.levelNoteRc.bottom <= layout.levelCard.bottom);
             CHECK(layout.classBoard.right <= layout.classDetails.left);
             CHECK(layout.classDetails.bottom < layout.classEditFrame.top);
             CHECK(layout.classBoard.top > layout.activeBanner.bottom);
@@ -148,5 +173,5 @@ int main() {
     CheckInsightLabels(w);
     DestroyWindow(w.hwnd_);
     w.hwnd_ = nullptr;
-    std::puts("PASS: 24 class tiles, Insight labels and colors, portraits, 18 layouts, selection, keyboard and active class");
+    std::puts("PASS: 24 class tiles, Insight labels and colors, portraits, 24 layouts, affix buttons, selection, keyboard and active class");
 }

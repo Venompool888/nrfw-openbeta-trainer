@@ -185,16 +185,16 @@ const UI_SPRITES = [
   {
     name: 'MapIsolaSacra',
     rel: 'mosaic:isolaSacra_ortho_4x4',
-    w: 1024,
-    h: 1024,
+    w: 2048,
+    h: 2048,
     mode: 'mosaic',
     cols: 4,
     rows: 4,
-    tileSize: 256,
+    tileSize: 512,
     bg: { r: 0, g: 0, b: 0, alpha: 1 },
     rgba: false,
-    quality: 90,
-    desc: 'Stitched 4x4 official Isola Sacra top-down rendered world map',
+    quality: 86,
+    desc: 'Stitched 4x4 official Isola Sacra top-down rendered world map (2048x2048 HD)',
     // The 15 unsuffixed tiles match isolaSacra_ortho.zip. Leave (4, 0) black:
     // adding a _New or regional variant there would reveal unreleased terrain.
     tiles: [
@@ -207,6 +207,133 @@ const UI_SPRITES = [
       rel: `04-maps-minimap/圣地岛其他图层/isolaSacra_ortho_${col}_${row}.png`,
     })),
   },
+  {
+    name: 'MapPlayerArrow',
+    rel: '07-icons-hud-input-glyphs/界面标记/uiArrow.png',
+    w: 48,
+    h: 48,
+    mode: 'iconPad',
+    pad: 4,
+    rgba: true,
+    tint: { r: 248, g: 216, b: 78 },
+    desc: 'Official golden yellow player direction arrow (points UP = North / 0 rad)',
+  },
+
+  // --- Wave 3 / Gear Customizer: Tooltip & Rarity Frames, Rune Chrome, Gem/Fusion, Paperdoll, Stat/Element & EnchantGroup (indices 125..228) ---
+  // Appended strictly AFTER MapPlayerArrow (124) so indices 0..124 NEVER shift.
+  // A. Tooltip & Rarity Panel Frames, Headers & Atmosphere
+  { name: 'TooltipBackground',        rel: '01-ui-frames-panels/边框与面板/uiTooltipBackground.png',              w: 272, h: 400, mode: 'fitInside',     rgba: false, quality: 88, desc: 'Dark obsidian tooltip backing texture' },
+  { name: 'TooltipPanelWhite',        rel: '01-ui-frames-panels/边框与面板/uiStandarditemPanelBg 1.png',          w: 272, h: 642, mode: 'fitInside',     rgba: false, quality: 85, desc: 'White/Standard rarity item tooltip panel body' },
+  { name: 'TooltipTopWhite',          rel: '01-ui-frames-panels/边框与面板/uiStamndarditemPanelBgTop 1.png',      w: 320, h: 246, mode: 'fitInside',     rgba: false, quality: 88, desc: 'White/Standard rarity item tooltip header cap' },
+  { name: 'TooltipPanelMasterwork',   rel: '01-ui-frames-panels/边框与面板/uiMasterWorkslitemPanelBg.png',        w: 272, h: 645, mode: 'fitInside',     rgba: false, quality: 85, desc: 'Masterwork bronze rarity item tooltip panel body' },
+  { name: 'TooltipTopMasterwork',     rel: '01-ui-frames-panels/边框与面板/uiMasterWorksitemPanelBgTop.png',      w: 320, h: 246, mode: 'fitInside',     rgba: false, quality: 88, desc: 'Masterwork bronze rarity item tooltip header cap' },
+  { name: 'TooltipEffectMasterwork',  rel: '01-ui-frames-panels/边框与面板/uiMasterWorkslitemPanelBgEffect01.png',w: 272, h: 645, mode: 'fitInside',     rgba: false, quality: 85, desc: 'Masterwork gilded crackle overlay texture' },
+  { name: 'TooltipPanelMagical',      rel: '01-ui-frames-panels/边框与面板/uiMagicalitemPanelBg06.png',           w: 272, h: 645, mode: 'fitInside',     rgba: false, quality: 85, desc: 'Magical/Blue sapphire item tooltip panel body' },
+  { name: 'TooltipTopMagical',        rel: '01-ui-frames-panels/边框与面板/uiMagicalitemPanelBgTop04.png',        w: 320, h: 246, mode: 'fitInside',     rgba: false, quality: 88, desc: 'Magical/Blue sapphire item tooltip header cap' },
+  { name: 'TooltipFogMagical',        rel: '01-ui-frames-panels/边框与面板/uiRarityMagicalfog02.png',             w: 272, h: 598, mode: 'fitInside',     rgba: false, quality: 85, desc: 'Magical/Blue painterly fog atmosphere overlay' },
+  { name: 'TooltipPanelPlagued',      rel: '01-ui-frames-panels/边框与面板/uiPlagueditemPanelBg07.png',           w: 272, h: 641, mode: 'fitInside',     rgba: false, quality: 85, desc: 'Plagued/Purple crimson-plum item tooltip panel body' },
+  { name: 'TooltipTopPlagued',        rel: '01-ui-frames-panels/边框与面板/uiPlaugeditemPanelBgTop03.png',        w: 320, h: 246, mode: 'fitInside',     rgba: false, quality: 88, desc: 'Plagued/Purple skull item tooltip header cap' },
+  { name: 'TooltipVeinsPlagued',      rel: '01-ui-frames-panels/边框与面板/uiPlagueditemPanelVeins.png',          w: 360, h: 181, mode: 'fitInside',     rgba: false, quality: 88, desc: 'Plagued/Purple infected vein tendrils overlay' },
+  { name: 'TooltipPanelUnique',       rel: '01-ui-frames-panels/边框与面板/uiUniqueitemPanelBg 1.png',            w: 272, h: 643, mode: 'fitInside',     rgba: false, quality: 85, desc: 'Unique/Gold burnished amber item tooltip panel body' },
+  { name: 'TooltipTopUnique',         rel: '01-ui-frames-panels/边框与面板/uiUniqueitemPanelBgTop06.png',         w: 320, h: 246, mode: 'fitInside',     rgba: false, quality: 88, desc: 'Unique/Gold burnished amber item tooltip header cap' },
+  { name: 'TooltipExceptionalFrame',  rel: '01-ui-frames-panels/边框与面板/uiInventoryItemExceptionalTop.png',    w: 280, h: 401, mode: 'fitInside',     rgba: false, quality: 88, desc: 'Exalted/Exceptional gold corner bracket frame' },
+  { name: 'TooltipExceptionalUnique', rel: '01-ui-frames-panels/边框与面板/uiInventoryItemExceptionalUniqueTop.png', w: 280, h: 401, mode: 'fitInside',  rgba: false, quality: 88, desc: 'Exalted/Exceptional Unique gold bracket frame' },
+  { name: 'TooltipAffixLockedBg',     rel: '01-ui-frames-panels/边框与面板/uiWhisperAffixLockedBackground.png',   w: 360, h: 31,  mode: 'fitInside',     rgba: false, quality: 88, desc: 'Dark recessed backdrop strip for locked affix row' },
+
+  // B. Rune Panel Ornaments, Frames & Locked Glyph
+  { name: 'RuneBgOrnament',           rel: '01-ui-frames-panels/花纹与分隔线/uiRunesBackgriundOrnament.png',      w: 92,  h: 100, mode: 'fitInside',     rgba: true,  desc: 'Circular geometric rune slot background reticle' },
+  { name: 'RuneOrnamentTop',          rel: '01-ui-frames-panels/花纹与分隔线/uiRuneOrnamentsTop.png',             w: 320, h: 20,  mode: 'fitInside',     rgba: true,  desc: 'Subtle horizontal rune panel top line ornament (tint/boost when drawing)' },
+  { name: 'RuneOrnamentDarken',       rel: '01-ui-frames-panels/花纹与分隔线/uiRuneOrnamentsDarken.png',          w: 160, h: 165, mode: 'fitInside',     rgba: false, quality: 88, desc: 'Dark slate-blue painterly vignette glow behind rune slots' },
+  { name: 'RuneDivider',              rel: '01-ui-frames-panels/花纹与分隔线/uiRunesDivider.png',                 w: 16,  h: 320, mode: 'trimFitInside', rgba: true,  desc: 'Distressed vertical rune panel divider with center diamond' },
+  { name: 'CerimRuneSelected',        rel: '01-ui-frames-panels/按钮与槽位/uiCerimRuneSelected.png',              w: 92,  h: 100, mode: 'fitInside',     rgba: true,  desc: 'Chipped-edge pentagonal selected Cerim rune frame' },
+  { name: 'RuneSlotBgDark',           rel: '01-ui-frames-panels/界面底板/uiRunesBgDark.png',                      w: 96,  h: 96,  mode: 'fitInside',     rgba: true,  desc: 'Dark recessed diamond rune slot background' },
+  { name: 'RuneSlotBgSelected',       rel: '01-ui-frames-panels/按钮与槽位/uiRunesBgSelected.png',                w: 96,  h: 96,  mode: 'fitInside',     rgba: true,  desc: 'Highlighted diamond rune slot frame' },
+  { name: 'RuneSlotHighlight',        rel: '01-ui-frames-panels/按钮与槽位/uiRunehighlight.png',                  w: 96,  h: 96,  mode: 'fitInside',     rgba: true,  desc: 'Glowing molten-gold pentagonal rune highlight frame' },
+  { name: 'WeaponRuneSlotBg',         rel: '01-ui-frames-panels/界面底板/uiWeaponRunesBackground.png',            w: 96,  h: 96,  mode: 'fitInside',     rgba: true,  desc: 'Dark pentagonal weapon rune socket background' },
+  { name: 'WeaponRuneSlotSelected',   rel: '01-ui-frames-panels/按钮与槽位/uiWeaponRunesSelected.png',            w: 96,  h: 96,  mode: 'fitInside',     rgba: true,  desc: 'Selected cream-gold pentagonal weapon rune socket frame' },
+  { name: 'UtilityRuneBtn',           rel: '01-ui-frames-panels/按钮与槽位/uiUtilityRuneButton.png',              w: 64,  h: 64,  mode: 'iconPad', pad: 4, rgba: true, desc: 'Utility rune gauntlet button icon (inactive)' },
+  { name: 'UtilityRuneBtnSelected',   rel: '01-ui-frames-panels/按钮与槽位/uiUtilityRuneButtonSelected.png',      w: 64,  h: 64,  mode: 'iconPad', pad: 4, rgba: true, desc: 'Utility rune gauntlet button icon (selected gold)' },
+  { name: 'LockGlyph',                rel: '07-icons-hud-input-glyphs/界面标记/uiLockIcon.png',                   w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Crisp distressed padlock glyph for locked rune/affix slots' },
+
+  // C. Gem Sockets, Fusion Links, Ember Selector, Enchant Badges & Paperdoll Slots
+  { name: 'GemSocket02',              rel: '01-ui-frames-panels/按钮与槽位/uiGemSlot02.png',                      w: 48,  h: 48,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Circular runic gem socket icon variant 2' },
+  { name: 'GemSocket03',              rel: '01-ui-frames-panels/按钮与槽位/uiGemSlot03.png',                      w: 48,  h: 48,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Circular runic gem socket icon variant 3' },
+  { name: 'GemSocket04',              rel: '01-ui-frames-panels/按钮与槽位/uiGemSlot04.png',                      w: 48,  h: 48,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Circular runic gem socket icon variant 4' },
+  { name: 'GemSocketFilledGlow',      rel: '06-icons-skills-runes-status/属性与技能标记/uiFontIcons_8.png',       w: 48,  h: 48,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Luminous golden filled gem/ember orb glow' },
+  { name: 'GemHighlightBar',          rel: '01-ui-frames-panels/按钮与槽位/uiGemHighlight.png',                   w: 280, h: 108, mode: 'fitInside',     rgba: false, quality: 88, desc: 'Shimmering painterly pill glow for active gem row' },
+  { name: 'GemBgComplete',            rel: '01-ui-frames-panels/界面底板/uiGemBackgroundComplete.png',            w: 360, h: 122, mode: 'fitInside',     rgba: false, quality: 85, desc: 'Subtle runic arc backing behind completed gem/fusion strip' },
+  { name: 'GemBgNotComplete',         rel: '01-ui-frames-panels/界面底板/uiGemBackgroundNotComplete.png',         w: 360, h: 122, mode: 'fitInside',     rgba: false, quality: 85, desc: 'Subtle runic arc backing behind incomplete gem/fusion strip' },
+  { name: 'FusionLinkLineV',          rel: '01-ui-frames-panels/花纹与分隔线/uiConnectionLine.png',               w: 16,  h: 128, mode: 'trimFitInside', rgba: true,  desc: 'Vertical distressed gold fusion link connector line' },
+  { name: 'FusionLinkLineH',          rel: '01-ui-frames-panels/边框与面板/uiConnectionLineHorizontal.png',       w: 160, h: 16,  mode: 'trimFitInside', rgba: true,  desc: 'Horizontal distressed gold fusion link connector line' },
+  { name: 'FusionLinkNode',           rel: '07-icons-hud-input-glyphs/界面标记/uiConnectionLineFinish.png',       w: 32,  h: 32,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Gold diamond fusion link finial node' },
+  { name: 'EmberSelector',            rel: '01-ui-frames-panels/按钮与槽位/uiEnchanmentsEmberSelector.png',       w: 360, h: 92,  mode: 'trimFitInside', rgba: true,  desc: 'Horizontal whisper selection lines for ember/enchant rows' },
+  { name: 'WeightBarDivider',         rel: '01-ui-frames-panels/花纹与分隔线/uiWeightBarDividerLine.png',         w: 8,   h: 48,  mode: 'trimFitInside', rgba: true,  desc: 'Distressed vertical weight bar threshold tick divider' },
+  { name: 'ArmorSlotIcon',            rel: '06-icons-skills-runes-status/增益与状态/uiArmorSlotIcon.png',         w: 48,  h: 32,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Paperdoll armor slot tab icon (inactive)' },
+  { name: 'ArmorSlotIconSelected',    rel: '01-ui-frames-panels/按钮与槽位/uiArmorSlotIconSelected.png',          w: 48,  h: 32,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Paperdoll armor slot tab icon (selected gold)' },
+  { name: 'WeaponsSlotIcon',          rel: '01-ui-frames-panels/按钮与槽位/uiWeaponsArmorSlotIcon.png',           w: 48,  h: 32,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Paperdoll weapons slot tab icon (inactive)' },
+  { name: 'WeaponsSlotIconSelected',  rel: '01-ui-frames-panels/按钮与槽位/uiWeaponsSelectedSlotIcon.png',        w: 48,  h: 32,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Paperdoll weapons slot tab icon (selected gold)' },
+  { name: 'OffHandSlotIcon',          rel: '01-ui-frames-panels/按钮与槽位/uiOffHandIconWeaponsSlotIcon.png',     w: 48,  h: 48,  mode: 'iconPad', pad: 4, rgba: true, desc: 'Subtle recessed offhand shield silhouette' },
+  { name: 'EquipSlotFrame',           rel: '01-ui-frames-panels/按钮与槽位/uiPlayerEquipmentPCBackgroundSlot01.png', w: 84, h: 84, mode: 'trimFill',     rgba: true,  desc: 'Dark chipped-edge paperdoll equipment slot frame' },
+  { name: 'EnchantBadgeBlue',         rel: '07-icons-hud-input-glyphs/界面标记/uiEnchantBlue.png',                w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Sapphire shield crest badge for Magical enchantments' },
+  { name: 'EnchantBadgeGold',         rel: '07-icons-hud-input-glyphs/界面标记/uiEnchantGold.png',                w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Burnished gold crest badge for Unique/Exalted enchantments' },
+  { name: 'EnchantBadgeCurse',        rel: '07-icons-hud-input-glyphs/界面标记/uiEnchantNegative.png',            w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Crimson blood-hand badge for Plagued curse affixes' },
+  { name: 'ExaltedTierCrest',         rel: '07-icons-hud-input-glyphs/界面标记/uiExceptionalItemTier.png',        w: 64,  h: 80,  mode: 'trimFitInside', rgba: true, desc: 'Celestial circular filigree crest for Exalted tier items' },
+  { name: 'SlotSilhouetteHelm',       rel: '06-icons-skills-runes-status/技能与效果/uiGemEnchantmentHelmet.png',  w: 44,  h: 44,  mode: 'iconPad', pad: 3, rgba: true, desc: 'Paperdoll silhouette: Helm' },
+  { name: 'SlotSilhouetteBody',       rel: '06-icons-skills-runes-status/技能与效果/uiGemEnchantmentArmor.png',   w: 44,  h: 44,  mode: 'iconPad', pad: 3, rgba: true, desc: 'Paperdoll silhouette: Body/Chest' },
+  { name: 'SlotSilhouetteGloves',     rel: '06-icons-skills-runes-status/技能与效果/uiGemEnchantmentGloves.png',  w: 44,  h: 44,  mode: 'iconPad', pad: 3, rgba: true, desc: 'Paperdoll silhouette: Gloves' },
+  { name: 'SlotSilhouettePants',      rel: '06-icons-skills-runes-status/技能与效果/uiGemEnchantmentPants.png',   w: 44,  h: 44,  mode: 'iconPad', pad: 3, rgba: true, desc: 'Paperdoll silhouette: Pants/Greaves' },
+  { name: 'SlotSilhouetteMainhand',   rel: '07-icons-hud-input-glyphs/界面标记/uiGemEnchantmentWeapon.png',       w: 44,  h: 44,  mode: 'iconPad', pad: 3, rgba: true, desc: 'Paperdoll silhouette: Mainhand weapon' },
+  { name: 'SlotSilhouetteOffhand',    rel: '07-icons-hud-input-glyphs/界面标记/uiGemEnchantmentShield.png',       w: 44,  h: 44,  mode: 'iconPad', pad: 3, rgba: true, desc: 'Paperdoll silhouette: Offhand shield' },
+  { name: 'SlotSilhouetteOrb',        rel: '07-icons-hud-input-glyphs/界面标记/uiGemEnchantmentOrb.png',          w: 44,  h: 44,  mode: 'iconPad', pad: 3, rgba: true, desc: 'Paperdoll silhouette: Offhand tome/orb' },
+  { name: 'SlotSilhouetteRing',       rel: '07-icons-hud-input-glyphs/界面标记/uiDurabilityRing.png',             w: 44,  h: 44,  mode: 'iconPad', pad: 4, rgba: true, desc: 'Paperdoll silhouette: Ring (trimmed from durability atlas)' },
+
+  // D. Stat, Attribute, Element, Damage-Type & Resistance Icons
+  { name: 'StatDamage',               rel: '06-icons-skills-runes-status/增益与状态/uiStatDamageIcon.png',          w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Official damage stat sword icon' },
+  { name: 'StatArmor',                rel: '06-icons-skills-runes-status/增益与状态/uiStatArmor.png',               w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Official armor defense cuirass icon' },
+  { name: 'StatWeight',               rel: '06-icons-skills-runes-status/属性与技能标记/uiStatEquipedWeightIcon.png', w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official item weight bell icon' },
+  { name: 'StatEquipLoad',            rel: '06-icons-skills-runes-status/属性与技能标记/uiStatEquipLoadIconNew.png',  w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official equip load stat icon' },
+  { name: 'StatDurability',           rel: '06-icons-skills-runes-status/属性与技能标记/uiStatDurabilityIcon.png',    w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official durability anvil-hammer icon' },
+  { name: 'StatPoiseDefense',         rel: '06-icons-skills-runes-status/属性与技能标记/uiStatMaxPoiseIcon.png',      w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official poise defense torso icon' },
+  { name: 'StatPoiseDamage',          rel: '06-icons-skills-runes-status/增益与状态/uiPoiseDamageIcon.png',         w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Official poise/stagger damage shattered shield icon' },
+  { name: 'StatFocus',                rel: '06-icons-skills-runes-status/属性与技能标记/uiStatFocusIconNew 1.png',    w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official focus amber diamond eye icon' },
+  { name: 'StatFocusCost',            rel: '06-icons-skills-runes-status/属性与技能标记/uiStatFocusCost.png',         w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official focus cost slashed diamond icon' },
+  { name: 'StatFocusGain',            rel: '06-icons-skills-runes-status/增益与状态/uiStatFocusGain.png',           w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Official focus gain diamond+ icon' },
+  { name: 'StatStamina',              rel: '06-icons-skills-runes-status/属性与技能标记/uiStatStaminaIcon.png',       w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official stamina moss-green boot icon' },
+  { name: 'StatStaminaCost',          rel: '06-icons-skills-runes-status/增益与状态/uiStatStaminaCost.png',         w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Official stamina cost slashed boot icon' },
+  { name: 'StatStrength',             rel: '06-icons-skills-runes-status/增益与状态/uiStatStrengthIcon.png',        w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Official Strength (STR) bronze arm icon' },
+  { name: 'StatDexterity',            rel: '06-icons-skills-runes-status/属性与技能标记/uiStatDexterityIcon.png',     w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official Dexterity (DEX) olive-gold bow icon' },
+  { name: 'StatIntelligence',         rel: '06-icons-skills-runes-status/增益与状态/uiStatIntelligenceIcon.png',    w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Official Intelligence (INT) teal tome icon' },
+  { name: 'StatFaith',                rel: '06-icons-skills-runes-status/增益与状态/uiStatFaithIcon.png',           w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Official Faith (FTH) lavender praying hands icon' },
+  { name: 'StatEnchantmentPower',     rel: '06-icons-skills-runes-status/属性与技能标记/uiStatEnchantmentPower.png',  w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Official enchantment power emblem' },
+  { name: 'ElemPhysical',             rel: '06-icons-skills-runes-status/增益与状态/uiStatPhysicalDamage.png',      w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Element icon: Physical damage fist' },
+  { name: 'ElemFire',                 rel: '06-icons-skills-runes-status/增益与状态/uiStatFireDamage.png',          w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Element icon: Fire flame' },
+  { name: 'ElemCold',                 rel: '06-icons-skills-runes-status/增益与状态/uiStatIceDamage.png',           w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Element icon: Cold/Frost snowflake' },
+  { name: 'ElemLightning',            rel: '06-icons-skills-runes-status/增益与状态/uiStatLightningDamage.png',     w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Element icon: Lightning bolt' },
+  { name: 'ElemPlague',               rel: '06-icons-skills-runes-status/增益与状态/uiStatPlagueDamage.png',        w: 36,  h: 36,  mode: 'iconPad', pad: 2, rgba: true, desc: 'Element icon: Plague violet skull' },
+  { name: 'ElemElemental',            rel: '06-icons-skills-runes-status/属性与技能标记/uiStatElementalDamage.png',   w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Element icon: Combined elemental glyph' },
+  { name: 'DmgTypeSlash',             rel: '06-icons-skills-runes-status/属性与技能标记/uiStatDamageTypesNoOutlineSlash.png',    w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Damage type glyph: Slash (flat white for tinting)' },
+  { name: 'DmgTypeCrush',             rel: '06-icons-skills-runes-status/属性与技能标记/uiStatDamageTypesNoOutlineCrush.png',    w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Damage type glyph: Crush/Strike (flat white)' },
+  { name: 'DmgTypePierce',            rel: '06-icons-skills-runes-status/增益与状态/uiStatDamageTypesNoOutlinePierce.png',       w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Damage type glyph: Pierce/Thrust (flat white)' },
+  { name: 'DmgTypeFire',              rel: '06-icons-skills-runes-status/属性与技能标记/uiStatDamageTypesNoOutlineFire.png',     w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Damage type glyph: Fire (flat white)' },
+  { name: 'DmgTypeCold',              rel: '06-icons-skills-runes-status/属性与技能标记/uiStatDamageTypesNoOutlineCold.png',     w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Damage type glyph: Cold (flat white)' },
+  { name: 'DmgTypeLightning',         rel: '06-icons-skills-runes-status/属性与技能标记/uiStatDamageTypesNoOutlineElectric.png', w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Damage type glyph: Lightning (flat white)' },
+  { name: 'DmgTypePlague',            rel: '06-icons-skills-runes-status/属性与技能标记/uiStatDamageTypesNoOutlinePlague.png',   w: 32, h: 32, mode: 'iconPad', pad: 2, rgba: true, desc: 'Damage type glyph: Plague (flat white)' },
+  { name: 'ResistPhysical',           rel: '06-icons-skills-runes-status/属性与技能标记/uiStatPhysResistIcon.png',     w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Resistance shield: Physical' },
+  { name: 'ResistFire',               rel: '06-icons-skills-runes-status/属性与技能标记/uiStatFireResistIcon.png',     w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Resistance shield: Fire' },
+  { name: 'ResistCold',               rel: '06-icons-skills-runes-status/属性与技能标记/uiStatFrostResistIcon.png',    w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Resistance shield: Cold/Frost' },
+  { name: 'ResistLightning',          rel: '06-icons-skills-runes-status/属性与技能标记/uiStatLightingResistIcon.png', w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Resistance shield: Lightning' },
+  { name: 'ResistPlague',             rel: '06-icons-skills-runes-status/属性与技能标记/uiStatPlagueResistIcon.png',   w: 36, h: 36, mode: 'iconPad', pad: 2, rgba: true, desc: 'Resistance shield: Plague' },
+
+  // E. Enchantment Group Glyphs (authentic mutual-exclusion indicators)
+  { name: 'EnchantGroupA',            rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupA.png',      w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: A (Offense/Sword)' },
+  { name: 'EnchantGroupB',            rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupB.png',      w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: B (Focus/Eye)' },
+  { name: 'EnchantGroupC',            rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupC.png',      w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: C (Stamina/Boot)' },
+  { name: 'EnchantGroupE',            rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupE.png',      w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: E (Elemental Knot)' },
+  { name: 'EnchantGroupH',            rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupH.png',      w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: H (Health/Heart)' },
+  { name: 'EnchantGroupJ',            rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupJ.png',      w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: J (Speed/Chevron)' },
+  { name: 'EnchantGroupK',            rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupK.png',      w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: K (Crit/Execute)' },
+  { name: 'EnchantGroupL',            rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupL.png',      w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: L (Defense/Shield)' },
+  { name: 'EnchantGroupNone',         rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupNone.png',   w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: None (Unrestricted)' },
 ];
 
 // Fallback icon files for items whose icon column in items.tsv is blank (or added in Build 27503322) but a real texture exists.
@@ -333,6 +460,24 @@ async function encodeUiSprite(spec) {
       .resize(spec.w, spec.h, { fit: 'inside', withoutEnlargement: true, kernel: sharp.kernel.lanczos3 });
   } else {
     throw new Error(`Unknown resize mode: ${spec.mode}`);
+  }
+
+  if (spec.tint) {
+    const raw = await pipe.raw().toBuffer({ resolveWithObject: true });
+    const px = raw.data;
+    const tr = spec.tint.r;
+    const tg = spec.tint.g;
+    const tb = spec.tint.b;
+    for (let i = 0; i < px.length; i += raw.info.channels) {
+      const a = raw.info.channels >= 4 ? px[i + 3] : 255;
+      if (a === 0) continue;
+      const lum = (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) / 255.0;
+      const boost = Math.min(1.0, lum * 1.35 + 0.22);
+      px[i] = Math.round(tr * boost);
+      px[i + 1] = Math.round(tg * boost);
+      px[i + 2] = Math.round(tb * boost);
+    }
+    pipe = sharp(px, { raw: { width: raw.info.width, height: raw.info.height, channels: raw.info.channels } });
   }
 
   const pngOpts = spec.rgba
@@ -495,7 +640,24 @@ async function main() {
   const itemGuidToHash = []; // { guid, hash }
   const missingItemIconGuids = [];
 
-  for (const guid of catalogGuids) {
+  // Ensure every HeroRuneDataAsset in items.tsv (including Cerim/necromancer runes
+  // outside item_catalog.cpp) resolves an icon via FindItemIconAssetIndex(runeGuid).
+  const targetIconGuids = [...catalogGuids];
+  const seenIconGuidSet = new Set(catalogGuids);
+  let extraRuneGuidCount = 0;
+  for (const row of itemRows) {
+    if (row.cls === 'HeroRuneDataAsset' && row.guid && !seenIconGuidSet.has(row.guid.trim())) {
+      const g = row.guid.trim();
+      seenIconGuidSet.add(g);
+      targetIconGuids.push(g);
+      extraRuneGuidCount++;
+    }
+  }
+  if (extraRuneGuidCount > 0) {
+    console.log(`[pack_assets] Added ${extraRuneGuidCount} extra HeroRuneDataAsset GUID(s) from items.tsv for icon resolution`);
+  }
+
+  for (const guid of targetIconGuids) {
     let resolvedPath = null;
     const row = itemTsvByGuid.get(guid);
     if (row && row.icon) {
@@ -523,7 +685,7 @@ async function main() {
   }
 
   console.log(
-    `[pack_assets] Encoding ${uniqueSources.length} unique item icons (covering ${itemGuidToHash.length}/${catalogGuids.length} items, ${missingItemIconGuids.length} without icon)...`
+    `[pack_assets] Encoding ${uniqueSources.length} unique item icons (covering ${itemGuidToHash.length}/${targetIconGuids.length} items+runes, ${missingItemIconGuids.length} without icon)...`
   );
   if (missingItemIconGuids.length > 0) {
     console.log(

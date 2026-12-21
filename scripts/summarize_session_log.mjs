@@ -1,16 +1,40 @@
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
 // Non-commercial attribution license. 100% FREE / NOT FOR SALE. See LICENSE and NOTICE.
 
-// Read a single Unity log. Return aggregate counts only, never lines or file paths.
+// Read a single Unity log. No raw messages, player IDs, item handles or file paths.
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 
-async function summarize(input) {
+function recordEvent(report, time, line) {
+  const message = /^\uFEFF?[^|]+\|[A-Z]\|\d+\|\|(.*)$/.exec(line)?.[1];
+  if (!message) return;
+  // The game logs the disconnect and subsequent reconnect separately.
+  // A cumulative counter or an ordinary shutdown is not another incident.
+  if (/^Disconnected: \[Desync\]\s*$/.test(message)) {
+    report.desyncDisconnects++;
+    report.events.push({ time, type: 'desyncDisconnect' });
+  } else if (/^\[Session\] Reconnecting due to Desync\b/.test(message)) {
+    report.events.push({ time, type: 'desyncReconnect' });
+  } else if (/^Starting online quit client saving process\./.test(message)) {
+    report.events.push({ time, type: 'onlineQuit' });
+  } else if (/^\[SaveCycle\] BackendSaveResult: cycle=\d+, success=True\b/.test(message)) {
+    report.lastBackendSaveSuccess = time;
+  } else {
+    const chest = /^TransferCommunityChestItemPlayerCommand: rejected from player \d+: count (\d+) of item Item\[[^\]]+\] is outside 1\.\.(\d+), the total its container holds\b/.exec(message);
+    if (chest) report.events.push({ time, type: 'chestQuantityRejected',
+      requested: Number(chest[1]), available: Number(chest[2]) });
+    const discard = /^RequestDiscardItem: rejected discard from player \d+: item Item\[[^\]]+\] does not exist or is not in an inventory\. Item Item\[[^\]]+\], count (\d+)\./.exec(message);
+    if (discard) report.events.push({ time, type: 'discardMissingItem', quantity: Number(discard[1]) });
+  }
+}
+
+async function summarize(input, withEvents) {
   const counts = {
     lines: 0, firstTimestamp: null, lastTimestamp: null,
     viewFrameParameterLines: 0, simulationStackLines: 0, destroyedReceiverLines: 0,
     healingMentions: 0, foodMentions: 0, replayMentions: 0, desyncMentions: 0,
   };
+  if (withEvents) Object.assign(counts, { desyncDisconnects: 0, lastBackendSaveSuccess: null, events: [] });
   let hasContent = false;
   for await (const line of createInterface({ input, crlfDelay: Infinity })) {
     counts.lines++;
@@ -19,6 +43,7 @@ async function summarize(input) {
     if (match) {
       counts.firstTimestamp ??= match[1];
       counts.lastTimestamp = match[1];
+      if (withEvents) recordEvent(counts, match[1], line);
     }
     // A parameter in a stack trace carries no frame value. Avoid turning
     // stack symbols such as HealthBar.Update into a reported heal.
@@ -41,8 +66,11 @@ async function summarize(input) {
 }
 
 try {
-  if (process.argv.length > 3) throw new Error();
-  const log = await summarize(process.argv[2] ? createReadStream(process.argv[2], 'utf8') : process.stdin);
+  const args = process.argv.slice(2);
+  const withEvents = args[0] === '--events';
+  if (withEvents) args.shift();
+  if (args.length > 1) throw new Error();
+  const log = await summarize(args[0] ? createReadStream(args[0], 'utf8') : process.stdin, withEvents);
   console.log(JSON.stringify(log));
 } catch {
   console.error('Provide one readable nonempty Unity log as a path or on stdin.');

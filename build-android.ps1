@@ -13,6 +13,8 @@
 param(
     [switch]$IconsOnly,
     [switch]$SkipIcons,
+    [switch]$Dev,
+    [switch]$Release,
     [string]$OutputApk = ""
 )
 
@@ -34,8 +36,37 @@ if (Test-Path $UpdaterApiPath) {
         $TrainerVersion = $Matches[1]
     }
 }
+if ($Release -and ($TrainerVersion -match '-dev')) {
+    throw "Cannot run -Release APK build on dev version '$TrainerVersion'. Run 'node scripts/bump_version.mjs X.Y.Z' first."
+}
+$IsDevBuild = $Dev -or ((-not $Release) -and ($TrainerVersion -match '-dev'))
+
+function Resolve-GitShortSha {
+    $candidates = @()
+    $cmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += $cmd.Source }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Git\cmd\git.exe") }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles "Git\cmd\git.exe") }
+    $gitExe = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $gitExe) { return "" }
+    try {
+        $sha = (& $gitExe rev-parse --short HEAD 2>$null | Out-String).Trim()
+        if (-not $sha -or $LASTEXITCODE -ne 0) { return "" }
+        $dirty = (& $gitExe status --porcelain 2>$null | Out-String).Trim()
+        if ($dirty) { $sha = "$sha+dirty" }
+        return $sha
+    } catch {
+        return ""
+    }
+}
+$GitSha = Resolve-GitShortSha
+
 if (-not $OutputApk) {
-    $OutputApk = Join-Path $DistDir "NRFW_OpenBeta_Companion_v$TrainerVersion.apk"
+    if ($IsDevBuild) {
+        $OutputApk = Join-Path $DistDir "dev\NRFW_OpenBeta_Companion_DEV.apk"
+    } else {
+        $OutputApk = Join-Path $DistDir "NRFW_OpenBeta_Companion_v$TrainerVersion.apk"
+    }
 }
 
 function Write-Step([string]$msg) {
@@ -275,7 +306,15 @@ Set-Content -Path (Join-Path $AndroidDir "local.properties") -Value "sdk.dir=$es
 Write-Step "Running Gradle assembleDebug (JAVA_HOME=$javaHome)..."
 Push-Location $AndroidDir
 try {
-    & $gradleBat assembleDebug --no-daemon
+    $gradleArgs = @("assembleDebug", "--no-daemon")
+    if ($IsDevBuild) {
+        $gradleArgs += "-PnrfwDev=true"
+        if ($GitSha -ne "") {
+            $gradleArgs += "-PnrfwGitSha=$GitSha"
+        }
+        Write-Step "Building side-by-side DEV APK (applicationIdSuffix=.dev, label='NRFW 伴侣 Dev')..."
+    }
+    & $gradleBat @gradleArgs
     if ($LASTEXITCODE -ne 0) {
         throw "Gradle assembleDebug failed with exit code $LASTEXITCODE"
     }

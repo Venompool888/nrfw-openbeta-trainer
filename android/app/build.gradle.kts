@@ -19,12 +19,16 @@ android {
     namespace = "com.moonknight.nrfwtrainer"
     compileSdk = 35
 
+    val nrfwDev = project.findProperty("nrfwDev")?.toString()?.toBoolean() == true
+    val nrfwGitSha = project.findProperty("nrfwGitSha")?.toString()?.trim().orEmpty()
+
     defaultConfig {
         applicationId = "com.moonknight.nrfwtrainer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 39
-        versionName = "0.3.9"
+        versionCode = 4009
+        versionName = "0.4.0"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
 
         buildConfigField("String", "AUTHOR_DISPLAY", "\"MoonKnight (Venompool888)\"")
         buildConfigField("String", "GITHUB_URL", "\"https://github.com/Venompool888/nrfw-openbeta-trainer\"")
@@ -57,6 +61,13 @@ android {
         debug {
             isDebuggable = true
             isMinifyEnabled = false
+            if (nrfwDev) {
+                applicationIdSuffix = ".dev"
+                manifestPlaceholders["appLabel"] = "NRFW 伴侣 Dev"
+                if (nrfwGitSha.isNotEmpty()) {
+                    versionNameSuffix = "+$nrfwGitSha"
+                }
+            }
         }
         release {
             isMinifyEnabled = false

@@ -22,25 +22,28 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 - **Real-Time LAN / VPN Web & Android Companion App (`v0.3.7+`)**: Remote control is **strictly OFF by default** on every launch. Enable it manually from the top-bar **`LAN`** button to spin up a zero-dependency WinSock2 HTTP/SSE server on an **OS-assigned dynamic port** with **mDNS (`_nrfw-trainer._tcp.local.`)** auto-discovery, optional 4-digit pairing PIN, **LAN/VPN adapter selector + multi-IP QR pairing**, and built-in **Windows Firewall UAC allow/remove** buttons. Includes both a **PC Web UI (`/pc/`)** matching the desktop trainer and a **Material Design 3 Mobile Web UI (`/mobile/`)**, plus the native Kotlin **`NRFW_OpenBeta_Companion_v0.3.9.apk`** (Cerim Whisper Adaptive Icon, bundled icons, punch-hole cutout safe areas).
 - **Single-Instance Guard**: Prevents running two trainer processes simultaneously (cross-UAC aware via named kernel mutex + UIPI-safe window activation, with automatic non-admin -> Admin elevation takeover) to avoid memory bridge, flag-restore, and hotkey conflicts.
 - **Bilingual Auto-Detect & Live Switch (`中文 / EN`)**: Automatically opens in Chinese on Chinese Windows and **English** on non-Chinese Windows, with a 1-click **`EN` / `中文`** toggle button in the top bar (preference persisted to `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`).
-- **Tab 1 — Core & Classes**:
+- **Tab 1 — Core**:
   - Real-time 20Hz painterly **HP / Stamina / Focus** bars.
   - Global hotkeys (**F1–F6**, avoiding F8/F9): **Lock HP**, **Lock Stamina**, **Infinite Focus**, **Invincible / Prevent Death**, **Invisibility**, **Infinite Durability**. After a crash or forced exit, each simulation frame releases the flags set by this trainer on its next update. If paused, cleanup runs when simulation resumes. Refills stop immediately. Previously restored HP, stamina, focus and durability remain available for normal use. **Infinite Durability (F6)** continuously keeps equipped gear, tools, torches, fishing rods, and damaged bag items at max durability so all active `*ScalesWithDurability` affixes stay at maximum bonus (items already broken at `0` durability before enabling F6 may need to be unequipped and re-equipped to refresh modifiers).
   - **[F7 · Free gear upgrades, enchants and Danos projects](docs/free-upgrades.md)** on Open Beta `27544212` (`36880`), in a local solo realm. Switch it on before opening the vendor menu. No coins or materials are required for those services. Gem insertion still uses the selected gem. Progression gates, construction time and shop prices stay in effect.
   - **Level Editor (1–60)** + **Cerim Core Currency Editor (0–99,999)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
-- **Tab 2 — Visual Inventory & Affixes**:
+- **Tab 2 — World**
+  - View Finley locations and Whisper points on the Isola Sacra map. Vendor restocking, clock and weather controls require a local solo realm.
+- **Tab 3 — Items**
+  - Select gear to save a preset or forge the selected item. Grant creates the base item with the preset level and rarity. Re-select the target after switching characters or replacing an item.
   - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
   - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and drops overflow at your feet in local solo play only), or transform an existing slot in place + **1,010-Affix Search & Editor** (`834` Chinese-localized; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
   - **Open Beta Potential System Editor**: Dedicated controls for **Gem Sockets** (`1–4` White / `0–3` Enchanted / `+0–3` Unique Extra), **Fusion Links** (`0–2`, White non-offhand Potential gear requiring `sockets >= links * 2`), and **Stored Potential** (`0–999`), with capability-aware guardrails (Pipes forced White-only for Build `27503322` safety; Rings/Quivers capped at Magic).
-  - **1-Click Scribe Table Recipe Unlock (`943` Craftable Recipes)**: Live learned-recipe progress counter + idempotent, toast-free batch unlock via `RuntimeCharacterDataAPI::MarkItemKnown` inside the W^X SimBridge (v8, 64 items/tick, immediately updates the Scribe Table UI via `KnownItemsViewAPI`).
+  - **1-Click Scribe Table Recipe Unlock (`943` Craftable Recipes)**: Live learned-recipe progress counter + idempotent, toast-free batch unlock via `RuntimeCharacterDataAPI::MarkItemKnown` inside the W^X SimBridge (v9, 64 items/tick, immediately updates the Scribe Table UI via `KnownItemsViewAPI`).
   - **Keyboard Shortcuts**: `Ctrl+F` focuses the catalog/affix search box (`Shift+Ctrl+F` focuses bag search), `Esc` clears search text or closes the quantity popover, and `Up`/`Down` navigate search results directly from the search box.
-- **Tab 3 — Nearby Shortcuts, Open and Close**
-  - Real-time proximity scanner (active only while viewing the Shortcuts tab; paused automatically when away or minimized) detecting nearby **kick-down ladders/ropes, drawbridges, one-way shortcut doors, gate/bridge/elevator levers, trapdoors, key doors, and turnable push-cog cranks** with live Hero `(X, Y, Z)` + zone name, exact distance, 8-way compass direction, height delta (`ΔY`), and live **Closed / Open / Reusable / Locked** state badges.
+- **Tab 4 — Radar**
+  - Real-time proximity scanner (active only while viewing the Radar tab; paused automatically when away or minimized) detecting nearby **kick-down ladders/ropes, drawbridges, one-way shortcut doors, gate/bridge/elevator levers, trapdoors, key doors, and turnable push-cog cranks** with live Hero `(X, Y, Z)` + zone name, exact distance, 8-way compass direction, height delta (`ΔY`), and live **Closed / Open / Reusable / Locked** state badges.
   - Built-in bilingual catalog covering **182 physical Open Beta shortcuts** (`235` runtime `InstanceGuid`s across all zones & multi-state puzzle swaps) with Core-Only, Closed-Only, Type, Radius (`20m / 50m / 100m / All Loaded`), and `Ctrl+F` keyword filters.
   - Opening, closing, repairing and resetting mechanisms require a local solo realm. Radar remains available in co-op.
   - **Open** leaves an open shortcut alone. Double-click, `Enter` and **Open Nearest Closed** also open only. **Close** restores supported mechanisms. Cranks have separate **Turn** and **Reset** actions.
   - **Recover a stuck gate** by loading the affected area, showing all states, selecting the gate and choosing **Open** or **Repair**. The radar checks the linked platform even after reloading the realm. Select the gate again after changing realms or characters. Wait for moving parts to stop before retrying. Four pre-opened puzzle variants have no reversible actuator, so Close is unavailable.
-  - Desktop, web and Android use the same controls. The host rechecks the live target and linked states in the verified frame before calling `TriggerEntity` or `UntriggerEntity` through SimBridge v8. Back up the realm before changing persistent shortcuts.
-- **Tab 4 — Updates**:
+  - Desktop, web and Android use the same controls. The host rechecks the live target and linked states in the verified frame before calling `TriggerEntity` or `UntriggerEntity` through SimBridge v9. Back up the realm before changing persistent shortcuts.
+- **Tab 5 — Updates**:
   - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
   - Always displays & provides 1-click access to the permanent **Quark Drive** links (`https://pan.quark.cn/s/1815c6081126` & `https://pan.quark.cn/s/41f4b68413eb`) plus **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
 
@@ -65,7 +68,7 @@ The filenames below match this source revision. Check the download page for the 
 
 ### English Steps
 1. **Enable Remote Control on PC (OFF by default on every launch)**:
-   - Open `NRFW_OpenBeta_Trainer_v0.3.9.exe` and click **`LAN`** in the top bar (or Tab 4 → `LAN Companion`).
+   - Open `NRFW_OpenBeta_Trainer_v0.3.9.exe` and click **`LAN`** in the top bar (or Tab 5 → `LAN Companion`).
    - **First-time Firewall Setup**: Click **`Allow Firewall (UAC)`** to add program-based inbound rules for TCP and mDNS (`UDP 5353`) across Private/Domain/Public profiles (works with dynamic ports & VPN adapters; click **`Remove Rule`** anytime to undo).
    - Click **`Start`** — port `0` automatically picks a free dynamic port; optionally set/clear the 4-digit pairing PIN.
 2. **Connect from Your Phone or Another PC (Choose Any)**:
@@ -79,7 +82,7 @@ The filenames below match this source revision. Check the download page for the 
 
 ### 中文步骤
 1. **电脑端开启远程服务（默认严格关闭，每次重启需手动开启）**：
-   - 运行 `NRFW_OpenBeta_Trainer_v0.3.9.exe`，点击顶栏 **`网页`** 按钮（或在「检测升级」页签点击 **`手机/网页伴侣`**）。
+   - 运行 `NRFW_OpenBeta_Trainer_v0.3.9.exe`，点击顶栏 **`网页`** 按钮（或在「升级与伴侣」页签点击 **`手机/网页伴侣`**）。
    - **首次放行防火墙**：点击 **`申请放行防火墙 (UAC)`**，一键为当前 `.exe` 添加 **TCP 入站**与 **mDNS（UDP 5353）入站**规则（覆盖 `Private / Domain / Public` 配置文件，动态端口与 VPN 网卡均有效；随时可点 **`移除放行规则`** 撤销）。
    - 点击 **`启动服务`**：端口留 `0` 由系统自动分配空闲动态端口，可按需设置或清空 4 位配对 PIN 码。
 2. **手机 / 其他设备连接（三种方式任选其一）**：
@@ -98,7 +101,7 @@ The filenames below match this source revision. Check the download page for the 
 
 - **真正单文件 `.exe` · 开箱即用**：所有图标资源、182 处全地图固定捷径双语索引（235 个运行时 `InstanceGuid`）、双端局域网网页、官方「低语」多分辨率图标与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.3.9.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
 - **适配最新 Open Beta Build `27544212` (`36880`) (`v0.3.9`)**：全面校准位移的 `Quantum._globals_` / `WeatherSystemState` 偏移，重定位并拆分加固 `F7` 免费升级/附魔/达诺斯 9 处单字原子点位（32 位恢复日志）；同步带来 5 页签视觉改版、6×4 职业徽章网格、芬利仪表盘与圣地岛大地图、实验性联机、`#11` 退出清理加固与 `#14` 捷径修复。
-- **进程附加加固、管理员平滑接管与一键诊断 (`v0.3.8+`)**：提权后自动启用 `SeDebugPrivilege`，完整遍历多进程 PID（跳过僵尸进程），顶栏状态胶囊实时区分「权限被拒 / 句柄被拦截 / 进程快照失败」，修复单实例下“以管理员运行却被弹回旧普通窗口”的陷阱，并在「检测升级」页签提供一键**「以管理员重启」**与**「复制诊断信息」**按钮。
+- **进程附加加固、管理员平滑接管与一键诊断 (`v0.3.8+`)**：提权后自动启用 `SeDebugPrivilege`，完整遍历多进程 PID（跳过僵尸进程），顶栏状态胶囊实时区分「权限被拒 / 句柄被拦截 / 进程快照失败」，修复单实例下“以管理员运行却被弹回旧普通窗口”的陷阱，并在「升级与伴侣」页签提供一键**「以管理员重启」**与**「复制诊断信息」**按钮。
 - **手机 App 与局域网/VPN 实时网页版 (`v0.3.7+`)**：远程服务默认严格关闭，手动开启后采用**系统动态随机端口 + mDNS（`_nrfw-trainer._tcp.local.`）自动发现**、可选 4 位 PIN 码、**LAN/VPN 网卡选择与多 IP 二维码**、内置 **Windows 防火墙 UAC 一键放行/移除**；提供还原桌面风格的 PC 网页版、融合 Material 3 质感的手机网页版，以及内置全量图标与低语 Adaptive Icon 的安卓伴侣 App。
 - **防多开保护 / Single-Instance Guard**：内置跨 UAC 权限单实例互斥锁与跨 UIPI 窗口唤醒机制，自动禁止同时运行两个修改器进程（若以管理员权限启动且已有普通权限窗口，会自动关闭旧窗口并由真正的管理员实例平滑接管），避免双份内存桥接与热键冲突。
 - **兼容新版 `GameAssembly.dll`**：`il2cpp_image_get_class` 与 `il2cpp_domain_get_assemblies` 指令序列在 Build `27544212` (`36880`) 上动态解析全部 Quantum 偏移。
@@ -111,7 +114,7 @@ The filenames below match this source revision. Check the download page for the 
 
 ### 功能总览
 
-#### 1. 基础与职业页签 (`Core & Classes`)
+#### 1. 核心与职业页签 (`Core`)
 | 模块 | 功能 | 说明 |
 | --- | --- | --- |
 | 顶部状态栏 | 连接状态 / PID / 语言切换 / 窗口置顶 | 自动检测并附加 `NoRestForTheWicked.exe`，支持 `EN/中文` 一键切换与置顶显示 |
@@ -121,7 +124,14 @@ The filenames below match this source revision. Check the download page for the 
 | 角色等级与塞利姆核心 | 等级修改（1–60）与核心货币（0–99,999） | 实时显示当前等级、经验与未花费塞利姆核心，支持手动输入或等级（`-1` / `+1` / `+5` / `设为 60`）与核心（`-1` / `+1` / `+5` / `+10`）（双帧写入，重开核心界面刷新显示，联机存档另待核对） |
 | 职业洞察编辑 | 当前装备职业快捷栏 + 6 列 × 4 行职业徽章 | 按游戏中的阵营顺序排列。未发现的徽章呈灰色，职业名下显示当前洞察（1–99 橙红色，100 起浅蓝色，0 或无数据时留空）。点击徽章或用方向键选择编辑目标，金圈标出选择，右侧显示对应立绘、发现状态和当前／累计洞察。单项上限 `60000`，支持 `全部职业 +10000 洞察` 和 `解锁全部职业发现` |
 
-#### 2. 物品栏与词条页签 (`Inventory & Affixes`)
+#### 2. 芬利与世界页签 (`World`)
+
+在圣地岛地图上查看芬利和低语点。图鉴会列出候选位置，实际位置以当前王国读取结果为准。商人补货、调整时间和天气仅限本地单人王国。
+
+#### 3. 物品与锻造页签 (`Items`)
+
+选择一件装备后可以保存预设。「锻造选中」修改所选装备，「生成新件」按预设的等级和稀有度创建基础物品。切换角色或替换物品后，请重新选择目标。
+
 | 模块 | 功能 | 说明 |
 | --- | --- | --- |
 | 原版风格可视化物品栏 | 6 大手绘分类标签 + 5 列实景图标网格 | 顶部手绘分类图标配金色光环选中效果；每格显示真实物品图标、稀有度手绘底纹、已装备角标与数量；支持按名称或词条搜索背包，并通过原生游戏逻辑修改 **金/银/铜金钱（含 `+10金` / `+100金` 快捷按钮）与坩埚货币** |
@@ -129,9 +139,9 @@ The filenames below match this source revision. Check the download page for the 
 | 物品详情与潜能编辑 | 大图预览 + 双行属性/潜能编辑 | 上行一键修改等级（1–40）、稀有度（白/蓝/紫/金）、数量与满耐久；下行直接编辑 **潜能宝石槽（白装 1–4 孔 / 附魔 0–3 孔 / 独特外孔 0–3）、融合链（0–2，白装非副手且 `孔位≥链×2`）与已存潜能（0–999）**，并按游戏规则自动拦截不合法组合 |
 | 刷装备 · 凭空添加 / 原地替换 | 内置 **2,246** 项 Open Beta 全量物品库（**2,234** 个内嵌图标） | 支持**直接凭空添加到背包**（调用游戏原生 `InventoryAPI::CreateInto` 逻辑，自动堆叠/开新格/触发拾取提示，本地单人满包时溢出物品掉在脚下，联机只请求入包；烟斗自动锁定普通白品质防止断言崩溃，戒指/箭袋最高魔法蓝品质）；亦支持原地安全替换选中槽位并触发即时属性重算 |
 | 装备词条搜索与编辑 | 内置 **1,010** 条词条库（**834** 条中文汉化）+ 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（支持 `Ctrl+F` 快捷搜索、`Esc` 清空、上下方向键选结果），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并遵循潜能孔数校验（非紫词条+孔位≤4，允许 4 常规+2 紫顶配）立即写入重算 |
-| 抄写台配方全解锁 | **943** 项可制作非独特配方（Build `27503322` 校验） | 底部实时显示 `抄写台配方：X / 943`，一键通过 W^X 模拟桥（v8）调用原生 `RuntimeCharacterDataAPI::MarkItemKnown` 分批静默解锁（64 项/帧，无弹窗轰炸、幂等跳过已学配方并即时刷新游戏抄写台 UI） |
+| 抄写台配方全解锁 | **943** 项可制作非独特配方（Build `27503322` 校验） | 底部实时显示 `抄写台配方：X / 943`，一键通过 W^X 模拟桥（v9）调用原生 `RuntimeCharacterDataAPI::MarkItemKnown` 分批静默解锁（64 项/帧，无弹窗轰炸、幂等跳过已学配方并即时刷新游戏抄写台 UI） |
 
-#### 3. 附近捷径页签 (`Shortcuts`)
+#### 4. 捷径与雷达页签 (`Radar`)
 | 模块 | 功能 | 说明 |
 | --- | --- | --- |
 | 实时捷径雷达 | 距离 / 8 向方位 / 高度差 (`ΔY`) + 实时开关状态 | 仅在切入本页签且窗口未最小化时以 ~5Hz 扫描周围 **踢落梯子/绳索、吊桥、单向捷径门、闸门/桥梁/升降梯拉杆、活板门、钥匙门与转动舵轮**；内置 Open Beta 全图 **182 处物理捷径（235 个 `InstanceGuid`）** 中英文地标描述与 56 个区域坐标框 |
@@ -139,20 +149,22 @@ The filenames below match this source revision. Check the download page for the 
 | 开启与关闭（本地单人） | 桌面、网页和 Android 均提供独立按钮 | 「开启」和「开启最近未开捷径」不会反向关闭已开的通道。「关闭/还原」可复位支持还原的机关。舵轮使用「转动」和「复位」。没有可逆机关的剧情捷径无法关闭。 |
 | 修复卡住的捷径（本地单人） | 读档后仍可按平台或门的实际位置修复 | 先备份王国存档。进入受影响区域，选择「包含已开启」，找到对应拉杆，点击「开启捷径」或「修复捷径」。等待机关停止移动后刷新确认。目标卸载、切换王国或更换角色后，请重新选中捷径。 |
 
-#### 4. 检测升级页签 (`Updates`)
+#### 5. 升级与伴侣页签 (`Updates`)
 - **直连 GitHub Releases 检测 + 条件显示更新按钮**：启动时自动探测 GitHub Releases API，**仅当 GitHub 可连通时显示「更新 (GitHub)」按钮**，点击直接在浏览器打开最新 Release 页面；无多余中转服务器依赖。
 - **永久保留夸克网盘更新地址**：界面固定展示并可一键打开修改器（`https://pan.quark.cn/s/1815c6081126`）与汉化包（`https://pan.quark.cn/s/41f4b68413eb`）永久免提取码夸克网盘地址，任何网络环境均能获取最新版本。
 - **F9 零重启热重载汉化**：不抢占游戏焦点直接向运行中的游戏发送 `F9` 热重载指令并验证 `nrfw_zh_patch.log` 刷新结果；游戏目录与语言偏好保存在 `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`。
 
 ## 实验性联机 / Experimental co-op
 
-**联机功能处于实验阶段，目前只用本机日志和模拟会话验证。** F1 的满血回读只反映本机。队友能否看见恢复、重算后能否保留均未证实，详见[回血同步与离线重算](docs/multiplayer.md#回血在何时能被队友看见)。把配套的 Windows 程序和安卓伴侣一起更新，浏览器重新加载页面。操作前，请在状态栏核对实验性联机标识和本人的 P 编号。
+**0.3.9 测试版已在双人共享王国验证本机读取，联机修改效果仍在测试。** F1 的满血回读只反映本机。队友能否看见恢复、重算后能否保留均未证实，详见[回血同步与离线重算](docs/multiplayer.md#回血在何时能被队友看见)。把配套的 Windows 程序和安卓伴侣一起更新，浏览器重新加载页面。操作前，请在状态栏核对实验性联机标识和本人的 P 编号。
 
 - F1 持续按本人当前上限补满生命，F4 独立控制无敌与防死。F2、F3、F5 和 F6 分别对应锁体力、无限专注、AI 不选定本人和持续修复本人耐久。省略号表示尚未在本机确认。
-- 等级、核心、职业、金钱、坩埚货币、个人背包和配方沿用原功能。联机添加物品只请求放进本人背包，请预留空位。F7 和直接触发场景机关仍限本地单人。联机可以查看捷径雷达。
+- 等级、核心、职业、金钱、坩埚货币、个人背包和配方沿用原功能。联机添加物品只请求放进本人背包，请预留空位。装备预设会核对原会话、物品引用和 GUID。收到请求后仍需在游戏里核对结果。
+- 可查看芬利、地图、捷径雷达、时间、天气和战斗面板。即使共享王国只剩自己，F7、小键盘额外开关、商人补货、时间和天气修改、机关操作仍限本地单人。
+- “本机预测 +3 帧”表示本机预测帧比确认帧领先 3 帧。这个数字不代表网络延迟或队友状态。“成员变化中”表示本机两帧的成员列表暂时不同。
 - 其他玩家的客户端独立模拟。回滚、不同步、仇恨转移和重连后数值丢失仍可能发生。使用可丢弃的测试角色，避免在重要的共享王国试用。详见[每项实测范围与限制](docs/multiplayer.md)。
 
-Experimental co-op supports F1–F6 and personal editing for the identified local player in co-op. F7 and world triggers require a local solo realm. Install the matching desktop and companion builds and reload the web client. Results cover local logs and simulated sessions only. Peer agreement, combat outcomes and persistence after reconnect remain unverified. See [multiplayer verification](docs/multiplayer.md).
+Experimental co-op supports F1–F6 and personal editing for the identified local player in co-op. F7, extra toggles, restocking, time and weather edits, and world triggers require a local solo realm. Install the matching desktop and companion builds and reload the web client. Live testing covered read-only observations on one client in a two-player shared realm. Edits were tested with local fixtures. Peer agreement, combat outcomes and persistence after reconnect remain unverified. See [multiplayer verification](docs/multiplayer.md).
 
 ## Build From Source / 从源码构建
 

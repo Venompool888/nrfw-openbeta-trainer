@@ -13,6 +13,7 @@
 
 #include "moonknight_venompool_provenance.hpp"
 #include "trainer_api.hpp"
+#include "whisper_catalog.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -249,17 +250,22 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
         s.finley.offers.push_back(fo);
     }
 
-    // 31 active Whispers (18 unlocked)
+    // 31 active Whispers (realistic 3-state demo: fast-travel / activated-only / locked)
+    size_t wCatCount = 0;
+    const auto* wCat = GetWhispers(&wCatCount);
     auto whispers = std::make_shared<std::vector<WhisperStateEntry>>();
-    whispers->reserve(31);
-    for (int32_t i = 0; i < 31; ++i) {
+    whispers->reserve(wCatCount);
+    for (size_t i = 0; i < wCatCount; ++i) {
         WhisperStateEntry w;
-        w.catalogIndex = i;
-        w.whisperId = 1000 + i;
-        w.guid = 900000000000000000LL + i;
-        w.unlocked = (i < 18);
+        w.catalogIndex = static_cast<int32_t>(i);
+        w.whisperId = wCat[i].id;
+        w.guid = wCat[i].mapGuid;
+        const bool isLocked = (i == 25 || i == 18); // Spirit Cavern, The Cauldron
+        w.unlocked = !isLocked;
+        const bool upgradedDemo = (!wCat[i].isPrimary && w.unlocked && (i % 2 == 0));
+        w.fastTravelUnlocked = w.unlocked && (wCat[i].isPrimary || upgradedDemo);
         w.unlockStateKnown = true;
-        w.distanceToHero = 18.0f + static_cast<float>(i * 19);
+        w.distanceToHero = std::hypot(wCat[i].x - s.heroPosX, wCat[i].z - s.heroPosZ);
         whispers->push_back(w);
     }
     s.whispers = std::move(whispers);
@@ -331,12 +337,40 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
     s.shortcuts = std::move(sc);
     s.shortcutsRevision = 1;
 
-    // 22 realistic bag items using real GUIDs from item_catalog.cpp
+    // 22 realistic bag items using verified Open Beta GUIDs from item_catalog.cpp & beta-all.jsonl
     auto bag = std::make_shared<std::vector<BagItemSnapshot>>();
     bag->reserve(22);
+    auto initRuneSlots = [](BagItemSnapshot& it, std::initializer_list<int64_t> runeGuids, uint8_t unlockedCount = 4) {
+        it.hasWeapon = true;
+        it.armamentIdx = 1;
+        for (uint8_t r = 0; r < kMaxItemRunes; ++r) {
+            it.runes[r].slot = r;
+            it.runes[r].flags = (r < unlockedCount) ? 0x02u : 0x00u;
+            it.runes[r].unlocked = (r < unlockedCount);
+        }
+        size_t idx = 0;
+        for (int64_t rg : runeGuids) {
+            if (idx >= kMaxItemRunes) break;
+            it.runes[idx].runeGuid = rg;
+            it.runes[idx].smallRefId = static_cast<uint16_t>(idx + 1);
+            it.runes[idx].flags = 0x02u;
+            it.runes[idx].unlocked = true;
+            ++idx;
+        }
+    };
+    auto addGem = [](BagItemSnapshot& it, size_t idx, int64_t gemGuid, int64_t enchGuid, int16_t lv = 1, int16_t ex = 0) {
+        if (idx >= kMaxItemGems) return;
+        it.gems[idx].gemGuid = gemGuid;
+        it.gems[idx].gemSmallRefId = static_cast<uint16_t>(idx + 1);
+        it.gems[idx].enchantment.guid = enchGuid;
+        it.gems[idx].enchantment.smallRefId = static_cast<uint16_t>(100 + idx);
+        it.gems[idx].enchantment.level = lv;
+        it.gems[idx].enchantment.exaltStacks = ex;
+        if (it.gemCount <= idx) it.gemCount = static_cast<uint8_t>(idx + 1);
+    };
     auto addItem = [&](int32_t slot, int64_t guid, uint8_t lv, uint8_t rar, uint16_t cnt,
                        bool eq, int32_t eqSlot, bool gear,
-                       std::initializer_list<ItemAffixEntry> affixes = {}) {
+                       std::initializer_list<ItemAffixEntry> affixes = {}) -> BagItemSnapshot& {
         BagItemSnapshot it;
         it.slotIndex = slot;
         it.itemRef = {100 + slot, 1};
@@ -353,7 +387,7 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
             it.durability = 96;
             it.maxDurability = 100;
             it.hasEnchantment = true;
-            it.potentialGemSlots = (rar == 3) ? 0 : 2;
+            it.potentialGemSlots = (rar == 3) ? 0 : 1;
             it.storedPotential = (rar == 3) ? 0 : 320;
             size_t idx = 0;
             for (const auto& a : affixes) {
@@ -362,47 +396,137 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
             it.affixCount = static_cast<uint8_t>(idx);
         }
         bag->push_back(std::move(it));
+        return bag->back();
     };
 
-    addItem(0,  1803458902118588703LL, 40, 2, 1, true,  0, true, {
-        {2322257165694503480LL, 1, 3, 10}, {1497191308546585326LL, 2, 2, 9},
-        {1454564697787309264LL, 3, 3, 10}, {3492237639222721057LL, 4, 1, 8}
-    }); // Mayhem (Greatsword)
-    addItem(1,  2115566134291842841LL, 38, 1, 1, true,  1, true, {
-        {972873567230501813LL, 5, 2, 9}, {2234997734381874343LL, 6, 1, 8}
-    }); // Arcane Sentinel Shield
-    addItem(2,  3981274507471537368LL, 40, 2, 1, true,  2, true, {
-        {3702441068638687988LL, 7, 2, 9}, {703214062522711711LL, 8, 3, 10}
-    }); // Bolein Knight Helmet
-    addItem(3,  2066066066216851746LL, 40, 2, 1, true,  3, true, {
-        {703214062522711711LL, 9, 3, 10}, {1289996960710132261LL, 10, 2, 9}
-    }); // Bolein Cloak
-    addItem(4,  3540398148196568207LL, 39, 1, 1, true,  4, true, {
-        {106301669951071304LL, 11, 1, 8}
-    }); // Bolein Rebel's Fists
-    addItem(5,  4515753179627809944LL, 40, 2, 1, true,  5, true, {
-        {3702441068638687988LL, 12, 2, 9}, {451295366120013860LL, 13, 1, 8}
-    }); // Bolein Rebel's Stance
-    addItem(6,  4058128398977305389LL, 35, 3, 1, true,  6, true); // Scarlet Ring (Unique)
-    addItem(7,  1570082056291742367LL, 35, 1, 1, true,  7, true, {
-        {3591911619662366882LL, 14, 1, 8}, {4577071161778875774LL, 15, 2, 9}
-    }); // Rune Ring
-    addItem(8,  2501040380264599726LL, 40, 2, 1, false, -1, true, {
-        {2322257165694503480LL, 16, 3, 10}, {4425643603318192696LL, 17, 2, 9}
-    }); // Braided Anelaces
-    addItem(9,  663141184411472710LL,  40, 2, 1, false, -1, true, {
-        {3585996220352672570LL, 18, 3, 10}, {4129145915823256658LL, 19, 2, 9}
-    }); // Cursed Crone
-    addItem(10, 948075017379076618LL,  40, 3, 1, false, -1, true); // Falstead's Fury (Unique)
-    addItem(11, 2848412716860606663LL, 36, 1, 1, false, -1, true); // Brutal Maul
-    addItem(12, 3950237475393754292LL, 40, 3, 1, false, -1, true); // Proud Lance (Unique)
-    addItem(13, 1454470839509911847LL, 21, 0, 1, false, -1, true); // Silver Woodcutter's Axe
-    addItem(14, 3927900663353098849LL, 21, 0, 1, false, -1, true); // Birch Fishing Rod
-    addItem(15, 744077238790708544LL,  31, 0, 1, false, -1, false); // Umbral Strike (Rune)
-    addItem(16, 2780074053918989949LL, 11, 0, 1, false, -1, false); // Shadow Double (Rune)
-    addItem(17, 3422367516077842578LL, 40, 3, 6, false, -1, false); // Clear Jewel (Gem)
-    addItem(18, 1255347419677630554LL, 40, 3, 18, false, -1, false); // Sublime Ember
-    addItem(19, 2016688082556250269LL, 31, 1, 12, false, -1, false); // Charged Essence Ember
+    // 0: 1H Sword (Equipped Mainhand RightHand1=9, Blue, 1H runes + gem + facet)
+    {
+        auto& it = addItem(0, 231897934933291761LL, 40, 1, 1, true, 9, true, {
+            {106301669951071304LL, 1, 2, 9},  // maxStaminaIncreased
+            {144106080401109856LL, 2, 3, 10}, // staggerDamageIncreased
+        }); // Blood-Rusted Sword (1H StraightSword)
+        it.potentialGemSlots = 1;
+        it.facet = {213103507660190589LL, 30, 0, 1}; // attackStaminaCostDecreased1
+        addGem(it, 0, 4477757756196945340LL, 677874019925330239LL, 10, 2); // Clear Ruby -> fireDamageIncreased
+        initRuneSlots(it, {17845796907495789LL, 65426943683162514LL}); // shockStrike, surgeSlash
+    }
+    // 1: Shield (Equipped Offhand LeftHand1=5, Blue, LightShield rune)
+    {
+        auto& it = addItem(1, 262179132767830823LL, 38, 1, 1, true, 5, true, {
+            {703214062522711711LL, 3, 2, 9}, // maxHealthIncreased
+        }); // Studded Buckler (LightShield, class 38)
+        it.potentialGemSlots = 1;
+        addGem(it, 0, 2304072467104866381LL, 676693287329818643LL, 10, 1); // Clear Shield Emblem
+        initRuneSlots(it, {365419073645564987LL}); // shieldSmash
+    }
+    // 2: Cloth Helm (Equipped Helm=0, Blue)
+    {
+        auto& it = addItem(2, 244517363719738688LL, 40, 1, 1, true, 0, true, {
+            {451295366120013860LL, 4, 2, 9}, // maxFocusIncreased
+            {58366624331873129LL,  5, 1, 8}, // staggerResistanceIncreased
+        }); // Caylen Scholar Hood (Cloth Helm)
+        it.potentialGemSlots = 1;
+        addGem(it, 0, 126400104735597409LL, 2059530824700105069LL, 10, 1); // Clear Sapphire
+    }
+    // 3: Plagued Plate Chest (Equipped Body=1, Purple + 2 gems)
+    {
+        auto& it = addItem(3, 560109655631502712LL, 40, 2, 1, true, 1, true, {
+            {703214062522711711LL,  6, 3, 10}, // maxHealthIncreased (Blue)
+            {106301669951071304LL,  7, 2, 9},  // maxStaminaIncreased (Blue)
+            {52035333706049518LL,   8, 3, 10}, // paladinTraitTemperingBlows (Purple Buff)
+            {4424473695909586856LL, 9, 0, 10}, // damageTakenIncreased (Purple Curse)
+        }); // Crestfallen Knight Body Armor (Plate Body)
+        it.potentialGemSlots = 2;
+        addGem(it, 0, 4607047125832394500LL, 2806029084747923394LL, 10, 2); // Clear Emerald
+        addGem(it, 1, 2248649211323206320LL, 1792526894503115817LL, 10, 2); // Clear Amethyst
+    }
+    // 4: Gloves (Equipped Gloves=3, Blue)
+    {
+        auto& it = addItem(4, 4013709831397212554LL, 39, 1, 1, true, 3, true, {
+            {106301669951071304LL, 10, 1, 8},
+        }); // Black Spark Mitts
+        it.potentialGemSlots = 1;
+    }
+    // 5: Pants (Equipped Pants=2, Blue)
+    {
+        auto& it = addItem(5, 4088906373739030162LL, 40, 1, 1, true, 2, true, {
+            {451295366120013860LL, 11, 2, 9},
+            {703214062522711711LL, 12, 1, 8},
+        }); // Black Spark Runners
+        it.potentialGemSlots = 1;
+    }
+    // 6: Ring (Equipped Ring1=12, Magic, 0 sockets)
+    {
+        auto& it = addItem(6, 794941576187610883LL, 35, 1, 1, true, 12, true, {
+            {451295366120013860LL, 13, 1, 8},
+            {106301669951071304LL, 14, 2, 9},
+        }); // Woven Ring (Ring: Magic max, 0 sockets)
+        it.hasDurability = false;
+        it.durability = 0;
+        it.maxDurability = 0;
+        it.potentialGemSlots = 0;
+        it.storedPotential = 0;
+    }
+    // 7: 2H Greatsword (Bag, Purple Plagued + 2H runes + gem + facet)
+    {
+        auto& it = addItem(7, 646476660609601900LL, 40, 2, 1, false, -1, true, {
+            {106301669951071304LL,  15, 3, 10}, // maxStaminaIncreased (Blue)
+            {144106080401109856LL,  16, 2, 9},  // staggerDamageIncreased (Blue)
+            {52044926730907095LL,   17, 3, 10}, // rogueTraitBleedOut (Purple Buff)
+            {4424473695909586856LL, 18, 0, 10}, // damageTakenIncreased (Purple Curse)
+        }); // Freiheit (2H Greatsword, class 14)
+        it.potentialGemSlots = 1;
+        it.facet = {759202433192314993LL, 31, 0, 1}; // poiseDamageIncreased1
+        addGem(it, 0, 384318304913998139LL, 3199995505447893055LL, 10, 3); // Clear Diamond
+        initRuneSlots(it, {18961157962313451LL, 79309126860747911LL}); // plagueAssault, iceSwipe
+    }
+    // 8: Staff (Bag, Blue, caster runes)
+    {
+        auto& it = addItem(8, 663141184411472710LL, 40, 1, 1, false, -1, true, {
+            {451295366120013860LL, 19, 3, 10},
+            {731479587204246679LL, 20, 2, 9},
+        }); // Cursed Crone (Staff, class 24)
+        it.potentialGemSlots = 1;
+        addGem(it, 0, 4582487874410437966LL, 1245328790640186301LL, 10, 2); // Clear Quartz
+        initRuneSlots(it, {22596299149777396LL, 79309126860747911LL}); // plagueSplatter, iceSwipe
+    }
+    // 9: Bow (Bag, Blue, bow runes)
+    {
+        auto& it = addItem(9, 1023879036496948721LL, 38, 1, 1, false, -1, true, {
+            {106301669951071304LL, 21, 2, 9},
+            {451295366120013860LL, 22, 1, 8},
+        }); // Balak Talon (Bow)
+        it.potentialGemSlots = 1;
+        initRuneSlots(it, {138555972444505268LL, 392280132282628150LL}); // retreatingTrimshot, skyburstVolley
+    }
+    // 10: White Potential Weapon (Bag, 4 gem sockets + 2 fusion links!)
+    {
+        auto& it = addItem(10, 730902323742250293LL, 40, 0, 1, false, -1, true); // Governor's Sword (1H)
+        it.potentialGemSlots = 4;
+        it.fusionLinks = 2;
+        it.storedPotential = 480;
+        addGem(it, 0, 4477757756196945340LL, 677874019925330239LL,  10, 3); // Clear Ruby
+        addGem(it, 1, 4042798316954814273LL, 1305114401699563069LL, 10, 0); // Clear Black Pearl (Fusion Link 0 -> Fire Infusion!)
+        addGem(it, 2, 126400104735597409LL,  2059530824700105069LL, 10, 3); // Clear Sapphire
+        addGem(it, 3, 384318304913998139LL,  3199995505447893055LL, 10, 3); // Clear Diamond (Fusion Link 1 -> Crit vs Frozen!)
+        initRuneSlots(it, {17845796907495789LL}); // shockStrike
+    }
+    // 11: Pipe (Bag, White only!)
+    {
+        auto& it = addItem(11, 603486203097241653LL, 40, 0, 1, false, -1, true); // Capped Cinder (Pipe)
+        it.potentialGemSlots = 2;
+        it.fusionLinks = 0;
+        it.storedPotential = 160;
+    }
+    // 12..21: Unique, Tools, Runes, Gems, Embers, Food, Material
+    addItem(12, 948075017379076618LL,  40, 3, 1, false, -1, true);  // Falstead's Fury (Unique)
+    addItem(13, 3950237475393754292LL, 40, 3, 1, false, -1, true);  // Proud Lance (Unique)
+    addItem(14, 1454470839509911847LL, 21, 0, 1, false, -1, true);  // Silver Woodcutter's Axe
+    addItem(15, 3927900663353098849LL, 21, 0, 1, false, -1, true);  // Birch Fishing Rod
+    addItem(16, 744077238790708544LL,  31, 0, 1, false, -1, false); // Umbral Strike (Rune)
+    addItem(17, 2780074053918989949LL, 11, 0, 1, false, -1, false); // Shadow Double (Rune)
+    addItem(18, 3422367516077842578LL, 40, 3, 6, false, -1, false); // Clear Jewel (Gem)
+    addItem(19, 1255347419677630554LL, 40, 3, 18, false, -1, false); // Sublime Ember
     addItem(20, 2083450584907814403LL, 21, 0, 15, false, -1, false); // Forager's Blue (Food)
     addItem(21, 2391658866876106711LL, 40, 0, 42, false, -1, false); // Obsidian Ingot (Material)
     s.bagItems = SharedBagList(std::move(bag));
@@ -421,7 +545,35 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
     s.qol.speedMultAvailable = true;
     s.qol.speedMultiplier = 1.0f;
     s.qol.noFallDamageAvailable = true;
+    s.qol.parryWindowAvailable = true;
+    s.qol.parryWindowMultiplier = 1.0f;
     s.freeUpgradesAvailable = true;
+
+    // P2: Loadout MVP demo snapshot state
+    s.loadoutsAvailable = true;
+    s.inCombat = false;
+    s.activeHandIndex = 0;
+    s.equippedCores = {
+        310001000000000001LL,
+        310001000000000002LL,
+        310001000000000003LL,
+        310001000000000004LL,
+        0LL,
+        0LL
+    };
+    s.utilityRunes = {
+        744077238790708544LL,
+        2780074053918989949LL,
+        0LL, 0LL, 0LL, 0LL, 0LL, 0LL
+    };
+    s.classTraits = {
+        6976721160919060LL,
+        2322257165694503480LL,
+        1497191308546585326LL,
+        703214062522711711LL,
+        0LL,
+        0LL
+    };
 
     return s;
 }

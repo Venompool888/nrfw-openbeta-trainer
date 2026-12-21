@@ -115,6 +115,13 @@ void AssetLoader::Shutdown() {
     }
     venompoolBitmapCache_.clear();
     lruOrder_.clear();
+    for (auto& kv : tintedSpriteCache_) {
+        if (kv.second.hBitmap) {
+            DeleteObject(kv.second.hBitmap);
+            kv.second.hBitmap = nullptr;
+        }
+    }
+    tintedSpriteCache_.clear();
 
     if (memDc_) {
         DeleteDC(memDc_);
@@ -297,6 +304,82 @@ bool AssetLoader::DrawSprite(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
 
     BOOL res = AlphaBlend(hdc, drawX, drawY, drawW, drawH,
                           memDc_, 0, 0, sp->width, sp->height, bf);
+    SelectObject(memDc_, oldBmp);
+    return res != FALSE;
+}
+
+bool AssetLoader::DrawSpriteTinted(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
+                                   COLORREF tintRgb, BYTE alpha, bool keepAspect, bool pin) {
+    const int dstW = dstRc.right - dstRc.left;
+    const int dstH = dstRc.bottom - dstRc.top;
+    if (!hdc || !memDc_ || !moonknightAssetPakData_ || !dir_ || assetIndex >= entryCount_ ||
+        dstW <= 0 || dstH <= 0 || alpha == 0) {
+        return false;
+    }
+
+    const uint32_t rgbKey = static_cast<uint32_t>(tintRgb) & 0x00FFFFFFu;
+    const uint64_t key = (static_cast<uint64_t>(assetIndex) << 32) | static_cast<uint64_t>(rgbKey);
+
+    DecodedSprite* spPtr = nullptr;
+    auto it = tintedSpriteCache_.find(key);
+    if (it != tintedSpriteCache_.end()) {
+        spPtr = &it->second;
+    } else {
+        const PakDirEntry& entry = dir_[assetIndex];
+        if (entry.size == 0 ||
+            static_cast<uint64_t>(entry.offset) + static_cast<uint64_t>(entry.size) > pakSize_) {
+            return DrawSprite(hdc, assetIndex, dstRc, alpha, keepAspect, pin);
+        }
+        DecodedSprite decoded{};
+        if (!MoonKnightDecodePngToBitmap(moonknightAssetPakData_ + entry.offset, entry.size, decoded) ||
+            !decoded.hBitmap || decoded.width <= 0 || decoded.height <= 0) {
+            return DrawSprite(hdc, assetIndex, dstRc, alpha, keepAspect, pin);
+        }
+        BITMAP bm{};
+        if (GetObjectW(decoded.hBitmap, sizeof(bm), &bm) == sizeof(bm) && bm.bmBits && bm.bmBitsPixel == 32) {
+            const uint32_t tr = GetRValue(rgbKey);
+            const uint32_t tg = GetGValue(rgbKey);
+            const uint32_t tb = GetBValue(rgbKey);
+            const size_t pxCount = static_cast<size_t>(decoded.width) * static_cast<size_t>(decoded.height);
+            auto* px = static_cast<uint8_t*>(bm.bmBits);
+            for (size_t i = 0; i < pxCount; ++i) {
+                // Exact channel multiply for premultiplied BGRA (keeps alpha & black shadows crisp).
+                px[i * 4 + 0] = static_cast<uint8_t>((static_cast<uint32_t>(px[i * 4 + 0]) * tb + 127u) / 255u);
+                px[i * 4 + 1] = static_cast<uint8_t>((static_cast<uint32_t>(px[i * 4 + 1]) * tg + 127u) / 255u);
+                px[i * 4 + 2] = static_cast<uint8_t>((static_cast<uint32_t>(px[i * 4 + 2]) * tr + 127u) / 255u);
+            }
+        }
+        auto [insIt, _] = tintedSpriteCache_.emplace(key, decoded);
+        spPtr = &insIt->second;
+    }
+
+    if (!spPtr || !spPtr->hBitmap || spPtr->width <= 0 || spPtr->height <= 0) {
+        return false;
+    }
+
+    int drawX = dstRc.left;
+    int drawY = dstRc.top;
+    int drawW = dstW;
+    int drawH = dstH;
+    if (keepAspect) {
+        const double sx = static_cast<double>(dstW) / static_cast<double>(spPtr->width);
+        const double sy = static_cast<double>(dstH) / static_cast<double>(spPtr->height);
+        const double scale = std::min(sx, sy);
+        drawW = std::max(1, static_cast<int>(spPtr->width * scale + 0.5));
+        drawH = std::max(1, static_cast<int>(spPtr->height * scale + 0.5));
+        drawX = dstRc.left + (dstW - drawW) / 2;
+        drawY = dstRc.top + (dstH - drawH) / 2;
+    }
+
+    HGDIOBJ oldBmp = SelectObject(memDc_, spPtr->hBitmap);
+    BLENDFUNCTION bf{};
+    bf.BlendOp = AC_SRC_OVER;
+    bf.BlendFlags = 0;
+    bf.SourceConstantAlpha = alpha;
+    bf.AlphaFormat = AC_SRC_ALPHA;
+
+    BOOL res = AlphaBlend(hdc, drawX, drawY, drawW, drawH,
+                          memDc_, 0, 0, spPtr->width, spPtr->height, bf);
     SelectObject(memDc_, oldBmp);
     return res != FALSE;
 }

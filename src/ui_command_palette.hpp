@@ -59,6 +59,10 @@ public:
             DestroyWindow(hwnd_);
             hwnd_ = nullptr;
         }
+        if (bgBrush_) {
+            DeleteObject(bgBrush_);
+            bgBrush_ = nullptr;
+        }
         hEdit_ = nullptr;
         hList_ = nullptr;
     }
@@ -75,6 +79,14 @@ public:
         fonts_ = fonts;
         assets_ = assets;
         allCommands_ = std::move(commands);
+        searchHaystacks_.clear();
+        searchHaystacks_.reserve(allCommands_.size());
+        for (const auto& c : allCommands_) {
+            searchHaystacks_.push_back(ToLower(c.titleZh + L" " + c.titleEn + L" " +
+                                               c.groupZh + L" " + c.groupEn + L" " +
+                                               c.subtitleZh + L" " + c.subtitleEn + L" " +
+                                               c.keywords + L" " + c.badge));
+        }
 
         RegisterClassIfNeeded();
 
@@ -187,17 +199,10 @@ private:
     void RebuildFilter(const std::wstring& rawQuery) {
         const std::wstring q = ToLower(rawQuery);
         filteredIndices_.clear();
+        filteredIndices_.reserve(allCommands_.size());
         for (size_t i = 0; i < allCommands_.size(); ++i) {
-            if (q.empty()) {
-                filteredIndices_.push_back(i);
-                continue;
-            }
-            const auto& c = allCommands_[i];
-            std::wstring hay = ToLower(c.titleZh + L" " + c.titleEn + L" " +
-                                       c.groupZh + L" " + c.groupEn + L" " +
-                                       c.subtitleZh + L" " + c.subtitleEn + L" " +
-                                       c.keywords + L" " + c.badge);
-            if (hay.find(q) != std::wstring::npos) {
+            if (q.empty() ||
+                (i < searchHaystacks_.size() && searchHaystacks_[i].find(q) != std::wstring::npos)) {
                 filteredIndices_.push_back(i);
             }
         }
@@ -294,8 +299,8 @@ private:
                 HDC hdc = reinterpret_cast<HDC>(wParam);
                 SetTextColor(hdc, kTextPrimary);
                 SetBkColor(hdc, kBgPopover);
-                static HBRUSH br = CreateSolidBrush(kBgPopover);
-                return reinterpret_cast<LRESULT>(br);
+                if (!bgBrush_) bgBrush_ = CreateSolidBrush(kBgPopover);
+                return reinterpret_cast<LRESULT>(bgBrush_);
             }
             case WM_MEASUREITEM: {
                 auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
@@ -407,7 +412,9 @@ private:
     ULONGLONG openedTickMs_ = 0;
     const theme::FontSet* fonts_ = nullptr;
     AssetLoader* assets_ = nullptr;
+    HBRUSH bgBrush_ = nullptr;
     std::vector<PaletteCommand> allCommands_;
+    std::vector<std::wstring> searchHaystacks_;
     std::vector<size_t> filteredIndices_;
 };
 

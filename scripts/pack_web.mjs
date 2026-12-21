@@ -703,18 +703,77 @@ function collectFiles(dir, baseDir, out = []) {
   return out;
 }
 
+function hasRequiredIcons() {
+  const required = [
+    path.join(ICONS_DIR, 'icon-192.png'),
+    path.join(ICONS_DIR, 'icon-512.png'),
+    path.join(ICONS_DIR, 'apple-touch-icon.png'),
+    OUT_ICO,
+  ];
+  return required.every((p) => fs.existsSync(p));
+}
+
+function isWebPakUpToDate(files, checkIconSources) {
+  if (!fs.existsSync(OUT_PAK)) return false;
+  let pakStat;
+  try {
+    pakStat = fs.statSync(OUT_PAK);
+    if (pakStat.size < 16) return false;
+    const fd = fs.openSync(OUT_PAK, 'r');
+    const hdr = Buffer.allocUnsafe(16);
+    try {
+      if (fs.readSync(fd, hdr, 0, 16, 0) !== 16) return false;
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (hdr.toString('ascii', 0, 4) !== 'WPAK') return false;
+    if (hdr.readUInt32LE(4) !== 1) return false;
+    if (hdr.readUInt32LE(8) !== files.length) return false;
+  } catch {
+    return false;
+  }
+
+  const pakMtime = pakStat.mtimeMs;
+  for (const f of files) {
+    if (fs.statSync(f.full).mtimeMs > pakMtime) return false;
+  }
+  if (fs.statSync(__filename).mtimeMs > pakMtime) return false;
+  if (checkIconSources) {
+    for (const src of [WHISPER_ICON_PATH, NPAK_PATH]) {
+      if (fs.existsSync(src) && fs.statSync(src).mtimeMs > pakMtime) return false;
+    }
+  }
+  return true;
+}
+
 function packWeb() {
+  const args = process.argv.slice(2);
+  const skipIcons = args.includes('--skip-icons');
+  const ifStale = args.includes('--if-stale');
+
   if (!fs.existsSync(WEB_DIR)) {
     throw new Error(`web/ directory not found at ${WEB_DIR}`);
   }
 
-  generateIcons();
-
+  const shouldGenerateIcons = !skipIcons || !hasRequiredIcons();
   const files = collectFiles(WEB_DIR, WEB_DIR);
   files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
 
   if (files.length === 0) {
     throw new Error('No files found under web/ to pack');
+  }
+
+  if (ifStale && isWebPakUpToDate(files, shouldGenerateIcons)) {
+    console.log(`[pack_web] Up to date: ${OUT_PAK} (${files.length} files)`);
+    return;
+  }
+
+  if (shouldGenerateIcons) {
+    generateIcons();
+    // Re-collect in case icon generation created or updated files under web/icons/.
+    files.length = 0;
+    files.push(...collectFiles(WEB_DIR, WEB_DIR));
+    files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   }
 
   const headerSize = 16;

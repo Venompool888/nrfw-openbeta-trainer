@@ -1,0 +1,2904 @@
+/* ============================================================================
+ * Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+ * NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+ * Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+ *                    https://pan.quark.cn/s/1815c6081126
+ * Free non-commercial sharing & derivative works are permitted ONLY if 100%
+ * free with full MoonKnight / Venompool888 attribution preserved. Commercial
+ * use, monetization, resale, paid bundling, or removing author attribution
+ * (manually or via automated/AI tools) is strictly prohibited.
+ * See LICENSE and NOTICE in the repository root.
+ * ============================================================================ */
+
+import { TrainerApiClient } from '../shared/api.js';
+import {
+  armorMaterialName,
+  damageSchoolInfo,
+  enchantGroupLabel,
+  enchantGroupSprite,
+  forgeRarityLabel,
+  gemFamilyName,
+  getLang,
+  itemCatName,
+  rarityName,
+  setLang,
+  soundToggleLabel,
+  soundToggleToast,
+  t,
+} from '../shared/i18n.js';
+import {
+  FOOTER_STAMP_EN,
+  FOOTER_STAMP_ZH,
+  FREEWARE_BANNER_EN,
+  FREEWARE_BANNER_ZH,
+} from '../shared/provenance.js';
+import {
+  itemGuidIconUrl,
+  itemIconUrl,
+  namedAssetUrl,
+  spriteUrl,
+} from '../shared/sprites.js';
+
+// ==================== CONSTANTS ====================
+const PRESET_STORAGE_KEY = 'nrfw_forge_presets_v1';
+const CATALOG_PAGE_SIZE = 60;
+const GEAR_CATS = new Set([0, 1, 2, 3, 4, 5, 6]); // Weapon, Shield, Helm, Body, Gloves, Pants, Ring
+
+function catToNumber(cat) {
+  if (typeof cat === 'number' && Number.isFinite(cat)) return cat;
+  switch (String(cat || '').toLowerCase()) {
+    case 'weapon': return 0;
+    case 'shield':
+    case 'offhand': return 1;
+    case 'helm': return 2;
+    case 'body': return 3;
+    case 'gloves': return 4;
+    case 'pants': return 5;
+    case 'ring': return 6;
+    default: return 15;
+  }
+}
+
+function normalizeProfile(p, fallbackGuid) {
+  if (!p) return null;
+  const caps = p.capabilities || {};
+  const catNum = catToNumber(p.cat);
+  const htNum = typeof p.handType === 'number'
+    ? p.handType
+    : (p.handedness === '2H' ? 2 : p.handedness === '1H' ? 1 : p.handedness === 'Offhand' ? 4 : p.handedness === 'Shield' ? 3 : -1);
+  const baseStats = p.baseStats || (
+    (p.baseDamage !== undefined || p.baseArmor !== undefined || p.weight !== undefined)
+      ? {
+          damage: p.baseDamage,
+          armor: p.baseArmor,
+          poiseDefense: catNum >= 2 && catNum <= 5 ? p.poise : 0,
+          poiseDamage: catNum <= 1 ? p.poise : 0,
+          weight: p.weight,
+          durability: p.durability,
+          staminaCost: p.staminaCost,
+          focusGain: p.focusGain,
+          requirements: p.reqs,
+        }
+      : null
+  );
+  const primaryDmgType = Array.isArray(p.damageTypes) && p.damageTypes[0] ? String(p.damageTypes[0]).toLowerCase() : '';
+  const dmgSchoolFromStr = { physical: 9, bleed: 1, fire: 4, cold: 5, lightning: 6, plague: 7 }[primaryDmgType];
+  return {
+    ...p,
+    guid: String(p.guid ?? fallbackGuid ?? '0'),
+    cat: catNum,
+    rawCat: p.cat,
+    handType: htNum,
+    isUnique: Boolean(p.isUnique ?? caps.isUnique),
+    canHaveRunes: p.canHaveRunes ?? caps.canHaveRunes ?? (catNum === 0 || catNum === 1),
+    canHaveGems: p.canHaveGems ?? caps.canHaveSockets ?? (catNum !== 6),
+    canUsePotential: p.canUsePotential ?? caps.usesPotential ?? (!caps.isUnique && catNum !== 6),
+    isOffhand: p.isOffhand ?? caps.isPotentialOffhand ?? (String(p.cat) === 'offhand' || catNum === 1),
+    maxSafeForcedRarity: p.maxSafeForcedRarity ?? caps.maxSafeForcedRarity ?? (p.isUnique ? 3 : 2),
+    damageSchool: p.damageSchool ?? dmgSchoolFromStr ?? 9,
+    baseStats,
+    requirements: p.requirements ?? p.reqs ?? null,
+    subTypeEn: p.subTypeEn ?? p.subType ?? '',
+    weaponClassZh: p.weaponClassZh ?? state.rules?.meta?.weaponClassLabels?.[String(p.weaponClass)]?.zh ?? '',
+    weaponClassEn: p.weaponClassEn ?? state.rules?.meta?.weaponClassLabels?.[String(p.weaponClass)]?.en ?? '',
+  };
+}
+
+const RARITY_PANEL_SPRITE = ['TooltipPanelWhite', 'TooltipPanelMagical', 'TooltipPanelPlagued', 'TooltipPanelUnique'];
+const RARITY_TOP_SPRITE = ['TooltipTopWhite', 'TooltipTopMagical', 'TooltipTopPlagued', 'TooltipTopUnique'];
+const RARITY_SLOT_BG = ['SlotBgNormal', 'SlotBgMagical', 'SlotBgPlagued', 'SlotBgUnique'];
+
+const GEM_SOCKET_SPRITES = ['GemSocketEmpty', 'GemSocket02', 'GemSocket03', 'GemSocket04'];
+
+const PAPERDOLL_DEF = {
+  // Exact equipSlotIndex mapping matching kLoadoutCoreEquipSlots in src/trainer_api.hpp:
+  // 0=Helm, 1=Body, 2=Pants, 3=Gloves, 5/6/7=LeftHand/Offhand1..3, 9/10/11=RightHand/Mainhand1..3, 12/13/14=Ring1..3
+  mainhand: [
+    { key: 'mh0', slot: 0, equipSlotIndex: 9, label: '主手 1', en: 'MH 1', silhouette: 'SlotSilhouetteMainhand', cats: [0] },
+    { key: 'mh1', slot: 1, equipSlotIndex: 10, label: '主手 2', en: 'MH 2', silhouette: 'SlotSilhouetteMainhand', cats: [0] },
+    { key: 'mh2', slot: 2, equipSlotIndex: 11, label: '主手 3', en: 'MH 3', silhouette: 'SlotSilhouetteMainhand', cats: [0] },
+  ],
+  offhand: [
+    { key: 'oh0', slot: 0, equipSlotIndex: 5, label: '副手 1', en: 'OH 1', silhouette: 'SlotSilhouetteOffhand', cats: [1, 0] },
+    { key: 'oh1', slot: 1, equipSlotIndex: 6, label: '副手 2', en: 'OH 2', silhouette: 'SlotSilhouetteOffhand', cats: [1, 0] },
+    { key: 'oh2', slot: 2, equipSlotIndex: 7, label: '副手 3', en: 'OH 3', silhouette: 'SlotSilhouetteOrb', cats: [1, 0] },
+  ],
+  armor: [
+    { key: 'helm', slot: 0, equipSlotIndex: 0, label: '头盔', en: 'Helm', silhouette: 'SlotSilhouetteHelm', cats: [2] },
+    { key: 'body', slot: 0, equipSlotIndex: 1, label: '胸甲', en: 'Body', silhouette: 'SlotSilhouetteBody', cats: [3] },
+    { key: 'gloves', slot: 0, equipSlotIndex: 3, label: '手套', en: 'Gloves', silhouette: 'SlotSilhouetteGloves', cats: [4] },
+    { key: 'pants', slot: 0, equipSlotIndex: 2, label: '护腿', en: 'Pants', silhouette: 'SlotSilhouettePants', cats: [5] },
+  ],
+  rings: [
+    { key: 'ring0', slot: 0, equipSlotIndex: 12, label: '戒 1', en: 'R1', silhouette: 'SlotSilhouetteRing', cats: [6] },
+    { key: 'ring1', slot: 1, equipSlotIndex: 13, label: '戒 2', en: 'R2', silhouette: 'SlotSilhouetteRing', cats: [6] },
+    { key: 'ring2', slot: 2, equipSlotIndex: 14, label: '戒 3', en: 'R3', silhouette: 'SlotSilhouetteRing', cats: [6] },
+  ],
+};
+
+const CATALOG_CATS = [
+  { id: 'all', zh: '全部', en: 'All' },
+  { id: 'weapon', zh: '武器', en: 'Weapon' },
+  { id: 'offhand', zh: '副手/盾', en: 'Offhand' },
+  { id: 'helm', zh: '头盔', en: 'Helm' },
+  { id: 'body', zh: '胸甲', en: 'Body' },
+  { id: 'gloves', zh: '手套', en: 'Gloves' },
+  { id: 'pants', zh: '护腿', en: 'Pants' },
+  { id: 'ring', zh: '戒指', en: 'Ring' },
+];
+
+const WEAPON_SUB_FILTERS = [
+  { id: 'all', zh: '全部武器', en: 'All' },
+  { id: '1h', zh: '单手', en: '1H' },
+  { id: '2h', zh: '双手', en: '2H' },
+  { id: 'dual', zh: '双持', en: 'Dual' },
+  { id: 'bow', zh: '弓/弩', en: 'Bow' },
+  { id: 'staff', zh: '法杖', en: 'Staff' },
+  { id: 'wand', zh: '魔杖', en: 'Wand' },
+];
+
+const OFFHAND_SUB_FILTERS = [
+  { id: 'all', zh: '全部副手', en: 'All' },
+  { id: 'shield', zh: '盾牌', en: 'Shield' },
+  { id: 'quiver', zh: '箭袋', en: 'Quiver' },
+  { id: 'tome', zh: '魔导书', en: 'Tome' },
+  { id: 'pipe', zh: '烟斗', en: 'Pipe' },
+  { id: 'orb', zh: '法球', en: 'Orb' },
+  { id: 'bowgun', zh: '弩机', en: 'Bowgun' },
+];
+
+const ARMOR_SUB_FILTERS = [
+  { id: 'all', zh: '全部材质', en: 'All' },
+  { id: '1', zh: '布甲', en: 'Cloth' },
+  { id: '2', zh: '皮甲', en: 'Leather' },
+  { id: '3', zh: '锁甲', en: 'Mesh' },
+  { id: '4', zh: '板甲', en: 'Plate' },
+];
+
+const AFFIX_TYPE_FILTERS = [
+  { id: 'all', zh: '全部', en: 'All' },
+  { id: '0', zh: '蓝·常规', en: 'Blue' },
+  { id: '1', zh: '紫·增益', en: 'Plagued' },
+  { id: '2', zh: '红·诅咒', en: 'Curse' },
+  { id: '3', zh: '金·独特', en: 'Unique' },
+];
+
+const RUNE_FILTERS = [
+  { id: 'all', zh: '全部', en: 'All' },
+  { id: 'weapon', zh: '武器专属', en: 'Weapon' },
+  { id: 'utility', zh: '通用', en: 'Utility' },
+  { id: 'cerim', zh: '塞利姆', en: 'Cerim' },
+];
+
+const I18N = {
+  backPc: ['电脑端', 'Desktop'],
+  backMobile: ['手机版', 'Mobile'],
+  popoutBrowser: ['在浏览器打开', 'Pop Out'],
+  studioTitle: ['装备定制工坊', 'Gear Forge Studio'],
+  quickJump: ['快速检索', 'Quick Jump'],
+  mobGear: ['装备库', 'Gear'],
+  mobInspect: ['检视卡', 'Inspect'],
+  mobConfig: ['配置器', 'Config'],
+  modeEdit: ['改造现有装备', 'Edit Owned'],
+  modeNew: ['全新锻造定制', 'Forge New'],
+  paperdollTitle: ['角色装备栏', 'Equipment'],
+  refresh: ['刷新', 'Refresh'],
+  pdMainhand: ['主手', 'Mainhand'],
+  pdOffhand: ['副手', 'Offhand'],
+  pdArmor: ['防具', 'Armor'],
+  pdRings: ['戒指', 'Rings'],
+  bagGearTitle: ['背包装备', 'Bag Gear'],
+  catalogTitle: ['装备图鉴', 'Catalog'],
+  loadMore: ['加载更多', 'Load More'],
+  ttRunes: ['符文 (RUNES)', 'RUNES'],
+  ttGems: ['宝石与融合 (GEMS)', 'GEMS & FUSION'],
+  budgetRegular: ['常规+宝石槽', 'Reg + Gems'],
+  budgetPlagued: ['瘟疫词条', 'Plagued'],
+  budgetStored: ['潜能点', 'Potential'],
+  quickAddAffix: ['添加词条…', 'Add Affix…'],
+  strictMode: ['严格遵守游戏原版规则', 'Strict Vanilla Rules'],
+  maxExalt: ['一键满级升华', 'Max Exalt'],
+  autoFix: ['自动修正', 'Auto-Fix'],
+  savePreset: ['存预设', 'Save'],
+  resetDraft: ['重置', 'Reset'],
+  tabBase: ['基础', 'Base'],
+  tabAffixes: ['词条', 'Affixes'],
+  tabRunes: ['符文', 'Runes'],
+  tabGems: ['宝石', 'Gems'],
+  tabPresets: ['预设', 'Presets'],
+  itemLevel: ['装备等级 (1–40)', 'Item Level (1–40)'],
+  rarityLabel: ['稀有度 (Rarity)', 'Rarity'],
+  repairDurability: ['应用时同时修满耐久度', 'Repair durability on apply'],
+  potentialTitle: ['潜能与融合槽位', 'Potential & Fusion'],
+  gemSlotsLabel: ['宝石孔位', 'Gem Sockets'],
+  fusionLinksLabel: ['白装融合连接', 'Fusion Links (White)'],
+  storedPotLabel: ['存储潜能点 (0–999)', 'Stored Potential (0–999)'],
+  facetTitle: ['装备刻面 (Facet)', 'Item Facet'],
+  clear: ['清除', 'Clear'],
+  showIncompatible: ['显示不兼容项', 'Show incompatible'],
+  save: ['保存', 'Save'],
+  exportJson: ['导出 JSON', 'Export'],
+  importJson: ['导入 JSON', 'Import'],
+  pinTitle: ['输入访问 PIN', 'Enter Access PIN'],
+  pinDesc: ['请输入电脑端修改器显示的 LAN 访问 PIN（未启用可留空）。', 'Enter the LAN PIN shown on the desktop trainer (leave blank if disabled).'],
+  clearPin: ['清除', 'Clear'],
+  cancel: ['取消', 'Cancel'],
+  unlock: ['解锁', 'Unlock'],
+};
+
+const PH_I18N = {
+  searchBagGear: ['搜索背包装备…', 'Search bag gear…'],
+  searchCatalog: ['搜索装备名 / 英文 / 类型…', 'Search item / EN / type…'],
+  searchFacet: ['搜索刻面…', 'Search facets…'],
+  searchAffix: ['搜索词条名 / 效果 / 组别…', 'Search affixes…'],
+  searchRune: ['搜索符文名 / 效果…', 'Search runes…'],
+  searchGem: ['搜索宝石 / 词条效果…', 'Search gems…'],
+  presetNamePh: ['输入配装预设名称…', 'Preset name…'],
+};
+
+// ==================== SAFE DOM HELPERS ====================
+const $ = (id) => document.getElementById(id);
+
+function clearEl(node) {
+  while (node && node.firstChild) node.removeChild(node.firstChild);
+}
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'className') node.className = v;
+    else if (k === 'textContent') node.textContent = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(node.style, v);
+    else if (k === 'dataset' && typeof v === 'object') {
+      for (const [dk, dv] of Object.entries(v)) {
+        if (dv !== undefined && dv !== null) node.dataset[dk] = String(dv);
+      }
+    } else if (k.startsWith('on') && typeof v === 'function') {
+      node.addEventListener(k.slice(2).toLowerCase(), v);
+    } else {
+      node.setAttribute(k, v === true ? '' : String(v));
+    }
+  }
+  const list = Array.isArray(children) ? children : [children];
+  for (const ch of list) {
+    if (ch === null || ch === undefined || ch === false) continue;
+    node.appendChild(typeof ch === 'string' || typeof ch === 'number' ? document.createTextNode(String(ch)) : ch);
+  }
+  return node;
+}
+
+function sUrl(name) {
+  return spriteUrl(name) || namedAssetUrl(name);
+}
+
+function pickLocalized(obj, zhKey, enKey, fallback = '') {
+  if (!obj) return fallback;
+  const lang = getLang();
+  const zh = obj[zhKey] ?? obj.nameZh ?? obj.zh ?? obj.titleZh ?? obj.descZh ?? '';
+  const en = obj[enKey] ?? obj.nameEn ?? obj.en ?? obj.titleEn ?? obj.descEn ?? obj.key ?? '';
+  if (lang === 'en') return en || zh || fallback;
+  return zh || en || fallback;
+}
+
+function itemDisplayName(itemOrProfile, fallback = '—') {
+  if (!itemOrProfile) return fallback;
+  return pickLocalized(itemOrProfile, 'nameZh', 'nameEn', itemOrProfile.name || itemOrProfile.key || fallback);
+}
+
+function resolveItemIcon(guid, iconIndex) {
+  if (Number.isInteger(Number(iconIndex)) && Number(iconIndex) >= 0) {
+    return itemIconUrl(iconIndex);
+  }
+  if (guid && String(guid) !== '0') {
+    return itemGuidIconUrl(guid);
+  }
+  return '';
+}
+
+function playSfx(kind) {
+  try {
+    if (window.NrfwSfx && typeof window.NrfwSfx.play === 'function') {
+      window.NrfwSfx.play(kind);
+    }
+  } catch {
+    // ignore audio failures
+  }
+}
+
+function clamp(n, min, max) {
+  const x = Number(n);
+  if (!Number.isFinite(x)) return min;
+  return Math.max(min, Math.min(max, x));
+}
+
+// ==================== STATE ====================
+const api = new TrainerApiClient();
+let toastTimer = null;
+
+const state = {
+  mode: 'edit', // 'edit' | 'new'
+  cfgTab: 'base', // 'base' | 'affixes' | 'runes' | 'gems' | 'presets'
+  mobilePane: 'center', // 'left' | 'center' | 'right'
+  strictMode: true,
+  rules: null, // forge_rules.json raw
+  engine: null, // createRulesEngine instance
+  rulesError: '',
+  snapshot: null,
+  bagGear: [],
+  pendingSelectRef: null,
+  catalogGear: [],
+  catalogCat: 'all',
+  catalogSub: 'all',
+  catalogRarity: 'all',
+  catalogSearch: '',
+  catalogLimit: CATALOG_PAGE_SIZE,
+  bagSearch: '',
+  affixSearch: '',
+  affixTypeFilter: 'all',
+  showIncompatAffix: true,
+  selectedAffixIndex: -1,
+  runeSlotTarget: 0,
+  runeSearch: '',
+  runeFilter: 'all',
+  showIncompatRune: true,
+  gemSocketTarget: 0,
+  gemSearch: '',
+  showIncompatGem: true,
+  facetSearch: '',
+  sourceItem: null, // original bag item or catalog item
+  draft: null,
+  baselineDraft: null,
+  presets: loadPresets(),
+  applying: false,
+};
+
+// ==================== PRESETS STORAGE ====================
+function loadPresets() {
+  try {
+    const raw = localStorage.getItem(PRESET_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePresets(list) {
+  state.presets = list;
+  try {
+    localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+// ==================== TOAST & STATUS ====================
+function showToast(msg, kind = 'info') {
+  const node = $('forgeToast');
+  if (!node) return;
+  node.textContent = msg;
+  node.className = `forge-toast${kind === 'ok' ? ' is-ok' : kind === 'error' ? ' is-error' : ''}`;
+  node.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { node.hidden = true; }, 3200);
+  const st = $('forgeStatusText');
+  if (st) st.textContent = msg;
+}
+
+// ==================== PIN & NAV LINK PROPAGATION ====================
+function syncNavLinks() {
+  const pin = api.getPin();
+  const suffix = pin ? `?pin=${encodeURIComponent(pin)}` : '';
+  const pc = $('linkBackPc');
+  const mob = $('linkBackMobile');
+  const pop = $('linkPopout');
+  if (pc) pc.href = `/pc${suffix}`;
+  if (mob) mob.href = `/mobile${suffix}`;
+  if (pop) {
+    const params = new URLSearchParams(window.location.search || '');
+    params.delete('embed');
+    if (pin) params.set('pin', pin);
+    else params.delete('pin');
+    const qs = params.toString();
+    pop.href = `/forge/${qs ? `?${qs}` : ''}`;
+  }
+}
+
+function applyPinFromStorage() {
+  syncNavLinks();
+}
+
+// ==================== RULES ENGINE ADAPTERS ====================
+function getProfile(guid) {
+  if (!guid) return null;
+  const g = String(guid);
+  if (state.engine && typeof state.engine.getItemProfile === 'function') {
+    const p = state.engine.getItemProfile(g);
+    if (p) return normalizeProfile(p, g);
+  }
+  if (state.rules?.items && !Array.isArray(state.rules.items) && state.rules.items[g]) {
+    return normalizeProfile(state.rules.items[g], g);
+  }
+  const catItem = api.itemsByGuid.get(g);
+  if (catItem) {
+    return normalizeProfile({
+      guid: g,
+      nameZh: catItem.nameZh || catItem.name,
+      nameEn: catItem.nameEn || catItem.en || catItem.key,
+      cat: Number(catItem.cat ?? 0),
+      isUnique: Boolean(catItem.isUnique),
+      iconIndex: catItem.iconIndex,
+      weaponClass: catItem.weaponClass ?? -1,
+      weaponType: catItem.weaponType ?? -1,
+      handType: catItem.handType ?? -1,
+      materialType: catItem.materialType ?? 0,
+      armourType: catItem.armourType ?? 0,
+      damageSchool: catItem.damageSchool ?? 9,
+      maxSafeForcedRarity: catItem.isUnique ? 3 : (catItem.cap?.maxRarity ?? 2),
+      itemSet: null,
+      baseStats: null,
+      raw: catItem,
+    }, g);
+  }
+  return null;
+}
+
+function normalizeDraftFromBagItem(item) {
+  const guid = String(item.itemGuid || item.guid || '0');
+  const prof = getProfile(guid);
+  const rarity = clamp(item.rarity ?? 0, 0, 3);
+  const runes = Array.from({ length: 4 }, (_, i) => {
+    const found = Array.isArray(item.runes) ? item.runes.find((r) => Number(r.slot) === i) : null;
+    if (found) {
+      return {
+        slot: i,
+        runeGuid: String(found.runeGuid || '0'),
+        unlocked: found.unlocked !== undefined ? Boolean(found.unlocked) : ((Number(found.flags) & 2) !== 0),
+        isStatic: (Number(found.flags) & 1) !== 0,
+      };
+    }
+    return { slot: i, runeGuid: '0', unlocked: i < 2, isStatic: false };
+  });
+  const gems = Array.isArray(item.gems)
+    ? item.gems.map((g) => ({
+        gemGuid: String(g.gemGuid || '0'),
+        enchGuid: String(g.enchGuid || g.enchantment?.guid || '0'),
+        level: clamp(g.level ?? g.enchantment?.level ?? item.level ?? 1, 1, 40),
+        exaltStacks: clamp(g.exaltStacks ?? g.enchantment?.exaltStacks ?? 0, 0, 3),
+      })).filter((g) => g.gemGuid && g.gemGuid !== '0')
+    : [];
+  const affixes = Array.isArray(item.affixes)
+    ? item.affixes.map((af) => ({
+        guid: String(af.guid || '0'),
+        level: clamp(af.level ?? 10, 1, 10),
+        exaltStacks: clamp(af.exaltStacks ?? af.exalt ?? 0, 0, 3),
+        locked: Boolean(af.locked),
+      })).filter((af) => af.guid && af.guid !== '0')
+    : [];
+  const facet = item.facet && item.facet.guid && String(item.facet.guid) !== '0'
+    ? {
+        guid: String(item.facet.guid),
+        level: clamp(item.facet.level ?? 1, 1, 10),
+        exaltStacks: clamp(item.facet.exaltStacks ?? 0, 0, 3),
+      }
+    : null;
+  const potSlots = clamp(
+    item.potentialGemSlots ?? (rarity === 0 ? Math.max(gems.length, 2) : gems.length),
+    0,
+    rarity === 0 ? 4 : 3
+  );
+  return {
+    mode: 'edit',
+    itemRef: item.refIndex !== undefined ? { refIndex: item.refIndex, refVersion: item.refVersion } : null,
+    itemGuid: guid,
+    expectedGuid: guid,
+    targetGuid: guid,
+    level: clamp(item.level ?? 1, 1, 40),
+    rarity,
+    repairDurability: true,
+    potentialGemSlots: potSlots,
+    fusionLinks: clamp(item.fusionLinks ?? 0, 0, rarity === 0 ? 2 : 0),
+    storedPotential: clamp(item.storedPotential ?? 0, 0, 999),
+    extraGemSlots: clamp(item.extraGemSlots ?? 0, 0, 3),
+    durability: item.durability ?? 100,
+    maxDurability: item.maxDurability ?? 100,
+    facet,
+    affixes,
+    gems,
+    runes,
+    _meta: { iconIndex: item.iconIndex ?? prof?.iconIndex },
+  };
+}
+
+function createDraftFromCatalogItem(item) {
+  const guid = String(item.guid || item.itemGuid || '0');
+  const prof = getProfile(guid);
+  const maxSafe = prof?.maxSafeForcedRarity ?? 2;
+  const defaultRarity = prof?.isUnique ? 3 : clamp(maxSafe >= 2 ? 2 : Math.max(0, maxSafe), 0, 3);
+  const defaultSlots = defaultRarity === 0 ? 4 : (prof?.canHaveGems === false ? 0 : 1);
+  return {
+    mode: 'grant_and_forge',
+    itemRef: null,
+    itemGuid: guid,
+    expectedGuid: guid,
+    targetGuid: guid,
+    level: 40,
+    rarity: defaultRarity,
+    repairDurability: true,
+    potentialGemSlots: defaultSlots,
+    fusionLinks: defaultRarity === 0 && !prof?.isOffhand ? 2 : 0,
+    storedPotential: 0,
+    extraGemSlots: 0,
+    durability: 100,
+    maxDurability: 100,
+    facet: null,
+    affixes: [],
+    gems: [],
+    runes: Array.from({ length: 4 }, (_, i) => ({
+      slot: i,
+      runeGuid: '0',
+      unlocked: true,
+      isStatic: false,
+    })),
+    _meta: { iconIndex: item.iconIndex ?? prof?.iconIndex },
+  };
+}
+
+function cloneDraft(d) {
+  return d ? JSON.parse(JSON.stringify(d)) : null;
+}
+
+function computeBudget(draft) {
+  const rarity = Number(draft?.rarity ?? 0);
+  if (state.engine && typeof state.engine.getSlotBudget === 'function') {
+    const b = state.engine.getSlotBudget(draft);
+    if (b) {
+      if (rarity === 0) {
+        return {
+          isWhite: true,
+          regularUsed: Number(b.gemSlots ?? draft.potentialGemSlots ?? 0),
+          regularMax: Number(b.maxGemSlots ?? 4),
+          gemSlots: Number(b.gemSlots ?? draft.potentialGemSlots ?? 0),
+          plaguedUsed: Number(b.usedPurple ?? 0),
+          plaguedMax: 0,
+        };
+      }
+      return {
+        isWhite: false,
+        regularUsed: Number(b.usedBudget ?? b.usedNonPurple ?? 0),
+        regularMax: Math.max(Number(b.maxNonPurple ?? 4), 1),
+        gemSlots: Number(b.gemSlots ?? draft.potentialGemSlots ?? 0),
+        plaguedUsed: Number(b.usedPurple ?? 0),
+        plaguedMax: rarity === 2 ? 2 : 0,
+      };
+    }
+  }
+  const affixes = draft?.affixes || [];
+  let nonPurple = 0;
+  let purple = 0;
+  for (const af of affixes) {
+    const meta = lookupAffixMeta(af.guid);
+    const tp = Number(meta?.enchType ?? meta?.type ?? 0);
+    if (tp === 1 || tp === 2) purple++;
+    else nonPurple++;
+  }
+  const gemSlots = Number(draft?.potentialGemSlots ?? 0);
+  if (rarity === 0) {
+    return {
+      isWhite: true,
+      regularUsed: gemSlots,
+      regularMax: 4,
+      gemSlots,
+      plaguedUsed: purple,
+      plaguedMax: 0,
+    };
+  }
+  return {
+    isWhite: false,
+    regularUsed: nonPurple + gemSlots,
+    regularMax: 4,
+    gemSlots,
+    plaguedUsed: purple,
+    plaguedMax: rarity === 2 ? 2 : 0,
+  };
+}
+
+function lookupAffixMeta(guid) {
+  const g = String(guid || '0');
+  if (state.rules?.affixes && state.rules.affixes[g]) return state.rules.affixes[g];
+  if (state.rules?.enchantments && state.rules.enchantments[g]) return state.rules.enchantments[g];
+  return api.affixesByGuid.get(g) || null;
+}
+
+function lookupRuneMeta(guid) {
+  const g = String(guid || '0');
+  if (!g || g === '0') return null;
+  if (state.rules?.runes && !Array.isArray(state.rules.runes) && state.rules.runes[g]) return state.rules.runes[g];
+  if (Array.isArray(state.rules?.runes)) {
+    const found = state.rules.runes.find((r) => String(r.guid) === g);
+    if (found) return found;
+  }
+  return api.itemsByGuid.get(g) || null;
+}
+
+function lookupGemMeta(guid) {
+  const g = String(guid || '0');
+  if (!g || g === '0') return null;
+  if (state.rules?.gems && !Array.isArray(state.rules.gems) && state.rules.gems[g]) return state.rules.gems[g];
+  if (Array.isArray(state.rules?.gems)) {
+    const found = state.rules.gems.find((gm) => String(gm.guid) === g);
+    if (found) return found;
+  }
+  return api.itemsByGuid.get(g) || null;
+}
+
+function formatAffix(affixMetaOrEntry, level, exaltStacks, itemGuid) {
+  const meta = affixMetaOrEntry?.guid ? (lookupAffixMeta(affixMetaOrEntry.guid) || affixMetaOrEntry) : affixMetaOrEntry;
+  if (!meta) return '';
+  if (state.engine && typeof state.engine.formatAffixText === 'function') {
+    try {
+      const txt = state.engine.formatAffixText(meta, level, exaltStacks, getLang(), itemGuid);
+      if (txt) return txt;
+    } catch {
+      // fall through
+    }
+  }
+  return pickLocalized(meta, 'descZh', 'descEn', pickLocalized(meta, 'nameZh', 'nameEn', meta.key || String(meta.guid || '')));
+}
+
+function validateCurrentDraft() {
+  if (!state.draft) return { ok: true, errors: [], warnings: [] };
+  if (state.engine && typeof state.engine.validateDraft === 'function') {
+    try {
+      const res = state.engine.validateDraft(state.draft, { strict: state.strictMode });
+      const errors = Array.isArray(res?.hardErrors)
+        ? res.hardErrors
+        : (Array.isArray(res?.errors) ? res.errors : []);
+      const warnings = Array.isArray(res?.ruleWarnings)
+        ? res.ruleWarnings
+        : (Array.isArray(res?.warnings) ? res.warnings : []);
+      return { ok: Boolean(res?.valid ?? errors.length === 0), errors, warnings };
+    } catch (err) {
+      return { ok: true, errors: [], warnings: [String(err?.message || err)] };
+    }
+  }
+  return { ok: true, errors: [], warnings: [] };
+}
+
+function normalizeIssueText(issue) {
+  if (typeof issue === 'string') return issue;
+  if (!issue || typeof issue !== 'object') return String(issue);
+  return getLang() === 'en'
+    ? (issue.msgEn || issue.messageEn || issue.en || issue.reasonEn || issue.message || issue.code || '')
+    : (issue.msgZh || issue.messageZh || issue.zh || issue.reasonZh || issue.message || issue.code || '');
+}
+
+function joinReasons(entry) {
+  if (!entry) return '';
+  const list = getLang() === 'en' ? entry.reasonsEn : entry.reasonsZh;
+  if (Array.isArray(list) && list.length) return list.join(' · ');
+  return normalizeIssueText(entry.reason || entry.reasonZh || entry.reasonEn || '');
+}
+
+// ==================== TEXTURE BINDING ====================
+function applyStaticSprites() {
+  const logo = $('forgeLogoImg');
+  if (logo) logo.src = sUrl('LogoHorizontal');
+  const div = $('forgeHeaderDivider');
+  if (div) div.style.backgroundImage = `url("${sUrl('DividerWicked')}")`;
+  const ttDiv = $('ttDividerTop');
+  if (ttDiv) ttDiv.style.backgroundImage = `url("${sUrl('DividerInventory')}")`;
+  const budDiv = $('ttBudgetDivider');
+  if (budDiv) budDiv.style.backgroundImage = `url("${sUrl('WeightBarDivider')}")`;
+  const runeTop = $('ttRuneOrnamentTop');
+  if (runeTop) runeTop.style.backgroundImage = `url("${sUrl('RuneOrnamentTop')}")`;
+  for (const img of document.querySelectorAll('[data-sprite]')) {
+    const name = img.getAttribute('data-sprite');
+    if (name) img.src = sUrl(name);
+  }
+}
+
+function applyStaticLang() {
+  const lang = getLang();
+  document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+  $('btnForgeLang').textContent = lang === 'en' ? '中文' : 'EN';
+  $('forgeFreewareStrip').textContent = lang === 'en' ? FREEWARE_BANNER_EN : FREEWARE_BANNER_ZH;
+  $('forgeFooterStamp').textContent = lang === 'en' ? FOOTER_STAMP_EN : FOOTER_STAMP_ZH;
+  for (const node of document.querySelectorAll('[data-f-i18n]')) {
+    const pair = I18N[node.dataset.fI18n];
+    if (pair) node.textContent = lang === 'en' ? pair[1] : pair[0];
+  }
+  for (const node of document.querySelectorAll('[data-f-ph]')) {
+    const pair = PH_I18N[node.dataset.fPh];
+    if (pair) node.placeholder = lang === 'en' ? pair[1] : pair[0];
+  }
+  syncSfxButton();
+  renderAll();
+}
+
+function syncSfxButton() {
+  const btn = $('btnForgeSfx');
+  if (!btn) return;
+  const on = window.NrfwSfx ? window.NrfwSfx.isEnabled() : true;
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  const lbl = soundToggleLabel(on);
+  btn.title = lbl;
+  btn.setAttribute('aria-label', lbl);
+}
+
+// ==================== CONNECTION STATUS ====================
+function renderConnectionPill() {
+  const pill = $('forgeConnPill');
+  const txt = $('forgeConnText');
+  const demo = $('forgeDemoBadge');
+  if (!pill || !txt) return;
+  const st = api.connectionState;
+  pill.className = `conn-pill conn-${st}`;
+  const isDemo = Boolean(api.info?.demoMode || api.lastSnapshot?.demoMode);
+  if (demo) demo.hidden = !isDemo;
+  if (st === 'sse' || st === 'polling') {
+    const inWorld = Boolean(api.lastSnapshot?.inWorld);
+    txt.textContent = inWorld ? t('已连接 · 世界中', 'Connected · In World') : t('已连接 · 待入世界', 'Connected · Menu');
+  } else if (st === 'auth') {
+    txt.textContent = t('需要 PIN 验证', 'PIN Required');
+  } else if (st === 'offline') {
+    txt.textContent = t('离线预览模式', 'Offline Preview');
+  } else {
+    txt.textContent = t('连接中…', 'Connecting…');
+  }
+}
+
+// ==================== BAG & CATALOG FILTERING ====================
+function rebuildBagGearList() {
+  const raw = Array.isArray(api.lastSnapshot?.bagItems) ? api.lastSnapshot.bagItems : [];
+  state.bagGear = raw.filter((it) => {
+    const cat = Number(it?.cat ?? api.itemsByGuid.get(String(it?.itemGuid))?.cat ?? 15);
+    return GEAR_CATS.has(cat);
+  });
+}
+
+function rebuildCatalogGearList() {
+  const list = [];
+  for (const it of api.items) {
+    const cat = Number(it?.cat ?? 15);
+    if (!GEAR_CATS.has(cat)) continue;
+    list.push(it);
+  }
+  state.catalogGear = list;
+}
+
+function matchesCatalogSubFilter(item, prof, catFilter, subFilter) {
+  if (subFilter === 'all') return true;
+  const wt = Number(prof?.weaponType ?? item?.weaponType ?? -1);
+  const ht = Number(prof?.handType ?? item?.handType ?? -1);
+  const st = Number(prof?.shieldType ?? item?.shieldType ?? 0);
+  const qt = Number(prof?.quiverType ?? item?.quiverType ?? 0);
+  const mt = Number(prof?.materialType ?? item?.materialType ?? 0);
+
+  if (catFilter === 'weapon') {
+    if (subFilter === '1h') return ht === 1 && wt !== 13;
+    if (subFilter === '2h') return ht === 2 && wt !== 14 && wt !== 22 && wt !== 30;
+    if (subFilter === 'dual') return wt === 22 || wt === 30;
+    if (subFilter === 'bow') return wt === 10 || wt === 23 || wt === 26 || wt === 40;
+    if (subFilter === 'staff') return wt === 14;
+    if (subFilter === 'wand') return wt === 13;
+  } else if (catFilter === 'offhand') {
+    if (subFilter === 'shield') return st > 0 || Number(item?.cat) === 1;
+    if (subFilter === 'quiver') return qt > 0;
+    if (subFilter === 'tome') return wt === 38;
+    if (subFilter === 'pipe') return wt === 39;
+    if (subFilter === 'orb') return wt === 32;
+    if (subFilter === 'bowgun') return wt === 40;
+  } else if (['helm', 'body', 'gloves', 'pants'].includes(catFilter)) {
+    return String(mt) === String(subFilter);
+  }
+  return true;
+}
+
+function itemMatchesCatTab(item, prof, catFilter) {
+  if (catFilter === 'all') return true;
+  const cat = Number(item?.cat ?? prof?.cat ?? 15);
+  const isOff = Boolean(prof?.isOffhand) || cat === 1;
+  switch (catFilter) {
+    case 'weapon': return cat === 0 && !isOff;
+    case 'offhand': return isOff || cat === 1;
+    case 'helm': return cat === 2;
+    case 'body': return cat === 3;
+    case 'gloves': return cat === 4;
+    case 'pants': return cat === 5;
+    case 'ring': return cat === 6;
+    default: return true;
+  }
+}
+
+// ==================== LEFT PANEL RENDERING ====================
+function resolveBagItemCat(it) {
+  if (it?.cat !== undefined && it?.cat !== null && Number.isFinite(Number(it.cat))) {
+    return Number(it.cat);
+  }
+  const catItem = api.itemsByGuid.get(String(it?.itemGuid));
+  if (catItem && Number.isFinite(Number(catItem.cat))) return Number(catItem.cat);
+  const p = getProfile(it?.itemGuid);
+  return p ? Number(p.cat) : 15;
+}
+
+function findEquippedItem(groupKey, def) {
+  const equipped = state.bagGear.filter((it) => it.equipped);
+  if (!equipped.length) return null;
+
+  // 1) Exact game equipSlotIndex match (matches kLoadoutCoreEquipSlots)
+  if (Number.isInteger(def.equipSlotIndex) && def.equipSlotIndex >= 0) {
+    const bySlot = equipped.find((it) => Number(it.equipSlotIndex) === def.equipSlotIndex);
+    if (bySlot) return bySlot;
+  }
+
+  // 2) Fallback by item category only for entries without valid equipSlotIndex
+  const unslotted = equipped.filter((it) => {
+    const es = Number(it.equipSlotIndex);
+    return !Number.isInteger(es) || es < 0;
+  });
+  if (!unslotted.length) return null;
+
+  if (groupKey === 'armor') {
+    return unslotted.find((it) => def.cats.includes(resolveBagItemCat(it))) || null;
+  }
+  if (groupKey === 'rings') {
+    const rings = unslotted.filter((it) => resolveBagItemCat(it) === 6);
+    return rings[def.slot] || null;
+  }
+  if (groupKey === 'mainhand') {
+    const mh = unslotted.filter((it) => {
+      if (resolveBagItemCat(it) !== 0) return false;
+      const p = getProfile(it.itemGuid);
+      return !p?.isOffhand;
+    });
+    return mh[def.slot] || null;
+  }
+  if (groupKey === 'offhand') {
+    const oh = unslotted.filter((it) => {
+      const cat = resolveBagItemCat(it);
+      if (cat === 1) return true;
+      if (cat !== 0) return false;
+      const p = getProfile(it.itemGuid);
+      return Boolean(p?.isOffhand);
+    });
+    return oh[def.slot] || null;
+  }
+  return null;
+}
+
+function renderPaperdoll() {
+  const frameUrl = `url("${sUrl('EquipSlotFrame')}")`;
+  const selUrl = `url("${sUrl('SlotSelectedFrame')}")`;
+  const mount = (containerId, groupKey, defs) => {
+    const box = $(containerId);
+    if (!box) return;
+    clearEl(box);
+    for (const def of defs) {
+      const it = findEquippedItem(groupKey, def);
+      const isSelected = Boolean(
+        it && state.mode === 'edit' && state.draft?.itemRef &&
+        it.refIndex === state.draft.itemRef.refIndex &&
+        it.refVersion === state.draft.itemRef.refVersion
+      );
+      const prof = it ? getProfile(it.itemGuid) : null;
+      const dispName = it ? itemDisplayName(prof || it, String(it.itemGuid || '')) : t(def.label, def.en);
+      const btn = el('button', {
+        type: 'button',
+        className: `pd-slot${isSelected ? ' is-selected' : ''}`,
+        style: { backgroundImage: frameUrl },
+        title: dispName,
+        'aria-label': dispName,
+        dataset: { sfx: 'tap' },
+        onClick: () => {
+          if (it) {
+            selectBagItem(it);
+          } else {
+            showToast(t(`${def.label} 槽位当前为空，可从背包选择或切换至「全新锻造」`, `${def.en} slot is empty`), 'info');
+          }
+        },
+      });
+      if (it) {
+        const rarity = clamp(it.rarity ?? 0, 0, 3);
+        btn.appendChild(el('div', {
+          className: 'pd-slot-wash',
+          style: { backgroundImage: `url("${sUrl(RARITY_SLOT_BG[rarity])}")` },
+        }));
+        const iconUrl = resolveItemIcon(it.itemGuid, it.iconIndex);
+        if (iconUrl) {
+          btn.appendChild(el('img', { className: 'pd-slot-icon', src: iconUrl, alt: '' }));
+        }
+        btn.appendChild(el('span', { className: 'pd-slot-lv', textContent: String(it.level ?? 1) }));
+      } else {
+        btn.appendChild(el('img', {
+          className: 'pd-slot-silhouette',
+          src: sUrl(def.silhouette),
+          alt: '',
+        }));
+      }
+      if (isSelected) {
+        btn.appendChild(el('div', { className: 'pd-slot-sel', style: { backgroundImage: selUrl } }));
+      }
+      box.appendChild(btn);
+    }
+  };
+
+  mount('pdMainhandSlots', 'mainhand', PAPERDOLL_DEF.mainhand);
+  mount('pdOffhandSlots', 'offhand', PAPERDOLL_DEF.offhand);
+  mount('pdArmorSlots', 'armor', PAPERDOLL_DEF.armor);
+  mount('pdRingSlots', 'rings', PAPERDOLL_DEF.rings);
+}
+
+function renderBagGearGrid() {
+  const grid = $('bagGearGrid');
+  const cnt = $('bagGearCount');
+  if (!grid) return;
+  clearEl(grid);
+  const q = state.bagSearch.trim().toLowerCase();
+  const filtered = state.bagGear.filter((it) => {
+    if (!q) return true;
+    const p = getProfile(it.itemGuid);
+    const hay = `${it.nameZh || ''} ${it.nameEn || ''} ${p?.nameZh || ''} ${p?.nameEn || ''} ${it.itemGuid || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+  if (cnt) cnt.textContent = String(filtered.length);
+
+  if (!filtered.length) {
+    grid.appendChild(el('div', {
+      className: 'gear-empty',
+      textContent: state.bagGear.length
+        ? t('无匹配背包装备', 'No matching gear in bag')
+        : t('未读取到背包装备 · 可先连接游戏或切至「全新锻造定制」', 'No bag gear loaded · switch to Forge New to design any item'),
+    }));
+    return;
+  }
+
+  for (const it of filtered) {
+    const rarity = clamp(it.rarity ?? 0, 0, 3);
+    const isSel = state.mode === 'edit' && state.draft?.itemRef &&
+      it.refIndex === state.draft.itemRef.refIndex &&
+      it.refVersion === state.draft.itemRef.refVersion;
+    const iconUrl = resolveItemIcon(it.itemGuid, it.iconIndex);
+    const prof = getProfile(it.itemGuid);
+    const tile = el('button', {
+      type: 'button',
+      role: 'option',
+      className: `gear-tile${isSel ? ' is-selected' : ''}`,
+      style: { backgroundImage: `url("${sUrl(RARITY_SLOT_BG[rarity])}")` },
+      title: `${itemDisplayName(prof || it, String(it.itemGuid || ''))} · Lv.${it.level ?? 1}`,
+      'aria-selected': isSel ? 'true' : 'false',
+      dataset: { sfx: 'tap' },
+      onClick: () => selectBagItem(it),
+    });
+    if (iconUrl) tile.appendChild(el('img', { className: 'gt-icon', src: iconUrl, alt: '' }));
+    if (it.equipped) tile.appendChild(el('img', { className: 'gt-eq', src: sUrl('SlotEquippedBadge'), alt: '' }));
+    if (Array.isArray(it.affixes) && it.affixes.some((a) => (Number(a.exaltStacks) || 0) > 0)) {
+      tile.appendChild(el('img', { className: 'gt-exalt', src: sUrl('SlotExaltedIndicator'), alt: '' }));
+    }
+    tile.appendChild(el('span', { className: 'gt-lv', textContent: String(it.level ?? 1) }));
+    grid.appendChild(tile);
+  }
+}
+
+function renderCatalogFilters() {
+  const catRow = $('catalogCatPills');
+  if (catRow) {
+    clearEl(catRow);
+    for (const c of CATALOG_CATS) {
+      catRow.appendChild(el('button', {
+        type: 'button',
+        className: 'f-chip',
+        'aria-pressed': state.catalogCat === c.id ? 'true' : 'false',
+        textContent: t(c.zh, c.en),
+        dataset: { sfx: 'tap' },
+        onClick: () => {
+          state.catalogCat = c.id;
+          state.catalogSub = 'all';
+          state.catalogLimit = CATALOG_PAGE_SIZE;
+          renderCatalogFilters();
+          renderCatalogGrid();
+        },
+      }));
+    }
+  }
+
+  const subRow = $('catalogSubPills');
+  if (subRow) {
+    clearEl(subRow);
+    let defs = null;
+    if (state.catalogCat === 'weapon') defs = WEAPON_SUB_FILTERS;
+    else if (state.catalogCat === 'offhand') defs = OFFHAND_SUB_FILTERS;
+    else if (['helm', 'body', 'gloves', 'pants'].includes(state.catalogCat)) defs = ARMOR_SUB_FILTERS;
+
+    if (defs) {
+      subRow.hidden = false;
+      for (const s of defs) {
+        subRow.appendChild(el('button', {
+          type: 'button',
+          className: 'f-chip',
+          'aria-pressed': state.catalogSub === s.id ? 'true' : 'false',
+          textContent: t(s.zh, s.en),
+          dataset: { sfx: 'tap' },
+          onClick: () => {
+            state.catalogSub = s.id;
+            state.catalogLimit = CATALOG_PAGE_SIZE;
+            renderCatalogFilters();
+            renderCatalogGrid();
+          },
+        }));
+      }
+    } else {
+      subRow.hidden = true;
+    }
+  }
+
+  const rarRow = $('catalogRarityPills');
+  if (rarRow) {
+    clearEl(rarRow);
+    const rDefs = [
+      { id: 'all', zh: '全部', en: 'All', cls: '' },
+      { id: '0', zh: '普通', en: 'White', cls: '' },
+      { id: '1', zh: '魔法', en: 'Blue', cls: 'is-magic' },
+      { id: '2', zh: '瘟疫', en: 'Purple', cls: 'is-plague' },
+      { id: '3', zh: '独特', en: 'Unique', cls: 'is-unique' },
+    ];
+    for (const r of rDefs) {
+      rarRow.appendChild(el('button', {
+        type: 'button',
+        className: `f-chip ${r.cls}`,
+        'aria-pressed': state.catalogRarity === r.id ? 'true' : 'false',
+        textContent: t(r.zh, r.en),
+        dataset: { sfx: 'tap' },
+        onClick: () => {
+          state.catalogRarity = r.id;
+          state.catalogLimit = CATALOG_PAGE_SIZE;
+          renderCatalogFilters();
+          renderCatalogGrid();
+        },
+      }));
+    }
+  }
+}
+
+function renderCatalogGrid() {
+  const grid = $('catalogGearGrid');
+  const cnt = $('catalogGearCount');
+  const moreBtn = $('btnCatalogMore');
+  if (!grid) return;
+  clearEl(grid);
+  const q = state.catalogSearch.trim().toLowerCase();
+  const filtered = state.catalogGear.filter((it) => {
+    const prof = getProfile(it.guid);
+    if (!itemMatchesCatTab(it, prof, state.catalogCat)) return false;
+    if (!matchesCatalogSubFilter(it, prof, state.catalogCat, state.catalogSub)) return false;
+    if (state.catalogRarity !== 'all') {
+      const want = Number(state.catalogRarity);
+      const isU = Boolean(prof?.isUnique ?? it.isUnique);
+      if (want === 3 && !isU) return false;
+      if (want < 3 && isU) return false;
+      if (want < 3 && (prof?.maxSafeForcedRarity ?? 2) < want) return false;
+    }
+    if (!q) return true;
+    const hay = `${it.nameZh || ''} ${it.nameEn || ''} ${it.key || ''} ${prof?.nameZh || ''} ${prof?.nameEn || ''} ${it.subTag || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (cnt) cnt.textContent = String(filtered.length);
+  const slice = filtered.slice(0, state.catalogLimit);
+  if (moreBtn) moreBtn.hidden = filtered.length <= state.catalogLimit;
+
+  if (!slice.length) {
+    grid.appendChild(el('div', {
+      className: 'gear-empty',
+      textContent: state.catalogGear.length
+        ? t('无匹配图鉴装备', 'No matching catalog items')
+        : t('正在加载装备图鉴…', 'Loading item catalog…'),
+    }));
+    return;
+  }
+
+  for (const it of slice) {
+    const prof = getProfile(it.guid);
+    const isU = Boolean(prof?.isUnique ?? it.isUnique);
+    const bgRarity = isU ? 3 : clamp(prof?.maxSafeForcedRarity >= 2 ? 2 : Math.max(0, prof?.maxSafeForcedRarity ?? 0), 0, 3);
+    const isSel = state.mode === 'new' && state.draft?.itemGuid === String(it.guid);
+    const iconUrl = resolveItemIcon(it.guid, it.iconIndex);
+    const tile = el('button', {
+      type: 'button',
+      role: 'option',
+      className: `gear-tile${isSel ? ' is-selected' : ''}`,
+      style: { backgroundImage: `url("${sUrl(RARITY_SLOT_BG[bgRarity])}")` },
+      title: itemDisplayName(it),
+      'aria-selected': isSel ? 'true' : 'false',
+      dataset: { sfx: 'tap' },
+      onClick: () => selectCatalogItem(it),
+    });
+    if (iconUrl) tile.appendChild(el('img', { className: 'gt-icon', src: iconUrl, alt: '' }));
+    if (isU) tile.appendChild(el('span', { className: 'gt-lv', style: { color: '#f4cc78' }, textContent: 'U' }));
+    grid.appendChild(tile);
+  }
+}
+
+// ==================== CENTER HERO: IN-GAME TOOLTIP CARD ====================
+function buildSubtitleText(prof, draft) {
+  if (!prof) return itemCatName(draft?.cat ?? 0);
+  const parts = [];
+  const sub = pickLocalized(prof, 'subTypeZh', 'subTypeEn', '') ||
+              pickLocalized(prof, 'weaponClassZh', 'weaponClassEn', '') ||
+              itemCatName(prof.cat);
+  if (sub) parts.push(sub);
+  const mat = armorMaterialName(prof.materialType);
+  if (mat) parts.push(mat);
+  if (prof.handType === 2) parts.push(t('双手', '2H'));
+  else if (prof.handType === 1) parts.push(t('单手', '1H'));
+  if (prof.damageSchool && Number(prof.damageSchool) !== 0) {
+    const ds = damageSchoolInfo(prof.damageSchool);
+    parts.push(t(ds.zh, ds.en));
+  }
+  return parts.join(' · ') || itemCatName(prof.cat);
+}
+
+function renderTooltipCard() {
+  const card = $('tooltipCard');
+  if (!card) return;
+  const draft = state.draft;
+  if (!draft) {
+    card.className = 'nr-tooltip rarity-0';
+    $('ttLayerPanel').style.backgroundImage = `url("${sUrl(RARITY_PANEL_SPRITE[0])}")`;
+    $('ttLayerTop').style.backgroundImage = `url("${sUrl(RARITY_TOP_SPRITE[0])}")`;
+    $('ttLayerFog').style.backgroundImage = '';
+    $('ttLayerVeins').style.backgroundImage = '';
+    $('ttLayerFrame').style.backgroundImage = '';
+    $('ttRarityTag').textContent = t('装备检视', 'INSPECT');
+    $('ttModeTag').hidden = true;
+    $('ttLevelBadge').textContent = 'Lv. —';
+    $('ttItemName').textContent = t('请从左侧选择一件装备', 'Select a piece of gear');
+    $('ttItemSub').textContent = t('支持改造现有装备或全新锻造定制', 'Edit owned gear or forge any item from the catalog');
+    $('ttItemIcon').removeAttribute('src');
+    $('ttExaltCrest').hidden = true;
+    clearEl($('ttPrimaryStats'));
+    clearEl($('ttSecondaryStats'));
+    $('ttReqRow').hidden = true;
+    $('ttRuneSection').hidden = true;
+    $('ttGemSection').hidden = true;
+    $('ttFacetSlot').hidden = true;
+    clearEl($('ttAffixList'));
+    $('ttSetSection').hidden = true;
+    $('ttDurabilityText').textContent = '—';
+    $('ttGuidShort').textContent = 'GUID —';
+    return;
+  }
+
+  const prof = getProfile(draft.itemGuid);
+  const rarity = clamp(draft.rarity ?? 0, 0, 3);
+  const hasAnyExalt =
+    (draft.affixes || []).some((a) => (Number(a.exaltStacks) || 0) > 0) ||
+    (draft.gems || []).some((g) => (Number(g.exaltStacks) || 0) > 0) ||
+    Boolean(draft.facet && (Number(draft.facet.exaltStacks) || 0) > 0);
+
+  card.className = `nr-tooltip rarity-${rarity}${hasAnyExalt ? ' has-exalt' : ''}`;
+  $('ttLayerPanel').style.backgroundImage = `url("${sUrl(RARITY_PANEL_SPRITE[rarity])}")`;
+  $('ttLayerTop').style.backgroundImage = `url("${sUrl(RARITY_TOP_SPRITE[rarity])}")`;
+  $('ttLayerFog').style.backgroundImage = rarity === 1 ? `url("${sUrl('TooltipFogMagical')}")` : '';
+  $('ttLayerVeins').style.backgroundImage = rarity === 2 ? `url("${sUrl('TooltipVeinsPlagued')}")` : '';
+  $('ttLayerFrame').style.backgroundImage = rarity === 3
+    ? `url("${sUrl('TooltipExceptionalUnique')}")`
+    : (hasAnyExalt ? `url("${sUrl('TooltipExceptionalFrame')}")` : '');
+
+  $('ttRarityTag').textContent = forgeRarityLabel(rarity);
+  $('ttModeTag').hidden = false;
+  $('ttModeTag').textContent = state.mode === 'edit' ? t('改造中', 'EDITING') : t('新锻造', 'NEW FORGE');
+  $('ttLevelBadge').textContent = `Lv. ${draft.level}`;
+  $('ttItemName').textContent = itemDisplayName(prof || state.sourceItem, draft.itemGuid);
+  $('ttItemSub').textContent = buildSubtitleText(prof, draft);
+
+  $('ttIconWash').style.backgroundImage = `url("${sUrl(RARITY_SLOT_BG[rarity])}")`;
+  const iconUrl = resolveItemIcon(draft.itemGuid, draft._meta?.iconIndex ?? prof?.iconIndex);
+  if (iconUrl) $('ttItemIcon').src = iconUrl;
+  else $('ttItemIcon').removeAttribute('src');
+
+  const exaltCrest = $('ttExaltCrest');
+  if (hasAnyExalt) {
+    exaltCrest.src = sUrl('ExaltedTierCrest');
+    exaltCrest.hidden = false;
+  } else {
+    exaltCrest.hidden = true;
+  }
+
+  renderTooltipStats(prof, draft);
+  renderTooltipRunes(prof, draft);
+  renderTooltipGems(prof, draft);
+  renderTooltipAffixes(prof, draft);
+  renderTooltipSetBonus(prof);
+
+  $('ttDurabilityText').textContent = draft.repairDurability
+    ? `${t('耐久', 'Dur')} ${Math.round(draft.maxDurability || 100)}/${Math.round(draft.maxDurability || 100)}`
+    : `${t('耐久', 'Dur')} ${Math.round(draft.durability || 0)}/${Math.round(draft.maxDurability || 100)}`;
+  const gStr = String(draft.itemGuid || '0');
+  $('ttGuidShort').textContent = `GUID ${gStr.length > 10 ? gStr.slice(0, 6) + '…' + gStr.slice(-4) : gStr}`;
+}
+
+function renderTooltipStats(prof, draft) {
+  const prim = $('ttPrimaryStats');
+  const sec = $('ttSecondaryStats');
+  const req = $('ttReqRow');
+  clearEl(prim);
+  clearEl(sec);
+  clearEl(req);
+
+  const bs = prof?.baseStats || prof?.stats || null;
+  const cat = Number(prof?.cat ?? 0);
+  const ds = damageSchoolInfo(prof?.damageSchool ?? 9);
+
+  if (bs) {
+    const dmg = bs.damage ?? bs.attack;
+    if (dmg != null && Number(dmg) > 0) {
+      prim.appendChild(el('div', { className: 'tt-pstat' }, [
+        el('img', { src: sUrl('StatDamage'), alt: '' }),
+        el('span', { className: 'tt-pstat-val', textContent: String(Math.round(Number(dmg))) }),
+        el('img', { src: sUrl(ds.dmgSprite), alt: '', style: { width: '16px', height: '16px', opacity: '0.85' } }),
+      ]));
+    }
+    const arm = bs.armor;
+    if (arm != null && Number(arm) > 0) {
+      prim.appendChild(el('div', { className: 'tt-pstat' }, [
+        el('img', { src: sUrl('StatArmor'), alt: '' }),
+        el('span', { className: 'tt-pstat-val', textContent: String(Math.round(Number(arm))) }),
+        el('span', { className: 'tt-pstat-lbl', textContent: t('护甲', 'Armor') }),
+      ]));
+    }
+    const addSec = (sprite, val, lbl) => {
+      if (val == null || val === 0 || val === '') return;
+      sec.appendChild(el('span', { className: 'tt-sstat' }, [
+        el('img', { src: sUrl(sprite), alt: '' }),
+        el('span', { textContent: lbl }),
+        el('strong', { textContent: String(val) }),
+      ]));
+    };
+    addSec('StatPoiseDamage', bs.poiseDamage ? Math.round(bs.poiseDamage) : null, t('削韧', 'Poise Dmg'));
+    addSec('StatPoiseDefense', bs.poiseDefense ? Math.round(bs.poiseDefense) : null, t('韧性', 'Poise'));
+    addSec('StatWeight', bs.weight != null ? Number(bs.weight).toFixed(1) : null, t('重量', 'Wt'));
+    addSec('StatFocusGain', bs.focusGain ? `+${Math.round(bs.focusGain)}` : null, t('专注获取', 'Focus'));
+    addSec('StatStaminaCost', bs.staminaCost ? Math.round(bs.staminaCost) : null, t('耐力消耗', 'Stam'));
+    addSec('StatDurability', bs.durability ? Math.round(bs.durability) : null, t('耐久', 'Dur'));
+    if (bs.fireResist) addSec('ResistFire', `${Math.round(bs.fireResist)}%`, t('火抗', 'Fire'));
+    if (bs.coldResist) addSec('ResistCold', `${Math.round(bs.coldResist)}%`, t('冰抗', 'Cold'));
+    if (bs.lightningResist) addSec('ResistLightning', `${Math.round(bs.lightningResist)}%`, t('雷抗', 'Light'));
+    if (bs.plagueResist) addSec('ResistPlague', `${Math.round(bs.plagueResist)}%`, t('疫抗', 'Plague'));
+  } else {
+    prim.appendChild(el('div', { className: 'tt-pstat' }, [
+      el('img', { src: sUrl(cat >= 2 && cat <= 5 ? 'StatArmor' : cat === 6 ? 'SlotSilhouetteRing' : 'StatDamage'), alt: '' }),
+      el('span', { className: 'tt-pstat-lbl', textContent: `${itemCatName(cat)} · Lv.${draft.level}` }),
+    ]));
+    sec.appendChild(el('span', { className: 'tt-sstat' }, [
+      el('img', { src: sUrl('StatDurability'), alt: '' }),
+      el('span', { textContent: t('耐久', 'Dur') }),
+      el('strong', { textContent: `${Math.round(draft.maxDurability || 100)}` }),
+    ]));
+  }
+
+  const reqs = prof?.requirements || bs?.requirements || null;
+  if (reqs && (reqs.str || reqs.dex || reqs.int || reqs.fth)) {
+    req.hidden = false;
+    for (const [k, sp, lbl] of [
+      ['str', 'StatStrength', 'STR'],
+      ['dex', 'StatDexterity', 'DEX'],
+      ['int', 'StatIntelligence', 'INT'],
+      ['fth', 'StatFaith', 'FTH'],
+    ]) {
+      if (reqs[k] > 0) {
+        req.appendChild(el('span', { className: 'tt-req-chip' }, [
+          el('img', { src: sUrl(sp), alt: '' }),
+          el('span', { textContent: `${lbl} ${reqs[k]}` }),
+        ]));
+      }
+    }
+  } else {
+    req.hidden = true;
+  }
+}
+
+function renderTooltipRunes(prof, draft) {
+  const sec = $('ttRuneSection');
+  const strip = $('ttRuneStrip');
+  const notice = $('ttRuneNoCompat');
+  if (!sec || !strip) return;
+
+  const canHaveRunes = prof?.canHaveRunes !== undefined
+    ? Boolean(prof.canHaveRunes)
+    : (Number(prof?.cat ?? 0) === 0 || Number(prof?.cat ?? 0) === 1);
+
+  // Strictly hide Rune strip for Armor / Clothing / Rings!
+  if (!canHaveRunes) {
+    sec.hidden = true;
+    return;
+  }
+  sec.hidden = false;
+  clearEl(strip);
+
+  const isBowgun = Number(prof?.weaponClass) === 37 || Number(prof?.weaponType) === 40;
+  if (isBowgun) {
+    notice.hidden = false;
+    notice.textContent = t('弩机在游戏数据中无兼容符文', 'Bowgun has 0 compatible runes in Open Beta data');
+    strip.hidden = true;
+    return;
+  }
+  notice.hidden = true;
+  strip.hidden = false;
+
+  const runes = Array.isArray(draft.runes) ? draft.runes : [];
+  for (let i = 0; i < 4; i++) {
+    const slotObj = runes[i] || { slot: i, runeGuid: '0', unlocked: true, isStatic: false };
+    const rGuid = String(slotObj.runeGuid || '0');
+    const hasRune = rGuid !== '0';
+    const meta = hasRune ? lookupRuneMeta(rGuid) : null;
+    const isActive = state.cfgTab === 'runes' && state.runeSlotTarget === i;
+    const isCerim = Boolean(meta?.isCerim || meta?.isCerimRune);
+    const sockSprite = isActive
+      ? (isCerim ? 'CerimRuneSelected' : 'WeaponRuneSlotSelected')
+      : 'WeaponRuneSlotBg';
+
+    const btn = el('button', {
+      type: 'button',
+      className: `tt-rune-slot${hasRune ? ' has-rune' : ''}${isActive ? ' is-active' : ''}`,
+      title: hasRune ? pickLocalized(meta, 'nameZh', 'nameEn', rGuid) : t(`符文槽位 ${i + 1}`, `Rune Slot ${i + 1}`),
+      dataset: { sfx: 'tap' },
+      onClick: () => {
+        state.runeSlotTarget = i;
+        setConfigTab('runes');
+        renderAll();
+      },
+    });
+
+    const sock = el('div', {
+      className: 'tt-rune-socket',
+      style: { backgroundImage: `url("${sUrl(sockSprite)}")` },
+    });
+    sock.appendChild(el('div', {
+      className: 'tt-rune-reticle',
+      style: { backgroundImage: `url("${sUrl('RuneBgOrnament')}")` },
+    }));
+    if (hasRune) {
+      sock.appendChild(el('img', {
+        className: 'tt-rune-icon',
+        src: itemGuidIconUrl(rGuid),
+        alt: '',
+      }));
+    }
+    if (!slotObj.unlocked || slotObj.isStatic) {
+      sock.appendChild(el('img', {
+        className: 'tt-rune-lock',
+        src: sUrl('LockGlyph'),
+        alt: '',
+      }));
+    }
+    btn.appendChild(sock);
+    btn.appendChild(el('span', {
+      className: 'tt-rune-name',
+      textContent: hasRune
+        ? pickLocalized(meta, 'nameZh', 'nameEn', t('未知符文', 'Unknown Rune'))
+        : (!slotObj.unlocked ? t('未解锁', 'Locked') : t('空槽位', 'Empty')),
+    }));
+    if (hasRune && meta?.focusCost) {
+      btn.appendChild(el('span', {
+        className: 'tt-rune-cost',
+        textContent: `${Math.round(meta.focusCost)} ${t('专注', 'FP')}`,
+      }));
+    }
+    strip.appendChild(btn);
+  }
+}
+
+function renderTooltipGems(prof, draft) {
+  const sec = $('ttGemSection');
+  const strip = $('ttGemStrip');
+  const sum = $('ttGemSummary');
+  const arc = $('ttGemBgArc');
+  const fusionBox = $('ttFusionBonuses');
+  if (!sec || !strip) return;
+
+  const canHaveGems = prof?.canHaveGems !== undefined ? Boolean(prof.canHaveGems) : Number(prof?.cat ?? 0) !== 6;
+  const maxSockets = clamp(draft.potentialGemSlots ?? 0, 0, Number(draft.rarity) === 0 ? 4 : 3);
+  const gems = Array.isArray(draft.gems) ? draft.gems : [];
+  const fusionLinks = Number(draft.rarity) === 0 ? clamp(draft.fusionLinks ?? 0, 0, 2) : 0;
+
+  if (!canHaveGems && gems.length === 0) {
+    sec.hidden = true;
+    return;
+  }
+  sec.hidden = false;
+  clearEl(strip);
+  if (sum) sum.textContent = `${gems.length} / ${maxSockets}`;
+  if (arc) {
+    arc.style.backgroundImage = `url("${sUrl(maxSockets > 0 && gems.length >= maxSockets ? 'GemBgComplete' : 'GemBgNotComplete')}")`;
+  }
+
+  if (maxSockets === 0 && gems.length === 0) {
+    strip.appendChild(el('div', {
+      className: 'tt-gem-empty-note',
+      textContent: t('当前未开启宝石孔位 · 点击右侧「基础」开启', 'No gem sockets enabled · configure in Base tab'),
+    }));
+    fusionBox.hidden = true;
+    return;
+  }
+
+  const slotCount = Math.max(maxSockets, gems.length);
+  for (let i = 0; i < slotCount; i++) {
+    // Draw golden Fusion Link connector between (0-1) and (2-3)
+    if (i === 1 && fusionLinks >= 1) {
+      strip.appendChild(el('div', { className: 'tt-fusion-bridge', title: t('融合连接 #1', 'Fusion Link #1') }, [
+        el('div', { className: 'tt-fusion-line', style: { backgroundImage: `url("${sUrl('FusionLinkLineH')}")` } }),
+        el('img', { className: 'tt-fusion-node', src: sUrl('FusionLinkNode'), alt: '' }),
+      ]));
+    } else if (i === 3 && fusionLinks >= 2) {
+      strip.appendChild(el('div', { className: 'tt-fusion-bridge', title: t('融合连接 #2', 'Fusion Link #2') }, [
+        el('div', { className: 'tt-fusion-line', style: { backgroundImage: `url("${sUrl('FusionLinkLineH')}")` } }),
+        el('img', { className: 'tt-fusion-node', src: sUrl('FusionLinkNode'), alt: '' }),
+      ]));
+    }
+
+    const g = gems[i] || null;
+    const meta = g ? lookupGemMeta(g.gemGuid) : null;
+    const isActive = state.cfgTab === 'gems' && state.gemSocketTarget === i;
+    const sockSprite = g ? 'GemSocketFilledGlow' : GEM_SOCKET_SPRITES[i % GEM_SOCKET_SPRITES.length];
+    const btn = el('button', {
+      type: 'button',
+      className: `tt-gem-slot${isActive ? ' is-active' : ''}`,
+      title: g ? pickLocalized(meta, 'nameZh', 'nameEn', g.gemGuid) : t(`镶嵌槽 ${i + 1}`, `Gem Socket ${i + 1}`),
+      dataset: { sfx: 'tap' },
+      onClick: () => {
+        state.gemSocketTarget = i;
+        setConfigTab('gems');
+        renderAll();
+      },
+    });
+    const orb = el('div', {
+      className: 'tt-gem-orb',
+      style: { backgroundImage: `url("${sUrl(sockSprite)}")` },
+    });
+    if (g) {
+      orb.appendChild(el('img', { className: 'tt-gem-icon', src: itemGuidIconUrl(g.gemGuid), alt: '' }));
+    }
+    btn.appendChild(orb);
+    btn.appendChild(el('span', {
+      className: 'tt-gem-name',
+      textContent: g ? pickLocalized(meta, 'nameZh', 'nameEn', t('宝石', 'Gem')) : t('空孔', 'Empty'),
+    }));
+    strip.appendChild(btn);
+  }
+
+  // Live Fusion Synergy Bonuses from rules engine
+  clearEl(fusionBox);
+  if (fusionLinks > 0 && state.engine && typeof state.engine.getActiveFusionBonuses === 'function') {
+    const bonuses = state.engine.getActiveFusionBonuses(draft) || [];
+    if (bonuses.length > 0) {
+      fusionBox.hidden = false;
+      for (const b of bonuses) {
+        const text = getLang() === 'en'
+          ? (b.formattedEn || b.recipe?.nameEn || 'Fusion synergy active')
+          : (b.formattedZh || b.recipe?.nameZh || '融合协同已激活');
+        fusionBox.appendChild(el('div', { className: 'tt-fusion-chip', textContent: `✦ ${text}` }));
+      }
+      return;
+    }
+  }
+  fusionBox.hidden = true;
+}
+
+function renderTooltipAffixes(prof, draft) {
+  const budget = computeBudget(draft);
+  const regEl = $('ttBudgetRegular');
+  const plgEl = $('ttBudgetPlagued');
+  const stoWrap = $('ttBudgetStoredWrap');
+  const stoEl = $('ttBudgetStored');
+  if (regEl) {
+    const regLbl = regEl.parentElement.querySelector('span');
+    if (regLbl) {
+      regLbl.textContent = budget.isWhite ? t('宝石槽位', 'Gem Sockets') : t('常规+宝石槽', 'Reg + Gems');
+    }
+    regEl.textContent = `${budget.regularUsed} / ${budget.regularMax}`;
+    regEl.parentElement.classList.toggle('is-over', budget.regularUsed > budget.regularMax);
+  }
+  if (plgEl) {
+    const showPlagued = budget.plaguedMax > 0 || budget.plaguedUsed > 0;
+    plgEl.parentElement.hidden = !showPlagued;
+    const budDiv = $('ttBudgetDivider');
+    if (budDiv) budDiv.hidden = !showPlagued;
+    plgEl.textContent = `${budget.plaguedUsed} / ${budget.plaguedMax}`;
+    plgEl.parentElement.classList.toggle('is-over', budget.plaguedUsed > budget.plaguedMax);
+  }
+  if (stoWrap && stoEl) {
+    const sp = Number(draft.storedPotential ?? 0);
+    stoWrap.hidden = sp <= 0;
+    stoEl.textContent = String(sp);
+  }
+
+  // Facet Row
+  const facetSlot = $('ttFacetSlot');
+  if (facetSlot) {
+    clearEl(facetSlot);
+    if (draft.facet && draft.facet.guid && draft.facet.guid !== '0') {
+      const fMeta = lookupAffixMeta(draft.facet.guid);
+      facetSlot.hidden = false;
+      facetSlot.onclick = () => setConfigTab('base');
+      facetSlot.appendChild(el('img', { className: 'tt-facet-badge', src: sUrl('EnchantBadgeGold'), alt: '' }));
+      if (fMeta && Number(fMeta.groupType) > 0) {
+        facetSlot.appendChild(el('img', {
+          className: 'tt-affix-group',
+          src: sUrl(enchantGroupSprite(fMeta.groupType)),
+          alt: '',
+          title: enchantGroupLabel(fMeta.groupType),
+        }));
+      }
+      facetSlot.appendChild(el('span', {
+        className: 'tt-facet-text',
+        textContent: `[${t('刻面', 'Facet')}] ${formatAffix(fMeta || draft.facet, draft.facet.level, draft.facet.exaltStacks, draft.itemGuid)}`,
+      }));
+      facetSlot.appendChild(el('button', {
+        type: 'button',
+        className: 'tt-affix-rm',
+        textContent: '×',
+        'aria-label': t('清除刻面', 'Clear facet'),
+        onClick: (e) => {
+          e.stopPropagation();
+          state.draft.facet = null;
+          playSfx('tap');
+          renderAll();
+        },
+      }));
+    } else {
+      facetSlot.hidden = true;
+    }
+  }
+
+  // Affix Rows
+  const list = $('ttAffixList');
+  clearEl(list);
+  const affixes = Array.isArray(draft.affixes) ? draft.affixes : [];
+  affixes.forEach((af, idx) => {
+    const meta = lookupAffixMeta(af.guid);
+    const tp = Number(meta?.enchType ?? meta?.type ?? 0);
+    const grp = Number(meta?.groupType ?? meta?.group ?? 0);
+    const badgeSprite = tp === 2 ? 'EnchantBadgeCurse' : (tp === 3 ? 'EnchantBadgeGold' : 'EnchantBadgeBlue');
+    const isSel = state.selectedAffixIndex === idx;
+    const isLocked = Boolean(af.locked || tp === 3);
+
+    const row = el('div', {
+      className: `tt-affix-row type-${tp}${isSel ? ' is-selected' : ''}`,
+      style: isLocked ? { backgroundImage: `url("${sUrl('TooltipAffixLockedBg')}")` } : {},
+    });
+    row.appendChild(el('img', { className: 'tt-affix-badge', src: sUrl(badgeSprite), alt: '' }));
+    if (grp > 0) {
+      row.appendChild(el('img', {
+        className: 'tt-affix-group',
+        src: sUrl(enchantGroupSprite(grp)),
+        alt: '',
+        title: enchantGroupLabel(grp),
+      }));
+    }
+    row.appendChild(el('div', {
+      className: 'tt-affix-body',
+      onClick: () => {
+        state.selectedAffixIndex = isSel ? -1 : idx;
+        setConfigTab('affixes');
+        renderAll();
+      },
+    }, [
+      el('div', {
+        className: 'tt-affix-text',
+        textContent: formatAffix(meta || af, af.level, af.exaltStacks, draft.itemGuid),
+      }),
+    ]));
+
+    const ctrls = el('div', { className: 'tt-affix-ctrls' });
+    ctrls.appendChild(el('button', {
+      type: 'button',
+      className: 'tt-tier-btn',
+      textContent: `T${af.level}`,
+      title: t('点击切换等级 (T1..T10)', 'Cycle tier (T1..T10)'),
+      onClick: (e) => {
+        e.stopPropagation();
+        af.level = af.level >= 10 ? 1 : af.level + 1;
+        playSfx('tap');
+        renderAll();
+      },
+    }));
+    const pipBtn = el('button', {
+      type: 'button',
+      className: 'tt-exalt-pips',
+      title: t(`升华阶数 ${af.exaltStacks}/3（点击切换）`, `Exalt ${af.exaltStacks}/3 (click to cycle)`),
+      onClick: (e) => {
+        e.stopPropagation();
+        af.exaltStacks = af.exaltStacks >= 3 ? 0 : af.exaltStacks + 1;
+        playSfx('tap');
+        renderAll();
+      },
+    });
+    for (let p = 0; p < 3; p++) {
+      pipBtn.appendChild(el('span', { className: `tt-exalt-pip${p < af.exaltStacks ? ' is-on' : ''}` }));
+    }
+    ctrls.appendChild(pipBtn);
+    ctrls.appendChild(el('button', {
+      type: 'button',
+      className: 'tt-affix-rm',
+      textContent: '×',
+      'aria-label': t('移除词条', 'Remove affix'),
+      onClick: (e) => {
+        e.stopPropagation();
+        state.draft.affixes.splice(idx, 1);
+        if (state.selectedAffixIndex === idx) state.selectedAffixIndex = -1;
+        playSfx('tap');
+        renderAll();
+      },
+    }));
+    row.appendChild(ctrls);
+    list.appendChild(row);
+  });
+}
+
+function renderTooltipSetBonus(prof) {
+  const sec = $('ttSetSection');
+  if (!sec) return;
+  const setRef = prof?.itemSet && !Array.isArray(prof.itemSet)
+    ? prof.itemSet
+    : (Array.isArray(prof?.itemSet) && prof.itemSet.length > 0 && state.rules?.itemSets?.[prof.itemSet[0]])
+      ? state.rules.itemSets[prof.itemSet[0]]
+      : (prof?.itemSetGuid && state.rules?.itemSets?.[prof.itemSetGuid]);
+  if (!setRef) {
+    sec.hidden = true;
+    return;
+  }
+  sec.hidden = false;
+  $('ttSetTitle').textContent = `❖ ${pickLocalized(setRef, 'nameZh', 'nameEn', t('套装加成', 'Set Bonus'))}`;
+  $('ttSetDesc').textContent = pickLocalized(setRef, 'descZh', 'descEn', '');
+}
+
+// ==================== COMPLIANCE & ACTION BAR ====================
+function renderActionBar() {
+  const val = validateCurrentDraft();
+  const pill = $('compliancePill');
+  const list = $('validationList');
+  const autoFixBtn = $('btnAutoFix');
+  const applyBtn = $('btnApplyForge');
+  const applyLbl = $('lblApplyForge');
+
+  if (applyLbl) {
+    applyLbl.textContent = state.mode === 'edit'
+      ? t('应用改造到装备', 'Apply Changes to Gear')
+      : t('锻造并刷入背包', 'Forge & Grant to Bag');
+  }
+
+  if (!state.draft) {
+    pill.className = 'compliance-pill is-ok';
+    pill.textContent = t('等待选择装备', 'No Item Selected');
+    list.hidden = true;
+    autoFixBtn.hidden = true;
+    applyBtn.disabled = true;
+    return;
+  }
+
+  if (val.errors.length > 0) {
+    pill.className = 'compliance-pill is-err';
+    pill.textContent = t(`存在 ${val.errors.length} 项规则冲突`, `${val.errors.length} Rule Conflict(s)`);
+    autoFixBtn.hidden = false;
+  } else if (val.warnings.length > 0) {
+    pill.className = 'compliance-pill is-warn';
+    pill.textContent = t(`原版合法 (${val.warnings.length} 提示)`, `Legal (${val.warnings.length} notice)`);
+    autoFixBtn.hidden = true;
+  } else {
+    pill.className = 'compliance-pill is-ok';
+    pill.textContent = t('原版合法', 'Vanilla Legal');
+    autoFixBtn.hidden = true;
+  }
+
+  clearEl(list);
+  if (val.errors.length || val.warnings.length) {
+    list.hidden = false;
+    for (const err of val.errors) {
+      list.appendChild(el('div', { className: 'val-item is-error', textContent: `✕ ${normalizeIssueText(err)}` }));
+    }
+    for (const warn of val.warnings) {
+      list.appendChild(el('div', { className: 'val-item is-warning', textContent: `▲ ${normalizeIssueText(warn)}` }));
+    }
+  } else {
+    list.hidden = true;
+  }
+
+  applyBtn.disabled = state.applying || (state.strictMode && val.errors.length > 0);
+}
+
+// ==================== RIGHT PANEL: SMART CONFIGURATOR ====================
+function setConfigTab(tab) {
+  state.cfgTab = tab;
+  for (const btn of document.querySelectorAll('.cfg-tab')) {
+    btn.setAttribute('aria-selected', btn.dataset.cfgTab === tab ? 'true' : 'false');
+  }
+  const map = {
+    base: 'cfgPaneBase',
+    affixes: 'cfgPaneAffixes',
+    runes: 'cfgPaneRunes',
+    gems: 'cfgPaneGems',
+    presets: 'cfgPanePresets',
+  };
+  for (const [k, id] of Object.entries(map)) {
+    const p = $(id);
+    if (p) p.hidden = k !== tab;
+  }
+  if (window.innerWidth <= 980) setMobilePane('right');
+}
+
+function setMobilePane(pane) {
+  state.mobilePane = pane;
+  const wb = $('forgeWorkbench');
+  if (wb) wb.dataset.mobilePane = pane;
+  for (const btn of document.querySelectorAll('.mobile-stage-btn')) {
+    btn.setAttribute('aria-selected', btn.dataset.mobilePane === pane ? 'true' : 'false');
+  }
+}
+
+function renderBaseTab() {
+  const d = state.draft;
+  const prof = d ? getProfile(d.itemGuid) : null;
+  $('readoutLevel').textContent = `Lv. ${d ? d.level : 1}`;
+  $('rangeForgeLevel').value = String(d ? d.level : 1);
+  $('inputForgeLevel').value = String(d ? d.level : 1);
+  $('chkRepairDurability').checked = d ? Boolean(d.repairDurability) : true;
+  $('readoutStoredPot').textContent = String(d ? d.storedPotential : 0);
+  $('rangeStoredPotential').value = String(d ? d.storedPotential : 0);
+  $('inputStoredPotential').value = String(d ? d.storedPotential : 0);
+
+  // Rarity Cards
+  const rWrap = $('rarityCards');
+  clearEl(rWrap);
+  let allowedMap = { 0: true, 1: true, 2: true, 3: Boolean(prof?.isUnique) };
+  let reasons = {};
+  if (d && state.engine && typeof state.engine.getAllowedRarities === 'function') {
+    const res = state.engine.getAllowedRarities(d.itemGuid);
+    if (Array.isArray(res)) {
+      allowedMap = {};
+      for (const item of res) {
+        if (typeof item === 'number') {
+          allowedMap[item] = true;
+        } else if (item && typeof item === 'object') {
+          const rk = Number(item.rarity);
+          allowedMap[rk] = Boolean(item.allowed);
+          const rTxt = joinReasons(item);
+          if (rTxt) reasons[rk] = rTxt;
+        }
+      }
+    }
+  } else if (prof) {
+    if (prof.isUnique) {
+      allowedMap = { 3: true };
+      reasons[0] = reasons[1] = reasons[2] = t('独特锁定', 'Unique');
+    } else if (Number(prof.weaponType) === 39) {
+      allowedMap = { 0: true };
+      reasons[1] = reasons[2] = t('烟斗仅白', 'White only');
+    } else if (prof.cat === 6) {
+      allowedMap = { 0: true, 1: true };
+      reasons[2] = t('戒指上限蓝', 'Max Magic');
+    }
+  }
+
+  for (let r = 0; r <= 3; r++) {
+    const ok = Boolean(allowedMap[r]);
+    const disabled = state.strictMode && !ok;
+    const btn = el('button', {
+      type: 'button',
+      className: `rarity-card-btn r-${r}`,
+      'aria-pressed': d && Number(d.rarity) === r ? 'true' : 'false',
+      disabled: !d || disabled,
+      dataset: { sfx: 'tap' },
+      onClick: () => {
+        if (!state.draft) return;
+        state.draft.rarity = r;
+        if (r > 0) state.draft.fusionLinks = 0;
+        if (r > 0 && state.draft.potentialGemSlots > 3) state.draft.potentialGemSlots = 3;
+        if (state.strictMode && state.engine?.autoNormalizeDraft) {
+          const norm = state.engine.autoNormalizeDraft(state.draft);
+          state.draft = norm?.draft || norm || state.draft;
+        }
+        renderAll();
+      },
+    }, [
+      el('span', { textContent: forgeRarityLabel(r) }),
+      reasons[r] ? el('span', { className: 'rarity-card-reason', textContent: reasons[r] }) : null,
+    ]);
+    rWrap.appendChild(btn);
+  }
+
+  // Gem Slot Buttons
+  const gsWrap = $('gemSlotBtns');
+  clearEl(gsWrap);
+  const maxAllowedSlots = d && Number(d.rarity) === 0 ? 4 : 3;
+  for (let s = 0; s <= 4; s++) {
+    const blocked = !d || (state.strictMode && s > maxAllowedSlots);
+    gsWrap.appendChild(el('button', {
+      type: 'button',
+      className: 'seg-btn',
+      textContent: String(s),
+      'aria-pressed': d && Number(d.potentialGemSlots) === s ? 'true' : 'false',
+      disabled: blocked,
+      dataset: { sfx: 'tap' },
+      onClick: () => {
+        if (!state.draft) return;
+        state.draft.potentialGemSlots = s;
+        if (state.strictMode && state.draft.fusionLinks * 2 > s) {
+          state.draft.fusionLinks = Math.floor(s / 2);
+        }
+        renderAll();
+      },
+    }));
+  }
+
+  // Fusion Link Buttons
+  const flWrap = $('fusionLinkBtns');
+  clearEl(flWrap);
+  const canFuse = d && Number(d.rarity) === 0 && !prof?.isOffhand && prof?.canUsePotential !== false;
+  for (let l = 0; l <= 2; l++) {
+    const blocked = !d || (state.strictMode && l > 0 && (!canFuse || Number(d.potentialGemSlots) < l * 2));
+    flWrap.appendChild(el('button', {
+      type: 'button',
+      className: 'seg-btn',
+      textContent: String(l),
+      'aria-pressed': d && Number(d.fusionLinks) === l ? 'true' : 'false',
+      disabled: blocked,
+      dataset: { sfx: 'tap' },
+      onClick: () => {
+        if (!state.draft) return;
+        state.draft.fusionLinks = l;
+        if (l * 2 > state.draft.potentialGemSlots) state.draft.potentialGemSlots = l * 2;
+        renderAll();
+      },
+    }));
+  }
+
+  renderFacetList();
+}
+
+function renderFacetList() {
+  const box = $('facetList');
+  if (!box) return;
+  clearEl(box);
+  if (!state.draft) return;
+
+  const q = state.facetSearch.trim().toLowerCase();
+  let items = [];
+  if (state.engine && typeof state.engine.getEligibleFacets === 'function') {
+    const raw = state.engine.getEligibleFacets(state.draft.itemGuid, state.draft) || [];
+    items = raw.map((e) => (e.affix ? { ...e.affix, eligible: Boolean(e.compatible), reasonsZh: e.reasonsZh, reasonsEn: e.reasonsEn, formattedZh: e.formattedZh, formattedEn: e.formattedEn } : e));
+  } else {
+    items = api.affixes.filter((a) => Number(a.type) === 4).map((a) => ({ ...a, eligible: true }));
+  }
+
+  const filtered = items.filter((f) => {
+    if (!q) return true;
+    const hay = `${f.nameZh || ''} ${f.nameEn || ''} ${f.formattedZh || ''} ${f.formattedEn || ''} ${f.internalName || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!filtered.length) {
+    box.appendChild(el('div', { className: 'gear-empty', textContent: t('无可用刻面', 'No facets available') }));
+    return;
+  }
+
+  for (const f of filtered.slice(0, 60)) {
+    const compat = f.eligible !== false;
+    const isAct = state.draft.facet && String(state.draft.facet.guid) === String(f.guid);
+    const reason = !compat ? joinReasons(f) : '';
+    const displayTxt = getLang() === 'en' ? (f.formattedEn || formatAffix(f, 1, 0, state.draft.itemGuid)) : (f.formattedZh || formatAffix(f, 1, 0, state.draft.itemGuid));
+    const row = el('button', {
+      type: 'button',
+      className: `pick-row${isAct ? ' is-active' : ''}${!compat ? ' is-incompat' : ''}`,
+      dataset: { sfx: 'tap' },
+      onClick: () => {
+        if (state.strictMode && !compat) {
+          playSfx('error');
+          showToast(reason || t('该刻面不兼容当前装备', 'Incompatible facet'), 'error');
+          return;
+        }
+        state.draft.facet = { guid: String(f.guid), level: 1, exaltStacks: 0 };
+        renderAll();
+      },
+    });
+    if (Number(f.groupType) > 0) {
+      row.appendChild(el('img', {
+        className: 'pick-group-ico',
+        src: sUrl(enchantGroupSprite(f.groupType)),
+        alt: '',
+        title: enchantGroupLabel(f.groupType),
+      }));
+    }
+    row.appendChild(el('div', { className: 'pick-body' }, [
+      el('div', { className: 'pick-title t-3', textContent: pickLocalized(f, 'nameZh', 'nameEn', f.internalName || String(f.guid)) }),
+      el('div', { className: 'pick-sub', textContent: displayTxt }),
+      reason ? el('span', { className: 'reason-pill', textContent: reason }) : null,
+    ]));
+    box.appendChild(row);
+  }
+}
+
+function renderAffixPicker() {
+  const pillRow = $('affixTypePills');
+  const box = $('affixPickerList');
+  const cnt = $('affixPickerCount');
+  const banner = $('affixTargetBanner');
+  if (!box) return;
+
+  if (pillRow) {
+    clearEl(pillRow);
+    for (const f of AFFIX_TYPE_FILTERS) {
+      pillRow.appendChild(el('button', {
+        type: 'button',
+        className: 'f-chip',
+        'aria-pressed': state.affixTypeFilter === f.id ? 'true' : 'false',
+        textContent: t(f.zh, f.en),
+        dataset: { sfx: 'tap' },
+        onClick: () => {
+          state.affixTypeFilter = f.id;
+          renderAffixPicker();
+        },
+      }));
+    }
+  }
+
+  if (banner) {
+    if (state.selectedAffixIndex >= 0 && state.draft?.affixes?.[state.selectedAffixIndex]) {
+      banner.hidden = false;
+      banner.textContent = t(`当前将替换第 ${state.selectedAffixIndex + 1} 条词条`, `Replacing affix slot #${state.selectedAffixIndex + 1}`);
+    } else {
+      banner.hidden = true;
+    }
+  }
+
+  clearEl(box);
+  if (!state.draft) return;
+
+  let items = [];
+  if (state.engine && typeof state.engine.getEligibleAffixes === 'function') {
+    const raw = state.engine.getEligibleAffixes(state.draft.itemGuid, state.draft, state.selectedAffixIndex) || [];
+    items = raw.map((e) => (e.affix ? { ...e.affix, eligible: Boolean(e.compatible), reasonsZh: e.reasonsZh, reasonsEn: e.reasonsEn, formattedZh: e.formattedZh, formattedEn: e.formattedEn } : e));
+  } else {
+    items = api.affixes.filter((a) => Number(a.type) !== 4).map((a) => ({ ...a, eligible: true }));
+  }
+
+  const q = state.affixSearch.trim().toLowerCase();
+  const filtered = items.filter((a) => {
+    const compat = a.eligible !== false;
+    const tp = Number(a.enchType ?? a.type ?? 0);
+    if (!state.showIncompatAffix && !compat) return false;
+    if (state.affixTypeFilter !== 'all' && String(tp) !== state.affixTypeFilter) return false;
+    if (!q) return true;
+    const hay = `${a.nameZh || ''} ${a.nameEn || ''} ${a.formattedZh || ''} ${a.formattedEn || ''} ${a.internalName || ''} ${enchantGroupLabel(a.groupType)}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (cnt) cnt.textContent = String(filtered.length);
+  if (!filtered.length) {
+    box.appendChild(el('div', { className: 'gear-empty', textContent: t('无匹配词条', 'No matching affixes') }));
+    return;
+  }
+
+  for (const a of filtered.slice(0, 120)) {
+    const compat = a.eligible !== false;
+    const tp = Number(a.enchType ?? a.type ?? 0);
+    const grp = Number(a.groupType ?? 0);
+    const reason = !compat ? joinReasons(a) : '';
+    const displayTxt = getLang() === 'en' ? (a.formattedEn || formatAffix(a, 10, 0, state.draft.itemGuid)) : (a.formattedZh || formatAffix(a, 10, 0, state.draft.itemGuid));
+    const row = el('button', {
+      type: 'button',
+      className: `pick-row${!compat ? ' is-incompat' : ''}`,
+      dataset: { sfx: 'tap' },
+      onClick: () => {
+        if (state.strictMode && !compat) {
+          playSfx('error');
+          showToast(reason || t('该词条不兼容', 'Incompatible affix'), 'error');
+          return;
+        }
+        const entry = { guid: String(a.guid), level: 10, exaltStacks: 0, locked: tp === 3 };
+        if (state.selectedAffixIndex >= 0 && state.selectedAffixIndex < state.draft.affixes.length) {
+          state.draft.affixes[state.selectedAffixIndex] = entry;
+          state.selectedAffixIndex = -1;
+        } else {
+          state.draft.affixes.push(entry);
+        }
+        renderAll();
+      },
+    });
+    row.appendChild(el('img', {
+      className: 'pick-group-ico',
+      src: sUrl(enchantGroupSprite(grp)),
+      alt: '',
+      title: enchantGroupLabel(grp),
+    }));
+    row.appendChild(el('div', { className: 'pick-body' }, [
+      el('div', { className: 'pick-title-line' }, [
+        el('span', { className: `pick-title t-${tp}`, textContent: displayTxt }),
+      ]),
+      el('div', { className: 'pick-sub', textContent: `${enchantGroupLabel(grp)}${a.internalName ? ` · ${a.internalName}` : ''}` }),
+      reason ? el('span', { className: 'reason-pill', textContent: reason }) : null,
+    ]));
+    box.appendChild(row);
+  }
+}
+
+function renderRunePicker() {
+  const selBar = $('runeSlotSelector');
+  const pillRow = $('runeFilterPills');
+  const box = $('runePickerList');
+  const cnt = $('runePickerCount');
+  if (!box) return;
+
+  if (selBar) {
+    clearEl(selBar);
+    for (let i = 0; i < 4; i++) {
+      selBar.appendChild(el('button', {
+        type: 'button',
+        className: 'slot-sel-btn',
+        'aria-pressed': state.runeSlotTarget === i ? 'true' : 'false',
+        textContent: t(`槽位 ${i + 1}`, `Slot ${i + 1}`),
+        dataset: { sfx: 'tap' },
+        onClick: () => {
+          state.runeSlotTarget = i;
+          renderRunePicker();
+          renderTooltipCard();
+        },
+      }));
+    }
+    if (state.draft?.runes?.[state.runeSlotTarget]) {
+      const target = state.draft.runes[state.runeSlotTarget];
+      selBar.appendChild(el('button', {
+        type: 'button',
+        className: 'btn-mini',
+        textContent: t('清空该槽', 'Clear Slot'),
+        dataset: { sfx: 'tap' },
+        onClick: () => {
+          target.runeGuid = '0';
+          renderAll();
+        },
+      }));
+    }
+  }
+
+  if (pillRow) {
+    clearEl(pillRow);
+    for (const f of RUNE_FILTERS) {
+      pillRow.appendChild(el('button', {
+        type: 'button',
+        className: 'f-chip',
+        'aria-pressed': state.runeFilter === f.id ? 'true' : 'false',
+        textContent: t(f.zh, f.en),
+        dataset: { sfx: 'tap' },
+        onClick: () => {
+          state.runeFilter = f.id;
+          renderRunePicker();
+        },
+      }));
+    }
+  }
+
+  clearEl(box);
+  if (!state.draft) return;
+
+  let items = [];
+  if (state.engine && typeof state.engine.getEligibleRunes === 'function') {
+    const raw = state.engine.getEligibleRunes(state.draft.itemGuid, state.draft, state.runeSlotTarget) || [];
+    items = raw.map((e) => (e.rune ? { ...e.rune, eligible: Boolean(e.compatible), reasonsZh: e.reasonsZh, reasonsEn: e.reasonsEn } : e));
+  } else if (state.rules?.runes) {
+    items = Object.values(state.rules.runes).map((r) => ({ ...r, eligible: true }));
+  }
+
+  const q = state.runeSearch.trim().toLowerCase();
+  const filtered = items.filter((r) => {
+    const compat = r.eligible !== false;
+    const isUtil = Boolean(r.isUtility || r.category === 'utility' || Number(r.customItemType) === 9);
+    const isCer = Boolean(r.isCerim || r.isCerimRune);
+    if (!state.showIncompatRune && !compat) return false;
+    if (state.runeFilter === 'weapon' && isUtil) return false;
+    if (state.runeFilter === 'utility' && !isUtil) return false;
+    if (state.runeFilter === 'cerim' && !isCer) return false;
+    if (!q) return true;
+    const hay = `${r.nameZh || ''} ${r.nameEn || ''} ${r.descZh || ''} ${r.descEn || ''} ${r.internalName || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (cnt) cnt.textContent = String(filtered.length);
+  if (!filtered.length) {
+    box.appendChild(el('div', { className: 'gear-empty', textContent: t('无兼容或匹配符文', 'No matching runes') }));
+    return;
+  }
+
+  for (const r of filtered.slice(0, 120)) {
+    const compat = r.eligible !== false;
+    const reason = !compat ? joinReasons(r) : '';
+    const isCer = Boolean(r.isCerim || r.isCerimRune);
+    const row = el('button', {
+      type: 'button',
+      className: `pick-row${!compat ? ' is-incompat' : ''}`,
+      dataset: { sfx: 'tap' },
+      onClick: () => {
+        if (state.strictMode && !compat) {
+          playSfx('error');
+          showToast(reason || t('该符文不兼容当前武器', 'Incompatible rune'), 'error');
+          return;
+        }
+        if (!Array.isArray(state.draft.runes)) {
+          state.draft.runes = Array.from({ length: 4 }, (_, i) => ({ slot: i, runeGuid: '0', unlocked: true }));
+        }
+        state.draft.runes[state.runeSlotTarget] = {
+          slot: state.runeSlotTarget,
+          runeGuid: String(r.guid),
+          unlocked: true,
+          isStatic: false,
+        };
+        renderAll();
+      },
+    });
+    row.appendChild(el('img', { className: 'pick-icon', src: itemGuidIconUrl(r.guid), alt: '' }));
+    const titleChildren = [
+      el('span', { className: 'pick-title', textContent: pickLocalized(r, 'nameZh', 'nameEn', r.internalName || String(r.guid)) }),
+    ];
+    if (isCer) titleChildren.push(el('span', { className: 'meta-pill is-cerim', textContent: t('塞利姆', 'Cerim') }));
+    if (r.focusCost) titleChildren.push(el('span', { className: 'meta-pill tabular', textContent: `${Math.round(r.focusCost)} ${t('专注', 'FP')}` }));
+
+    row.appendChild(el('div', { className: 'pick-body' }, [
+      el('div', { className: 'pick-title-line' }, titleChildren),
+      el('div', { className: 'pick-sub', textContent: pickLocalized(r, 'descZh', 'descEn', '') }),
+      reason ? el('span', { className: 'reason-pill', textContent: reason }) : null,
+    ]));
+    box.appendChild(row);
+  }
+}
+
+function renderGemPicker() {
+  const selBar = $('gemSocketSelector');
+  const box = $('gemPickerList');
+  const cnt = $('gemPickerCount');
+  if (!box) return;
+
+  const maxSockets = state.draft ? Math.max(1, Number(state.draft.potentialGemSlots || 0)) : 4;
+  if (selBar) {
+    clearEl(selBar);
+    for (let i = 0; i < maxSockets; i++) {
+      selBar.appendChild(el('button', {
+        type: 'button',
+        className: 'slot-sel-btn',
+        'aria-pressed': state.gemSocketTarget === i ? 'true' : 'false',
+        textContent: t(`孔位 ${i + 1}`, `Socket ${i + 1}`),
+        dataset: { sfx: 'tap' },
+        onClick: () => {
+          state.gemSocketTarget = i;
+          renderGemPicker();
+          renderTooltipCard();
+        },
+      }));
+    }
+    if (state.draft?.gems?.[state.gemSocketTarget]) {
+      selBar.appendChild(el('button', {
+        type: 'button',
+        className: 'btn-mini',
+        textContent: t('卸下', 'Remove'),
+        dataset: { sfx: 'tap' },
+        onClick: () => {
+          state.draft.gems.splice(state.gemSocketTarget, 1);
+          renderAll();
+        },
+      }));
+    }
+  }
+
+  clearEl(box);
+  if (!state.draft) return;
+
+  let items = [];
+  if (state.engine && typeof state.engine.getEligibleGems === 'function') {
+    const raw = state.engine.getEligibleGems(state.draft.itemGuid, state.draft, state.gemSocketTarget) || [];
+    items = raw.map((e) => (e.gem ? { ...e.gem, slotEnchantment: e.resolvedEnch || null, eligible: Boolean(e.compatible), reasonsZh: e.reasonsZh, reasonsEn: e.reasonsEn } : e));
+  } else if (state.rules?.gems) {
+    items = Object.values(state.rules.gems).map((g) => ({ ...g, eligible: true }));
+  }
+
+  const q = state.gemSearch.trim().toLowerCase();
+  const families = new Map();
+  for (const g of items) {
+    const compat = g.eligible !== false;
+    if (!state.showIncompatGem && !compat) continue;
+    const eff = g.slotEnchantment ? formatAffix(g.slotEnchantment, state.draft.level, 0, state.draft.itemGuid) : '';
+    const hay = `${g.nameZh || ''} ${g.nameEn || ''} ${g.familyName || ''} ${eff}`.toLowerCase();
+    if (q && !hay.includes(q)) continue;
+    const fk = String(g.familyFlags ?? g.familyType ?? g.familyName ?? g.guid);
+    if (!families.has(fk)) families.set(fk, []);
+    families.get(fk).push(g);
+  }
+
+  if (cnt) cnt.textContent = String(families.size);
+  if (!families.size) {
+    box.appendChild(el('div', { className: 'gear-empty', textContent: t('无匹配宝石', 'No matching gems') }));
+    return;
+  }
+
+  for (const [, group] of families.entries()) {
+    group.sort((a, b) => Number(a.dropLevel ?? 0) - Number(b.dropLevel ?? 0));
+    const rep = group[group.length - 1];
+    const compat = group.some((g) => g.eligible !== false);
+    const reason = !compat ? joinReasons(rep) : '';
+    const effectText = rep.slotEnchantment
+      ? formatAffix(rep.slotEnchantment, state.draft.level, 0, state.draft.itemGuid)
+      : pickLocalized(rep, 'effectZh', 'effectEn', '');
+
+    const card = el('div', { className: `gem-family-card${!compat ? ' is-incompat' : ''}` });
+    const familyLabel = gemFamilyName(
+      rep.familyName,
+      group.map((g) => g.nameZh || '')
+    );
+    card.appendChild(el('div', { className: 'gem-family-head' }, [
+      el('img', { className: 'pick-icon', src: itemGuidIconUrl(rep.guid), alt: '' }),
+      el('div', { className: 'pick-body' }, [
+        el('div', { className: 'pick-title', textContent: familyLabel }),
+        el('div', { className: 'pick-sub', textContent: effectText }),
+        reason ? el('span', { className: 'reason-pill', textContent: reason }) : null,
+      ]),
+    ]));
+
+    const tiers = el('div', { className: 'gem-tiers-row' });
+    for (const gm of group) {
+      const gOk = gm.eligible !== false;
+      tiers.appendChild(el('button', {
+        type: 'button',
+        className: 'gem-tier-btn',
+        title: pickLocalized(gm, 'nameZh', 'nameEn', ''),
+        dataset: { sfx: 'tap' },
+        onClick: () => {
+          if (state.strictMode && !gOk) {
+            playSfx('error');
+            showToast(joinReasons(gm) || t('宝石冲突', 'Gem conflict'), 'error');
+            return;
+          }
+          const enchGuid = String(gm.enchGuid || gm.slotEnchantment?.guid || '0');
+          const entry = { gemGuid: String(gm.guid), enchGuid, level: state.draft.level, exaltStacks: 0 };
+          if (state.gemSocketTarget < state.draft.gems.length) {
+            state.draft.gems[state.gemSocketTarget] = entry;
+          } else {
+            state.draft.gems.push(entry);
+          }
+          if (state.draft.potentialGemSlots < state.draft.gems.length) {
+            state.draft.potentialGemSlots = Math.min(4, state.draft.gems.length);
+          }
+          renderAll();
+        },
+      }, [
+        el('img', { src: itemGuidIconUrl(gm.guid), alt: '' }),
+        el('span', { textContent: `Lv.${gm.dropLevel ?? '?'}` }),
+      ]));
+    }
+    card.appendChild(tiers);
+    box.appendChild(card);
+  }
+}
+
+function renderPresetsList() {
+  const box = $('presetList');
+  if (!box) return;
+  clearEl(box);
+  if (!state.presets.length) {
+    box.appendChild(el('div', {
+      className: 'gear-empty',
+      textContent: t('暂无已保存预设 · 定制好装备后可一键保存', 'No presets saved yet'),
+    }));
+    return;
+  }
+  state.presets.forEach((p, idx) => {
+    const card = el('div', { className: 'preset-card' }, [
+      el('div', { className: 'preset-card-head' }, [
+        el('strong', { textContent: p.name || t(`预设 #${idx + 1}`, `Preset #${idx + 1}`) }),
+        el('span', { className: 'mini-count tabular', textContent: `Lv.${p.draft?.level ?? 40} · ${forgeRarityLabel(p.draft?.rarity ?? 0)}` }),
+      ]),
+      el('div', { className: 'preset-actions' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn-mini',
+          textContent: t('载入', 'Load'),
+          dataset: { sfx: 'tap' },
+          onClick: () => {
+            if (p.draft) {
+              state.draft = cloneDraft(p.draft);
+              state.mode = state.draft.mode === 'edit' && state.draft.itemRef ? 'edit' : 'new';
+              setLeftMode(state.mode);
+              renderAll();
+              showToast(t(`已载入预设「${p.name}」`, `Loaded preset "${p.name}"`), 'ok');
+            }
+          },
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn-mini',
+          textContent: t('删除', 'Delete'),
+          dataset: { sfx: 'tap' },
+          onClick: () => {
+            const next = state.presets.slice();
+            next.splice(idx, 1);
+            savePresets(next);
+            renderPresetsList();
+          },
+        }),
+      ]),
+    ]);
+    box.appendChild(card);
+  });
+}
+
+// ==================== SELECTION & ACTIONS ====================
+function setLeftMode(mode) {
+  state.mode = mode;
+  $('btnModeEdit').setAttribute('aria-selected', mode === 'edit' ? 'true' : 'false');
+  $('btnModeNew').setAttribute('aria-selected', mode === 'new' ? 'true' : 'false');
+  $('leftPaneEdit').hidden = mode !== 'edit';
+  $('leftPaneNew').hidden = mode !== 'new';
+}
+
+function tryApplyPendingSelect() {
+  if (!state.pendingSelectRef || !state.bagGear.length) return false;
+  const targetIdx = Number(state.pendingSelectRef.refIndex);
+  const targetVer = Number(state.pendingSelectRef.refVersion);
+  const match = state.bagGear.find(
+    (it) => Number(it.refIndex) === targetIdx && Number(it.refVersion) === targetVer
+  );
+  if (!match) return false;
+  state.pendingSelectRef = null;
+  selectBagItem(match);
+  return true;
+}
+
+function selectBagItem(item) {
+  state.mode = 'edit';
+  state.sourceItem = item;
+  state.selectedAffixIndex = -1;
+  state.draft = normalizeDraftFromBagItem(item);
+  state.baselineDraft = cloneDraft(state.draft);
+  setLeftMode('edit');
+  if (window.innerWidth <= 980) setMobilePane('center');
+  renderAll();
+}
+
+function selectCatalogItem(item) {
+  state.mode = 'new';
+  state.sourceItem = item;
+  state.selectedAffixIndex = -1;
+  state.draft = createDraftFromCatalogItem(item);
+  state.baselineDraft = cloneDraft(state.draft);
+  setLeftMode('new');
+  if (window.innerWidth <= 980) setMobilePane('center');
+  renderAll();
+}
+
+async function applyForgeChanges() {
+  if (!state.draft || state.applying) return;
+  const val = validateCurrentDraft();
+  if (state.strictMode && val.errors.length > 0) {
+    playSfx('error');
+    showToast(t('存在原版规则冲突，请先修复或关闭严格模式', 'Fix rule conflicts first or disable Strict Mode'), 'error');
+    return;
+  }
+
+  state.applying = true;
+  renderActionBar();
+  try {
+    const d = state.draft;
+    const hasValidFacet = Boolean(d.facet && d.facet.guid && String(d.facet.guid) !== '0');
+    const payload = {
+      mode: state.mode === 'edit' ? 'edit' : 'grant_and_forge',
+      refIndex: state.mode === 'edit' && d.itemRef ? Number(d.itemRef.refIndex) : undefined,
+      refVersion: state.mode === 'edit' && d.itemRef ? Number(d.itemRef.refVersion) : undefined,
+      expectedGuid: String(d.expectedGuid || d.itemGuid),
+      targetGuid: String(d.targetGuid || d.itemGuid),
+      level: Number(d.level),
+      rarity: Number(d.rarity),
+      repairDurability: Boolean(d.repairDurability),
+      potentialGemSlots: Number(d.potentialGemSlots),
+      fusionLinks: Number(d.fusionLinks),
+      storedPotential: Number(d.storedPotential),
+      extraGemSlots: Number(d.extraGemSlots || 0),
+      hasFacet: hasValidFacet,
+      affixes: (d.affixes || []).map((a) => ({
+        guid: String(a.guid),
+        level: Number(a.level),
+        exaltStacks: Number(a.exaltStacks),
+      })),
+      gems: (d.gems || []).map((g) => ({
+        gemGuid: String(g.gemGuid),
+        enchGuid: String(g.enchGuid || '0'),
+        level: Number(g.level || d.level),
+        exaltStacks: Number(g.exaltStacks || 0),
+      })),
+      runes: (d.runes || []).map((r, i) => ({
+        slot: Number(r.slot ?? i),
+        runeGuid: String(r.runeGuid || '0'),
+        unlocked: Boolean(r.unlocked),
+      })),
+    };
+    if (hasValidFacet) {
+      payload.facet = {
+        guid: String(d.facet.guid),
+        level: Number(d.facet.level),
+        exaltStacks: Number(d.facet.exaltStacks),
+      };
+    }
+    await api.customizeGear(payload);
+    playSfx('success');
+    showToast(
+      state.mode === 'edit'
+        ? t('已成功将改造写入装备！', 'Gear updated successfully!')
+        : t('已成功锻造并刷入背包！', 'Forged item granted to bag!'),
+      'ok'
+    );
+  } catch (err) {
+    playSfx('error');
+    showToast(err?.message || t('锻造应用失败', 'Failed to apply forge'), 'error');
+  } finally {
+    state.applying = false;
+    renderActionBar();
+  }
+}
+
+function saveCurrentPreset(customName) {
+  if (!state.draft) return;
+  const prof = getProfile(state.draft.itemGuid);
+  const name = (customName || '').trim() || `${itemDisplayName(prof, 'Gear')} Lv.${state.draft.level}`;
+  const next = [{ name, savedAt: Date.now(), draft: cloneDraft(state.draft) }, ...state.presets];
+  savePresets(next);
+  renderPresetsList();
+  playSfx('success');
+  showToast(t(`已保存预设「${name}」`, `Saved preset "${name}"`), 'ok');
+}
+
+// ==================== QUICK JUMP (Ctrl+K) ====================
+function openQuickJump() {
+  const dlg = $('quickJumpDialog');
+  if (!dlg) return;
+  dlg.showModal();
+  const input = $('quickJumpInput');
+  input.value = '';
+  renderQuickJump('');
+  input.focus();
+}
+
+function renderQuickJump(query) {
+  const box = $('quickJumpResults');
+  if (!box) return;
+  clearEl(box);
+  const q = query.trim().toLowerCase();
+  const matches = [];
+  for (const it of state.bagGear) {
+    const nm = itemDisplayName(it);
+    if (!q || nm.toLowerCase().includes(q) || String(it.nameEn || '').toLowerCase().includes(q)) {
+      matches.push({ kind: 'bag', item: it, label: nm });
+    }
+    if (matches.length >= 25) break;
+  }
+  for (const it of state.catalogGear) {
+    const nm = itemDisplayName(it);
+    if (!q || nm.toLowerCase().includes(q) || String(it.nameEn || '').toLowerCase().includes(q)) {
+      matches.push({ kind: 'cat', item: it, label: nm });
+    }
+    if (matches.length >= 60) break;
+  }
+  for (const m of matches) {
+    const isBag = m.kind === 'bag';
+    box.appendChild(el('button', {
+      type: 'button',
+      className: 'pick-row',
+      dataset: { sfx: 'tap' },
+      onClick: () => {
+        $('quickJumpDialog').close();
+        if (isBag) selectBagItem(m.item);
+        else selectCatalogItem(m.item);
+      },
+    }, [
+      el('img', {
+        className: 'pick-icon',
+        src: resolveItemIcon(isBag ? m.item.itemGuid : m.item.guid, m.item.iconIndex),
+        alt: '',
+      }),
+      el('div', { className: 'pick-body' }, [
+        el('div', { className: 'pick-title', textContent: m.label }),
+        el('div', { className: 'pick-sub', textContent: isBag ? t(`背包装备 · Lv.${m.item.level ?? 1}`, `Bag · Lv.${m.item.level ?? 1}`) : t('图鉴装备 (全新锻造)', 'Catalog (Forge New)') }),
+      ]),
+    ]));
+  }
+}
+
+// ==================== MASTER RENDER ====================
+function renderAll() {
+  renderConnectionPill();
+  renderPaperdoll();
+  renderBagGearGrid();
+  renderCatalogFilters();
+  renderCatalogGrid();
+  renderTooltipCard();
+  renderActionBar();
+  renderBaseTab();
+  renderAffixPicker();
+  renderRunePicker();
+  renderGemPicker();
+  renderPresetsList();
+}
+
+// ==================== EVENTS ====================
+function bindEvents() {
+  $('btnForgeLang').addEventListener('click', () => {
+    setLang(getLang() === 'en' ? 'zh' : 'en');
+    applyStaticLang();
+  });
+
+  $('btnForgeSfx').addEventListener('click', () => {
+    if (window.NrfwSfx) {
+      const on = window.NrfwSfx.toggle();
+      syncSfxButton();
+      showToast(soundToggleToast(on), 'info');
+    }
+  });
+
+  $('btnForgePin').addEventListener('click', () => {
+    $('forgePinInput').value = api.getPin();
+    $('forgePinError').hidden = true;
+    $('forgePinDialog').showModal();
+  });
+  $('btnForgePinCancel').addEventListener('click', () => $('forgePinDialog').close());
+  $('btnForgePinClear').addEventListener('click', () => {
+    api.clearPin();
+    syncNavLinks();
+    $('forgePinDialog').close();
+    api.connectSSE();
+  });
+  $('forgePinForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    api.setPin($('forgePinInput').value);
+    syncNavLinks();
+    try {
+      await api.getInfo();
+      await api.loadCatalogs();
+      rebuildCatalogGearList();
+      $('forgePinDialog').close();
+      api.connectSSE();
+      renderAll();
+    } catch (err) {
+      $('forgePinError').hidden = false;
+      $('forgePinError').textContent = err?.message || t('PIN 验证失败', 'Invalid PIN');
+    }
+  });
+
+  $('btnModeEdit').addEventListener('click', () => { setLeftMode('edit'); renderAll(); });
+  $('btnModeNew').addEventListener('click', () => { setLeftMode('new'); renderAll(); });
+  $('btnRefreshBag').addEventListener('click', () => {
+    api.refreshBag().catch(() => {});
+  });
+  const topRef = $('btnTopRefresh');
+  if (topRef) {
+    topRef.addEventListener('click', () => {
+      api.refreshBag().catch(() => {});
+      showToast(t('正在刷新背包…', 'Refreshing bag…'), 'info');
+    });
+  }
+
+  for (const btn of document.querySelectorAll('.cfg-tab')) {
+    btn.addEventListener('click', () => setConfigTab(btn.dataset.cfgTab));
+  }
+  for (const btn of document.querySelectorAll('.mobile-stage-btn')) {
+    btn.addEventListener('click', () => setMobilePane(btn.dataset.mobilePane));
+  }
+
+  $('inputBagGearSearch').addEventListener('input', (e) => {
+    state.bagSearch = e.target.value;
+    renderBagGearGrid();
+  });
+  $('inputCatalogSearch').addEventListener('input', (e) => {
+    state.catalogSearch = e.target.value;
+    state.catalogLimit = CATALOG_PAGE_SIZE;
+    renderCatalogGrid();
+  });
+  $('btnCatalogMore').addEventListener('click', () => {
+    state.catalogLimit += CATALOG_PAGE_SIZE;
+    renderCatalogGrid();
+  });
+
+  // Base tab controls
+  const syncLevel = (val) => {
+    if (!state.draft) return;
+    state.draft.level = clamp(val, 1, 40);
+    renderTooltipCard();
+    renderActionBar();
+    $('readoutLevel').textContent = `Lv. ${state.draft.level}`;
+    $('rangeForgeLevel').value = String(state.draft.level);
+    $('inputForgeLevel').value = String(state.draft.level);
+  };
+  $('rangeForgeLevel').addEventListener('input', (e) => syncLevel(e.target.value));
+  $('inputForgeLevel').addEventListener('change', (e) => syncLevel(e.target.value));
+
+  const syncStored = (val) => {
+    if (!state.draft) return;
+    state.draft.storedPotential = clamp(val, 0, 999);
+    $('readoutStoredPot').textContent = String(state.draft.storedPotential);
+    $('rangeStoredPotential').value = String(state.draft.storedPotential);
+    $('inputStoredPotential').value = String(state.draft.storedPotential);
+    renderTooltipCard();
+  };
+  $('rangeStoredPotential').addEventListener('input', (e) => syncStored(e.target.value));
+  $('inputStoredPotential').addEventListener('change', (e) => syncStored(e.target.value));
+
+  $('chkRepairDurability').addEventListener('change', (e) => {
+    if (state.draft) state.draft.repairDurability = Boolean(e.target.checked);
+    renderTooltipCard();
+  });
+
+  $('btnClearFacet').addEventListener('click', () => {
+    if (state.draft) state.draft.facet = null;
+    renderAll();
+  });
+  $('inputFacetSearch').addEventListener('input', (e) => {
+    state.facetSearch = e.target.value;
+    renderFacetList();
+  });
+
+  // Affix / Rune / Gem pickers
+  $('btnQuickAddAffix').addEventListener('click', () => {
+    state.selectedAffixIndex = -1;
+    setConfigTab('affixes');
+    renderAffixPicker();
+  });
+  $('inputAffixSearch').addEventListener('input', (e) => {
+    state.affixSearch = e.target.value;
+    renderAffixPicker();
+  });
+  $('chkShowIncompatAffix').addEventListener('change', (e) => {
+    state.showIncompatAffix = Boolean(e.target.checked);
+    renderAffixPicker();
+  });
+  $('inputRuneSearch').addEventListener('input', (e) => {
+    state.runeSearch = e.target.value;
+    renderRunePicker();
+  });
+  $('chkShowIncompatRune').addEventListener('change', (e) => {
+    state.showIncompatRune = Boolean(e.target.checked);
+    renderRunePicker();
+  });
+  $('inputGemSearch').addEventListener('input', (e) => {
+    state.gemSearch = e.target.value;
+    renderGemPicker();
+  });
+  $('chkShowIncompatGem').addEventListener('change', (e) => {
+    state.showIncompatGem = Boolean(e.target.checked);
+    renderGemPicker();
+  });
+
+  // Action Bar
+  $('chkStrictMode').addEventListener('change', (e) => {
+    state.strictMode = Boolean(e.target.checked);
+    renderAll();
+  });
+  $('btnApplyForge').addEventListener('click', applyForgeChanges);
+  $('btnMaxExalt').addEventListener('click', () => {
+    if (!state.draft) return;
+    state.draft.level = 40;
+    for (const af of state.draft.affixes || []) {
+      af.level = 10;
+      af.exaltStacks = 3;
+    }
+    for (const gm of state.draft.gems || []) {
+      gm.level = 40;
+      gm.exaltStacks = 3;
+    }
+    if (state.draft.facet) state.draft.facet.exaltStacks = 3;
+    playSfx('primary');
+    renderAll();
+  });
+  $('btnAutoFix').addEventListener('click', () => {
+    if (!state.draft) return;
+    if (state.engine && typeof state.engine.autoNormalizeDraft === 'function') {
+      const norm = state.engine.autoNormalizeDraft(cloneDraft(state.draft));
+      state.draft = norm?.draft || norm || state.draft;
+      playSfx('success');
+      const count = (norm?.changesZh || []).length;
+      showToast(
+        count > 0
+          ? t(`已自动修正 ${count} 项不兼容配置`, `Auto-normalized ${count} rule item(s)`)
+          : t('当前已符合原版规则', 'Already vanilla-compliant'),
+        'ok'
+      );
+      renderAll();
+    }
+  });
+  $('btnSavePresetQuick').addEventListener('click', () => saveCurrentPreset(''));
+  $('btnResetDraft').addEventListener('click', () => {
+    if (state.baselineDraft) {
+      state.draft = cloneDraft(state.baselineDraft);
+      renderAll();
+      showToast(t('已重置为初始状态', 'Draft reset'), 'info');
+    }
+  });
+
+  // Presets tab
+  $('btnPresetSave').addEventListener('click', () => {
+    saveCurrentPreset($('inputPresetName').value);
+    $('inputPresetName').value = '';
+  });
+  $('btnPresetExport').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(state.presets, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'nrfw_forge_presets.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+  $('btnPresetImport').addEventListener('click', () => $('inputPresetFile').click());
+  $('inputPresetFile').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (Array.isArray(parsed)) {
+        savePresets([...parsed, ...state.presets]);
+        renderPresetsList();
+        showToast(t(`已导入 ${parsed.length} 个预设`, `Imported ${parsed.length} preset(s)`), 'ok');
+      }
+    } catch {
+      showToast(t('JSON 文件解析失败', 'Invalid JSON preset file'), 'error');
+    }
+    e.target.value = '';
+  });
+
+  // Quick Jump (Ctrl+K)
+  $('btnQuickJump').addEventListener('click', openQuickJump);
+  $('btnQuickJumpClose').addEventListener('click', () => $('quickJumpDialog').close());
+  $('quickJumpInput').addEventListener('input', (e) => renderQuickJump(e.target.value));
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openQuickJump();
+    }
+  });
+
+  // API events
+  api.on('status', () => renderConnectionPill());
+  api.on('snapshot', (snap) => {
+    state.snapshot = snap;
+    rebuildBagGearList();
+    tryApplyPendingSelect();
+    if (!state.draft && state.bagGear.length > 0 && state.mode === 'edit') {
+      const firstEq = state.bagGear.find((it) => it.equipped) || state.bagGear[0];
+      state.sourceItem = firstEq;
+      state.draft = normalizeDraftFromBagItem(firstEq);
+      state.baselineDraft = cloneDraft(state.draft);
+    }
+    renderAll();
+  });
+  api.on('auth-required', () => {
+    renderConnectionPill();
+    $('forgePinDialog').showModal();
+  });
+}
+
+// ==================== RULES LOADER ====================
+async function loadRulesEngine() {
+  const alertEl = $('forgeBannerAlert');
+  try {
+    const [rulesRes, mod] = await Promise.all([
+      fetch('./forge_rules.json', { cache: 'no-store' }),
+      import('./rules_engine.js'),
+    ]);
+    if (!rulesRes.ok) throw new Error(`forge_rules.json HTTP ${rulesRes.status}`);
+    state.rules = await rulesRes.json();
+    if (typeof mod.createRulesEngine === 'function') {
+      state.engine = mod.createRulesEngine(state.rules);
+    }
+    if (alertEl) alertEl.hidden = true;
+  } catch (err) {
+    state.rulesError = String(err?.message || err);
+    if (alertEl) {
+      alertEl.hidden = false;
+      alertEl.textContent = t(
+        `规则库尚未就绪（${state.rulesError}）· 当前以基础预览模式运行`,
+        `Rules engine unavailable (${state.rulesError}) · running in basic preview mode`
+      );
+    }
+  }
+}
+
+// ==================== BOOT ====================
+function initEmbedAndLang() {
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    if (params.get('embed') === '1') {
+      document.body.classList.add('is-embedded');
+    }
+    const langParam = (params.get('lang') || '').toLowerCase();
+    if (langParam === 'en' || langParam === 'zh') {
+      setLang(langParam);
+    }
+    const selParam = params.get('selectRef') || '';
+    if (selParam) {
+      const parts = selParam.split(':');
+      if (parts.length === 2) {
+        const refIndex = parseInt(parts[0], 10);
+        const refVersion = parseInt(parts[1], 10);
+        if (Number.isFinite(refIndex) && Number.isFinite(refVersion) && refIndex >= 0) {
+          state.pendingSelectRef = { refIndex, refVersion };
+        }
+      }
+    }
+  } catch {
+    // ignore URL parsing errors
+  }
+
+  window.__nrfwSetLang = (lang) => {
+    setLang(lang === 'en' ? 'en' : 'zh');
+    applyStaticLang();
+  };
+
+  window.__nrfwSelectItem = (refIndex, refVersion) => {
+    const idx = Number(refIndex);
+    const ver = Number(refVersion);
+    if (!Number.isFinite(idx) || !Number.isFinite(ver) || idx < 0) return;
+    state.pendingSelectRef = { refIndex: idx, refVersion: ver };
+    if (!tryApplyPendingSelect()) {
+      setLeftMode('edit');
+    }
+  };
+}
+
+async function boot() {
+  initEmbedAndLang();
+  applyPinFromStorage();
+  applyStaticSprites();
+  applyStaticLang();
+  bindEvents();
+
+  await loadRulesEngine();
+
+  try {
+    await api.getInfo();
+  } catch {
+    // offline or auth required handled gracefully
+  }
+
+  try {
+    await api.loadCatalogs();
+    rebuildCatalogGearList();
+  } catch {
+    // ignore if offline
+  }
+
+  // Fallback catalog from forge_rules.json when offline
+  if (!state.catalogGear.length && state.rules?.items) {
+    const itemsArr = Array.isArray(state.rules.items) ? state.rules.items : Object.values(state.rules.items);
+    state.catalogGear = itemsArr
+      .map((it) => ({ ...it, cat: catToNumber(it?.cat) }))
+      .filter((it) => GEAR_CATS.has(it.cat));
+  }
+
+  renderAll();
+  api.connectSSE();
+}
+
+boot();
