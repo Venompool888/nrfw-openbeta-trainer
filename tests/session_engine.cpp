@@ -1661,6 +1661,56 @@ struct EngineFixture {
         assert(tick().realmWriteAllowed);
         std::puts("PASS Cerim core unlock validation and parry window clamp/reset");
     }
+
+    void accessModeOverrides() {
+        Block globalsV, globalsP;
+        verified.frame.link(kOffFrameGlobals, globalsV);
+        predicted.frame.link(kOffFrameGlobals, globalsP);
+
+        // EngineFixture starts in a solo local realm.
+        auto solo = tick();
+        assert(solo.inWorld && solo.writeAllowed && solo.realmWriteAllowed);
+        assert(solo.accessMode == AccessMode::Default && !solo.riskModeActive && !solo.readOnlyForced);
+
+        // Force ReadOnly in solo: blocks writes, clears active toggles, bumps worldRevision.
+        assert(engine.SetLockHp(solo.worldRevision, true));
+        engine.SetAccessMode(AccessMode::ReadOnly);
+        auto ro = tick();
+        assert(ro.worldRevision != solo.worldRevision);
+        assert(ro.readOnlyForced && !ro.riskModeActive && ro.accessMode == AccessMode::ReadOnly);
+        assert(!ro.writeAllowed && !ro.realmWriteAllowed && !ro.isSoloRealm && !ro.coopAvailable);
+        assert(!ro.lockHp);
+        assert(!engine.SetLockHp(ro.worldRevision, true));
+        assert(!engine.RequestSetLevel(ro.worldRevision, 20));
+
+        // Switch to a multiplayer/shared realm (read-only by default).
+        engine.SetAccessMode(AccessMode::Default);
+        session.put(0x2b4, 2);
+        auto mp = tick();
+        assert(mp.inWorld && !mp.writeAllowed && !mp.realmWriteAllowed && !mp.riskModeActive);
+
+        // Enable RiskAll: unlocks hero & realm edits, clears coopAvailable, bumps worldRevision.
+        engine.SetAccessMode(AccessMode::RiskAll);
+        auto risk = tick();
+        assert(risk.worldRevision != mp.worldRevision);
+        assert(risk.riskModeActive && !risk.readOnlyForced && risk.accessMode == AccessMode::RiskAll);
+        assert(risk.writeAllowed && risk.realmWriteAllowed && risk.isSoloRealm && !risk.coopAvailable);
+        assert(engine.SetLockHp(risk.worldRevision, true));
+        assert(engine.SetFreeUpgrades(risk.worldRevision, true));
+        TogglePatch qolPatch{};
+        qolPatch.qol.emplace().ignoreTraitReqs = true;
+        assert(engine.SetToggles(risk.worldRevision, qolPatch));
+        assert(engine.RequestSetTimeOfDayHour(risk.worldRevision, 12.0f));
+        assert(engine.RequestRestockAllVendors(risk.worldRevision));
+
+        // Restoring Default re-locks the multiplayer realm and clears risk flags.
+        engine.SetAccessMode(AccessMode::Default);
+        auto back = tick();
+        assert(back.worldRevision != risk.worldRevision);
+        assert(back.accessMode == AccessMode::Default && !back.riskModeActive && !back.readOnlyForced);
+        assert(!back.writeAllowed && !back.realmWriteAllowed);
+        std::puts("PASS AccessMode ReadOnly/RiskAll/Default overrides and lifecycle");
+    }
 };
 }
 
@@ -1982,6 +2032,7 @@ int main() {
     std::make_unique<nrfw::EngineFixture>()->coreUnlockAndParry();
     std::make_unique<nrfw::EngineFixture>()->pollFrameChanges();
     std::make_unique<nrfw::EngineFixture>()->soloControls();
+    std::make_unique<nrfw::EngineFixture>()->accessModeOverrides();
     std::make_unique<nrfw::EngineFixture>()->forgedItemIdentity();
     checkDemo();
     std::make_unique<nrfw::EngineFixture>()->fourPlayers();

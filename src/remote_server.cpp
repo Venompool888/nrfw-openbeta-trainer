@@ -1045,6 +1045,110 @@ inline constexpr SpriteNamePair kAllUiSprites[static_cast<size_t>(UiSprite::Coun
     { "MapAtmosphereBackdrop",    UiSprite::MapAtmosphereBackdrop },
     { "MapIsolaSacra",            UiSprite::MapIsolaSacra },
     { "MapPlayerArrow",           UiSprite::MapPlayerArrow },
+    { "TooltipBackground",        UiSprite::TooltipBackground },
+    { "TooltipPanelWhite",        UiSprite::TooltipPanelWhite },
+    { "TooltipTopWhite",          UiSprite::TooltipTopWhite },
+    { "TooltipPanelMasterwork",   UiSprite::TooltipPanelMasterwork },
+    { "TooltipTopMasterwork",     UiSprite::TooltipTopMasterwork },
+    { "TooltipEffectMasterwork",  UiSprite::TooltipEffectMasterwork },
+    { "TooltipPanelMagical",      UiSprite::TooltipPanelMagical },
+    { "TooltipTopMagical",        UiSprite::TooltipTopMagical },
+    { "TooltipFogMagical",        UiSprite::TooltipFogMagical },
+    { "TooltipPanelPlagued",      UiSprite::TooltipPanelPlagued },
+    { "TooltipTopPlagued",        UiSprite::TooltipTopPlagued },
+    { "TooltipVeinsPlagued",      UiSprite::TooltipVeinsPlagued },
+    { "TooltipPanelUnique",       UiSprite::TooltipPanelUnique },
+    { "TooltipTopUnique",         UiSprite::TooltipTopUnique },
+    { "TooltipExceptionalFrame",  UiSprite::TooltipExceptionalFrame },
+    { "TooltipExceptionalUnique", UiSprite::TooltipExceptionalUnique },
+    { "TooltipAffixLockedBg",     UiSprite::TooltipAffixLockedBg },
+    { "RuneBgOrnament",           UiSprite::RuneBgOrnament },
+    { "RuneOrnamentTop",          UiSprite::RuneOrnamentTop },
+    { "RuneOrnamentDarken",       UiSprite::RuneOrnamentDarken },
+    { "RuneDivider",              UiSprite::RuneDivider },
+    { "CerimRuneSelected",        UiSprite::CerimRuneSelected },
+    { "RuneSlotBgDark",           UiSprite::RuneSlotBgDark },
+    { "RuneSlotBgSelected",       UiSprite::RuneSlotBgSelected },
+    { "RuneSlotHighlight",        UiSprite::RuneSlotHighlight },
+    { "WeaponRuneSlotBg",         UiSprite::WeaponRuneSlotBg },
+    { "WeaponRuneSlotSelected",   UiSprite::WeaponRuneSlotSelected },
+    { "UtilityRuneBtn",           UiSprite::UtilityRuneBtn },
+    { "UtilityRuneBtnSelected",   UiSprite::UtilityRuneBtnSelected },
+    { "LockGlyph",                UiSprite::LockGlyph },
+    { "GemSocket02",              UiSprite::GemSocket02 },
+    { "GemSocket03",              UiSprite::GemSocket03 },
+    { "GemSocket04",              UiSprite::GemSocket04 },
+    { "GemSocketFilledGlow",      UiSprite::GemSocketFilledGlow },
+    { "GemHighlightBar",          UiSprite::GemHighlightBar },
+    { "GemBgComplete",            UiSprite::GemBgComplete },
+    { "GemBgNotComplete",         UiSprite::GemBgNotComplete },
+    { "FusionLinkLineV",          UiSprite::FusionLinkLineV },
+    { "FusionLinkLineH",          UiSprite::FusionLinkLineH },
+    { "FusionLinkNode",           UiSprite::FusionLinkNode },
+    { "EmberSelector",            UiSprite::EmberSelector },
+    { "WeightBarDivider",         UiSprite::WeightBarDivider },
+    { "ArmorSlotIcon",            UiSprite::ArmorSlotIcon },
+    { "ArmorSlotIconSelected",    UiSprite::ArmorSlotIconSelected },
+    { "WeaponsSlotIcon",          UiSprite::WeaponsSlotIcon },
+    { "WeaponsSlotIconSelected",  UiSprite::WeaponsSlotIconSelected },
+    { "OffHandSlotIcon",          UiSprite::OffHandSlotIcon },
+    { "EquipSlotFrame",           UiSprite::EquipSlotFrame },
+    { "EnchantBadgeBlue",         UiSprite::EnchantBadgeBlue },
+    { "EnchantBadgeGold",         UiSprite::EnchantBadgeGold },
+    { "EnchantBadgeCurse",        UiSprite::EnchantBadgeCurse },
+    { "ExaltedTierCrest",         UiSprite::ExaltedTierCrest },
+    { "SlotSilhouetteHelm",       UiSprite::SlotSilhouetteHelm },
+    { "SlotSilhouetteBody",       UiSprite::SlotSilhouetteBody },
+    { "SlotSilhouetteGloves",     UiSprite::SlotSilhouetteGloves },
+    { "SlotSilhouettePants",      UiSprite::SlotSilhouettePants },
+    { "SlotSilhouetteMainhand",   UiSprite::SlotSilhouetteMainhand },
+    { "SlotSilhouetteOffhand",    UiSprite::SlotSilhouetteOffhand },
+    { "SlotSilhouetteOrb",        UiSprite::SlotSilhouetteOrb },
+    { "SlotSilhouetteRing",       UiSprite::SlotSilhouetteRing },
+    { "StatDamage",               UiSprite::StatDamage },
+    { "StatArmor",                UiSprite::StatArmor },
+    { "StatWeight",               UiSprite::StatWeight },
+    { "StatEquipLoad",            UiSprite::StatEquipLoad },
+    { "StatDurability",           UiSprite::StatDurability },
+    { "StatPoiseDefense",         UiSprite::StatPoiseDefense },
+    { "StatPoiseDamage",          UiSprite::StatPoiseDamage },
+    { "StatFocus",                UiSprite::StatFocus },
+    { "StatFocusCost",            UiSprite::StatFocusCost },
+    { "StatFocusGain",            UiSprite::StatFocusGain },
+    { "StatStamina",              UiSprite::StatStamina },
+    { "StatStaminaCost",          UiSprite::StatStaminaCost },
+    { "StatStrength",             UiSprite::StatStrength },
+    { "StatDexterity",            UiSprite::StatDexterity },
+    { "StatIntelligence",         UiSprite::StatIntelligence },
+    { "StatFaith",                UiSprite::StatFaith },
+    { "StatEnchantmentPower",     UiSprite::StatEnchantmentPower },
+    { "ElemPhysical",             UiSprite::ElemPhysical },
+    { "ElemFire",                 UiSprite::ElemFire },
+    { "ElemCold",                 UiSprite::ElemCold },
+    { "ElemLightning",            UiSprite::ElemLightning },
+    { "ElemPlague",               UiSprite::ElemPlague },
+    { "ElemElemental",            UiSprite::ElemElemental },
+    { "DmgTypeSlash",             UiSprite::DmgTypeSlash },
+    { "DmgTypeCrush",             UiSprite::DmgTypeCrush },
+    { "DmgTypePierce",            UiSprite::DmgTypePierce },
+    { "DmgTypeFire",              UiSprite::DmgTypeFire },
+    { "DmgTypeCold",              UiSprite::DmgTypeCold },
+    { "DmgTypeLightning",         UiSprite::DmgTypeLightning },
+    { "DmgTypePlague",            UiSprite::DmgTypePlague },
+    { "ResistPhysical",           UiSprite::ResistPhysical },
+    { "ResistFire",               UiSprite::ResistFire },
+    { "ResistCold",               UiSprite::ResistCold },
+    { "ResistLightning",          UiSprite::ResistLightning },
+    { "ResistPlague",             UiSprite::ResistPlague },
+    { "EnchantGroupA",            UiSprite::EnchantGroupA },
+    { "EnchantGroupB",            UiSprite::EnchantGroupB },
+    { "EnchantGroupC",            UiSprite::EnchantGroupC },
+    { "EnchantGroupE",            UiSprite::EnchantGroupE },
+    { "EnchantGroupH",            UiSprite::EnchantGroupH },
+    { "EnchantGroupJ",            UiSprite::EnchantGroupJ },
+    { "EnchantGroupK",            UiSprite::EnchantGroupK },
+    { "EnchantGroupL",            UiSprite::EnchantGroupL },
+    { "EnchantGroupNone",         UiSprite::EnchantGroupNone },
 };
 
 constexpr bool ValidateAllUiSpritesTable() noexcept {
@@ -1153,12 +1257,14 @@ bool IsPublicRoute(std::string_view method, std::string_view path) noexcept {
     }
     if (path == "/" || path == "/pc" || path == "/pc/" ||
         path == "/mobile" || path == "/mobile/" ||
+        path == "/forge" || path == "/forge/" ||
         path == "/manifest.json" || path == "/favicon.ico" ||
         path == "/api/info") {
         return true;
     }
     if (path.rfind("/pc/", 0) == 0 ||
         path.rfind("/mobile/", 0) == 0 ||
+        path.rfind("/forge/", 0) == 0 ||
         path.rfind("/shared/", 0) == 0 ||
         path.rfind("/icons/", 0) == 0 ||
         path.rfind("/api/assets/", 0) == 0 ||
@@ -1342,6 +1448,15 @@ void AppendShortcutsArrayJson(std::string& out, const SharedShortcutList& shortc
     out.push_back(']');
 }
 
+static const char* AccessModeToJsonString(AccessMode m) noexcept {
+    switch (m) {
+        case AccessMode::ReadOnly: return "readonly";
+        case AccessMode::RiskAll:  return "risk";
+        case AccessMode::Default:
+        default:                   return "default";
+    }
+}
+
 std::string SerializeShortcutsOnly(const LiveSnapshot& snap) {
     std::string out;
     out.reserve(4096);
@@ -1354,6 +1469,12 @@ std::string SerializeShortcutsOnly(const LiveSnapshot& snap) {
     AppendJsonBool(out, snap.writeAllowed);
     out += ",\"realmWriteAllowed\":";
     AppendJsonBool(out, snap.realmWriteAllowed);
+    out += ",\"accessMode\":\"";
+    out += AccessModeToJsonString(snap.accessMode);
+    out += "\",\"riskModeActive\":";
+    AppendJsonBool(out, snap.riskModeActive);
+    out += ",\"readOnlyForced\":";
+    AppendJsonBool(out, snap.readOnlyForced);
     out += ",\"worldRevision\":";
     AppendJsonU64(out, snap.worldRevision);
     out += ",\"heroPosValid\":";
@@ -1428,6 +1549,12 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.writeAllowed);
     out += ",\"realmWriteAllowed\":";
     AppendJsonBool(out, snap.realmWriteAllowed);
+    out += ",\"accessMode\":\"";
+    out += AccessModeToJsonString(snap.accessMode);
+    out += "\",\"riskModeActive\":";
+    AppendJsonBool(out, snap.riskModeActive);
+    out += ",\"readOnlyForced\":";
+    AppendJsonBool(out, snap.readOnlyForced);
     out += ",\"toggleRevision\":";
     AppendJsonU64(out, snap.toggleRevision);
     out += ",\"pendingToggleMask\":";
@@ -1596,6 +1723,14 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
                 AppendJsonI64Str(out, item.gems[j].gemGuid);
                 out += ",\"gemSmallRefId\":";
                 AppendJsonI64(out, item.gems[j].gemSmallRefId);
+                out += ",\"enchGuid\":";
+                AppendJsonI64Str(out, item.gems[j].enchantment.guid);
+                out += ",\"enchSmallRefId\":";
+                AppendJsonI64(out, item.gems[j].enchantment.smallRefId);
+                out += ",\"level\":";
+                AppendJsonI64(out, item.gems[j].enchantment.level);
+                out += ",\"exaltStacks\":";
+                AppendJsonI64(out, item.gems[j].enchantment.exaltStacks);
                 out += ",\"enchantment\":";
                 AppendAffixJson(out, item.gems[j].enchantment);
                 out.push_back('}');
@@ -1606,6 +1741,25 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
             AppendJsonBool(out, item.hasWeapon);
             out += ",\"armamentIdx\":";
             AppendJsonI64(out, item.armamentIdx);
+            out += ",\"runes\":[";
+            if (item.hasWeapon) {
+                for (size_t r = 0; r < kMaxItemRunes; ++r) {
+                    if (r > 0) out.push_back(',');
+                    const auto& rn = item.runes[r];
+                    out += "{\"slot\":";
+                    AppendJsonI64(out, rn.slot);
+                    out += ",\"runeGuid\":";
+                    AppendJsonI64Str(out, rn.runeGuid);
+                    out += ",\"smallRefId\":";
+                    AppendJsonI64(out, rn.smallRefId);
+                    out += ",\"flags\":";
+                    AppendJsonI64(out, rn.flags);
+                    out += ",\"unlocked\":";
+                    AppendJsonBool(out, rn.unlocked);
+                    out.push_back('}');
+                }
+            }
+            out.push_back(']');
             out.push_back('}');
         }
         out.push_back(']');
@@ -1809,6 +1963,8 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
                 AppendJsonI64Str(out, w.guid);
                 out += ",\"unlocked\":";
                 AppendJsonBool(out, w.unlocked);
+                out += ",\"fastTravelUnlocked\":";
+                AppendJsonBool(out, w.fastTravelUnlocked);
                 out += ",\"unlockStateKnown\":";
                 AppendJsonBool(out, w.unlockStateKnown);
                 out += ",\"distanceToHero\":";
@@ -3474,6 +3630,9 @@ struct RemoteServer::Impl {
             const bool capabilityChanged = snap.inWorld != candidate.inWorld ||
                 snap.writeAllowed != candidate.writeAllowed ||
                 snap.realmWriteAllowed != candidate.realmWriteAllowed ||
+                snap.accessMode != candidate.accessMode ||
+                snap.riskModeActive != candidate.riskModeActive ||
+                snap.readOnlyForced != candidate.readOnlyForced ||
                 snap.shortcutBridgeReady != candidate.shortcutBridgeReady ||
                 snap.loadoutsAvailable != candidate.loadoutsAvailable ||
                 snap.inCombat != candidate.inCombat;
@@ -3573,7 +3732,7 @@ struct RemoteServer::Impl {
     }
 
     void HandleStatic(SOCKET s, const HttpRequest& req) {
-        if (req.path == "/pc" || req.path == "/mobile") {
+        if (req.path == "/pc" || req.path == "/mobile" || req.path == "/forge") {
             std::string location = req.path;
             location.push_back('/');
             if (!req.query.empty()) {
@@ -3592,6 +3751,8 @@ struct RemoteServer::Impl {
             lookup = "pc/index.html";
         } else if (req.path == "/mobile/") {
             lookup = "mobile/index.html";
+        } else if (req.path == "/forge/") {
+            lookup = "forge/index.html";
         } else if (!req.path.empty() && req.path.front() == '/') {
             lookup = req.path.substr(1);
         }
@@ -3639,6 +3800,35 @@ struct RemoteServer::Impl {
             SendHttpResponse(s, 200, "OK", "application/json; charset=utf-8",
                              spritesJson.data(), spritesJson.size(), true,
                              "Cache-Control: public, max-age=3600\r\n");
+            return;
+        }
+
+        const std::string_view itemPrefix = "/api/assets/item/";
+        if (req.path.size() > itemPrefix.size() &&
+            std::string_view(req.path).substr(0, itemPrefix.size()) == itemPrefix) {
+            std::string_view guidStr = std::string_view(req.path).substr(itemPrefix.size());
+            if (guidStr.size() > 4 && IEqualsAscii(guidStr.substr(guidStr.size() - 4), ".png")) {
+                guidStr.remove_suffix(4);
+            }
+            int64_t guid = 0;
+            if (!ParseInt64Token(guidStr, guid) || guid == 0) {
+                SendJsonError(s, 400, "Bad Request", "invalid_item_guid");
+                return;
+            }
+            const int32_t idx = FindItemIconAssetIndex(guid);
+            if (idx < 0) {
+                SendJsonError(s, 404, "Not Found", "asset_not_found");
+                return;
+            }
+            const uint8_t* pngData = nullptr;
+            uint32_t pngSize = 0;
+            if (!npak.GetPng(static_cast<uint32_t>(idx), pngData, pngSize)) {
+                SendJsonError(s, 404, "Not Found", "asset_not_found");
+                return;
+            }
+            SendHttpResponse(s, 200, "OK", "image/png",
+                             reinterpret_cast<const char*>(pngData), pngSize, true,
+                             "Cache-Control: public, max-age=31536000, immutable\r\n");
             return;
         }
 
@@ -3954,7 +4144,8 @@ struct RemoteServer::Impl {
         uint64_t revision = 0;
         const bool editsGame = needsEngine && path != "/api/inventory/refresh" && path != "/api/shortcuts/scan" &&
             path != "/api/shortcuts/refresh" && path != "/api/whispers/refresh" &&
-            path != "/api/loadouts/save" && path != "/api/loadouts/delete";
+            path != "/api/loadouts/save" && path != "/api/loadouts/delete" &&
+            path != "/api/access-mode";
         if (editsGame) {
             const LiveSnapshot snap = engine->GetSnapshot();
             if (!snap.writeAllowed) {
@@ -4365,15 +4556,185 @@ struct RemoteServer::Impl {
             TryGetBool(root, "autoUpgradeRarity", ea.autoUpgradeRarity);
 
             const JsonValue* facet = root.Find("facet");
-            ea.setFacet = facet != nullptr;
+            ea.setFacet = (facet != nullptr && facet->type != JsonValue::Type::Null);
             if ((root.Find("setFacet") && !TryGetBool(root, "setFacet", ea.setFacet)) ||
-                (ea.setFacet && (!facet || !parseAffixSpec(*facet, ea.facet)))) {
+                (ea.setFacet && (!facet || (facet->type != JsonValue::Type::Null && !parseAffixSpec(*facet, ea.facet))))) {
                 SendJsonError(s, 400, "Bad Request", "invalid_facet");
                 return;
+            }
+            if (ea.setFacet && facet && facet->type == JsonValue::Type::Null) {
+                ea.facet = {};
             }
 
             if (!parseAffixes(ea.affixes)) return;
             if (engine->RequestSetBagItemAffixes(revision, ea)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        auto parseRuneList = [&](const JsonValue& arr, std::vector<EditRuneSpec>& dest) {
+            if (arr.type != JsonValue::Type::Array || arr.arrVal.size() > kMaxItemRunes) {
+                SendJsonError(s, 400, "Bad Request", "invalid_runes");
+                return false;
+            }
+            for (const auto& elem : arr.arrVal) {
+                if (elem.type != JsonValue::Type::Object) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_rune");
+                    return false;
+                }
+                int32_t slot = -1;
+                int64_t runeGuid = 0;
+                bool unlocked = true;
+                if (!TryGetInt32(elem, "slot", slot) || slot < 0 || slot >= static_cast<int32_t>(kMaxItemRunes) ||
+                    (elem.Find("runeGuid") && !TryGetInt64(elem, "runeGuid", runeGuid)) ||
+                    (elem.Find("unlocked") && !TryGetBool(elem, "unlocked", unlocked))) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_rune");
+                    return false;
+                }
+                dest.push_back({static_cast<uint8_t>(slot), runeGuid, unlocked});
+            }
+            return true;
+        };
+
+        auto parseGemList = [&](const JsonValue& arr, std::vector<EditGemSpec>& dest) {
+            if (arr.type != JsonValue::Type::Array || arr.arrVal.size() > kMaxItemGems) {
+                SendJsonError(s, 400, "Bad Request", "invalid_gems");
+                return false;
+            }
+            for (const auto& elem : arr.arrVal) {
+                if (elem.type != JsonValue::Type::Object) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_gem");
+                    return false;
+                }
+                EditGemSpec g{};
+                int32_t lv = 1, ex = 0;
+                if (!TryGetInt64(elem, "gemGuid", g.gemGuid) ||
+                    !TryGetInt64(elem, "enchGuid", g.enchGuid) ||
+                    (elem.Find("level") && !TryGetInt32(elem, "level", lv)) ||
+                    (elem.Find("exaltStacks") && !TryGetInt32(elem, "exaltStacks", ex))) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_gem");
+                    return false;
+                }
+                g.level = static_cast<int16_t>(std::clamp(lv, kMinAffixTier, kMaxAffixTier));
+                g.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
+                dest.push_back(g);
+            }
+            return true;
+        };
+
+        if (path == "/api/inventory/edit-runes") {
+            EditItemRunesRequest er{};
+            if (!TryGetInt32(root, "refIndex", er.itemRef.index) ||
+                !TryGetInt32(root, "refVersion", er.itemRef.version)) {
+                SendJsonError(s, 400, "Bad Request", "missing_item_ref");
+                return;
+            }
+            if (!pinItem(er.itemRef, er.expectedGuid)) return;
+            const JsonValue* arr = root.Find("runes");
+            if (!arr || !parseRuneList(*arr, er.runes)) return;
+            if (engine->RequestSetBagItemRunes(revision, er)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/inventory/edit-gems") {
+            EditItemGemsRequest eg{};
+            if (!TryGetInt32(root, "refIndex", eg.itemRef.index) ||
+                !TryGetInt32(root, "refVersion", eg.itemRef.version)) {
+                SendJsonError(s, 400, "Bad Request", "missing_item_ref");
+                return;
+            }
+            if (!pinItem(eg.itemRef, eg.expectedGuid)) return;
+            const JsonValue* arr = root.Find("gems");
+            if (!arr || !parseGemList(*arr, eg.gems)) return;
+            if (engine->RequestSetBagItemGems(revision, eg)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/inventory/customize-gear") {
+            CustomizeGearRequest cg{};
+            if (!TryGetString(root, "mode", cg.mode) ||
+                (cg.mode != "edit" && cg.mode != "transform" && cg.mode != "grant_and_forge")) {
+                SendJsonError(s, 400, "Bad Request", "invalid_mode");
+                return;
+            }
+            if (cg.mode == "edit" || cg.mode == "transform") {
+                if (!TryGetInt32(root, "refIndex", cg.itemRef.index) ||
+                    !TryGetInt32(root, "refVersion", cg.itemRef.version)) {
+                    SendJsonError(s, 400, "Bad Request", "missing_item_ref");
+                    return;
+                }
+                if (!pinItem(cg.itemRef, cg.expectedGuid)) return;
+            }
+            if (cg.mode == "transform" || cg.mode == "grant_and_forge") {
+                if (!TryGetInt64(root, "targetGuid", cg.targetGuid) || cg.targetGuid == 0) {
+                    SendJsonError(s, 400, "Bad Request", "missing_target_guid");
+                    return;
+                }
+            }
+            int32_t v = 0;
+            cg.setLevel = (root.Find("level") != nullptr);
+            if (cg.setLevel) {
+                if (!TryGetInt32(root, "level", v)) { SendJsonError(s, 400, "Bad Request", "invalid_level"); return; }
+                cg.level = static_cast<uint8_t>(std::clamp(v, kMinItemLevel, kMaxItemLevel));
+            }
+            cg.setRarity = (root.Find("rarity") != nullptr);
+            if (cg.setRarity) {
+                if (!TryGetInt32(root, "rarity", v)) { SendJsonError(s, 400, "Bad Request", "invalid_rarity"); return; }
+                cg.rarity = static_cast<uint8_t>(std::clamp(v, 0, 3));
+            }
+            if (root.Find("repairDurability") && !TryGetBool(root, "repairDurability", cg.repairDurability)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_repair");
+                return;
+            }
+            cg.setPotentialGemSlots = (root.Find("potentialGemSlots") != nullptr);
+            if (cg.setPotentialGemSlots) {
+                if (!TryGetInt32(root, "potentialGemSlots", v)) { SendJsonError(s, 400, "Bad Request", "invalid_potential_slots"); return; }
+                cg.potentialGemSlots = static_cast<uint8_t>(std::clamp(v, 0, kMaxPotentialGemSlots));
+            }
+            cg.setFusionLinks = (root.Find("fusionLinks") != nullptr);
+            if (cg.setFusionLinks) {
+                if (!TryGetInt32(root, "fusionLinks", v)) { SendJsonError(s, 400, "Bad Request", "invalid_fusion_links"); return; }
+                cg.fusionLinks = static_cast<uint8_t>(std::clamp(v, 0, kMaxFusionLinks));
+            }
+            cg.setStoredPotential = (root.Find("storedPotential") != nullptr);
+            if (cg.setStoredPotential) {
+                if (!TryGetInt32(root, "storedPotential", v)) { SendJsonError(s, 400, "Bad Request", "invalid_stored_potential"); return; }
+                cg.storedPotential = std::clamp(v, 0, kMaxStoredPotential);
+            }
+            cg.setExtraGemSlots = (root.Find("extraGemSlots") != nullptr);
+            if (cg.setExtraGemSlots) {
+                if (!TryGetInt32(root, "extraGemSlots", v)) { SendJsonError(s, 400, "Bad Request", "invalid_extra_gem_slots"); return; }
+                cg.extraGemSlots = static_cast<uint8_t>(std::clamp(v, 0, kMaxExtraGemSlots));
+            }
+            if (root.Find("affixes")) {
+                cg.setAffixes = true;
+                if (!parseAffixes(cg.affixes)) return;
+            }
+            if (const JsonValue* facet = root.Find("facet")) {
+                if (facet->type == JsonValue::Type::Null) {
+                    if (cg.mode != "grant_and_forge") {
+                        cg.hasFacet = true;
+                        cg.facet = {};
+                    }
+                } else {
+                    cg.hasFacet = true;
+                    if (!parseAffixSpec(*facet, cg.facet)) {
+                        SendJsonError(s, 400, "Bad Request", "invalid_facet");
+                        return;
+                    }
+                }
+            }
+            if (const JsonValue* gems = root.Find("gems")) {
+                cg.setGems = true;
+                if (!parseGemList(*gems, cg.gems)) return;
+            }
+            if (const JsonValue* runes = root.Find("runes")) {
+                cg.setRunes = true;
+                if (!parseRuneList(*runes, cg.runes)) return;
+            }
+            if (engine->RequestCustomizeGear(revision, cg)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -4531,6 +4892,38 @@ struct RemoteServer::Impl {
             }
             if (updater->TriggerZhPatchHotReloadAsync()) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "hot_reload_failed");
+            return;
+        }
+
+        if (path == "/api/access-mode") {
+            std::string modeStr;
+            if (!TryGetString(root, "mode", modeStr) ||
+                (modeStr != "default" && modeStr != "readonly" && modeStr != "risk")) {
+                SendJsonError(s, 400, "Bad Request", "invalid_access_mode");
+                return;
+            }
+            AccessMode targetMode = AccessMode::Default;
+            if (modeStr == "readonly") {
+                targetMode = AccessMode::ReadOnly;
+            } else if (modeStr == "risk") {
+                bool ack = false;
+                if (!TryGetBool(root, "acknowledgeRisk", ack) || !ack) {
+                    SendJsonError(s, 400, "Bad Request", englishUi.load()
+                        ? "Risk acknowledgement required to enable Risk Mode"
+                        : "启用风险模式必须先确认风险自负");
+                    return;
+                }
+                targetMode = AccessMode::RiskAll;
+            }
+            engine->SetAccessMode(targetMode);
+            std::string resp = "{\"ok\":true,\"accessMode\":\"";
+            resp += AccessModeToJsonString(targetMode);
+            resp += "\",\"riskModeActive\":";
+            AppendJsonBool(resp, targetMode == AccessMode::RiskAll);
+            resp += ",\"readOnlyForced\":";
+            AppendJsonBool(resp, targetMode == AccessMode::ReadOnly);
+            resp.push_back('}');
+            SendJson(s, 200, "OK", resp);
             return;
         }
 

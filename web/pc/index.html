@@ -46,10 +46,25 @@
             <kbd class="cmd-kbd">Ctrl K</kbd>
           </button>
 
-          <div id="connPill" class="conn-pill conn-offline" aria-live="polite">
-            <span class="conn-dot"></span>
+          <button type="button" id="connPill" class="conn-pill conn-offline" aria-haspopup="menu" aria-expanded="false" aria-live="polite" commandfor="accessModeMenu" command="toggle-popover">
+            <span class="conn-dot" aria-hidden="true"></span>
             <span id="connLabel">连接中...</span>
             <span id="connMeta" class="conn-meta"></span>
+            <span class="conn-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="accessModeMenu" class="access-mode-menu" popover="auto">
+            <div focusgroup="menu nomemory" aria-labelledby="connPill">
+              <button type="button" role="menuitemradio" aria-checked="false" data-access-mode="readonly" id="menuModeReadonly">
+                <span data-i18n="modeReadonly">只读（禁止所有写入）</span>
+              </button>
+              <button type="button" role="menuitemradio" aria-checked="false" data-access-mode="risk" id="menuModeRisk" class="menu-item-risk">
+                <span data-i18n="modeRisk">风险（允许全部操作 · 风险自负）</span>
+              </button>
+              <hr id="menuModeSep" aria-hidden="true" />
+              <button type="button" role="menuitemradio" aria-checked="true" data-access-mode="default" id="menuModeDefault">
+                <span data-i18n="modeDefault">恢复默认（自动检测）</span>
+              </button>
+            </div>
           </div>
 
           <div class="header-actions">
@@ -68,6 +83,10 @@
               <span data-i18n="pinBtn">PIN</span>
             </button>
             <button id="btnLang" type="button" class="btn btn-sm">EN</button>
+            <a id="linkForgeTop" class="btn btn-sm btn-link btn-tonal-gold" href="/forge" title="装备定制工坊 (原版UI)">
+              <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>
+              <span data-i18n="forgeStudioBtn">装备定制工坊</span>
+            </a>
             <a id="linkMobile" class="btn btn-sm btn-link" href="/mobile">
               <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/></svg>
               <span data-i18n="mobileLink">手机版</span>
@@ -442,6 +461,10 @@
                   <span id="finleyDistPill" class="badge badge-gold mono">—</span>
                   <span id="finleyClockSource" class="hint">07:00</span>
                 </div>
+                <button id="finleyNearestWhisperPill" type="button" class="finley-nearest-whisper-pill" hidden>
+                  <span class="whisper-swirl-chip is-ft" aria-hidden="true"></span>
+                  <span id="finleyNearestWhisperText">—</span>
+                </button>
               </div>
             </div>
 
@@ -610,6 +633,9 @@
             <span data-i18n="unlockRecipes">解锁全部配方</span>
             <span id="recipeProgress" class="mono">0 / 943</span>
           </button>
+          <a id="linkForgeTab3" class="btn btn-sm btn-primary btn-link" href="/forge">
+            <span data-i18n="forgeStudioTabBtn">装备定制工坊 (原版UI)</span>
+          </a>
         </div>
 
         <div class="items-layout">
@@ -1105,6 +1131,23 @@
         <div class="modal-actions-right">
           <button type="button" id="btnPinCancel" class="btn btn-sm" data-i18n="cancel">取消</button>
           <button type="submit" id="btnPinSubmit" class="btn btn-sm btn-primary" data-i18n="unlock">解锁连接</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Risk Mode Confirmation Modal Dialog -->
+  <dialog id="riskConfirmDialog" class="modal-dialog risk-confirm-dialog" aria-labelledby="riskConfirmTitle">
+    <form id="riskConfirmForm" method="dialog" class="modal-form">
+      <div class="modal-header">
+        <h1 id="riskConfirmTitle" class="modal-title risk-title" data-i18n="riskConfirmTitle">启用风险模式？</h1>
+      </div>
+      <p id="riskConfirmDesc" class="hint" data-i18n="riskConfirmDesc">风险模式将解除联机/未确认会话的写入限制，允许全部修改操作（含世界时间、天气、F7 免费升级/附魔/建造、额外开关、场景机关与一键配装等）。可能导致联机不同步、回滚、掉线、崩溃或存档异常，所有风险均由玩家自行承担。重启修改器后自动恢复默认。</p>
+      <div class="modal-actions">
+        <span></span>
+        <div class="modal-actions-right">
+          <button type="submit" value="cancel" id="btnRiskCancel" class="btn btn-sm" autofocus data-i18n="cancel">取消</button>
+          <button type="submit" value="confirm" id="btnRiskConfirm" class="btn btn-sm btn-risk-confirm" data-i18n="riskConfirmBtn">风险自负并启用</button>
         </div>
       </div>
     </form>

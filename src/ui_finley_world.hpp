@@ -20,6 +20,7 @@
 #include "theme.hpp"
 #include "trainer_api.hpp"
 #include "whisper_catalog.hpp"
+#include "whisper_routing.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -88,6 +89,7 @@ public:
         int sx = 0, sy = 0;
         bool active = false;
         bool unlocked = false;
+        bool fastTravelUnlocked = false;
         bool underground = false;
         float wx = 0.0f, wy = 0.0f, wz = 0.0f;
         std::wstring name;
@@ -948,30 +950,72 @@ private:
                            fonts.small, kTextMutedLift, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
         }
 
-        // Delight #1: Nearest-Whisper Route Travel Pill
+        // Delight #1: Nearest Fast-Travel Whisper Route Travel Pill (safe on negative IDs)
         int afterHeroY = heroTop + ringSize + S(12);
-        if (curSpot && curSpot->nearestWhisperId > 0) {
-            if (const auto* nw = nrfw::FindWhisperById(curSpot->nearestWhisperId)) {
-                const float wdx = curSpot->x - nw->x;
-                const float wdz = curSpot->z - nw->z;
-                const float wDist = std::sqrt(wdx * wdx + wdz * wdz);
-                wchar_t routeBuf[128]{};
-                if (!curSpot->isUnderground && !curSpot->isInterior && !nw->isUnderground && !nw->isInterior) {
-                    std::swprintf(routeBuf, 128,
-                                  isEn ? L"Nearest Whisper: %ls · %.0fm %ls" : L"最近低语：%ls · %.0fm %ls",
-                                  isEn ? nw->nameEn : nw->nameZh,
-                                  static_cast<double>(wDist),
-                                  i18n::CompassDirection(wdx, wdz, isEn));
+        if (curSpot) {
+            const auto nearest = nrfw::ResolveNearestFastTravelWhisper(curSpot, snap);
+            constexpr COLORREF kWhisperFtYellow = RGB(0xF6, 0xDF, 0x1E);
+            if (nearest.whisper) {
+                const auto* nw = nearest.whisper;
+                wchar_t routeBuf[160]{};
+                const bool sameSurface = !curSpot->isUnderground && !curSpot->isInterior &&
+                                         !nw->isUnderground && !nw->isInterior;
+                const bool sameUnderground = curSpot->isUnderground && curSpot->isInterior &&
+                                             nw->isUnderground && nw->isInterior;
+                if (sameSurface || sameUnderground) {
+                    const float wdx = curSpot->x - nw->x;
+                    const float wdz = curSpot->z - nw->z;
+                    const float wDist = nearest.distance > 0.0f ? nearest.distance : std::hypot(wdx, wdz);
+                    if (nearest.fastTravelVerified) {
+                        std::swprintf(routeBuf, 160,
+                                      isEn ? L"Nearest Fast-Travel: %ls · %.0fm %ls" : L"最近可快传低语：%ls · %.0fm %ls",
+                                      isEn ? nw->nameEn : nw->nameZh,
+                                      static_cast<double>(wDist),
+                                      i18n::CompassDirection(wdx, wdz, isEn));
+                    } else {
+                        std::swprintf(routeBuf, 160,
+                                      isEn ? L"Nearest Whisper: %ls · %.0fm %ls" : L"最近低语：%ls · %.0fm %ls",
+                                      isEn ? nw->nameEn : nw->nameZh,
+                                      static_cast<double>(wDist),
+                                      i18n::CompassDirection(wdx, wdz, isEn));
+                    }
                 } else {
-                    std::swprintf(routeBuf, 128,
-                                  isEn ? L"Nearest Whisper: %ls" : L"最近低语：%ls",
-                                  isEn ? nw->nameEn : nw->nameZh);
+                    if (nearest.fastTravelVerified) {
+                        std::swprintf(routeBuf, 160,
+                                      isEn ? L"Nearest Fast-Travel: %ls" : L"最近可快传低语：%ls",
+                                      isEn ? nw->nameEn : nw->nameZh);
+                    } else {
+                        std::swprintf(routeBuf, 160,
+                                      isEn ? L"Nearest Whisper: %ls" : L"最近低语：%ls",
+                                      isEn ? nw->nameEn : nw->nameZh);
+                    }
                 }
-                RECT rtRc = { inL, afterHeroY, inR, afterHeroY + S(20) };
-                DrawRoundRect(hdc, rtRc, S(5), RGB(0x16, 0x22, 0x20), RGB(0x34, 0x54, 0x4E), 1);
-                DrawTextStyled(hdc, routeBuf, { rtRc.left + S(8), rtRc.top, rtRc.right - S(6), rtRc.bottom },
-                               fonts.small, kAccentCyan, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                afterHeroY += S(26);
+                RECT rtRc = { inL, afterHeroY, inR, afterHeroY + S(22) };
+                const COLORREF pillBg = nearest.fastTravelVerified ? RGB(0x28, 0x23, 0x10) : RGB(0x1E, 0x1D, 0x1A);
+                const COLORREF pillBd = nearest.fastTravelVerified ? RGB(0x88, 0x76, 0x1C) : RGB(0x4C, 0x46, 0x3C);
+                const COLORREF pillFg = nearest.fastTravelVerified ? kWhisperFtYellow : kTextSecondary;
+                DrawRoundRect(hdc, rtRc, S(5), pillBg, pillBd, 1);
+                int textL = rtRc.left + S(8);
+                if (assets.IsLoaded()) {
+                    const int icSz = S(14);
+                    const int icY = (rtRc.top + rtRc.bottom - icSz) / 2;
+                    assets.DrawSpriteTinted(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::IconWhisperSwirl),
+                                            { rtRc.left + S(6), icY, rtRc.left + S(6) + icSz, icY + icSz },
+                                            nearest.fastTravelVerified ? kWhisperFtYellow : RGB(0xD8, 0xD2, 0xC6),
+                                            245, true, true);
+                    textL = rtRc.left + S(6) + icSz + S(6);
+                }
+                DrawTextStyled(hdc, routeBuf, { textL, rtRc.top, rtRc.right - S(6), rtRc.bottom },
+                               fonts.small, pillFg, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                afterHeroY += S(28);
+            } else if (nearest.noneFastTravelUnlocked) {
+                RECT rtRc = { inL, afterHeroY, inR, afterHeroY + S(22) };
+                DrawRoundRect(hdc, rtRc, S(5), RGB(0x20, 0x1C, 0x19), RGB(0x4C, 0x40, 0x36), 1);
+                DrawTextStyled(hdc,
+                               isEn ? L"No fast-travel Whisper unlocked" : L"暂无已解锁快速传送的低语",
+                               { rtRc.left + S(8), rtRc.top, rtRc.right - S(6), rtRc.bottom },
+                               fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                afterHeroY += S(28);
             }
         }
 
@@ -1179,7 +1223,7 @@ private:
         rx -= S(6);
         drawMiniBtn(HitRect::LayerPlague,   isEn ? L"Plague"   : L"瘟疫", isEn ? S(64) : S(50), true, showPlague_,   kAccentPlague);
         drawMiniBtn(HitRect::LayerFinley,   isEn ? L"Finley"   : L"芬利", isEn ? S(62) : S(50), true, showFinley_,   kAccentGold);
-        drawMiniBtn(HitRect::LayerWhispers, isEn ? L"Whispers" : L"低语", isEn ? S(76) : S(50), true, showWhispers_, kAccentCyan);
+        drawMiniBtn(HitRect::LayerWhispers, isEn ? L"Whispers" : L"低语", isEn ? S(76) : S(50), true, showWhispers_, RGB(0xF6, 0xDF, 0x1E));
 
         // Map top toolbar title (clamped so it never overlaps buttons)
         DrawTextStyled(hdc, isEn ? L"ISOLA SACRA WORLD MAP" : L"圣地岛交互式世界地图",
@@ -1295,7 +1339,10 @@ private:
             }
         }
 
-        // 23 surface Whispers
+        // 23 surface Whispers (official CerimWhispersMapIcon swirl tinted 3-state: Yellow FT / White Activated / Grey Locked)
+        constexpr COLORREF kWhisperFtYellow = RGB(0xF6, 0xDF, 0x1E);
+        constexpr COLORREF kWhisperActWhite = RGB(0xFA, 0xF8, 0xF2);
+        constexpr COLORREF kWhisperLockedGrey = RGB(0x78, 0x72, 0x6A);
         size_t wCount = 0;
         const auto* whispers = nrfw::GetWhispers(&wCount);
         std::vector<const nrfw::WhisperCatalogEntry*> undergroundWhispers;
@@ -1307,8 +1354,10 @@ private:
                     continue;
                 }
                 bool unlocked = false;
+                bool ftUnlocked = false;
                 if (snap.whispers && i < snap.whispers->size()) {
                     unlocked = (*snap.whispers)[i].unlocked;
+                    ftUnlocked = (*snap.whispers)[i].fastTravelUnlocked;
                 }
                 int sx = 0, sy = 0;
                 WorldToMapScreen(w.x, w.z, sx, sy);
@@ -1319,31 +1368,46 @@ private:
                 pin.id = w.id;
                 pin.sx = sx; pin.sy = sy;
                 pin.unlocked = unlocked;
+                pin.fastTravelUnlocked = ftUnlocked;
                 pin.wx = w.x; pin.wy = w.y; pin.wz = w.z;
                 pin.name = isEn ? w.nameEn : w.nameZh;
                 pin.region = isEn ? w.regionEn : w.regionZh;
-                pin.tip = unlocked ? (isEn ? L"Whisper · Unlocked" : L"低语 · 已解锁")
-                                   : (isEn ? L"Whisper · Locked" : L"低语 · 未解锁");
+                pin.tip = ftUnlocked ? (isEn ? L"Whisper · Fast Travel Unlocked" : L"低语 · 已解锁快速传送")
+                        : unlocked   ? (isEn ? L"Whisper · Activated (No Fast Travel)" : L"低语 · 已激活（未解锁快速传送）")
+                                     : (isEn ? L"Whisper · Unactivated" : L"低语 · 未激活");
                 pins_.push_back(std::move(pin));
 
                 if (isSel) {
-                    DrawAlphaGlowDisc(hdc, sx, sy, static_cast<float>(S(13)), kAccentCyan, 110);
-                    DrawAlphaRing(hdc, sx, sy, static_cast<float>(S(9)), 1.5f, kAccentCyan, 220);
+                    const COLORREF selCol = ftUnlocked ? kWhisperFtYellow : (unlocked ? kWhisperActWhite : kWhisperLockedGrey);
+                    DrawAlphaGlowDisc(hdc, sx, sy, static_cast<float>(S(14)), selCol, 110);
+                    DrawAlphaRing(hdc, sx, sy, static_cast<float>(S(10)), 1.6f, selCol, 225);
                 }
-                if (unlocked) {
-                    DrawAlphaGlowDisc(hdc, sx, sy, static_cast<float>(S(7)), kAccentCyan, 65);
+                if (ftUnlocked) {
+                    DrawAlphaGlowDisc(hdc, sx, sy, static_cast<float>(S(9)), kWhisperFtYellow, 60);
                     if (assets.IsLoaded()) {
-                        const int sz = S(13);
-                        assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::WhisperUnlockedIcon),
-                                          { sx - sz / 2, sy - sz / 2, sx + sz / 2, sy + sz / 2 }, 235, true, true);
+                        const int sz = S(18);
+                        assets.DrawSpriteTinted(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::IconWhisperSwirl),
+                                                { sx - sz / 2, sy - sz / 2, sx + sz / 2, sy + sz / 2 },
+                                                kWhisperFtYellow, 250, true, true);
                     } else {
-                        DrawDiamond(hdc, sx, sy, S(4), kAccentCyan);
+                        DrawDiamond(hdc, sx, sy, S(5), kWhisperFtYellow);
+                    }
+                } else if (unlocked) {
+                    DrawAlphaGlowDisc(hdc, sx, sy, static_cast<float>(S(8)), kWhisperActWhite, 42);
+                    if (assets.IsLoaded()) {
+                        const int sz = S(16);
+                        assets.DrawSpriteTinted(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::IconWhisperSwirl),
+                                                { sx - sz / 2, sy - sz / 2, sx + sz / 2, sy + sz / 2 },
+                                                kWhisperActWhite, 235, true, true);
+                    } else {
+                        DrawDiamond(hdc, sx, sy, S(4), kWhisperActWhite);
                     }
                 } else {
                     if (assets.IsLoaded()) {
-                        const int sz = S(11);
-                        assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::WhisperLockedIcon),
-                                          { sx - sz / 2, sy - sz / 2, sx + sz / 2, sy + sz / 2 }, 175, true, true);
+                        const int sz = S(14);
+                        assets.DrawSpriteTinted(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::IconWhisperSwirl),
+                                                { sx - sz / 2, sy - sz / 2, sx + sz / 2, sy + sz / 2 },
+                                                kWhisperLockedGrey, 135, true, true);
                     } else {
                         DrawCircle(hdc, sx, sy, S(3), kTextMutedLift, RGB(0x12, 0x10, 0x0E));
                     }
@@ -1358,7 +1422,7 @@ private:
             }
         }
 
-        // Delight #1: Dashed Golden Route Guide from inspected/active Finley spot to its Nearest Whisper
+        // Delight #1: Dashed Golden Route Guide from inspected/active Finley spot to its Nearest Fast-Travel Whisper
         size_t fCount = 0;
         const auto* spots = nrfw::GetFinleySpots(&fCount);
         const int32_t routeSpotIdx = (inspectedSpot_ >= 0 && inspectedSpot_ < 7)
@@ -1366,9 +1430,10 @@ private:
             : snap.finley.LocationIndex();
         if (showFinley_ && spots && routeSpotIdx >= 0 && static_cast<size_t>(routeSpotIdx) < fCount) {
             const auto& rsp = spots[static_cast<size_t>(routeSpotIdx)];
-            if (!rsp.isUnderground && !rsp.isInterior && rsp.nearestWhisperId != 0) {
-                if (const auto* nw = nrfw::FindWhisperById(rsp.nearestWhisperId);
-                    nw && !nw->isUnderground && !nw->isInterior && nrfw::IsMapUvOnSurface(nw->mapU, nw->mapV)) {
+            if (!rsp.isUnderground && !rsp.isInterior) {
+                const auto nearest = nrfw::ResolveNearestFastTravelWhisper(&rsp, snap);
+                const auto* nw = nearest.whisper;
+                if (nw && !nw->isUnderground && !nw->isInterior && nrfw::IsMapUvOnSurface(nw->mapU, nw->mapV)) {
                     int fx = 0, fy = 0, wx = 0, wy = 0;
                     WorldToMapScreen(rsp.x, rsp.z, fx, fy);
                     WorldToMapScreen(nw->x, nw->z, wx, wy);
@@ -1379,7 +1444,7 @@ private:
                     LineTo(hdc, wx, wy);
                     SetBkMode(hdc, oldBk);
                     SelectObject(hdc, oldPen);
-                    DrawAlphaRing(hdc, wx, wy, static_cast<float>(S(11)), 1.6f, kAccentCyan, 220);
+                    DrawAlphaRing(hdc, wx, wy, static_cast<float>(S(12)), 1.8f, kWhisperFtYellow, 235);
                 }
             }
         }
@@ -1560,12 +1625,21 @@ private:
                       (isAct || isSel) ? kBorderGold : CLR_INVALID);
         }
         for (const auto* uw : undergroundWhispers) {
-            std::wstring lbl = isEn ? uw->nameEn : uw->nameZh;
+            bool unlocked = false;
+            bool ftUnlocked = false;
+            const int32_t idx = nrfw::FindWhisperIndexById(uw->id);
+            if (snap.whispers && idx >= 0 && static_cast<size_t>(idx) < snap.whispers->size()) {
+                unlocked = (*snap.whispers)[static_cast<size_t>(idx)].unlocked;
+                ftUnlocked = (*snap.whispers)[static_cast<size_t>(idx)].fastTravelUnlocked;
+            }
             const bool isSel = (selectedWhisperId_ == uw->id);
-            placeChip(lbl, uw->id,
-                      isSel ? RGB(0x18, 0x29, 0x26) : kBgCard,
-                      isSel ? kAccentCyan : kTextMutedLift,
-                      isSel ? kAccentCyan : CLR_INVALID);
+            std::wstring lbl = isEn ? uw->nameEn : uw->nameZh;
+            COLORREF bg = ftUnlocked ? RGB(0x28, 0x22, 0x10) : (unlocked ? RGB(0x23, 0x22, 0x20) : kBgCard);
+            COLORREF fg = ftUnlocked ? RGB(0xF6, 0xDF, 0x1E) : (unlocked ? RGB(0xFA, 0xF8, 0xF2) : kTextMutedLift);
+            COLORREF bd = isSel ? (ftUnlocked ? RGB(0xF6, 0xDF, 0x1E) : (unlocked ? RGB(0xFA, 0xF8, 0xF2) : kBorderHover))
+                                : (ftUnlocked ? RGB(0x88, 0x76, 0x1C) : (unlocked ? RGB(0x6E, 0x6A, 0x62) : CLR_INVALID));
+            if (isSel) bg = ftUnlocked ? RGB(0x36, 0x2E, 0x14) : RGB(0x2E, 0x2B, 0x27);
+            placeChip(lbl, uw->id, bg, fg, bd);
         }
     }
 

@@ -550,3 +550,124 @@ export function formatLoadoutUpdatedAt(raw) {
   const mi = String(d.getMinutes()).padStart(2, '0');
   return `${mm}-${dd} ${hh}:${mi}`;
 }
+
+// ============================================================================
+// Gear Forge Studio Helpers
+// ============================================================================
+
+export const ENCH_GROUP_SPRITES = Object.freeze({
+  1: 'EnchantGroupA',
+  2: 'EnchantGroupB',
+  3: 'EnchantGroupC',
+  5: 'EnchantGroupE',
+  8: 'EnchantGroupH',
+  10: 'EnchantGroupJ',
+  11: 'EnchantGroupK',
+  12: 'EnchantGroupL',
+});
+
+export const ENCH_GROUP_LABELS = Object.freeze({
+  0: ['无互斥', 'No Group'],
+  1: ['A · 增伤', 'A · Offense'],
+  2: ['B · 专注', 'B · Focus'],
+  3: ['C · 耐力', 'C · Stamina'],
+  5: ['E · 元素', 'E · Elemental'],
+  8: ['H · 回复', 'H · Healing'],
+  9: ['I · 转化', 'I · Override'],
+  10: ['J · 移速', 'J · Speed'],
+  11: ['K · 暴击', 'K · Crit'],
+  12: ['L · 防御', 'L · Defense'],
+  20: ['T · 增益态', 'T · Boon'],
+  24: ['X · 专注上限', 'X · Max Focus'],
+  25: ['Y · 生命上限', 'Y · Max Health'],
+  26: ['Z · 耐力上限', 'Z · Max Stamina'],
+});
+
+export function enchantGroupLabel(groupId) {
+  const g = Number(groupId) || 0;
+  const pair = ENCH_GROUP_LABELS[g];
+  if (!pair) return _lang === 'en' ? `Group ${g}` : `组 ${g}`;
+  return _lang === 'en' ? pair[1] : pair[0];
+}
+
+export function enchantGroupSprite(groupId) {
+  return ENCH_GROUP_SPRITES[Number(groupId)] || 'EnchantGroupNone';
+}
+
+export const ARMOR_MATERIAL_LABELS = Object.freeze({
+  1: ['布甲', 'Cloth'],
+  2: ['皮甲', 'Leather'],
+  3: ['锁甲', 'Mesh'],
+  4: ['板甲', 'Plate'],
+});
+
+export function armorMaterialName(matType) {
+  const pair = ARMOR_MATERIAL_LABELS[Number(matType)];
+  if (!pair) return '';
+  return _lang === 'en' ? pair[1] : pair[0];
+}
+
+export const DAMAGE_SCHOOL_INFO = Object.freeze({
+  0: { zh: '物理', en: 'Physical', elemSprite: 'ElemPhysical', dmgSprite: 'DmgTypeSlash', color: '#CBC3B6' },
+  1: { zh: '流血', en: 'Bleed', elemSprite: 'ElemPhysical', dmgSprite: 'DmgTypeSlash', color: '#C95A5A' },
+  4: { zh: '火焰', en: 'Fire', elemSprite: 'ElemFire', dmgSprite: 'DmgTypeFire', color: '#E8834A' },
+  5: { zh: '冰霜', en: 'Cold', elemSprite: 'ElemCold', dmgSprite: 'DmgTypeCold', color: '#6FB4E6' },
+  6: { zh: '雷电', en: 'Lightning', elemSprite: 'ElemLightning', dmgSprite: 'DmgTypeLightning', color: '#D9C25B' },
+  7: { zh: '瘟疫', en: 'Plague', elemSprite: 'ElemPlague', dmgSprite: 'DmgTypePlague', color: '#B87FD6' },
+  9: { zh: '物理', en: 'Physical', elemSprite: 'ElemPhysical', dmgSprite: 'DmgTypeSlash', color: '#CBC3B6' },
+});
+
+export function damageSchoolInfo(school) {
+  return DAMAGE_SCHOOL_INFO[Number(school)] || DAMAGE_SCHOOL_INFO[9];
+}
+
+export function forgeRarityLabel(rarity) {
+  const r = Number(rarity);
+  if (r === 1) return _lang === 'en' ? 'Magical' : '魔法';
+  if (r === 2) return _lang === 'en' ? 'Plagued' : '瘟疫';
+  if (r === 3) return _lang === 'en' ? 'Unique' : '独特';
+  return _lang === 'en' ? 'Common' : '普通';
+}
+
+export const GEM_FAMILY_LABELS = Object.freeze({
+  Amethyst: ['紫水晶', 'Amethyst'],
+  BlackPearl: ['黑珍珠', 'Black Pearl'],
+  BloodStone: ['血石', 'Bloodstone'],
+  Diamond: ['钻石', 'Diamond'],
+  Dianite: ['蓝玉', 'Dianite'],
+  Emerald: ['翡翠', 'Emerald'],
+  Fang: ['兽牙', 'Fang'],
+  Feather: ['羽毛', 'Feather'],
+  Granite: ['花岗石', 'Granite'],
+  Jade: ['玉石', 'Jade'],
+  Jewel: ['宝石', 'Jewel'],
+  Marble: ['大理石', 'Marble'],
+  Meteorite: ['陨石', 'Meteorite'],
+  MoonStone: ['月光石', 'Moonstone'],
+  Quartz: ['石英', 'Quartz'],
+  Ruby: ['红宝石', 'Ruby'],
+  Sapphire: ['蓝宝石', 'Sapphire'],
+  ShieldEmblem: ['盾徽', 'Shield Emblem'],
+  Skull: ['头骨', 'Skull'],
+  Spike: ['金属钉', 'Spike'],
+  Topaz: ['黄玉', 'Topaz'],
+});
+
+export function gemFamilyName(familyKey, memberNamesZh = []) {
+  const key = String(familyKey || '').trim();
+  const pair = GEM_FAMILY_LABELS[key];
+  if (pair) return _lang === 'en' ? pair[1] : pair[0];
+  if (_lang === 'en') return key || 'Gem';
+  if (Array.isArray(memberNamesZh)) {
+    for (const raw of memberNamesZh) {
+      const s = String(raw || '').trim();
+      if (!s) continue;
+      const cleaned = s
+        .replace(/^(纯净|澄净|无瑕|完美|纯洁|精致|杂色|碎裂|小颗|小片)\s*/u, '')
+        .replace(/(碎片|[（(][小中大][）)])\s*$/u, '')
+        .trim();
+      if (cleaned) return cleaned;
+    }
+  }
+  return key || '宝石';
+}

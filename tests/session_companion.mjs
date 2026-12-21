@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { TrainerApiClient, itemTarget } from '../web/shared/api.js';
+import { TrainerApiClient, canEditRealm, itemTarget } from '../web/shared/api.js';
 import { normalizeVersion, compareSemVer, evaluateVersionCompatibility } from '../web/shared/version.js';
 
 const api = new TrainerApiClient({ pin: '' });
@@ -223,6 +223,13 @@ for (const invalid of [
   await assert.rejects(offline.savePreset({ nameEn: 'Rejected', ...invalid }), { status: 400 });
 }
 assert.equal(sent.length, count);
+// AccessMode endpoint is allowed even while read-only, and canEditRealm honors riskModeActive.
+assert.equal(canEditRealm({ inWorld: true, writeAllowed: true, realmWriteAllowed: true, coopAvailable: true }), false);
+assert.equal(canEditRealm({ inWorld: true, writeAllowed: true, realmWriteAllowed: true, coopAvailable: true, riskModeActive: true }), true);
+offline._handleSnapshot({ worldRevision: 15, writeAllowed: false, realmWriteAllowed: false, inWorld: true, readOnlyForced: true });
+await offline.setAccessMode('risk', true);
+assert.equal(sent.at(-1).path, '/api/access-mode');
+assert.deepEqual(sent.at(-1).body, { mode: 'risk', acknowledgeRisk: true });
 await offline.savePreset({ nameEn: 'Valid', itemGuid: '1803458902118588703', rarity: 0,
   affixes: [{ guid: '2322257165694503480', level: '3', exalt: 0 }, { guid: 34, exalt: 2, exaltStacks: 2 }] });
 assert.deepEqual(sent.at(-1).body, { nameEn: 'Valid', itemGuid: '1803458902118588703', rarity: 0,

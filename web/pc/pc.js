@@ -136,6 +136,8 @@ function rarityBgSprite(rarity) {
 const I18N_DICT = {
   pinBtn: ['PIN', 'PIN'],
   mobileLink: ['手机版', 'Mobile'],
+  forgeStudioBtn: ['定制工坊', 'Gear Forge'],
+  forgeStudioTabBtn: ['装备定制工坊 (原版UI)', 'Gear Forge Studio'],
   cmdTrigger: ['快速指令…', 'Commands…'],
   cmdPlaceholder: ['输入功能、低语、芬利点位、天气、预设或开关…', 'Search actions, whispers, Finley, weather, presets…'],
   cmdHintNav: ['↑↓ 选择', '↑↓ Move'],
@@ -322,6 +324,15 @@ const I18N_DICT = {
   reconnect: ['重新连接', 'Reconnect'],
   exportLog,
   pinDialogTitle: ['输入访问 PIN', 'Enter Access PIN'],
+  modeReadonly: ['只读（禁止所有写入）', 'Read-Only (Block all writes)'],
+  modeRisk: ['风险（允许全部操作 · 风险自负）', 'Risk (Allow all actions · At your own risk)'],
+  modeDefault: ['恢复默认（自动检测）', 'Auto Detect (Default)'],
+  riskConfirmTitle: ['启用风险模式？', 'Enable Risk Mode?'],
+  riskConfirmDesc: [
+    '风险模式将解除联机/未确认会话的写入限制，允许全部修改操作（含世界时间、天气、F7 免费升级/附魔/建造、额外开关、场景机关与一键配装等）。可能导致联机不同步、回滚、掉线、崩溃或存档异常，所有风险均由玩家自行承担。重启修改器后自动恢复默认。',
+    'Risk Mode overrides co-op and unverified session write locks, unlocking all actions (including time, weather, F7 free upgrades/Danos, extra toggles, world shortcuts, and loadouts). This may cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Resets on trainer restart.',
+  ],
+  riskConfirmBtn: ['风险自负并启用', 'Assume Risk & Enable'],
   pinDialogDesc: [
     '请输入电脑端修改器显示的 4–8 位 LAN 访问 PIN（若电脑端未设置 PIN 可留空）。',
     'Enter the 4–8 char LAN PIN shown on the desktop trainer (leave empty if disabled).',
@@ -413,10 +424,102 @@ const mapImages = {
   bg: null,
   finleyPin: null,
   finleyPortraitPin: null,
+  whisperSwirl: null,
   whisperOn: null,
   whisperOff: null,
   plague: null,
 };
+
+const whisperTintedCache = new Map();
+const WHISPER_COLORS = {
+  fastTravel: '#F6DF1E',
+  activated: '#FAF8F2',
+  locked: '#78726A',
+};
+
+function getTintedWhisperSprite(variant) {
+  const img = mapImages.whisperSwirl;
+  if (!img || !img.complete || img.naturalWidth <= 0) return null;
+  if (whisperTintedCache.has(variant)) return whisperTintedCache.get(variant);
+  const color = WHISPER_COLORS[variant] || WHISPER_COLORS.locked;
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  const cx = c.getContext('2d');
+  if (!cx) return null;
+  cx.drawImage(img, 0, 0);
+  cx.globalCompositeOperation = 'multiply';
+  cx.fillStyle = color;
+  cx.fillRect(0, 0, c.width, c.height);
+  cx.globalCompositeOperation = 'destination-in';
+  cx.drawImage(img, 0, 0);
+  cx.globalCompositeOperation = 'source-over';
+  whisperTintedCache.set(variant, c);
+  return c;
+}
+
+function getWhisperStateMap(snapshot) {
+  const m = new Map();
+  if (Array.isArray(snapshot?.whispers)) {
+    for (const lw of snapshot.whispers) m.set(Number(lw.catalogIndex), lw);
+  }
+  return m;
+}
+
+function resolveNearestFastTravelWhisper(spot, snapshot) {
+  const res = { whisper: null, live: null, distance: 0, fastTravelVerified: false, noneFastTravelUnlocked: false };
+  if (!spot) return res;
+  const wCat = Array.isArray(api.whisperCatalog?.whispers) ? api.whisperCatalog.whispers : [];
+  if (!wCat.length) return res;
+  const wLive = getWhisperStateMap(snapshot);
+  let liveKnown = false;
+  for (const lw of wLive.values()) {
+    if (lw.unlockStateKnown) { liveKnown = true; break; }
+  }
+  if (!liveKnown) {
+    if (spot.nearestWhisperId) {
+      const fb = wCat.find((w) => Number(w.id) === Number(spot.nearestWhisperId));
+      if (fb) {
+        res.whisper = fb;
+        res.live = wLive.get(Number(fb.catalogIndex)) || null;
+        const bothSurf = !spot.isUnderground && !spot.isInterior && !fb.isUnderground && !fb.isInterior;
+        const bothUg = spot.isUnderground && spot.isInterior && fb.isUnderground && fb.isInterior;
+        if (bothSurf || bothUg) res.distance = Math.hypot(spot.x - fb.x, spot.z - fb.z);
+      }
+    }
+    return res;
+  }
+  const isFT = (wp) => Boolean(wLive.get(Number(wp.catalogIndex))?.fastTravelUnlocked);
+  const pickBest = (pred, ax, az) => {
+    let best = null;
+    let bestD = Infinity;
+    for (const wp of wCat) {
+      if (!isFT(wp) || !pred(wp)) continue;
+      const d = Math.hypot(wp.x - ax, wp.z - az);
+      if (d < bestD) { bestD = d; best = wp; }
+    }
+    return best ? { wp: best, d: bestD } : null;
+  };
+  const isSurfaceW = (wp) => !wp.isUnderground && !wp.isInterior && isOnSurfaceMap(wp.mapU, wp.mapV);
+  if (spot.isUnderground && spot.isInterior) {
+    const ug = pickBest((wp) => wp.isUnderground && wp.isInterior, spot.x, spot.z);
+    if (ug) return { whisper: ug.wp, live: wLive.get(Number(ug.wp.catalogIndex)) || null, distance: ug.d, fastTravelVerified: true, noneFastTravelUnlocked: false };
+    const sac = pickBest(isSurfaceW, 225.59, 150.72);
+    if (sac) return { whisper: sac.wp, live: wLive.get(Number(sac.wp.catalogIndex)) || null, distance: 0, fastTravelVerified: true, noneFastTravelUnlocked: false };
+  } else if (spot.isInterior && !spot.isUnderground) {
+    const ent = spot.nearestWhisperId ? wCat.find((w) => Number(w.id) === Number(spot.nearestWhisperId)) : null;
+    const ax = ent ? ent.x : spot.x;
+    const az = ent ? ent.z : spot.z;
+    const sf = pickBest(isSurfaceW, ax, az);
+    if (sf) return { whisper: sf.wp, live: wLive.get(Number(sf.wp.catalogIndex)) || null, distance: 0, fastTravelVerified: true, noneFastTravelUnlocked: false };
+  } else {
+    const sf = pickBest(isSurfaceW, spot.x, spot.z);
+    if (sf) return { whisper: sf.wp, live: wLive.get(Number(sf.wp.catalogIndex)) || null, distance: sf.d, fastTravelVerified: true, noneFastTravelUnlocked: false };
+  }
+  const any = pickBest(() => true, spot.x, spot.z);
+  if (any) return { whisper: any.wp, live: wLive.get(Number(any.wp.catalogIndex)) || null, distance: 0, fastTravelVerified: true, noneFastTravelUnlocked: false };
+  return { whisper: null, live: null, distance: 0, fastTravelVerified: true, noneFastTravelUnlocked: true };
+}
 
 function loadImageCached(key, url) {
   if (!url) return;
@@ -427,6 +530,7 @@ function loadImageCached(key, url) {
   img.src = url;
   img.onload = () => {
     mapImages[key] = img;
+    if (key === 'whisperSwirl') whisperTintedCache.clear();
     if (state.activeTab === 'finley') drawIsolaMap(performance.now());
   };
   mapImages[key] = img;
@@ -497,9 +601,17 @@ function hydrateSprites() {
   loadImageCached('playerArrow', spriteUrl('MapPlayerArrow'));
   loadImageCached('finleyPin', spriteUrl('FinleyMapPin'));
   loadImageCached('finleyPortraitPin', spriteUrl('FinleyPortraitPin'));
+  loadImageCached('whisperSwirl', spriteUrl('IconWhisperSwirl'));
   loadImageCached('whisperOn', spriteUrl('WhisperUnlockedIcon'));
   loadImageCached('whisperOff', spriteUrl('WhisperLockedIcon'));
   loadImageCached('plague', spriteUrl('PlagueZoneIcon'));
+  const swirlUrl = spriteUrl('IconWhisperSwirl');
+  if (swirlUrl) {
+    for (const chip of document.querySelectorAll('.whisper-swirl-chip')) {
+      chip.style.maskImage = `url("${swirlUrl}")`;
+      chip.style.webkitMaskImage = `url("${swirlUrl}")`;
+    }
+  }
 
   renderBagCategoryBar();
   renderTimeAndWeatherChips();
@@ -535,6 +647,8 @@ function applyStaticI18n() {
   for (const id of ['linkGithub', 'linkGithub2']) { const a = $(id); if (a) a.href = GITHUB_URL; }
   for (const id of ['linkQuarkTrainer', 'linkQuark2']) { const a = $(id); if (a) a.href = QUARK_TRAINER_URL; }
   const qzh = $('linkQuarkZh'); if (qzh) qzh.href = QUARK_ZH_URL;
+  const pinSuffix = api.getPin() ? `?pin=${encodeURIComponent(api.getPin())}` : '';
+  for (const id of ['linkForgeTop', 'linkForgeTab3']) { const a = $(id); if (a) a.href = `/forge${pinSuffix}`; }
 
   populateSelectOptions();
   renderBagCategoryBar();
@@ -600,6 +714,26 @@ function getSelectedBagItem() {
 }
 
 // ---- Connection Pill ----
+function syncAccessModeMenuState(s) {
+  const mode = s?.accessMode || (s?.riskModeActive ? 'risk' : s?.readOnlyForced ? 'readonly' : 'default');
+  const isDefaultReadOnlyWorld = mode === 'default' && !!(s?.inWorld && !s?.writeAllowed);
+  const checkReadonly = mode === 'readonly' || isDefaultReadOnlyWorld;
+  const checkRisk = mode === 'risk' || !!s?.riskModeActive;
+  const showDefault = mode !== 'default' || !isDefaultReadOnlyWorld;
+
+  const btnRo = $('menuModeReadonly');
+  const btnRisk = $('menuModeRisk');
+  const btnDef = $('menuModeDefault');
+  const sep = $('menuModeSep');
+  if (btnRo) btnRo.setAttribute('aria-checked', checkReadonly ? 'true' : 'false');
+  if (btnRisk) btnRisk.setAttribute('aria-checked', checkRisk ? 'true' : 'false');
+  if (btnDef) {
+    btnDef.hidden = !showDefault;
+    btnDef.setAttribute('aria-checked', mode === 'default' ? 'true' : 'false');
+  }
+  if (sep) sep.hidden = !showDefault;
+}
+
 function renderConnectionPill() {
   const pill = $('connPill');
   const label = $('connLabel');
@@ -611,6 +745,8 @@ function renderConnectionPill() {
   if (demoBadge) {
     demoBadge.hidden = !(s?.demoMode || state.info?.demoMode);
   }
+
+  syncAccessModeMenuState(s);
 
   pill.className = 'conn-pill';
   const tags = [];
@@ -629,25 +765,40 @@ function renderConnectionPill() {
     meta.textContent = tags.join(' ');
     return;
   }
+  if (s.riskModeActive) {
+    pill.classList.add('conn-risk');
+  } else if (s.readOnlyForced) {
+    pill.classList.add('conn-readonly');
+  }
   if (s.connected && s.inWorld) {
-    pill.classList.add(s.demoMode || s.writeAllowed || s.coopAvailable ? 'conn-online' : 'conn-waiting');
-    label.textContent = s.demoMode
-      ? t('演示模式', 'Demo Live')
-      : s.coopAvailable
-        ? t('实验性联机', 'Experimental co-op') + ' · P' + s.localPlayer
-        : s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
-    if (!s.demoMode && !s.writeAllowed && s.statusMessage) tags.unshift(s.statusMessage);
-    if (s.coopAvailable) tags.unshift(s.rosterPending ? t('成员变化中', 'Updating roster') : s.playerCount + t(' 人', ' active'));
+    if (s.riskModeActive) {
+      label.textContent = s.demoMode ? t('[演示] 风险 · 允许全部', '[DEMO] Risk · All') : t('风险 · 允许全部', 'Risk · Allow All');
+    } else if (s.readOnlyForced) {
+      label.textContent = s.demoMode ? t('[演示] 只读模式', '[DEMO] Read-Only') : t('只读模式', 'Read-Only');
+    } else {
+      pill.classList.add(s.demoMode || s.writeAllowed || s.coopAvailable ? 'conn-online' : 'conn-waiting');
+      label.textContent = s.demoMode
+        ? t('演示模式', 'Demo Live')
+        : s.coopAvailable
+          ? t('实验性联机', 'Experimental co-op') + ' · P' + s.localPlayer
+          : s.writeAllowed ? t('单人', 'Solo') : t('只读', 'Read only');
+    }
+    if (!s.demoMode && !s.writeAllowed && !s.readOnlyForced && s.statusMessage) tags.unshift(s.statusMessage);
+    if (s.coopAvailable && !s.riskModeActive && !s.readOnlyForced) tags.unshift(s.rosterPending ? t('成员变化中', 'Updating roster') : s.playerCount + t(' 人', ' active'));
     else if (s.pid) tags.unshift(`PID ${s.pid}`);
     if (s.hasVerifiedFrame && s.hasPredictedFrame) tags.push('V+P');
     else if (s.hasVerifiedFrame) tags.push('V');
   } else if (s.connected) {
-    pill.classList.add('conn-waiting');
+    if (!s.riskModeActive && !s.readOnlyForced) pill.classList.add('conn-waiting');
     label.textContent = t('等待进入世界', 'Waiting World');
+    if (s.riskModeActive) tags.unshift(t('风险', 'Risk'));
+    else if (s.readOnlyForced) tags.unshift(t('只读', 'Read-Only'));
     if (s.pid) tags.unshift(`PID ${s.pid}`);
   } else {
-    pill.classList.add('conn-waiting');
+    if (!s.riskModeActive && !s.readOnlyForced) pill.classList.add('conn-waiting');
     label.textContent = t('等待游戏启动', 'Waiting Game');
+    if (s.riskModeActive) tags.unshift(t('风险', 'Risk'));
+    else if (s.readOnlyForced) tags.unshift(t('只读', 'Read-Only'));
   }
   meta.textContent = tags.join(' · ');
 
@@ -1192,6 +1343,63 @@ function renderFinleyAndWorld() {
     ? t('本地 07:00 推算', 'Local 07:00 est.')
     : t('王国时钟 07:00', 'Realm reset 07:00');
 
+  // Nearest fast-travel Whisper pill
+  const nwPill = $('finleyNearestWhisperPill');
+  const nwText = $('finleyNearestWhisperText');
+  if (nwPill && nwText) {
+    const nwDot = nwPill.querySelector('.whisper-swirl-chip');
+    const swirlUrl = spriteUrl('IconWhisperSwirl');
+    if (nwDot && swirlUrl) {
+      nwDot.style.maskImage = `url("${swirlUrl}")`;
+      nwDot.style.webkitMaskImage = `url("${swirlUrl}")`;
+    }
+    if (activeSpot) {
+      const nearest = resolveNearestFastTravelWhisper(activeSpot, s);
+      if (nearest.whisper) {
+        const nw = nearest.whisper;
+        const name = getLang() === 'en' ? nw.nameEn : nw.nameZh;
+        const sameSurf = !activeSpot.isUnderground && !activeSpot.isInterior && !nw.isUnderground && !nw.isInterior;
+        const sameUg = activeSpot.isUnderground && activeSpot.isInterior && nw.isUnderground && nw.isInterior;
+        let label = nearest.fastTravelVerified
+          ? t(`最近可快传低语：${name}`, `Nearest Fast-Travel: ${name}`)
+          : t(`最近低语：${name}`, `Nearest Whisper: ${name}`);
+        if ((sameSurf || sameUg) && nearest.distance > 0) {
+          const wb = compassBearing(activeSpot.x - nw.x, activeSpot.z - nw.z);
+          label += ` · ${Math.round(nearest.distance)}m ${wb.label}`;
+        }
+        nwText.textContent = label;
+        nwPill.classList.toggle('is-fallback', !nearest.fastTravelVerified);
+        if (nwDot) nwDot.className = `whisper-swirl-chip ${nearest.fastTravelVerified ? 'is-ft' : 'is-activated'}`;
+        nwPill.onclick = () => {
+          openMapDetail({ type: 'whisper', data: nw, live: nearest.live });
+          if (!nw.isUnderground && !nw.isInterior && isOnSurfaceMap(nw.mapU, nw.mapV)) {
+            setPcMapFollowHero(false);
+            const m = getPcMapSize();
+            if (m) {
+              state.mapZoom = Math.max(state.mapZoom, 1.8);
+              const drawn = Math.max(m.w, m.h) * state.mapZoom;
+              state.mapPanX = (0.5 - nw.mapU) * drawn;
+              state.mapPanY = (0.5 - nw.mapV) * drawn;
+              clampPcMapPan(m.w, m.h);
+              drawIsolaMap(performance.now());
+            }
+          }
+        };
+        nwPill.hidden = false;
+      } else if (nearest.noneFastTravelUnlocked) {
+        nwText.textContent = t('暂无已解锁快速传送的低语', 'No fast-travel Whisper unlocked');
+        nwPill.classList.add('is-fallback');
+        if (nwDot) nwDot.className = 'whisper-swirl-chip is-locked';
+        nwPill.onclick = null;
+        nwPill.hidden = false;
+      } else {
+        nwPill.hidden = true;
+      }
+    } else {
+      nwPill.hidden = true;
+    }
+  }
+
   updateFinleyCountdownVisual();
 
   const btnRestock = $('btnFinleyRestock');
@@ -1352,9 +1560,12 @@ function renderMapInsetChips() {
   for (const w of wCat) {
     if (w.isUnderground || w.isInterior || !isOnSurfaceMap(w.mapU, w.mapV)) {
       const live = wLive.get(Number(w.catalogIndex));
+      const ft = Boolean(live?.fastTravelUnlocked);
+      const act = Boolean(live?.unlocked);
+      const stCls = ft ? ' is-fast-travel' : (act ? ' is-activated' : '');
       chips.push(el('button', {
         type: 'button',
-        className: `inset-chip${live?.unlocked ? ' is-unlocked' : ''}`,
+        className: `inset-chip${stCls}`,
         textContent: getLang() === 'en' ? w.nameEn : w.nameZh,
         onclick: () => openMapDetail({ type: 'whisper', data: w, live }),
       }));
@@ -1374,7 +1585,19 @@ function openMapDetail(pin) {
   $('mapDetailTitle').textContent = isFin
     ? `${t('芬利', 'Finley')} · ${getLang() === 'en' ? d.nameEn : d.nameZh}`
     : `${t('低语', 'Whisper')} · ${getLang() === 'en' ? d.nameEn : d.nameZh}`;
-  $('mapDetailMeta').textContent = `${getLang() === 'en' ? (d.regionEn || '') : (d.regionZh || '')}${d.isUnderground ? ' · ' + t('地下', 'Underground') : ''}${d.isInterior ? ' · ' + t('室内', 'Interior') : ''}`;
+  let metaText = `${getLang() === 'en' ? (d.regionEn || '') : (d.regionZh || '')}${d.isUnderground ? ' · ' + t('地下', 'Underground') : ''}${d.isInterior ? ' · ' + t('室内', 'Interior') : ''}`;
+  if (!isFin) {
+    const live = pin.live;
+    metaText += ' · ' + (live?.fastTravelUnlocked ? t('已解锁快速传送', 'Fast Travel Unlocked')
+      : live?.unlocked ? t('已激活 · 未解锁快传', 'Activated · No Fast Travel')
+      : t('未激活', 'Unactivated'));
+  } else {
+    const nearest = resolveNearestFastTravelWhisper(d, state.snapshot);
+    if (nearest.whisper) {
+      metaText += ' · ' + t('最近快传: ', 'Nearest FT: ') + (getLang() === 'en' ? nearest.whisper.nameEn : nearest.whisper.nameZh);
+    }
+  }
+  $('mapDetailMeta').textContent = metaText;
   $('mapDetailCoords').textContent = `X ${Number(d.x || 0).toFixed(1)} · Y ${Number(d.y || 0).toFixed(1)} · Z ${Number(d.z || 0).toFixed(1)}`;
   const actions = $('mapDetailActions');
   clearEl(actions);
@@ -1689,41 +1912,82 @@ function drawIsolaMap(now) {
 
   const hits = [];
 
-  // Surface Whispers
+  // Dashed golden route line from active Finley spot to its nearest fast-travel-unlocked Whisper
+  if (state.mapLayers.finley) {
+    const fSpots = Array.isArray(api.finleyCatalog?.spots) ? api.finleyCatalog.spots : [];
+    const activeFin = fSpots.find((sp) => isCurrentFinleySpot(state.snapshot, sp));
+    if (activeFin && activeFin.kind !== 'sacrament_sign' && !activeFin.isUnderground && !activeFin.isInterior && isOnSurfaceMap(activeFin.mapU, activeFin.mapV)) {
+      const nearest = resolveNearestFastTravelWhisper(activeFin, state.snapshot);
+      const nw = nearest.whisper;
+      if (nw && !nw.isUnderground && !nw.isInterior && isOnSurfaceMap(nw.mapU, nw.mapV)) {
+        const pF = toXY(activeFin.mapU, activeFin.mapV);
+        const pW = toXY(nw.mapU, nw.mapV);
+        ctx.save();
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = 'rgba(246, 223, 30, 0.88)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(pF.sx, pF.sy);
+        ctx.lineTo(pW.sx, pW.sy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#F6DF1E';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(pW.sx, pW.sy, 13, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // Surface Whispers (official CerimWhispersMapIcon swirl: Yellow FT / White Activated / Grey Locked)
   if (state.mapLayers.whispers) {
     const wCat = Array.isArray(api.whisperCatalog?.whispers) ? api.whisperCatalog.whispers : [];
-    const wLive = new Map();
-    if (Array.isArray(state.snapshot?.whispers)) {
-      for (const lw of state.snapshot.whispers) wLive.set(Number(lw.catalogIndex), lw);
-    }
+    const wLive = getWhisperStateMap(state.snapshot);
     for (const wp of wCat) {
       if (wp.isUnderground || wp.isInterior || !isOnSurfaceMap(wp.mapU, wp.mapV)) continue;
       const { sx, sy } = toXY(wp.mapU, wp.mapV);
       const live = wLive.get(Number(wp.catalogIndex));
-      const unlocked = Boolean(live?.unlocked);
+      const activated = Boolean(live?.unlocked);
+      const ftUnlocked = Boolean(live?.fastTravelUnlocked);
+      const variant = ftUnlocked ? 'fastTravel' : (activated ? 'activated' : 'locked');
       const isHover = state.mapHoveredPin?.type === 'whisper' && state.mapHoveredPin?.data?.catalogIndex === wp.catalogIndex;
-      const rad = isHover ? 9 : 6.5;
+      const iconSz = (ftUnlocked ? 20 : (activated ? 18 : 15)) + (isHover ? 4 : 0);
 
-      if (unlocked) {
-        ctx.fillStyle = 'rgba(118, 231, 206, 0.25)';
+      if (ftUnlocked) {
+        ctx.fillStyle = 'rgba(246, 223, 30, 0.22)';
         ctx.beginPath();
-        ctx.arc(sx, sy, rad + 4, 0, Math.PI * 2);
+        ctx.arc(sx, sy, iconSz * 0.62, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (activated) {
+        ctx.fillStyle = 'rgba(250, 248, 242, 0.14)';
+        ctx.beginPath();
+        ctx.arc(sx, sy, iconSz * 0.56, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.fillStyle = unlocked ? '#76e7ce' : '#736a5f';
-      ctx.strokeStyle = unlocked ? '#0e2420' : '#181512';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(sx, sy, rad, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      const sprite = getTintedWhisperSprite(variant);
+      if (sprite) {
+        ctx.save();
+        ctx.globalAlpha = ftUnlocked ? 1 : (activated ? 0.94 : 0.55);
+        ctx.drawImage(sprite, sx - iconSz / 2, sy - iconSz / 2, iconSz, iconSz);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = WHISPER_COLORS[variant];
+        ctx.strokeStyle = '#12100e';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(sx, sy, isHover ? 8 : 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
       if (isHover) {
-        ctx.fillStyle = '#e8e0d2';
+        ctx.fillStyle = ftUnlocked ? '#F6DF1E' : (activated ? '#FAF8F2' : '#B8B0A6');
         ctx.font = 'bold 11px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(getLang() === 'en' ? wp.nameEn : wp.nameZh, sx, sy - 12);
+        ctx.fillText(getLang() === 'en' ? wp.nameEn : wp.nameZh, sx, sy - iconSz / 2 - 4);
       }
-      hits.push({ type: 'whisper', sx, sy, r: 11, data: wp, live });
+      hits.push({ type: 'whisper', sx, sy, r: 13, data: wp, live });
     }
   }
 
@@ -3150,6 +3414,161 @@ function bindEvents() {
     applyStaticI18n();
     api.setServerLang(next).catch(() => {});
   });
+
+  // Access mode switcher menu & risk confirmation modal
+  {
+    const trigger = $('connPill');
+    const menu = $('accessModeMenu');
+    const group = menu?.querySelector('[focusgroup~="menu"]');
+    const riskDlg = $('riskConfirmDialog');
+    let enterOnOpen = false;
+    let pointerOpened = false;
+
+    const closeModeMenu = (restoreFocus = false) => {
+      if (!menu) return;
+      if (typeof menu.hidePopover === 'function') {
+        try { menu.hidePopover(); } catch { /* ignore */ }
+      } else {
+        menu.hidden = true;
+        trigger?.setAttribute('aria-expanded', 'false');
+      }
+      if (restoreFocus && trigger) trigger.focus({ preventScroll: true });
+    };
+
+    const positionMenuFallback = () => {
+      if (!menu || !trigger) return;
+      if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('position-area', 'block-end')) return;
+      const tr = trigger.getBoundingClientRect();
+      const mr = menu.getBoundingClientRect();
+      const mw = mr.width || 256;
+      const left = Math.max(8, Math.min(window.innerWidth - mw - 8, tr.right - mw));
+      const top = Math.max(8, tr.bottom + 6);
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    };
+
+    const applyMode = async (mode, acknowledgeRisk = false) => {
+      try {
+        await api.setAccessMode(mode, acknowledgeRisk);
+        const msg = mode === 'readonly'
+          ? t('已切换为只读模式（已禁止所有写入）', 'Switched to Read-Only mode (all writes blocked)')
+          : mode === 'risk'
+            ? t('已切换为风险模式（允许全部操作 · 风险自负）', 'Switched to Risk Mode (all actions unlocked · at your own risk)')
+            : t('已恢复默认自动检测模式', 'Restored default auto-detect mode');
+        showToast(msg, mode !== 'risk');
+      } catch (err) {
+        showToast(err?.message || t('模式切换失败', 'Failed to switch mode'), false);
+      }
+    };
+
+    const requestMode = (mode) => {
+      if (mode === 'risk' && state.snapshot?.accessMode !== 'risk' && !state.snapshot?.riskModeActive) {
+        if (riskDlg && typeof riskDlg.showModal === 'function') {
+          riskDlg.returnValue = '';
+          riskDlg.showModal();
+          return;
+        }
+        if (!window.confirm(I18N.riskConfirmDesc[getLang() === 'en' ? 1 : 0])) return;
+        applyMode('risk', true);
+        return;
+      }
+      applyMode(mode, false);
+    };
+
+    if (riskDlg) {
+      riskDlg.addEventListener('close', () => {
+        const result = riskDlg.returnValue;
+        riskDlg.returnValue = '';
+        if (result === 'confirm') applyMode('risk', true);
+      });
+    }
+
+    if (trigger && menu && group) {
+      const supportsCommand = typeof HTMLButtonElement !== 'undefined' && 'commandForElement' in HTMLButtonElement.prototype;
+      const supportsPopover = typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
+      if (!supportsCommand && supportsPopover) {
+        trigger.removeAttribute('commandfor');
+        trigger.removeAttribute('command');
+        trigger.setAttribute('popovertarget', 'accessModeMenu');
+      }
+      if (!('focusGroup' in HTMLElement.prototype)) {
+        group.setAttribute('role', 'menu');
+        group.addEventListener('keydown', (event) => {
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+          const items = [...group.querySelectorAll('button')].filter((b) => !b.hidden && !b.disabled);
+          if (!items.length) return;
+          const idx = items.indexOf(document.activeElement);
+          const next = event.key === 'Home' ? 0
+            : event.key === 'End' ? items.length - 1
+              : (idx + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+          event.preventDefault();
+          event.stopPropagation();
+          items[next].focus({ preventScroll: true });
+        }, true);
+      }
+
+      trigger.addEventListener('pointerdown', () => { pointerOpened = true; });
+      trigger.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+          pointerOpened = false;
+          enterOnOpen = true;
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (supportsPopover && menu.matches(':popover-open')) {
+              const first = [...group.querySelectorAll('button')].find((b) => !b.hidden && !b.disabled);
+              first?.focus({ preventScroll: true });
+            } else {
+              trigger.click();
+            }
+          }
+        }
+      });
+
+      if (supportsPopover) {
+        menu.addEventListener('toggle', (e) => {
+          const open = e.newState === 'open';
+          trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+          if (open) {
+            positionMenuFallback();
+            if (enterOnOpen && !pointerOpened) {
+              const first = [...group.querySelectorAll('button')].find((b) => !b.hidden && !b.disabled);
+              first?.focus({ preventScroll: true });
+            }
+            enterOnOpen = false;
+          } else {
+            pointerOpened = false;
+          }
+        });
+      } else {
+        menu.hidden = true;
+        trigger.addEventListener('click', () => {
+          menu.hidden = !menu.hidden;
+          trigger.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true');
+          if (!menu.hidden) positionMenuFallback();
+        });
+      }
+
+      group.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeModeMenu(true);
+        } else if (e.key === 'Tab') {
+          closeModeMenu(false);
+        }
+      });
+
+      for (const btn of group.querySelectorAll('button[data-access-mode]')) {
+        btn.addEventListener('pointermove', () => {
+          if (document.activeElement !== btn) btn.focus({ preventScroll: true });
+        });
+        btn.addEventListener('click', () => {
+          const mode = btn.dataset.accessMode;
+          closeModeMenu(false);
+          requestMode(mode);
+        });
+      }
+    }
+  }
 
   // Main tabs
   for (const btn of document.querySelectorAll('.tab-bar .tab-btn')) {

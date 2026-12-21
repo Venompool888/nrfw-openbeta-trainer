@@ -19,6 +19,8 @@
 #include "scribe_recipe_catalog.hpp"
 #include "shortcut_catalog.hpp"
 #include "trainer_api.hpp"
+#include "whisper_catalog.hpp"
+#include "whisper_routing.hpp"
 #include <bit>
 #include "upgrade_guard.hpp"
 #include "updater_api.hpp"
@@ -729,6 +731,7 @@ struct ComponentIds {
     // Optional Wave 2 telemetry / QoL components (never gate AllCoreValid())
     int32_t poise = -1;
     int32_t activityAttachments = -1;
+    int32_t cerimWhisperInstanceData = -1;
 
     void Reset() noexcept {
         *this = {};
@@ -4236,6 +4239,9 @@ struct TrainerCommand {
         TransformBagItem,
         EditBagItemStats,
         SetBagItemAffixes,
+        SetBagItemRunes,
+        SetBagItemGems,
+        CustomizeGear,
         ForgeGodRoll,
         GiveItem,
         SetGold,
@@ -4273,6 +4279,9 @@ struct TrainerCommand {
     TransformItemRequest transformReq{};
     EditItemStatsRequest statsReq{};
     EditItemAffixesRequest affixesReq{};
+    EditItemRunesRequest runesReq{};
+    EditItemGemsRequest gemsReq{};
+    CustomizeGearRequest customizeReq{};
     GiveItemRequest giveReq{};
     LoadoutPreset loadoutReq{};
 
@@ -4300,7 +4309,12 @@ struct TrainerEngine::Impl {
         const FinleySpotEntry* spot = nullptr; // static catalog, never a game pointer
     } finleyLocation{};
     ULONGLONG nextFinleyReadMs = 0;
+    SharedWhisperList cachedWhispers;
+    uint64_t cachedWhispersRev = 0;
+    ULONGLONG nextWhispersReadMs = 0;
+    std::atomic<bool> forceWhispersRefresh{false};
     WorldAccess activeAccess = WorldAccess::Unavailable;
+    AccessMode activeAccessMode = AccessMode::Default;
     bool writeInvalidated = false; // sticky until the worker has discarded the entire batch
 
     std::atomic<bool> running{false};
@@ -4311,10 +4325,28 @@ struct TrainerEngine::Impl {
     std::atomic<bool> manualShortcutRefresh{false};
     std::atomic<bool> shortcutsRefreshing{false};
     std::atomic<bool> englishUi{false};
+    std::atomic<uint8_t> accessMode{static_cast<uint8_t>(AccessMode::Default)};
     std::atomic<bool> demoMode{false};
     ULONGLONG demoStartMs = 0;
     bool demoInitialized = false;
     LiveSnapshot demoSnap{};
+
+    struct PendingGrantForge {
+        bool active = false;
+        uint64_t worldRevision = 0;
+        int64_t targetGuid = 0;
+        ULONGLONG deadlineMs = 0;
+        std::vector<uint64_t> existingRefs;
+        CustomizeGearRequest req{};
+        void Clear() {
+            active = false;
+            worldRevision = 0;
+            targetGuid = 0;
+            deadlineMs = 0;
+            existingRefs.clear();
+            req = {};
+        }
+    } pendingGrantForge{};
 
     bool IsEnglish() const noexcept { return englishUi.load(); }
     const wchar_t* Tr(const wchar_t* zh, const wchar_t* en) const noexcept {
@@ -4391,6 +4423,12 @@ struct TrainerEngine::Impl {
     uint16_t offEquipRightHandDyn = static_cast<uint16_t>(kOffEquipCurrentRightHand);
     int32_t offAttrCoresDyn = 0;
     uint16_t offClassTraitsDyn = static_cast<uint16_t>(kOffClassTraits);
+    uint16_t offRealmPrimeStatesDyn = static_cast<uint16_t>(kOffRealmPrimeStates);
+    uint16_t offRealmSerializedStaticDataDyn = 0xF8;
+    uint16_t offFrameStreamingSystemDyn = 0x228;
+    uint16_t offStreamingLinkedLookupDyn = 0x58;
+    uint16_t offWhisperCompUnlockedFeaturesDyn = 0x14;
+    uint16_t offWhisperPersistUnlockedFeaturesDyn = 0x28;
     bool weightlessOffsetsResolved = false;
     uint32_t consecutiveTransientMisses = 0;
     static constexpr uint32_t kMaxTransientGraceTicks = 3;
@@ -4473,6 +4511,65 @@ struct TrainerEngine::Impl {
     uint8_t lastDiagResolveFailureCode = 0;
     uint32_t lastDiagConfirmedMismatch = 0;
     bool lastDiagRuntimeResolved = false;
+
+    static const char* AccessModeName(AccessMode m) noexcept {
+        switch (m) {
+            case AccessMode::Default:  return "Default";
+            case AccessMode::ReadOnly: return "ReadOnly";
+            case AccessMode::RiskAll:  return "RiskAll";
+        }
+        return "Default";
+    }
+
+    AccessMode CurrentAccessMode() const noexcept {
+        const uint8_t raw = accessMode.load(std::memory_order_acquire);
+        if (raw == static_cast<uint8_t>(AccessMode::ReadOnly)) return AccessMode::ReadOnly;
+        if (raw == static_cast<uint8_t>(AccessMode::RiskAll)) return AccessMode::RiskAll;
+        return AccessMode::Default;
+    }
+
+    static constexpr bool EffectiveCanEditHero(WorldAccess access, AccessMode mode) noexcept {
+        if (access == WorldAccess::Unavailable) return false;
+        if (mode == AccessMode::ReadOnly) return false;
+        if (mode == AccessMode::RiskAll) return true;
+        return CanEditHero(access);
+    }
+
+    static constexpr bool EffectiveCanEditRealm(WorldAccess access, AccessMode mode) noexcept {
+        if (access == WorldAccess::Unavailable) return false;
+        if (mode == AccessMode::ReadOnly) return false;
+        if (mode == AccessMode::RiskAll) return true;
+        return access == WorldAccess::Local;
+    }
+
+    void SetAccessMode(AccessMode mode) {
+        const uint8_t nextRaw = static_cast<uint8_t>(mode);
+        const uint8_t prevRaw = accessMode.exchange(nextRaw, std::memory_order_acq_rel);
+        if (prevRaw == nextRaw) return;
+        const char* prevName = AccessModeName(static_cast<AccessMode>(prevRaw));
+        const char* nextName = AccessModeName(mode);
+        AppendDiag("ACCESS", "INFO",
+                   L"AccessMode changed: " + std::wstring(prevName, prevName + std::strlen(prevName)) +
+                   L" -> " + std::wstring(nextName, nextName + std::strlen(nextName)));
+        if (mode == AccessMode::ReadOnly) {
+            SrwExclusiveLock guard(commandLock);
+            writableRevision = realmRevision = 0;
+        }
+        {
+            SrwExclusiveLock guard(snapshotLock);
+            snapshot.accessMode = mode;
+            snapshot.riskModeActive = (mode == AccessMode::RiskAll);
+            snapshot.readOnlyForced = (mode == AccessMode::ReadOnly);
+            if (mode == AccessMode::ReadOnly) {
+                snapshot.writeAllowed = false;
+                snapshot.realmWriteAllowed = false;
+                snapshot.isSoloRealm = false;
+            }
+            snapshotSeq.fetch_add(1, std::memory_order_release);
+        }
+        WakeAllConditionVariable(&snapshotCv);
+        WakeWorker();
+    }
 
     static const char* WorldAccessName(WorldAccess a) noexcept {
         switch (a) {
@@ -5016,6 +5113,7 @@ struct TrainerEngine::Impl {
         demoInitialized = false;
         costRequest.store(CostRequest::None);
         unlockRecipesInFlight.store(false);
+        pendingGrantForge.Clear();
         {
             SrwExclusiveLock guard(commandLock);
             writableRevision = realmRevision = 0;
@@ -5234,7 +5332,7 @@ struct TrainerEngine::Impl {
     bool HasAnyActiveOrPendingToggle() const noexcept {
         // Recovery must keep ticking even if a new session is still loading.
         if (upgrades.starting || upgrades.changes.Pending() || costRequest.load() != CostRequest::None) return true;
-        if (!CanEditHero(activeAccess)) return false;
+        if (!EffectiveCanEditHero(activeAccess, activeAccessMode)) return false;
         return lockHp.load() || lockStamina.load() || infiniteFocus.load() ||
                invincible.load() || invisible.load() || infiniteDurability.load() ||
                qolInfinitePoise.load() || qolIgnoreItemReqs.load() || qolIgnoreTraitReqs.load() ||
@@ -5247,12 +5345,17 @@ struct TrainerEngine::Impl {
     }
 
     void TransitionTo(const WorldIdentity& identity, WorldAccess access) {
-        if (identity == activeWorld && access == activeAccess) return;
+        const AccessMode mode = CurrentAccessMode();
+        if (identity == activeWorld && access == activeAccess && mode == activeAccessMode) return;
         const std::string prevAcc = WorldAccessName(activeAccess);
         const std::string nextAcc = WorldAccessName(access);
+        const std::string prevMode = AccessModeName(activeAccessMode);
+        const std::string nextMode = AccessModeName(mode);
         AppendDiag("WORLD", "INFO",
                    L"TransitionTo: " + std::wstring(prevAcc.begin(), prevAcc.end()) +
                    L" -> " + std::wstring(nextAcc.begin(), nextAcc.end()) +
+                   L" mode=" + std::wstring(prevMode.begin(), prevMode.end()) +
+                   L"->" + std::wstring(nextMode.begin(), nextMode.end()) +
                    L" (rev " + std::to_wstring(worldRevision) + L" -> " + std::to_wstring(worldRevision + 1) +
                    L", pRef=" + std::to_wstring(identity.playerRef) +
                    L", realmType=" + std::to_wstring(identity.realmType) +
@@ -5321,7 +5424,12 @@ struct TrainerEngine::Impl {
         activeWorld = identity;
         finleyLocation = {};
         nextFinleyReadMs = 0;
+        cachedWhispers.reset();
+        cachedWhispersRev = 0;
+        nextWhispersReadMs = 0;
+        forceWhispersRefresh.store(false);
         activeAccess = access;
+        activeAccessMode = mode;
         writeInvalidated = false;
         ++worldRevision;
         itemTables.Reset();
@@ -5385,6 +5493,12 @@ struct TrainerEngine::Impl {
         offEquipRightHandDyn = static_cast<uint16_t>(kOffEquipCurrentRightHand);
         offAttrCoresDyn = 0;
         offClassTraitsDyn = static_cast<uint16_t>(kOffClassTraits);
+        offRealmPrimeStatesDyn = static_cast<uint16_t>(kOffRealmPrimeStates);
+        offRealmSerializedStaticDataDyn = 0xF8;
+        offFrameStreamingSystemDyn = 0x228;
+        offStreamingLinkedLookupDyn = 0x58;
+        offWhisperCompUnlockedFeaturesDyn = 0x14;
+        offWhisperPersistUnlockedFeaturesDyn = 0x28;
         weightlessOffsetsResolved = false;
         consecutiveTransientMisses = 0;
         parryTargets.clear();
@@ -5519,6 +5633,7 @@ struct TrainerEngine::Impl {
             compIds.movingPlatformComp = LookupComponentId(idMap, "MovingPlatformComponent");
             compIds.poise              = LookupComponentId(idMap, "PoiseComponent");
             compIds.activityAttachments = LookupComponentId(idMap, "ActivityAttachments");
+            compIds.cerimWhisperInstanceData = LookupComponentId(idMap, "CerimWhisperInstanceData");
 
             if (!compIds.AllCoreValid()) {
                 lastResolveStage = RuntimeResolveStage::ComponentIdsMap;
@@ -5591,6 +5706,38 @@ struct TrainerEngine::Impl {
         if (uintptr_t clsCompCls = findQClass("ClassComponent")) {
             if (il2cpp.GetFieldOffset(proc, clsCompCls, "_Traits_", dynOff, false) && dynOff >= 0x10 && dynOff < 0x400) {
                 offClassTraitsDyn = static_cast<uint16_t>(dynOff - 0x10);
+            }
+        }
+        if (uintptr_t rcCls = findQClass("RealmContents")) {
+            if (il2cpp.GetFieldOffset(proc, rcCls, "PrimeStates", dynOff, false) && dynOff >= 0x10 && dynOff < 0x400) {
+                offRealmPrimeStatesDyn = static_cast<uint16_t>(dynOff);
+            }
+            if (il2cpp.GetFieldOffset(proc, rcCls, "SerializedStaticData", dynOff, false) && dynOff >= 0x10 && dynOff < 0x400) {
+                offRealmSerializedStaticDataDyn = static_cast<uint16_t>(dynOff);
+            }
+        }
+        if (uintptr_t frameCls = findQClass("Frame")) {
+            if (il2cpp.GetFieldOffset(proc, frameCls, "<StreamingSystem>k__BackingField", dynOff, false) && dynOff >= 0x100 && dynOff < 0x600) {
+                offFrameStreamingSystemDyn = static_cast<uint16_t>(dynOff);
+            }
+        }
+        if (uintptr_t streamCls = findQClass("StreamingSystem")) {
+            if (il2cpp.GetFieldOffset(proc, streamCls, "LinkedEntityLookup", dynOff, false) && dynOff >= 0x10 && dynOff < 0x200) {
+                offStreamingLinkedLookupDyn = static_cast<uint16_t>(dynOff);
+            }
+        }
+        if (uintptr_t whisperCompCls = findQClass("CerimWhisperInstanceData")) {
+            if (il2cpp.GetFieldOffset(proc, whisperCompCls, "UnlockedFeatures", dynOff, false) && dynOff >= 0x10 && dynOff < 0x100) {
+                offWhisperCompUnlockedFeaturesDyn = static_cast<uint16_t>(dynOff - 0x10);
+            }
+        }
+        // Note: multiple nested classes are named EcsPersistentData; keep verified 0x28 fallback
+        // unless GetFieldOffset confirms UnlockedFeatures within [0x10, 0x80].
+        {
+            uintptr_t persistCls = il2cpp.FindClass(proc, "moon.quantum.forsaken.dll", "", "EcsPersistentData");
+            if (persistCls != 0 && il2cpp.GetFieldOffset(proc, persistCls, "UnlockedFeatures", dynOff, false) &&
+                dynOff >= 0x10 && dynOff < 0x80) {
+                offWhisperPersistUnlockedFeaturesDyn = static_cast<uint16_t>(dynOff);
             }
         }
         weightlessOffsetsResolved = true;
@@ -7135,7 +7282,7 @@ struct TrainerEngine::Impl {
         bool verified = false, predicted = false;
         if (outFailure) *outFailure = WorldResolveFailure::None;
         if (writeInvalidated) return false;
-        if (!CanWork() || !CanEditHero(activeAccess)) {
+        if (!CanWork() || !EffectiveCanEditHero(activeAccess, activeAccessMode)) {
             writeInvalidated = true;
             return false;
         }
@@ -7147,7 +7294,8 @@ struct TrainerEngine::Impl {
             }
             return false;
         }
-        const bool valid = world.access == activeAccess && world == activeWorld;
+        const bool valid = world.access == activeAccess && world == activeWorld &&
+                           CurrentAccessMode() == activeAccessMode;
         if (!valid) {
             writeInvalidated = true;
         }
@@ -7162,22 +7310,27 @@ struct TrainerEngine::Impl {
     // Build 36823: an empty shared realm can have only one player too.
     // Require both the local deterministic transport and a local session type.
     bool LocalUpgradeSession(const ActiveWorldContext& w) const {
+        if (activeAccessMode == AccessMode::ReadOnly || w.access == WorldAccess::Unavailable) return false;
+        const bool riskOverride = (activeAccessMode == AccessMode::RiskAll);
         uintptr_t online = 0, quantum = 0, game = 0, network = 0, klass = 0, owner = 0;
         int32_t type = -1, mode = -1, sessionState = 0;
         uint8_t inserted = 0;
-        if (w.access != WorldAccess::Local || !localNetworkClass ||
-            !proc.Read(w.session + kOffSessionState, sessionState) || sessionState != kSessionStateRunning ||
+        if (!proc.Read(w.session + kOffSessionState, sessionState) || sessionState != kSessionStateRunning ||
             !proc.Read(w.session + kOffSessionInsertedPlayer, inserted) || inserted != 1 ||
             !proc.ReadPointer(w.session + kOffSessionGame, game) || game != w.game ||
-            !proc.Read(w.session + kOffSessionDefinitionType, type) || // SessionDefinition.Type
-            (type != 1 && type != 3 && type != 5 && type != 6) ||
-            !proc.ReadPointer(w.session + kOffSessionOnlineHandler, online) || online ||
-            !proc.ReadPointer(w.session + kOffSessionDeterministic, quantum) || !ProcessMemory::IsValidUserAddress(quantum) || quantum != w.quantum ||
-            !proc.Read(quantum + kOffQuantumMode, mode) || mode != 1 ||
-            !proc.ReadPointer(quantum + kOffQuantumGame, game) || game != w.game ||
-            !proc.ReadPointer(quantum + kOffQuantumNetwork, network) || !ProcessMemory::IsValidUserAddress(network) ||
-            !proc.ReadPointer(network, klass) || klass != localNetworkClass ||
-            !proc.ReadPointer(network + kOffLocalNetworkSession, owner) || owner != quantum) return false;
+            !proc.ReadPointer(w.session + kOffSessionDeterministic, quantum) ||
+            !ProcessMemory::IsValidUserAddress(quantum) || quantum != w.quantum) return false;
+        if (!riskOverride) {
+            if (w.access != WorldAccess::Local || !localNetworkClass ||
+                !proc.Read(w.session + kOffSessionDefinitionType, type) || // SessionDefinition.Type
+                (type != 1 && type != 3 && type != 5 && type != 6) ||
+                !proc.ReadPointer(w.session + kOffSessionOnlineHandler, online) || online ||
+                !proc.Read(quantum + kOffQuantumMode, mode) || mode != 1 ||
+                !proc.ReadPointer(quantum + kOffQuantumGame, game) || game != w.game ||
+                !proc.ReadPointer(quantum + kOffQuantumNetwork, network) || !ProcessMemory::IsValidUserAddress(network) ||
+                !proc.ReadPointer(network, klass) || klass != localNetworkClass ||
+                !proc.ReadPointer(network + kOffLocalNetworkSession, owner) || owner != quantum) return false;
+        }
 
         // Dual-frame ActivePlayers & HeroComponent reads can transiently tear during Frame::CopyFrom.
         // Retry up to 2 short times while still failing closed immediately if VendorCheat (bit 0) is set.
@@ -7186,7 +7339,7 @@ struct TrainerEngine::Impl {
             const bool playersOk =
                 proc.Read(w.verifiedFrame + kOffFrameActivePlayers, verified) &&
                 proc.Read(w.predictedFrame + kOffFrameActivePlayers, predicted) &&
-                verified != 0 && (verified & (verified - 1)) == 0 && verified == predicted;
+                verified != 0 && (riskOverride || ((verified & (verified - 1)) == 0 && verified == predicted));
             if (playersOk) {
                 bool heroOk = true;
                 // Leave an existing global VendorCheat alone, including its effect
@@ -7931,8 +8084,8 @@ struct TrainerEngine::Impl {
                 L"Waiting for protection flags. Resource refills are checked separately."));
         }
 
-        // Wave 2: Solo-gated crash-safe QoL toggles via dedicated BridgeQolToggles
-        const bool isSolo = (world.access == WorldAccess::Local);
+        // Wave 2: Solo-gated crash-safe QoL toggles (unlocked in RiskAll mode)
+        const bool isSolo = EffectiveCanEditRealm(world.access, activeAccessMode);
         const uint32_t qolWanted = isSolo ? (
             (qolInfinitePoise.load() && compIds.poise > 0 ? kQolInfinitePoise : 0u) |
             (qolIgnoreItemReqs.load() ? kQolIgnoreItemReqs : 0u) |
@@ -9645,6 +9798,605 @@ struct TrainerEngine::Impl {
         PublishActionFeedback(true, std::move(summary));
     }
 
+    static uint64_t PackItemRefKey(ItemRefHandle r) noexcept {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(r.index)) << 32) |
+               static_cast<uint64_t>(static_cast<uint32_t>(r.version));
+    }
+
+    bool StageItemRunes(const ActiveWorldContext& world, const EditItemRunesRequest& req,
+                        const std::vector<uint8_t>& proposed, ItemMutation& edit, std::wstring& summary) {
+        if (proposed.size() < kInventoryItemStride || proposed[kOffItemHasWeapon] == 0) {
+            PublishActionFeedback(false, Tr(L"修改符文失败：该物品无武器/盾牌符文槽", L"Rune edit failed: item has no weapon/shield rune slots"));
+            return false;
+        }
+        EnsureItemTablesResolved(world);
+        if (itemTables.heroRuneGuidToId.empty()) {
+            PublishActionFeedback(false, Tr(L"修改符文失败：运行时符文索引表尚未就绪", L"Rune edit failed: runtime hero rune table not ready"));
+            return false;
+        }
+
+        std::array<RawRuneSlot, kMaxItemRunes> slots{};
+        std::array<int64_t, kMaxItemRunes> finalGuids{};
+        for (size_t i = 0; i < kMaxItemRunes; ++i) {
+            std::memcpy(&slots[i], proposed.data() + kOffItemWeaponComp + i * sizeof(RawRuneSlot), sizeof(RawRuneSlot));
+            if (slots[i].runeSmallRefId != 0) {
+                if (auto it = itemTables.heroRuneIdToGuid.find(slots[i].runeSmallRefId); it != itemTables.heroRuneIdToGuid.end()) {
+                    finalGuids[i] = it->second;
+                }
+            }
+        }
+
+        uint8_t seenSlotMask = 0;
+        for (const auto& spec : req.runes) {
+            if (spec.slot >= kMaxItemRunes) {
+                PublishActionFeedback(false, Tr(L"修改符文失败：符文槽位索引超出范围 (0..7)", L"Rune edit failed: slot index out of range (0..7)"));
+                return false;
+            }
+            const uint8_t bit = static_cast<uint8_t>(1u << spec.slot);
+            if ((seenSlotMask & bit) != 0) {
+                PublishActionFeedback(false, Tr(L"修改符文失败：请求包含重复槽位", L"Rune edit failed: duplicate slot index in request"));
+                return false;
+            }
+            seenSlotMask |= bit;
+
+            const RawRuneSlot existing = slots[spec.slot];
+            if (spec.runeGuid == 0) {
+                slots[spec.slot].runeSmallRefId = 0;
+                uint8_t f = existing.flags;
+                if ((f & 0x01u) != 0 && existing.runeSmallRefId != 0) {
+                    f |= 0x04u; // SlotOverwritten
+                }
+                f = spec.unlocked ? static_cast<uint8_t>(f | 0x02u) : static_cast<uint8_t>(f & ~0x02u);
+                slots[spec.slot].flags = f;
+                finalGuids[spec.slot] = 0;
+            } else {
+                auto it = itemTables.heroRuneGuidToId.find(spec.runeGuid);
+                if (it == itemTables.heroRuneGuidToId.end() || it->second == 0) {
+                    PublishActionFeedback(false, Tr(L"所选符文未在游戏运行时符文表中找到，已中止写入", L"Selected rune not found in runtime table; write aborted"));
+                    return false;
+                }
+                uint8_t f = existing.flags;
+                if ((f & 0x01u) != 0 && existing.runeSmallRefId != it->second) {
+                    f |= 0x04u; // SlotOverwritten
+                }
+                // Inserting a rune always ensures Unlocked (0x02) bit is set.
+                f |= 0x02u;
+                slots[spec.slot].runeSmallRefId = it->second;
+                slots[spec.slot].flags = f;
+                finalGuids[spec.slot] = spec.runeGuid;
+            }
+        }
+
+        // Enforce no duplicate non-zero rune GUID across all 8 slots (WeaponComponent::TryFindRune).
+        for (size_t i = 0; i < kMaxItemRunes; ++i) {
+            if (finalGuids[i] == 0) continue;
+            for (size_t j = i + 1; j < kMaxItemRunes; ++j) {
+                if (finalGuids[j] == finalGuids[i]) {
+                    PublishActionFeedback(false, Tr(L"禁止在同一件装备的 8 个符文槽内镶嵌重复符文", L"Duplicate rune GUID rejected across weapon rune slots"));
+                    return false;
+                }
+            }
+        }
+
+        int32_t activeCount = 0;
+        for (size_t i = 0; i < kMaxItemRunes; ++i) {
+            if (slots[i].runeSmallRefId != 0) ++activeCount;
+            edit.Write<RawRuneSlot>(kOffItemWeaponComp + i * sizeof(RawRuneSlot), slots[i]);
+        }
+        summary = IsEnglish()
+            ? (L"Runes updated (" + std::to_wstring(activeCount) + L" socketed)")
+            : (L"符文已更新（当前镶嵌 " + std::to_wstring(activeCount) + L" 枚）");
+        return true;
+    }
+
+    bool StageItemGems(const ActiveWorldContext& world, const EditItemGemsRequest& req,
+                       const std::vector<uint8_t>& proposed, ItemMutation& edit, std::wstring& summary) {
+        if (proposed.size() < kInventoryItemStride || proposed[kOffItemHasEnchantment] == 0) {
+            PublishActionFeedback(false, Tr(L"修改宝石失败：该物品无附魔/镶嵌组件", L"Gem edit failed: item has no enchantment component"));
+            return false;
+        }
+        EnsureItemTablesResolved(world);
+        if (!itemTables.ready || itemTables.gemGuidToId.empty()) {
+            PublishActionFeedback(false, Tr(L"修改宝石失败：运行时宝石/附魔索引表尚未就绪", L"Gem edit failed: runtime gem/enchantment table not ready"));
+            return false;
+        }
+
+        int64_t curGuid = 0;
+        std::memcpy(&curGuid, proposed.data() + kOffItemDataGuid, sizeof(curGuid));
+        const CatalogItem* curInfo = FindCatalogItemByGuid(curGuid);
+        ItemCapabilities caps = QueryItemCapabilities(curGuid, curInfo ? curInfo->cat : ItemCat::Other);
+        if (!curInfo) {
+            const uint8_t curRarity = proposed[kOffItemRarity];
+            caps.canHaveSockets = true;
+            caps.usesPotential = (curRarity != 3u);
+        }
+
+        if (!caps.canHaveSockets && !req.gems.empty()) {
+            PublishActionFeedback(false, Tr(L"该物品类型不支持宝石镶嵌", L"This item type does not support gem sockets"));
+            return false;
+        }
+        const size_t maxAllowed = caps.usesPotential
+            ? std::min<size_t>(static_cast<size_t>(proposed[kOffItemPotentialGemSlots]), kMaxItemGems)
+            : kMaxItemGems;
+        if (req.gems.size() > maxAllowed) {
+            PublishActionFeedback(
+                false,
+                IsEnglish()
+                    ? (L"Gem count exceeds available sockets (" + std::to_wstring(maxAllowed) + L")")
+                    : (L"宝石数量超过当前可用孔数（最多 " + std::to_wstring(maxAllowed) + L" 孔）"));
+            return false;
+        }
+
+        std::array<RawGemEnchantment, kMaxItemGems> rawGems{};
+        std::array<int64_t, kMaxItemGems> usedGemGuids{};
+        uint8_t newCount = 0;
+        for (const auto& spec : req.gems) {
+            if (spec.gemGuid == 0 && spec.enchGuid == 0) continue;
+            if (newCount >= kMaxItemGems) break;
+            if (spec.gemGuid == 0 || spec.enchGuid == 0) {
+                PublishActionFeedback(false, Tr(L"宝石修改失败：gemGuid 与 enchGuid 均须有效", L"Gem edit failed: both gemGuid and enchGuid must be non-zero"));
+                return false;
+            }
+            for (uint8_t p = 0; p < newCount; ++p) {
+                if (usedGemGuids[p] == spec.gemGuid) {
+                    PublishActionFeedback(false, Tr(L"禁止在同一件装备中重复镶嵌相同宝石", L"Duplicate gem GUID rejected on same item"));
+                    return false;
+                }
+            }
+            auto gIt = itemTables.gemGuidToId.find(spec.gemGuid);
+            auto eIt = itemTables.enchGuidToId.find(spec.enchGuid);
+            if (gIt == itemTables.gemGuidToId.end() || gIt->second == 0 ||
+                eIt == itemTables.enchGuidToId.end() || eIt->second == 0) {
+                PublishActionFeedback(false, Tr(L"所选宝石或词条未在游戏运行时索引表中找到，已中止写入", L"Selected gem or enchantment not found in runtime table; write aborted"));
+                return false;
+            }
+            usedGemGuids[newCount] = spec.gemGuid;
+            rawGems[newCount].gemSmallRefId = gIt->second;
+            rawGems[newCount].ench.smallRefId = eIt->second;
+            rawGems[newCount].ench.level = static_cast<int16_t>(std::clamp<int32_t>(spec.level, kMinAffixTier, kMaxAffixTier));
+            rawGems[newCount].ench.exaltStacks = static_cast<int16_t>(std::clamp<int32_t>(spec.exaltStacks, 0, kMaxAffixExalt));
+            ++newCount;
+        }
+
+        edit.WriteBytes(kOffItemGemEnchantments, rawGems.data(), sizeof(rawGems));
+        edit.Write<uint8_t>(kOffItemGemCount, newCount);
+        summary = IsEnglish()
+            ? (L"Gems updated (" + std::to_wstring(newCount) + L" socketed)")
+            : (L"宝石已更新（当前镶嵌 " + std::to_wstring(newCount) + L" 颗）");
+        return true;
+    }
+
+    void ExecuteSetBagItemRunes(const ActiveWorldContext& world, const EditItemRunesRequest& req) {
+        if (!compIds.InventoryValid() || !req.itemRef.Valid()) {
+            PublishActionFeedback(false, Tr(L"修改符文失败：无效槽位", L"Rune edit failed: invalid slot"));
+            return;
+        }
+        ResolvedInventory verInv{}, predInv{};
+        if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, verInv)) {
+            PublishActionFeedback(false, Tr(L"修改符文失败：无法解析角色背包", L"Rune edit failed: unable to resolve hero inventory"));
+            return;
+        }
+        ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
+        std::vector<uint8_t> verSlot;
+        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, req.itemRef, &verSlot);
+        if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride || verSlot[kOffItemPendingDestroy] != 0) {
+            PublishActionFeedback(false, Tr(L"修改符文失败：槽位已失效", L"Rune edit failed: slot expired"));
+            return;
+        }
+        ItemMutation edit{};
+        std::wstring summary;
+        if (!StageItemRunes(world, req, verSlot, edit, summary)) return;
+        std::array<ItemRefHandle, kEquipSlotCount> eqSlots{};
+        ReadEquipmentSlots(proc, world.verEcs, compIds.equipment, eqSlots);
+        const bool isEquipped = (FindEquipSlotIndex(eqSlots, req.itemRef) >= 0);
+        const uintptr_t predItemAddr = predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, req.itemRef) : 0;
+        const uintptr_t targets[2] = {verItemAddr, predItemAddr};
+        if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, req.expectedGuid, isEquipped, edit)) return;
+        PublishActionFeedback(true, std::move(summary));
+    }
+
+    void ExecuteSetBagItemGems(const ActiveWorldContext& world, const EditItemGemsRequest& req) {
+        if (!compIds.InventoryValid() || !req.itemRef.Valid()) {
+            PublishActionFeedback(false, Tr(L"修改宝石失败：无效槽位", L"Gem edit failed: invalid slot"));
+            return;
+        }
+        ResolvedInventory verInv{}, predInv{};
+        if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, verInv)) {
+            PublishActionFeedback(false, Tr(L"修改宝石失败：无法解析角色背包", L"Gem edit failed: unable to resolve hero inventory"));
+            return;
+        }
+        ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
+        std::vector<uint8_t> verSlot;
+        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, req.itemRef, &verSlot);
+        if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride || verSlot[kOffItemPendingDestroy] != 0) {
+            PublishActionFeedback(false, Tr(L"修改宝石失败：槽位已失效", L"Gem edit failed: slot expired"));
+            return;
+        }
+        ItemMutation edit{};
+        std::wstring summary;
+        if (!StageItemGems(world, req, verSlot, edit, summary)) return;
+        std::array<ItemRefHandle, kEquipSlotCount> eqSlots{};
+        ReadEquipmentSlots(proc, world.verEcs, compIds.equipment, eqSlots);
+        const bool isEquipped = (FindEquipSlotIndex(eqSlots, req.itemRef) >= 0);
+        const uintptr_t predItemAddr = predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, req.itemRef) : 0;
+        const uintptr_t targets[2] = {verItemAddr, predItemAddr};
+        if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, req.expectedGuid, isEquipped, edit)) return;
+        PublishActionFeedback(true, std::move(summary));
+    }
+
+    static void MergeProposedSlot(std::vector<uint8_t>& proposed, const ItemMutation& edit) {
+        for (size_t i = 0; i < edit.touched.size() && i < proposed.size(); ++i) {
+            if (edit.touched[i]) proposed[i] = edit.bytes[i];
+        }
+    }
+
+    bool ApplyCustomizeGearToRef(const ActiveWorldContext& world, ItemRefHandle targetRef,
+                                 int64_t expectedGuid, const CustomizeGearRequest& req, bool allowTransform) {
+        if (!compIds.InventoryValid() || !targetRef.Valid()) {
+            PublishActionFeedback(false, Tr(L"定制失败：无效背包槽位", L"Customize gear failed: invalid bag slot"));
+            return false;
+        }
+        ResolvedInventory verInv{}, predInv{};
+        if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, verInv)) {
+            PublishActionFeedback(false, Tr(L"定制失败：无法解析角色背包", L"Customize gear failed: unable to resolve hero inventory"));
+            return false;
+        }
+        ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
+        std::vector<uint8_t> verSlot;
+        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, targetRef, &verSlot);
+        if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride || verSlot[kOffItemPendingDestroy] != 0) {
+            PublishActionFeedback(false, Tr(L"定制失败：槽位已失效", L"Customize gear failed: slot expired"));
+            return false;
+        }
+
+        std::array<ItemRefHandle, kEquipSlotCount> eqSlots{};
+        ReadEquipmentSlots(proc, world.verEcs, compIds.equipment, eqSlots);
+        const bool isEquipped = (FindEquipSlotIndex(eqSlots, targetRef) >= 0);
+
+        int64_t curGuid = 0;
+        std::memcpy(&curGuid, verSlot.data() + kOffItemDataGuid, sizeof(curGuid));
+        const CatalogItem* curInfo = FindCatalogItemByGuid(curGuid);
+        ItemCat curCat = curInfo ? curInfo->cat : ItemCat::Other;
+        int64_t finalGuid = curGuid;
+        ItemCat finalCat = curCat;
+        const CatalogItem* finalInfo = curInfo;
+
+        EnsureItemTablesResolved(world);
+        ItemMutation edit{};
+        std::vector<uint8_t> proposed = verSlot;
+
+        if (allowTransform && req.targetGuid != 0 && req.targetGuid != curGuid) {
+            if (req.targetGuid == kHeroGoldDataGuid) {
+                PublishActionFeedback(false, Tr(L"铜币不支持作为转换目标", L"Copper cannot be a transform target"));
+                return false;
+            }
+            const CatalogItem* targetInfo = FindCatalogItemByGuid(req.targetGuid);
+            const ItemCat targetCat = targetInfo ? targetInfo->cat : ItemCat::Other;
+            if (isEquipped && curCat != targetCat) {
+                PublishActionFeedback(false, Tr(L"该物品已装备，请先在游戏内卸下后再跨类型转换", L"Item is equipped: unequip before cross-category transform"));
+                return false;
+            }
+            int32_t armIdx = 0;
+            if (IsWeaponOrShieldCategory(targetCat)) {
+                if (auto it = itemTables.weaponGuidToArmamentIdx.find(req.targetGuid);
+                    it != itemTables.weaponGuidToArmamentIdx.end()) {
+                    armIdx = it->second;
+                }
+                if (armIdx <= 0) {
+                    PublishActionFeedback(false, Tr(L"目标武器/盾牌未在 ArmamentSystem 中注册，已中止", L"Target weapon/shield missing from ArmamentSystem"));
+                    return false;
+                }
+            }
+            const uint8_t prevHasStats = verSlot[kOffItemHasStats];
+            const uint8_t prevHasDur = verSlot[kOffItemHasDurability];
+            const uint8_t prevHasEnch = verSlot[kOffItemHasEnchantment];
+            const uint8_t prevHasWep = verSlot[kOffItemHasWeapon];
+            edit.Write<int64_t>(kOffItemDataGuid, req.targetGuid);
+            const uint32_t isNew = 1;
+            edit.Write<uint32_t>(kOffItemIsNew, isNew);
+            edit.Write<uint16_t>(kOffItemCount, static_cast<uint16_t>(1));
+            const uint8_t one = 1, zero = 0;
+            if (IsWeaponOrShieldCategory(targetCat)) {
+                edit.Write<uint8_t>(kOffItemHasStats, one);
+                if (prevHasStats == 0) {
+                    uint8_t z[kItemStatsCompSize]{};
+                    edit.WriteBytes(kOffItemStatsComp, z, sizeof(z));
+                }
+                edit.Write<uint8_t>(kOffItemHasDurability, one);
+                if (prevHasDur == 0) {
+                    const int32_t dur = 100;
+                    edit.Write<int32_t>(kOffItemDurability, dur);
+                    edit.Write<int32_t>(kOffItemMaxDurability, dur);
+                }
+                edit.Write<uint8_t>(kOffItemHasEnchantment, one);
+                if (prevHasEnch == 0) {
+                    uint8_t z[kItemEnchantmentCompSize]{};
+                    edit.WriteBytes(kOffItemEnchantmentComp, z, sizeof(z));
+                }
+                edit.Write<uint8_t>(kOffItemHasWeapon, one);
+                if (prevHasWep == 0) {
+                    uint8_t wepBuf[kItemWeaponCompSize]{};
+                    for (int r = 0; r < 4; ++r) {
+                        wepBuf[static_cast<size_t>(r) * sizeof(RawRuneSlot) + 2] = 0x02;
+                    }
+                    edit.WriteBytes(kOffItemWeaponComp, wepBuf, sizeof(wepBuf));
+                }
+                edit.Write<int32_t>(kOffItemWeaponArmamentIdx, armIdx);
+            } else if (IsArmorCategory(targetCat) || targetCat == ItemCat::Ring) {
+                const uint8_t wantDur = IsArmorCategory(targetCat) ? one : zero;
+                edit.Write<uint8_t>(kOffItemHasStats, one);
+                if (prevHasStats == 0) {
+                    uint8_t z[kItemStatsCompSize]{};
+                    edit.WriteBytes(kOffItemStatsComp, z, sizeof(z));
+                }
+                edit.Write<uint8_t>(kOffItemHasDurability, wantDur);
+                if (wantDur != 0 && prevHasDur == 0) {
+                    const int32_t dur = 100;
+                    edit.Write<int32_t>(kOffItemDurability, dur);
+                    edit.Write<int32_t>(kOffItemMaxDurability, dur);
+                }
+                edit.Write<uint8_t>(kOffItemHasEnchantment, one);
+                if (prevHasEnch == 0) {
+                    uint8_t z[kItemEnchantmentCompSize]{};
+                    edit.WriteBytes(kOffItemEnchantmentComp, z, sizeof(z));
+                }
+                edit.Write<uint8_t>(kOffItemHasWeapon, zero);
+            }
+            finalGuid = req.targetGuid;
+            finalCat = targetCat;
+            finalInfo = targetInfo;
+            MergeProposedSlot(proposed, edit);
+        }
+
+        const bool hasStats = (proposed[kOffItemHasStats] != 0);
+        const bool hasDur = (proposed[kOffItemHasDurability] != 0);
+        const bool hasEnch = (proposed[kOffItemHasEnchantment] != 0);
+        ItemCapabilities caps = QueryItemCapabilities(finalGuid, finalCat);
+        if (!finalInfo) {
+            const bool isLiveUnique = (proposed[kOffItemRarity] == 3u);
+            caps.isEnchantable = hasEnch;
+            caps.hasStatsAndDurability = hasStats || hasDur || hasEnch;
+            caps.canHaveSockets = hasEnch;
+            caps.usesPotential = hasEnch && !isLiveUnique;
+            caps.canAddFusionLinks = caps.usesPotential;
+            caps.maxSafeForcedRarity = (hasEnch && !isLiveUnique) ? 2 : -1;
+        }
+        const bool isUnique = finalInfo ? finalInfo->isUnique : (proposed[kOffItemRarity] == 3u);
+
+        if (req.setLevel && (caps.hasStatsAndDurability || hasStats || hasEnch)) {
+            const uint8_t lv = static_cast<uint8_t>(std::clamp<int32_t>(req.level, kMinItemLevel, kMaxItemLevel));
+            edit.Write<uint8_t>(kOffItemLevel, lv);
+            if (allowTransform && req.targetGuid != 0 && req.targetGuid != curGuid) {
+                edit.Write<uint8_t>(kOffItemCreationLevel, lv);
+            }
+        }
+        uint8_t effRarity = proposed[kOffItemRarity];
+        if (isUnique) {
+            effRarity = 3u;
+            if (proposed[kOffItemRarity] != 3u) edit.Write<uint8_t>(kOffItemRarity, effRarity);
+        } else if (req.setRarity && caps.isEnchantable && caps.maxSafeForcedRarity >= 0) {
+            const int32_t maxR = std::max<int32_t>(0, caps.maxSafeForcedRarity);
+            effRarity = static_cast<uint8_t>(std::clamp<int32_t>(req.rarity, 0, maxR));
+            edit.Write<uint8_t>(kOffItemRarity, effRarity);
+        }
+        if (req.repairDurability && hasDur) {
+            int32_t maxDur = 100;
+            std::memcpy(&maxDur, proposed.data() + kOffItemMaxDurability, sizeof(maxDur));
+            if (maxDur <= 0) maxDur = 100;
+            edit.Write<int32_t>(kOffItemDurability, maxDur);
+        }
+        if (hasEnch) {
+            if (caps.usesPotential) {
+                const int32_t nonPurple = req.setAffixes
+                    ? static_cast<int32_t>(std::count_if(req.affixes.begin(), req.affixes.end(),
+                          [](const EditAffixSpec& s) { return s.guid != 0 && CountsTowardPotentialAffixCap(s.guid); }))
+                    : CountNonPurpleAffixesInRawSlot(proposed, itemTables);
+                const int32_t maxSock = (effRarity == 0)
+                    ? kMaxPotentialGemSlots
+                    : std::max<int32_t>(0, std::min<int32_t>(3, kMaxNonPurplePotentialAffixes - nonPurple));
+                uint8_t newSock = req.setPotentialGemSlots
+                    ? static_cast<uint8_t>(std::clamp<int32_t>(req.potentialGemSlots, effRarity == 0 ? 1 : 0, maxSock))
+                    : static_cast<uint8_t>(std::clamp<int32_t>(proposed[kOffItemPotentialGemSlots], effRarity == 0 ? 1 : 0, maxSock));
+                edit.Write<uint8_t>(kOffItemPotentialGemSlots, newSock);
+                uint8_t newLinks = 0;
+                if (effRarity == 0 && caps.canAddFusionLinks) {
+                    const int32_t maxLinks = std::min<int32_t>(kMaxFusionLinks, static_cast<int32_t>(newSock) / 2);
+                    newLinks = req.setFusionLinks
+                        ? static_cast<uint8_t>(std::clamp<int32_t>(req.fusionLinks, 0, maxLinks))
+                        : static_cast<uint8_t>(std::clamp<int32_t>(proposed[kOffItemPotentialFusionLinks], 0, maxLinks));
+                }
+                edit.Write<uint8_t>(kOffItemPotentialFusionLinks, newLinks);
+                if (req.setStoredPotential) {
+                    const int32_t pts = std::clamp<int32_t>(req.storedPotential, 0, kMaxStoredPotential);
+                    edit.Write<int32_t>(kOffItemPotentialStoredPoints, pts);
+                }
+            } else {
+                if (req.setExtraGemSlots && caps.canHaveSockets) {
+                    const uint8_t ex = static_cast<uint8_t>(std::clamp<int32_t>(req.extraGemSlots, 0, kMaxExtraGemSlots));
+                    edit.Write<uint8_t>(kOffItemExtraGemSlots, ex);
+                }
+                if (allowTransform && req.targetGuid != 0 && req.targetGuid != curGuid) {
+                    const int32_t zeroPts = 0;
+                    const uint8_t zero = 0;
+                    edit.Write<int32_t>(kOffItemPotentialStoredPoints, zeroPts);
+                    edit.Write<uint8_t>(kOffItemPotentialFusionLinks, zero);
+                    edit.Write<uint8_t>(kOffItemPotentialGemSlots, zero);
+                }
+            }
+        }
+        MergeProposedSlot(proposed, edit);
+
+        std::wstring summary = Tr(L"装备定制已应用", L"Gear customization applied");
+        if (req.setAffixes || req.hasFacet) {
+            EditItemAffixesRequest ar{};
+            ar.itemRef = targetRef;
+            ar.expectedGuid = expectedGuid;
+            ar.autoUpgradeRarity = false;
+            if (req.setAffixes) {
+                ar.affixes = req.affixes;
+            } else {
+                // Preserve existing affixes if only facet is being updated.
+                const uint8_t cnt = std::min<uint8_t>(proposed[kOffItemEnchantCount], static_cast<uint8_t>(kMaxItemAffixes));
+                for (uint8_t i = 0; i < cnt; ++i) {
+                    RawEnchantment raw{};
+                    std::memcpy(&raw, proposed.data() + kOffItemEnchantments + i * sizeof(RawEnchantment), sizeof(raw));
+                    if (auto it = itemTables.enchIdToGuid.find(raw.smallRefId); it != itemTables.enchIdToGuid.end()) {
+                        ar.affixes.push_back({it->second, raw.exaltStacks, raw.level});
+                    }
+                }
+            }
+            ar.setFacet = req.hasFacet;
+            ar.facet = req.facet;
+            std::wstring affSum;
+            if (!StageItemAffixes(world, ar, proposed, edit, affSum)) return false;
+            MergeProposedSlot(proposed, edit);
+        }
+        if (req.setGems) {
+            EditItemGemsRequest gr{};
+            gr.itemRef = targetRef;
+            gr.expectedGuid = expectedGuid;
+            gr.gems = req.gems;
+            std::wstring gemSum;
+            if (!StageItemGems(world, gr, proposed, edit, gemSum)) return false;
+            MergeProposedSlot(proposed, edit);
+        }
+        if (req.setRunes && proposed[kOffItemHasWeapon] != 0) {
+            EditItemRunesRequest rr{};
+            rr.itemRef = targetRef;
+            rr.expectedGuid = expectedGuid;
+            rr.runes = req.runes;
+            std::wstring runeSum;
+            if (!StageItemRunes(world, rr, proposed, edit, runeSum)) return false;
+            MergeProposedSlot(proposed, edit);
+        }
+
+        const uintptr_t predItemAddr = predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, targetRef) : 0;
+        const uintptr_t targets[2] = {verItemAddr, predItemAddr};
+        if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, expectedGuid, isEquipped, edit)) return false;
+        PublishActionFeedback(true, std::move(summary));
+        return true;
+    }
+
+    void ExecuteCustomizeGear(const ActiveWorldContext& world, const CustomizeGearRequest& req) {
+        if (req.mode == "edit") {
+            ApplyCustomizeGearToRef(world, req.itemRef, req.expectedGuid, req, false);
+            return;
+        }
+        if (req.mode == "transform") {
+            ApplyCustomizeGearToRef(world, req.itemRef, req.expectedGuid, req, true);
+            return;
+        }
+        if (req.mode == "grant_and_forge") {
+            if (req.targetGuid == 0 || req.targetGuid == kHeroGoldDataGuid) {
+                PublishActionFeedback(false, Tr(L"生成并锻造失败：无效目标物品 GUID", L"Grant & Forge failed: invalid target item GUID"));
+                return;
+            }
+            ResolvedInventory verInv{};
+            if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, verInv)) {
+                PublishActionFeedback(false, Tr(L"生成并锻造失败：无法解析角色背包", L"Grant & Forge failed: unable to resolve hero inventory"));
+                return;
+            }
+            std::vector<uint64_t> existing;
+            if (verInv.count > 0 && verInv.count <= 256 && verInv.itemsPtr != 0) {
+                std::vector<uint8_t> buf(static_cast<size_t>(verInv.count) * kInventoryItemStride);
+                if (proc.ReadBytes(verInv.itemsPtr, buf.data(), buf.size())) {
+                    for (int32_t i = 0; i < verInv.count; ++i) {
+                        const uint8_t* slot = buf.data() + static_cast<size_t>(i) * kInventoryItemStride;
+                        if (slot[kOffItemPendingDestroy] != 0) continue;
+                        int64_t g = 0;
+                        std::memcpy(&g, slot + kOffItemDataGuid, sizeof(g));
+                        if (g == req.targetGuid) {
+                            ItemRefHandle r{};
+                            std::memcpy(&r, slot + kOffItemRef, sizeof(r));
+                            existing.push_back(PackItemRefKey(r));
+                        }
+                    }
+                }
+            }
+            const CatalogItem* info = FindCatalogItemByGuid(req.targetGuid);
+            const ItemCat cat = info ? info->cat : ItemCat::Other;
+            const ItemCapabilities caps = QueryItemCapabilities(req.targetGuid, cat);
+            GiveItemRequest gr{};
+            gr.itemGuid = req.targetGuid;
+            gr.category = cat;
+            gr.count = 1;
+            gr.overrideLevel = req.setLevel;
+            gr.level = static_cast<uint8_t>(std::clamp<int32_t>(req.level, kMinItemLevel, kMaxItemLevel));
+            gr.overrideRarity = req.setRarity && caps.maxSafeForcedRarity >= 0;
+            gr.rarity = static_cast<uint8_t>(std::clamp<int32_t>(req.rarity, 0, std::max<int32_t>(0, caps.maxSafeForcedRarity)));
+
+            uint64_t prevSeq = 0;
+            {
+                SrwSharedLock guard(snapshotLock);
+                prevSeq = snapshot.lastActionSeq;
+            }
+            ExecuteGiveItem(world, gr);
+            bool spawnOk = false;
+            {
+                SrwSharedLock guard(snapshotLock);
+                spawnOk = (snapshot.lastActionSeq != prevSeq && snapshot.lastActionSuccess);
+            }
+            if (!spawnOk) return; // ExecuteGiveItem already published failure toast.
+
+            pendingGrantForge.active = true;
+            pendingGrantForge.worldRevision = writableRevision;
+            pendingGrantForge.targetGuid = req.targetGuid;
+            pendingGrantForge.deadlineMs = GetTickCount64() + 5000ULL;
+            pendingGrantForge.existingRefs = std::move(existing);
+            pendingGrantForge.req = req;
+            pendingGrantForge.req.expectedGuid = req.targetGuid;
+            PublishActionFeedback(true, Tr(L"物品已生成，正在等待双帧就绪并自动写入定制属性…", L"Item spawned; waiting for dual-frame sync to apply forge customization..."));
+            return;
+        }
+        PublishActionFeedback(false, Tr(L"定制失败：未知模式", L"Customize gear failed: unknown mode"));
+    }
+
+    void ProcessPendingGrantForge(const ActiveWorldContext& world) {
+        if (!pendingGrantForge.active) return;
+        if (writableRevision != pendingGrantForge.worldRevision) {
+            pendingGrantForge.Clear();
+            return;
+        }
+        if (GetTickCount64() > pendingGrantForge.deadlineMs) {
+            pendingGrantForge.Clear();
+            PublishActionFeedback(false, Tr(L"生成并锻造超时：未在背包双帧检测到新生成的物品（可能背包已满）",
+                                            L"Grant & Forge timed out: new item did not appear in both frames (bag may be full)"));
+            return;
+        }
+        ResolvedInventory verInv{}, predInv{};
+        if (!ResolveHeroInventory(proc, world.verEcs, compIds.inventory, verInv) ||
+            !ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv)) {
+            return;
+        }
+        if (verInv.count <= 0 || verInv.count > 256 || verInv.itemsPtr == 0) return;
+        std::vector<uint8_t> buf(static_cast<size_t>(verInv.count) * kInventoryItemStride);
+        if (!proc.ReadBytes(verInv.itemsPtr, buf.data(), buf.size())) return;
+        ItemRefHandle foundRef{};
+        for (int32_t i = 0; i < verInv.count; ++i) {
+            const uint8_t* slot = buf.data() + static_cast<size_t>(i) * kInventoryItemStride;
+            if (slot[kOffItemPendingDestroy] != 0) continue;
+            int64_t g = 0;
+            std::memcpy(&g, slot + kOffItemDataGuid, sizeof(g));
+            if (g != pendingGrantForge.targetGuid) continue;
+            ItemRefHandle r{};
+            std::memcpy(&r, slot + kOffItemRef, sizeof(r));
+            const uint64_t key = PackItemRefKey(r);
+            if (std::find(pendingGrantForge.existingRefs.begin(), pendingGrantForge.existingRefs.end(), key) !=
+                pendingGrantForge.existingRefs.end()) {
+                continue;
+            }
+            if (FindInventoryItemAddrByRef(proc, predInv, r) != 0) {
+                foundRef = r;
+                break;
+            }
+        }
+        if (!foundRef.Valid()) return;
+        CustomizeGearRequest req = std::move(pendingGrantForge.req);
+        const int64_t targetGuid = pendingGrantForge.targetGuid;
+        pendingGrantForge.Clear();
+        ApplyCustomizeGearToRef(world, foundRef, targetGuid, req, false);
+    }
+
     bool StageItemAffixes(const ActiveWorldContext& world, const EditItemAffixesRequest& req,
                           const std::vector<uint8_t>& verSlot, ItemMutation& edit, std::wstring& summary) {
         EnsureItemTablesResolved(world);
@@ -9826,7 +10578,8 @@ struct TrainerEngine::Impl {
         if (pending.empty()) return true;
         for (const TrainerCommand& cmd : pending) {
             if (!CanWork() || !RefreshCommandWorld(world)) return false;
-            if (cmd.type == TrainerCommand::Type::TriggerShortcut && world.access != WorldAccess::Local) return false;
+            if (cmd.type == TrainerCommand::Type::TriggerShortcut &&
+                !EffectiveCanEditRealm(world.access, activeAccessMode)) return false;
             switch (cmd.type) {
                 case TrainerCommand::Type::SetLevel: {
                     const auto target = std::clamp(cmd.level, kMinLevel, kMaxLevel);
@@ -9868,6 +10621,18 @@ struct TrainerEngine::Impl {
 
                 case TrainerCommand::Type::SetBagItemAffixes:
                     ExecuteSetBagItemAffixes(world, cmd.affixesReq);
+                    break;
+
+                case TrainerCommand::Type::SetBagItemRunes:
+                    ExecuteSetBagItemRunes(world, cmd.runesReq);
+                    break;
+
+                case TrainerCommand::Type::SetBagItemGems:
+                    ExecuteSetBagItemGems(world, cmd.gemsReq);
+                    break;
+
+                case TrainerCommand::Type::CustomizeGear:
+                    ExecuteCustomizeGear(world, cmd.customizeReq);
                     break;
 
                 case TrainerCommand::Type::GiveItem:
@@ -10007,8 +10772,17 @@ struct TrainerEngine::Impl {
                proc.Read(world.predictedFrame + kOffFrameActivePlayers, predicted) && predicted == self;
     }
 
+    bool CanEditRealmWorld(const ActiveWorldContext& world) const {
+        if (activeAccessMode == AccessMode::ReadOnly || world.access == WorldAccess::Unavailable) return false;
+        if (activeAccessMode == AccessMode::RiskAll) {
+            return world.playerRef >= 1 && world.playerRef <= 32 &&
+                   world.verifiedFrame != 0 && world.predictedFrame != 0;
+        }
+        return IsSoloLocalRealm(world);
+    }
+
     void ExecuteForceRestockAllVendors(const ActiveWorldContext& world) {
-        if (!IsSoloLocalRealm(world)) {
+        if (!CanEditRealmWorld(world)) {
             PublishActionFeedback(false, Tr(
                 L"仅限单人本地王国补货所有商人",
                 L"Vendor restock is restricted to solo local realms"));
@@ -10082,7 +10856,7 @@ struct TrainerEngine::Impl {
     }
 
     void ExecuteApplyLoadout(const ActiveWorldContext& world, const LoadoutPreset& preset) {
-        if (!IsSoloLocalRealm(world)) {
+        if (!CanEditRealmWorld(world)) {
             PublishActionFeedback(false, Tr(
                 L"一键切换配装仅限单人本地王国",
                 L"Loadout switching is restricted to solo local realms"));
@@ -10566,7 +11340,7 @@ struct TrainerEngine::Impl {
     }
 
     void ExecuteSetTimeOfDayHour(const ActiveWorldContext& world, float targetHour) {
-        if (!IsSoloLocalRealm(world)) {
+        if (!CanEditRealmWorld(world)) {
             PublishActionFeedback(false, Tr(
                 L"仅限单人本地王国修改时间",
                 L"Time-of-day edits are restricted to solo local realms"));
@@ -10614,7 +11388,7 @@ struct TrainerEngine::Impl {
     }
 
     void ExecuteSetClockPaused(const ActiveWorldContext& world, bool paused) {
-        if (!IsSoloLocalRealm(world)) {
+        if (!CanEditRealmWorld(world)) {
             PublishActionFeedback(false, Tr(
                 L"仅限单人本地王国暂停/恢复时钟",
                 L"Clock pause/resume is restricted to solo local realms"));
@@ -10641,7 +11415,7 @@ struct TrainerEngine::Impl {
     }
 
     void ExecuteSetWeather(const ActiveWorldContext& world, const WeatherSnapshot& target) {
-        if (!IsSoloLocalRealm(world)) {
+        if (!CanEditRealmWorld(world)) {
             PublishActionFeedback(false, Tr(
                 L"仅限单人本地王国修改天气",
                 L"Weather edits are restricted to solo local realms"));
@@ -10684,7 +11458,7 @@ struct TrainerEngine::Impl {
     }
 
     void ExecuteSetWeatherEnabled(const ActiveWorldContext& world, bool enabled) {
-        if (!IsSoloLocalRealm(world)) {
+        if (!CanEditRealmWorld(world)) {
             PublishActionFeedback(false, Tr(
                 L"仅限单人本地王国开关动态天气",
                 L"Dynamic weather toggle is restricted to solo local realms"));
@@ -11165,7 +11939,7 @@ struct TrainerEngine::Impl {
         uint64_t h = Fnv1a64(&qhx, sizeof(qhx));
         h = Fnv1a64(&qhy, sizeof(qhy), h);
         h = Fnv1a64(&qhz, sizeof(qhz), h);
-        const bool bridgeReady = world.access == WorldAccess::Local && simBridgeInstalled && simTargets.shortcutReady;
+        const bool bridgeReady = EffectiveCanEditRealm(world.access, activeAccessMode) && simBridgeInstalled && simTargets.shortcutReady;
         h = Fnv1a64(&bridgeReady, sizeof(bridgeReady), h);
         const size_t cnt = listPtr->size();
         h = Fnv1a64(&cnt, sizeof(cnt), h);
@@ -11279,7 +12053,8 @@ struct TrainerEngine::Impl {
     }
 
     void ExecuteTriggerShortcut(const ActiveWorldContext& world, const TrainerCommand& cmd) {
-        if (world.access != WorldAccess::Local || activeAccess != WorldAccess::Local) {
+        if (!EffectiveCanEditRealm(world.access, activeAccessMode) ||
+            !EffectiveCanEditRealm(activeAccess, activeAccessMode)) {
             PublishActionFeedback(false, Tr(L"场景操作仅限单人王国", L"World changes require a solo realm."));
             return;
         }
@@ -11371,7 +12146,7 @@ struct TrainerEngine::Impl {
                 int64_t value;
             };
             ActiveWorldContext latest{};
-            if (!RefreshWritableWorld(latest) || latest.access != WorldAccess::Local ||
+            if (!RefreshWritableWorld(latest) || !EffectiveCanEditRealm(latest.access, activeAccessMode) ||
                 latest.verifiedFrame != world.verifiedFrame || latest.predictedFrame != world.predictedFrame ||
                 !ShortcutStillLive(latest, target)) {
                 PublishActionFeedback(false, Tr(L"舵轮或会话已变化，请重新选择", L"Crank or session changed. Select it again."));
@@ -11593,6 +12368,20 @@ struct TrainerEngine::Impl {
             b.hasWeapon = (slot[kOffItemHasWeapon] != 0);
             if (b.hasWeapon) {
                 std::memcpy(&b.armamentIdx, slot + kOffItemWeaponArmamentIdx, sizeof(b.armamentIdx));
+                for (uint8_t r = 0; r < kMaxItemRunes; ++r) {
+                    RawRuneSlot rawR{};
+                    std::memcpy(&rawR, slot + kOffItemWeaponComp + static_cast<size_t>(r) * sizeof(RawRuneSlot), sizeof(rawR));
+                    auto& dst = b.runes[r];
+                    dst.slot = r;
+                    dst.smallRefId = rawR.runeSmallRefId;
+                    dst.flags = rawR.flags;
+                    dst.unlocked = (rawR.flags & 0x02u) != 0;
+                    if (rawR.runeSmallRefId != 0) {
+                        if (auto it = itemTables.heroRuneIdToGuid.find(rawR.runeSmallRefId); it != itemTables.heroRuneIdToGuid.end()) {
+                            dst.runeGuid = it->second;
+                        }
+                    }
+                }
             }
 
             itemsPtr->push_back(b);
@@ -11847,7 +12636,7 @@ struct TrainerEngine::Impl {
                 }
             }
         }
-        out.shortcutBridgeReady = world.access == WorldAccess::Local && simBridgeInstalled && simTargets.shortcutReady;
+        out.shortcutBridgeReady = EffectiveCanEditRealm(world.access, activeAccessMode) && simBridgeInstalled && simTargets.shortcutReady;
         out.shortcuts = cachedShortcuts;
         out.shortcutsRevision = shortcutsRevision;
         out.shortcutsRefreshing = shortcutsRefreshing.load();
@@ -11954,6 +12743,187 @@ struct TrainerEngine::Impl {
         return {FinleyState::Trapped, cell};
     }
 
+    bool ReadWhispersState(const ActiveWorldContext& world, std::vector<WhisperStateEntry>& outList) const {
+        outList.clear();
+        size_t wCount = 0;
+        const WhisperCatalogEntry* catalog = GetWhispers(&wCount);
+        if (!catalog || wCount == 0) {
+            return false;
+        }
+
+        uintptr_t data = 0, realm = 0, states = 0, psList = 0;
+        auto link = [&](uintptr_t from, size_t offset, uintptr_t& outPtr) {
+            return proc.ReadPointer(from + offset, outPtr) && ProcessMemory::IsValidUserAddress(outPtr);
+        };
+        struct ListHeader { uintptr_t items; int32_t size, version; };
+        ListHeader psBefore{}, psAfter{};
+        uint64_t psCap = 0;
+        if (!link(world.verifiedFrame, kOffFrameVerifiedData, data) ||
+            !link(data, kOffVerifiedDataRealmContents, realm) ||
+            !link(realm, offRealmPrimeStatesDyn, states) ||
+            !link(states, kOffPrimeStatesValues, psList) ||
+            !proc.Read(psList + kOffListItems, psBefore) ||
+            psBefore.size <= 0 || psBefore.size > 16384 ||
+            !ProcessMemory::IsValidUserAddress(psBefore.items) ||
+            !proc.Read(psBefore.items + kOffIl2CppArrLength, psCap) ||
+            psCap < static_cast<uint64_t>(psBefore.size)) {
+            return false;
+        }
+
+        struct PrimeState { int64_t id; uint64_t value; };
+        std::vector<PrimeState> psRecords(static_cast<size_t>(psBefore.size));
+        if (!proc.ReadBytes(psBefore.items + kOffIl2CppArrData, psRecords.data(), psRecords.size() * sizeof(PrimeState)) ||
+            !proc.Read(psList + kOffListItems, psAfter) ||
+            psBefore.items != psAfter.items || psBefore.size != psAfter.size || psBefore.version != psAfter.version) {
+            return false;
+        }
+
+        std::unordered_map<int64_t, uint64_t> primeMap;
+        primeMap.reserve(psRecords.size());
+        for (const auto& rec : psRecords) {
+            primeMap[rec.id] = rec.value;
+        }
+
+        std::vector<uint32_t> featuresByIdx(wCount, 0u);
+
+        // Persisted upgrade features in RealmContents.SerializedStaticData
+        uintptr_t ssd = 0;
+        if (link(realm, offRealmSerializedStaticDataDyn, ssd)) {
+            ListHeader ssdBefore{}, ssdAfter{};
+            uint64_t ssdCap = 0;
+            if (proc.Read(ssd + kOffListItems, ssdBefore) &&
+                ssdBefore.size >= 0 && ssdBefore.size <= 32768 &&
+                (ssdBefore.size == 0 || (ProcessMemory::IsValidUserAddress(ssdBefore.items) &&
+                 proc.Read(ssdBefore.items + kOffIl2CppArrLength, ssdCap) &&
+                 ssdCap >= static_cast<uint64_t>(ssdBefore.size)))) {
+                if (ssdBefore.size > 0) {
+                    struct SsdEntry { int64_t id; uintptr_t obj; uint64_t pad; };
+                    static_assert(sizeof(SsdEntry) == 0x18);
+                    std::vector<SsdEntry> ssdRows(static_cast<size_t>(ssdBefore.size));
+                    if (proc.ReadBytes(ssdBefore.items + kOffIl2CppArrData, ssdRows.data(), ssdRows.size() * sizeof(SsdEntry)) &&
+                        proc.Read(ssd + kOffListItems, ssdAfter) &&
+                        ssdBefore.items == ssdAfter.items && ssdBefore.size == ssdAfter.size && ssdBefore.version == ssdAfter.version) {
+                        for (const auto& row : ssdRows) {
+                            if (row.id < INT32_MIN || row.id > INT32_MAX) continue;
+                            const int32_t idx = FindWhisperIndexById(static_cast<int32_t>(row.id));
+                            if (idx < 0 || static_cast<size_t>(idx) >= wCount) continue;
+                            if (!ProcessMemory::IsValidUserAddress(row.obj)) continue;
+                            uint32_t feats = 0;
+                            if (proc.Read<uint32_t>(row.obj + offWhisperPersistUnlockedFeaturesDyn, feats)) {
+                                featuresByIdx[static_cast<size_t>(idx)] = feats;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Streamed-in live override via StreamingSystem.LinkedEntityLookup -> CerimWhisperInstanceData
+        if (compIds.cerimWhisperInstanceData > 0 && world.verEcs.valid && world.verEcs.frame == world.verifiedFrame) {
+            uintptr_t streamSys = 0, lookupDict = 0, entriesArr = 0;
+            int32_t dictCount = 0;
+            uint64_t entriesCap = 0;
+            if (link(world.verifiedFrame, offFrameStreamingSystemDyn, streamSys) &&
+                link(streamSys, offStreamingLinkedLookupDyn, lookupDict) &&
+                link(lookupDict, 0x18 /* _entries */, entriesArr) &&
+                proc.Read<int32_t>(lookupDict + 0x20 /* _count */, dictCount) &&
+                dictCount > 0 && dictCount <= 32768 &&
+                proc.Read(entriesArr + kOffIl2CppArrLength, entriesCap) &&
+                entriesCap >= static_cast<uint64_t>(dictCount)) {
+                struct DictLongEntEntry { int32_t hashCode; int32_t next; int64_t key; EntityRef val; };
+                static_assert(sizeof(DictLongEntEntry) == 0x18);
+                std::vector<DictLongEntEntry> rows(static_cast<size_t>(dictCount));
+                if (proc.ReadBytes(entriesArr + kOffIl2CppArrData, rows.data(), rows.size() * sizeof(DictLongEntEntry))) {
+                    const int32_t minStride = static_cast<int32_t>(offWhisperCompUnlockedFeaturesDyn) + 4;
+                    for (const auto& row : rows) {
+                        if (row.hashCode < 0) continue;
+                        if (row.key < INT32_MIN || row.key > INT32_MAX) continue;
+                        const int32_t idx = FindWhisperIndexById(static_cast<int32_t>(row.key));
+                        if (idx < 0 || static_cast<size_t>(idx) >= wCount) continue;
+                        const ComponentLoc loc = GetEntityComponentLoc(
+                            proc, world.verEcs, row.val, compIds.cerimWhisperInstanceData, minStride);
+                        if (!loc.Valid()) continue;
+                        uint32_t liveFeats = 0;
+                        if (proc.Read<uint32_t>(loc.addr + offWhisperCompUnlockedFeaturesDyn, liveFeats)) {
+                            featuresByIdx[static_cast<size_t>(idx)] = liveFeats;
+                        }
+                    }
+                }
+            }
+        }
+
+        outList.reserve(wCount);
+        for (size_t i = 0; i < wCount; ++i) {
+            const auto& w = catalog[i];
+            WhisperStateEntry entry{};
+            entry.catalogIndex = static_cast<int32_t>(i);
+            entry.whisperId = w.id;
+            entry.guid = w.mapGuid;
+            const bool isSacrament = (w.id == -1015200351);
+            auto it = primeMap.find(static_cast<int64_t>(w.id));
+            const bool activated = isSacrament || (it != primeMap.end() && it->second >= 1);
+            const bool fastTravel = activated && (w.isPrimary || ((featuresByIdx[i] & 2u) != 0u));
+            entry.unlocked = activated;
+            entry.fastTravelUnlocked = fastTravel;
+            entry.unlockStateKnown = true;
+            entry.distanceToHero = 0.0f;
+            outList.push_back(entry);
+        }
+        return true;
+    }
+
+    void UpdateWhispersState(const ActiveWorldContext& world, LiveSnapshot& out) {
+        const ULONGLONG now = GetTickCount64();
+        const bool forced = forceWhispersRefresh.exchange(false);
+        if (forced || !cachedWhispers || now >= nextWhispersReadMs) {
+            std::vector<WhisperStateEntry> fresh;
+            bool ok = ReadWhispersState(world, fresh);
+            if (!ok) {
+                ok = ReadWhispersState(world, fresh);
+            }
+            if (ok) {
+                bool changed = (!cachedWhispers || cachedWhispers->size() != fresh.size());
+                if (!changed) {
+                    for (size_t i = 0; i < fresh.size(); ++i) {
+                        const auto& a = (*cachedWhispers)[i];
+                        const auto& b = fresh[i];
+                        if (a.unlocked != b.unlocked ||
+                            a.fastTravelUnlocked != b.fastTravelUnlocked ||
+                            a.unlockStateKnown != b.unlockStateKnown) {
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+                if (changed) {
+                    ++cachedWhispersRev;
+                }
+                cachedWhispers = std::make_shared<const std::vector<WhisperStateEntry>>(std::move(fresh));
+                nextWhispersReadMs = now + 400;
+            } else {
+                nextWhispersReadMs = now + 100;
+            }
+        }
+
+        if (cachedWhispers && out.heroPosValid) {
+            size_t wCount = 0;
+            const WhisperCatalogEntry* catalog = GetWhispers(&wCount);
+            if (catalog && cachedWhispers->size() == wCount) {
+                auto withDist = std::make_shared<std::vector<WhisperStateEntry>>(*cachedWhispers);
+                for (size_t i = 0; i < wCount; ++i) {
+                    const auto& w = catalog[i];
+                    (*withDist)[i].distanceToHero = std::hypot(w.x - out.heroPosX, w.z - out.heroPosZ);
+                }
+                out.whispers = std::move(withDist);
+            } else {
+                out.whispers = cachedWhispers;
+            }
+        } else {
+            out.whispers = cachedWhispers;
+        }
+        out.whispersRevision = cachedWhispersRev;
+    }
+
     void UpdateFinleyLocation(const ActiveWorldContext& world, LiveSnapshot& out) {
         const auto now = GetTickCount64();
         if (now >= nextFinleyReadMs) {
@@ -11972,7 +12942,12 @@ struct TrainerEngine::Impl {
         const auto* spot = finleyLocation.spot;
         f.activeSpotIndex = spot && f.state == FinleyState::ActiveAtSpot ? spot->index : -1;
         f.activeActivityGuid = spot ? spot->activityGuid : 0;
-        f.nearestWhisperId = spot ? spot->nearestWhisperId : 0;
+        if (spot) {
+            const auto nearest = ResolveNearestFastTravelWhisper(spot, out);
+            f.nearestWhisperId = nearest.whisper ? nearest.whisper->id : 0;
+        } else {
+            f.nearestWhisperId = 0;
+        }
         f.x = spot ? spot->x : 0;
         f.y = spot ? spot->y : 0;
         f.z = spot ? spot->z : 0;
@@ -11998,7 +12973,7 @@ struct TrainerEngine::Impl {
     void ReadWorldAndTelemetry(const ActiveWorldContext& world, LiveSnapshot& out) {
         // A shared realm may contain only player 1. The mask alone cannot
         // establish that world edits or solo-only controls are available.
-        const bool isSolo = IsSoloLocalRealm(world);
+        const bool isSolo = CanEditRealmWorld(world);
         out.isSoloRealm = isSolo;
 
         int32_t frameNum = 0;
@@ -12230,6 +13205,9 @@ struct TrainerEngine::Impl {
             }
         }
 
+        // Whispers must be sampled BEFORE Finley so nearestWhisperId picks a fast-travel-unlocked (Yellow) Whisper.
+        UpdateWhispersState(world, out);
+
         // Finley Snapshot (safe read-only status + verified SimBridge v8 restock capability)
         UpdateFinleyLocation(world, out);
         out.finley.liveStockReadOnly = true;
@@ -12305,6 +13283,173 @@ struct TrainerEngine::Impl {
                 case TrainerCommand::Type::UnlockAllCerimCores:
                     PublishActionFeedback(true, Tr(L"[演示] 已模拟解锁全部塞利姆核心", L"[DEMO] Simulated unlocking all Cerim Cores"));
                     break;
+                case TrainerCommand::Type::SetBagItemRunes: {
+                    auto updatedBag = std::make_shared<std::vector<BagItemSnapshot>>(
+                        demoSnap.bagItems.begin(), demoSnap.bagItems.end());
+                    bool found = false;
+                    for (auto& it : *updatedBag) {
+                        if (it.itemRef != cmd.runesReq.itemRef) continue;
+                        if (!it.hasWeapon) {
+                            PublishActionFeedback(false, Tr(L"[演示] 该物品无符文槽", L"[DEMO] Item has no rune slots"));
+                            found = true;
+                            break;
+                        }
+                        auto nextRunes = it.runes;
+                        for (const auto& r : cmd.runesReq.runes) {
+                            if (r.slot >= kMaxItemRunes) continue;
+                            nextRunes[r.slot].slot = r.slot;
+                            nextRunes[r.slot].runeGuid = r.runeGuid;
+                            nextRunes[r.slot].smallRefId = r.runeGuid ? static_cast<uint16_t>(r.slot + 1) : 0;
+                            nextRunes[r.slot].unlocked = r.unlocked || (r.runeGuid != 0);
+                            nextRunes[r.slot].flags = nextRunes[r.slot].unlocked ? 0x02u : 0x00u;
+                        }
+                        bool dup = false;
+                        for (size_t i = 0; i < kMaxItemRunes && !dup; ++i) {
+                            if (!nextRunes[i].runeGuid) continue;
+                            for (size_t j = i + 1; j < kMaxItemRunes; ++j) {
+                                if (nextRunes[j].runeGuid == nextRunes[i].runeGuid) { dup = true; break; }
+                            }
+                        }
+                        if (dup) {
+                            PublishActionFeedback(false, Tr(L"[演示] 禁止重复符文", L"[DEMO] Duplicate rune rejected"));
+                        } else {
+                            it.runes = nextRunes;
+                            demoSnap.bagItems = SharedBagList(std::move(updatedBag));
+                            ++bagRevision;
+                            PublishActionFeedback(true, Tr(L"[演示] 符文已更新", L"[DEMO] Runes updated"));
+                        }
+                        found = true;
+                        break;
+                    }
+                    if (!found) PublishActionFeedback(false, Tr(L"[演示] 未找到指定槽位", L"[DEMO] Bag slot not found"));
+                    break;
+                }
+                case TrainerCommand::Type::SetBagItemGems: {
+                    auto updatedBag = std::make_shared<std::vector<BagItemSnapshot>>(
+                        demoSnap.bagItems.begin(), demoSnap.bagItems.end());
+                    bool found = false;
+                    for (auto& it : *updatedBag) {
+                        if (it.itemRef != cmd.gemsReq.itemRef) continue;
+                        it.gems = {};
+                        size_t n = 0;
+                        for (const auto& g : cmd.gemsReq.gems) {
+                            if (n >= kMaxItemGems) break;
+                            if (!g.gemGuid || !g.enchGuid) continue;
+                            it.gems[n].gemGuid = g.gemGuid;
+                            it.gems[n].gemSmallRefId = static_cast<uint16_t>(n + 1);
+                            it.gems[n].enchantment.guid = g.enchGuid;
+                            it.gems[n].enchantment.smallRefId = static_cast<uint16_t>(100 + n);
+                            it.gems[n].enchantment.level = std::clamp<int16_t>(g.level, kMinAffixTier, kMaxAffixTier);
+                            it.gems[n].enchantment.exaltStacks = std::clamp<int16_t>(g.exaltStacks, 0, kMaxAffixExalt);
+                            ++n;
+                        }
+                        it.gemCount = static_cast<uint8_t>(n);
+                        demoSnap.bagItems = SharedBagList(std::move(updatedBag));
+                        ++bagRevision;
+                        PublishActionFeedback(true, Tr(L"[演示] 宝石已更新", L"[DEMO] Gems updated"));
+                        found = true;
+                        break;
+                    }
+                    if (!found) PublishActionFeedback(false, Tr(L"[演示] 未找到指定槽位", L"[DEMO] Bag slot not found"));
+                    break;
+                }
+                case TrainerCommand::Type::CustomizeGear: {
+                    const auto& cr = cmd.customizeReq;
+                    auto updatedBag = std::make_shared<std::vector<BagItemSnapshot>>(
+                        demoSnap.bagItems.begin(), demoSnap.bagItems.end());
+                    auto applyToDemoItem = [&](BagItemSnapshot& it, bool isNew) {
+                        if (cr.targetGuid != 0 && (isNew || cr.mode == "transform")) {
+                            it.itemGuid = cr.targetGuid;
+                        }
+                        const CatalogItem* info = FindCatalogItemByGuid(it.itemGuid);
+                        const ItemCat cat = info ? info->cat : ItemCat::Other;
+                        const ItemCapabilities caps = QueryItemCapabilities(it.itemGuid, cat);
+                        it.hasStats = true;
+                        it.hasEnchantment = true;
+                        it.hasDurability = (cat != ItemCat::Ring);
+                        if (it.hasDurability && it.maxDurability <= 0) it.maxDurability = 100;
+                        if (cr.setLevel) it.level = static_cast<uint8_t>(std::clamp<int32_t>(cr.level, kMinItemLevel, kMaxItemLevel));
+                        if (info && info->isUnique) it.rarity = 3;
+                        else if (cr.setRarity) it.rarity = static_cast<uint8_t>(std::clamp<int32_t>(cr.rarity, 0, std::max<int32_t>(0, caps.maxSafeForcedRarity)));
+                        if (cr.repairDurability && it.hasDurability) it.durability = it.maxDurability;
+                        if (cr.setPotentialGemSlots) it.potentialGemSlots = static_cast<uint8_t>(std::clamp<int32_t>(cr.potentialGemSlots, 0, kMaxPotentialGemSlots));
+                        if (cr.setFusionLinks) it.fusionLinks = static_cast<uint8_t>(std::clamp<int32_t>(cr.fusionLinks, 0, kMaxFusionLinks));
+                        if (cr.setStoredPotential) it.storedPotential = std::clamp<int32_t>(cr.storedPotential, 0, kMaxStoredPotential);
+                        if (cr.setExtraGemSlots) it.extraGemSlots = static_cast<uint8_t>(std::clamp<int32_t>(cr.extraGemSlots, 0, kMaxExtraGemSlots));
+                        if (cr.setAffixes) {
+                            it.affixes = {};
+                            size_t n = 0;
+                            for (const auto& a : cr.affixes) {
+                                if (n >= kMaxItemAffixes || !a.guid) continue;
+                                it.affixes[n] = {a.guid, static_cast<uint16_t>(n + 1), a.exaltStacks, a.level};
+                                ++n;
+                            }
+                            it.affixCount = static_cast<uint8_t>(n);
+                        }
+                        if (cr.hasFacet) {
+                            it.facet = {cr.facet.guid, cr.facet.guid ? uint16_t(30) : uint16_t(0), cr.facet.exaltStacks, cr.facet.level};
+                        }
+                        if (cr.setGems) {
+                            it.gems = {};
+                            size_t n = 0;
+                            for (const auto& g : cr.gems) {
+                                if (n >= kMaxItemGems || !g.gemGuid) continue;
+                                it.gems[n].gemGuid = g.gemGuid;
+                                it.gems[n].gemSmallRefId = static_cast<uint16_t>(n + 1);
+                                it.gems[n].enchantment = {g.enchGuid, static_cast<uint16_t>(100 + n), g.exaltStacks, g.level};
+                                ++n;
+                            }
+                            it.gemCount = static_cast<uint8_t>(n);
+                        }
+                        if (IsWeaponOrShieldCategory(cat)) {
+                            it.hasWeapon = true;
+                            it.armamentIdx = 1;
+                        }
+                        if (cr.setRunes && it.hasWeapon) {
+                            for (const auto& r : cr.runes) {
+                                if (r.slot >= kMaxItemRunes) continue;
+                                it.runes[r.slot] = {r.slot, r.runeGuid, r.runeGuid ? static_cast<uint16_t>(r.slot + 1) : uint16_t(0),
+                                                    static_cast<uint8_t>((r.unlocked || r.runeGuid) ? 0x02u : 0x00u),
+                                                    r.unlocked || (r.runeGuid != 0)};
+                            }
+                        }
+                    };
+                    if (cr.mode == "grant_and_forge" && cr.targetGuid != 0) {
+                        BagItemSnapshot ni{};
+                        const int32_t nextSlot = static_cast<int32_t>(updatedBag->size());
+                        ni.slotIndex = nextSlot;
+                        ni.itemRef = {100 + nextSlot, 1};
+                        ni.itemGuid = cr.targetGuid;
+                        ni.count = 1;
+                        ni.creationLevel = cr.setLevel ? cr.level : 40;
+                        ni.level = ni.creationLevel;
+                        ni.durability = 100;
+                        ni.maxDurability = 100;
+                        for (uint8_t r = 0; r < kMaxItemRunes; ++r) {
+                            ni.runes[r].slot = r;
+                            ni.runes[r].unlocked = (r < 4);
+                            ni.runes[r].flags = (r < 4) ? 0x02u : 0x00u;
+                        }
+                        applyToDemoItem(ni, true);
+                        updatedBag->push_back(std::move(ni));
+                        demoSnap.bagItems = SharedBagList(std::move(updatedBag));
+                        ++bagRevision;
+                        PublishActionFeedback(true, Tr(L"[演示] 已生成并锻造新装备", L"[DEMO] Granted and forged new item"));
+                    } else {
+                        bool found = false;
+                        for (auto& it : *updatedBag) {
+                            if (it.itemRef != cr.itemRef) continue;
+                            applyToDemoItem(it, false);
+                            demoSnap.bagItems = SharedBagList(std::move(updatedBag));
+                            ++bagRevision;
+                            PublishActionFeedback(true, Tr(L"[演示] 已应用装备定制", L"[DEMO] Gear customization applied"));
+                            found = true;
+                            break;
+                        }
+                        if (!found) PublishActionFeedback(false, Tr(L"[演示] 未找到指定槽位", L"[DEMO] Bag slot not found"));
+                    }
+                    break;
+                }
                 case TrainerCommand::Type::ApplyLoadout: {
                     const auto& preset = cmd.loadoutReq;
                     auto updatedBag = std::make_shared<std::vector<BagItemSnapshot>>(
@@ -12432,6 +13577,7 @@ struct TrainerEngine::Impl {
             ++worldRevision;
             demoStartMs = now;
             activeAccess = WorldAccess::Local;
+            activeAccessMode = CurrentAccessMode();
             shortcutWorldId.store(1);
             bagRevision = 1;
             shortcutsRevision = 1;
@@ -12447,6 +13593,27 @@ struct TrainerEngine::Impl {
                 demoSnap.shortcuts = std::move(normalized);
             }
         }
+        const AccessMode desiredDemoMode = CurrentAccessMode();
+        if (desiredDemoMode != activeAccessMode) {
+            {
+                SrwExclusiveLock guard(commandLock);
+                commandQueue.clear();
+                costRequest.store(CostRequest::None);
+                if (desiredDemoMode == AccessMode::ReadOnly) {
+                    lockHp = lockStamina = infiniteFocus = invincible = invisible = infiniteDurability = false;
+                    qolInfinitePoise = qolIgnoreItemReqs = qolIgnoreTraitReqs = false;
+                    qolKeepItemsOnDeath = qolForceTornDrops = qolLosslessFishing = false;
+                    qolRareOnlyFishing = qolInstagib = false;
+                    qolWeightless = qolNoFallDamage = qolSpeedMultEnabled = false;
+                    qolSpeedMultiplier = 1.0f;
+                    qolParryWindowMult = 1.0f;
+                    demoSnap.freeUpgrades = false;
+                    writableRevision = realmRevision = 0;
+                }
+            }
+            activeAccessMode = desiredDemoMode;
+            ++worldRevision;
+        }
         const bool forcedDemo = forceShortcutRefresh.exchange(false);
         const bool manualDemo = manualShortcutRefresh.exchange(false);
         if (forcedDemo || manualDemo) {
@@ -12454,10 +13621,19 @@ struct TrainerEngine::Impl {
             ++shortcutsRevision;
             shortcutsRefreshing.store(false);
         }
-        ApplyDemoCommands();
-        const auto costs = costRequest.exchange(CostRequest::None);
-        if (costs != CostRequest::None) demoSnap.freeUpgrades = costs == CostRequest::Enable;
+        if (activeAccessMode != AccessMode::ReadOnly) {
+            ApplyDemoCommands();
+            const auto costs = costRequest.exchange(CostRequest::None);
+            if (costs != CostRequest::None) demoSnap.freeUpgrades = costs == CostRequest::Enable;
+        } else {
+            costRequest.store(CostRequest::None);
+        }
         LiveSnapshot next = BuildDemoSnapshot(now - demoStartMs, IsEnglish());
+        if (activeAccessMode == AccessMode::ReadOnly) {
+            next.statusMessage = Tr(L"[演示] 只读模式", L"[DEMO] Read-only");
+        } else if (activeAccessMode == AccessMode::RiskAll) {
+            next.statusMessage = Tr(L"[演示] 风险模式（允许全部）", L"[DEMO] Risk mode (All allowed)");
+        }
         // Preserve user-mutated demo state
         next.level = demoSnap.level;
         next.activeClassId = demoSnap.activeClassId;
@@ -12829,11 +14005,23 @@ struct TrainerEngine::Impl {
             : (L"已附加到 PID " + std::to_wstring(next.pid) + L" 并进入世界，实时读写正常");
         TransitionTo(world, world.access);
         BindShortcutWorld(&world);
-        if (world.access != WorldAccess::Local) UpdateUpgradeCosts(nullptr, next);
+        const bool canEditRealm = EffectiveCanEditRealm(world.access, activeAccessMode);
+        if (!canEditRealm) UpdateUpgradeCosts(nullptr, next);
         next.localPlayer = world.playerRef;
         next.playerCount = world.playerCount;
         next.rosterPending = world.rosterPending;
-        if (world.access == WorldAccess::Coop) {
+        if (activeAccessMode == AccessMode::ReadOnly) {
+            next.coopAvailable = false;
+            next.statusMessage = Tr(L"只读模式 · 已锁定写入", L"Read-only mode · Writes locked");
+            next.attachDiagnosticDetail = next.statusMessage;
+            ReadHeroSnapshot(world, next);
+            CommitSnapshot(next);
+            return;
+        } else if (activeAccessMode == AccessMode::RiskAll) {
+            next.coopAvailable = false;
+            next.statusMessage = Tr(L"风险模式 · 允许全部操作（风险自负）", L"Risk mode · All actions unlocked (at your own risk)");
+            next.attachDiagnosticDetail = next.statusMessage;
+        } else if (world.access == WorldAccess::Coop) {
             next.coopAvailable = true;
             next.statusMessage = Tr(L"联机（实验性）· 仅本人", L"Experimental co-op · Self only") + std::wstring(L" · P") +
                 std::to_wstring(world.playerRef) + L" · " + (world.rosterPending ? Tr(L"成员变化中", L"Updating roster")
@@ -12853,7 +14041,7 @@ struct TrainerEngine::Impl {
 #ifdef NRFW_COOP_SYNC_PROTO
         const bool needsBridge = true;
 #else
-        const bool needsBridge = world.access == WorldAccess::Local || lockHp || lockStamina ||
+        const bool needsBridge = canEditRealm || lockHp || lockStamina ||
                                  infiniteFocus || invincible || invisible;
 #endif
         bool didSlowBridgeWork = false;
@@ -12864,7 +14052,7 @@ struct TrainerEngine::Impl {
                 EnsureSimBridgeInstalled(&world);
                 didSlowBridgeWork = true;
             }
-        } else if (world.access == WorldAccess::Local &&
+        } else if (canEditRealm &&
                    (!simTargets.shortcutReady || !simTargets.vendorRestockReady ||
                     !simTargets.coreUnlockReady || !simTargets.loadoutReady)) {
             const ULONGLONG now = GetTickCount64();
@@ -12882,7 +14070,7 @@ struct TrainerEngine::Impl {
         // Initial bridge resolution can be slow. Only re-read the frame pair when slow
         // bridge work actually ran, avoiding redundant same-millisecond scans on steady ticks.
         bool worldFresh = !didSlowBridgeWork;
-        if (world.access == WorldAccess::Local) {
+        if (canEditRealm) {
             const auto& u = upgrades;
             const bool upgradeNeedsCheck =
                 u.starting || u.active || u.changes.Pending() ||
@@ -12923,6 +14111,7 @@ struct TrainerEngine::Impl {
         }
         if (writeInvalidated || !ExecutePendingCommands(world)) {
             if (writeInvalidated) {
+                pendingGrantForge.Clear();
                 next.inWorld = false;
                 next.statusMessage = Tr(L"会话变化，修改已中止", L"Session changed. Edits stopped.");
                 next.attachDiagnosticDetail = next.statusMessage;
@@ -12934,6 +14123,7 @@ struct TrainerEngine::Impl {
             return;
         }
         if (!CanWork()) return;
+        ProcessPendingGrantForge(world);
         ReadHeroSnapshot(world, next);
 #ifdef NRFW_COOP_SYNC_PROTO
         if (simBridgeInstalled) {
@@ -12980,9 +14170,13 @@ struct TrainerEngine::Impl {
             }
             next.shortcutsScanSeq = shortcutsScanSeq;
             next.shortcutsRefreshing = shortcutsRefreshing.load();
-            next.writeAllowed = next.inWorld && (simulated || CanEditHero(activeAccess)) && !stopRequested;
-            next.realmWriteAllowed = next.writeAllowed && (simulated || activeAccess == WorldAccess::Local);
-            next.isSoloRealm = next.inWorld && (simulated || activeAccess == WorldAccess::Local);
+            const AccessMode mode = simulated ? CurrentAccessMode() : (next.inWorld ? activeAccessMode : CurrentAccessMode());
+            next.accessMode = mode;
+            next.readOnlyForced = (mode == AccessMode::ReadOnly);
+            next.riskModeActive = (mode == AccessMode::RiskAll);
+            next.writeAllowed = next.inWorld && (simulated ? (mode != AccessMode::ReadOnly) : EffectiveCanEditHero(activeAccess, activeAccessMode)) && !stopRequested;
+            next.realmWriteAllowed = next.writeAllowed && (simulated ? true : EffectiveCanEditRealm(activeAccess, activeAccessMode));
+            next.isSoloRealm = next.inWorld && (simulated ? (mode != AccessMode::ReadOnly) : EffectiveCanEditRealm(activeAccess, activeAccessMode));
             writableRevision = next.writeAllowed ? worldRevision : 0;
             realmRevision = next.realmWriteAllowed ? worldRevision : 0;
             const auto requested = RequestedControls();
@@ -13063,6 +14257,14 @@ void TrainerEngine::Stop() {
 void TrainerEngine::SetEnglishUi(bool english) {
     impl_->englishUi.store(english);
     impl_->WakeWorker();
+}
+
+void TrainerEngine::SetAccessMode(AccessMode mode) {
+    impl_->SetAccessMode(mode);
+}
+
+AccessMode TrainerEngine::GetAccessMode() const noexcept {
+    return impl_->CurrentAccessMode();
 }
 
 LiveSnapshot TrainerEngine::GetSnapshot() const {
@@ -13292,6 +14494,44 @@ bool TrainerEngine::RequestSetBagItemAffixes(uint64_t revision, const EditItemAf
     return impl_->EnqueueCommand(revision, std::move(cmd));
 }
 
+bool TrainerEngine::RequestSetBagItemRunes(uint64_t revision, const EditItemRunesRequest& req) {
+    if (!impl_->running.load() || !req.itemRef.Valid() || req.runes.size() > kMaxItemRunes) {
+        return false;
+    }
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::SetBagItemRunes;
+    cmd.runesReq = req;
+    return impl_->EnqueueCommand(revision, std::move(cmd));
+}
+
+bool TrainerEngine::RequestSetBagItemGems(uint64_t revision, const EditItemGemsRequest& req) {
+    if (!impl_->running.load() || !req.itemRef.Valid() || req.gems.size() > kMaxItemGems) {
+        return false;
+    }
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::SetBagItemGems;
+    cmd.gemsReq = req;
+    return impl_->EnqueueCommand(revision, std::move(cmd));
+}
+
+bool TrainerEngine::RequestCustomizeGear(uint64_t revision, const CustomizeGearRequest& req) {
+    if (!impl_->running.load()) {
+        return false;
+    }
+    if (req.mode == "grant_and_forge") {
+        if (req.targetGuid == 0) return false;
+    } else if (req.mode == "edit" || req.mode == "transform") {
+        if (!req.itemRef.Valid()) return false;
+        if (req.mode == "transform" && req.targetGuid == 0) return false;
+    } else {
+        return false;
+    }
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::CustomizeGear;
+    cmd.customizeReq = req;
+    return impl_->EnqueueCommand(revision, std::move(cmd));
+}
+
 bool TrainerEngine::RequestSetGold(uint64_t revision, int32_t gold) {
     if (!impl_->running.load()) {
         return false;
@@ -13420,6 +14660,7 @@ bool TrainerEngine::RequestRestockAllVendors(uint64_t revision) {
 }
 
 void TrainerEngine::RequestRefreshWhispers() {
+    impl_->forceWhispersRefresh.store(true);
     impl_->WakeWorker();
 }
 

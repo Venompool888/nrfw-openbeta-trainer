@@ -1,5 +1,5 @@
 // ============================================================================
-// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+// Copyright (c) 2026 MoonKnight (Venompool888). All Rights Reserved.
 // NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
 //                    https://pan.quark.cn/s/1815c6081126

@@ -578,6 +578,7 @@ function applyStaticSprites() {
   setImgSrc($('img-plague-icon'), officialAssetUrl('PlagueZoneIcon'));
   setImgSrc($('img-danos-portrait'), officialAssetUrl('DanosPortrait'));
   setImgSrc($('img-presets-star'), officialAssetUrl('MapPinStar'));
+  setImgSrc($('img-forge-studio-icon'), officialAssetUrl('ExaltedTierCrest'));
 
   setImgSrc($('img-attr-emblem'), spriteUrl('IconPlagueSkull'));
   setImgSrc($('img-attr-ornament'), spriteUrl('OrnamentTopCentre'));
@@ -586,6 +587,94 @@ function applyStaticSprites() {
   setImgSrc($('insp-eq-badge'), spriteUrl('SlotEquippedBadge'));
 
   preloadMapImages();
+}
+
+const mobileWhisperTintCache = new Map();
+const MOBILE_WHISPER_COLORS = {
+  fastTravel: '#F6DF1E',
+  activated: '#FAF8F2',
+  locked: '#78726A',
+};
+
+function getTintedWhisperCanvas(variant) {
+  const img = state.mapImages.IconWhisperSwirl;
+  if (!img || !img.complete || img.naturalWidth <= 0) return null;
+  if (mobileWhisperTintCache.has(variant)) return mobileWhisperTintCache.get(variant);
+  const color = MOBILE_WHISPER_COLORS[variant] || MOBILE_WHISPER_COLORS.locked;
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  const cx = c.getContext('2d');
+  if (!cx) return null;
+  cx.drawImage(img, 0, 0);
+  cx.globalCompositeOperation = 'multiply';
+  cx.fillStyle = color;
+  cx.fillRect(0, 0, c.width, c.height);
+  cx.globalCompositeOperation = 'destination-in';
+  cx.drawImage(img, 0, 0);
+  cx.globalCompositeOperation = 'source-over';
+  mobileWhisperTintCache.set(variant, c);
+  return c;
+}
+
+function getMobileWhisperLiveMap(snap) {
+  const wsLive = Array.isArray(snap?.whispers) ? snap.whispers : [];
+  return new Map(wsLive.map((w) => [Number(w.catalogIndex), w]));
+}
+
+function resolveNearestFastTravelWhisper(spot, snap) {
+  const res = { whisper: null, live: null, distance: 0, fastTravelVerified: false, noneFastTravelUnlocked: false };
+  if (!spot) return res;
+  const wCat = (state.whispersCatalog && Array.isArray(state.whispersCatalog.whispers)) ? state.whispersCatalog.whispers : [];
+  if (!wCat.length) return res;
+  const wLive = getMobileWhisperLiveMap(snap);
+  let liveKnown = false;
+  for (const lw of wLive.values()) {
+    if (lw.unlockStateKnown) { liveKnown = true; break; }
+  }
+  if (!liveKnown) {
+    if (spot.nearestWhisperId) {
+      const fb = wCat.find((w) => Number(w.id) === Number(spot.nearestWhisperId));
+      if (fb) {
+        res.whisper = fb;
+        res.live = wLive.get(Number(fb.catalogIndex)) || null;
+        const bothSurf = !spot.isUnderground && !spot.isInterior && !fb.isUnderground && !fb.isInterior;
+        const bothUg = spot.isUnderground && spot.isInterior && fb.isUnderground && fb.isInterior;
+        if (bothSurf || bothUg) res.distance = Math.hypot(spot.x - fb.x, spot.z - fb.z);
+      }
+    }
+    return res;
+  }
+  const isFT = (wp) => Boolean(wLive.get(Number(wp.catalogIndex))?.fastTravelUnlocked);
+  const pickBest = (pred, ax, az) => {
+    let best = null;
+    let bestD = Infinity;
+    for (const wp of wCat) {
+      if (!isFT(wp) || !pred(wp)) continue;
+      const d = Math.hypot(wp.x - ax, wp.z - az);
+      if (d < bestD) { bestD = d; best = wp; }
+    }
+    return best ? { wp: best, d: bestD } : null;
+  };
+  const isSurfaceW = (wp) => !wp.isUnderground && !wp.isInterior && isSurfaceUv(wp.mapU, wp.mapV);
+  if (spot.isUnderground && spot.isInterior) {
+    const ug = pickBest((wp) => wp.isUnderground && wp.isInterior, spot.x, spot.z);
+    if (ug) return { whisper: ug.wp, live: wLive.get(Number(ug.wp.catalogIndex)) || null, distance: ug.d, fastTravelVerified: true, noneFastTravelUnlocked: false };
+    const sac = pickBest(isSurfaceW, 225.59, 150.72);
+    if (sac) return { whisper: sac.wp, live: wLive.get(Number(sac.wp.catalogIndex)) || null, distance: 0, fastTravelVerified: true, noneFastTravelUnlocked: false };
+  } else if (spot.isInterior && !spot.isUnderground) {
+    const ent = spot.nearestWhisperId ? wCat.find((w) => Number(w.id) === Number(spot.nearestWhisperId)) : null;
+    const ax = ent ? ent.x : spot.x;
+    const az = ent ? ent.z : spot.z;
+    const sf = pickBest(isSurfaceW, ax, az);
+    if (sf) return { whisper: sf.wp, live: wLive.get(Number(sf.wp.catalogIndex)) || null, distance: 0, fastTravelVerified: true, noneFastTravelUnlocked: false };
+  } else {
+    const sf = pickBest(isSurfaceW, spot.x, spot.z);
+    if (sf) return { whisper: sf.wp, live: wLive.get(Number(sf.wp.catalogIndex)) || null, distance: sf.d, fastTravelVerified: true, noneFastTravelUnlocked: false };
+  }
+  const any = pickBest(() => true, spot.x, spot.z);
+  if (any) return { whisper: any.wp, live: wLive.get(Number(any.wp.catalogIndex)) || null, distance: 0, fastTravelVerified: true, noneFastTravelUnlocked: false };
+  return { whisper: null, live: null, distance: 0, fastTravelVerified: true, noneFastTravelUnlocked: true };
 }
 
 function preloadMapImages() {
@@ -606,11 +695,19 @@ function preloadMapImages() {
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => {
+      if (name === 'IconWhisperSwirl') mobileWhisperTintCache.clear();
       if (state.activeTab === 'finley') drawWorldMap();
       if (state.activeTab === 'shortcuts' && state.scViewMode !== 'list') drawRadarCompass();
     };
     img.src = url;
     state.mapImages[name] = img;
+    if (name === 'IconWhisperSwirl') {
+      const dot = $('finley-nearest-whisper-dot');
+      if (dot) {
+        dot.style.maskImage = `url("${url}")`;
+        dot.style.webkitMaskImage = `url("${url}")`;
+      }
+    }
   }
 }
 
@@ -733,6 +830,16 @@ function applyTranslations() {
   $('btn-cur-crucible-set').textContent = t('设', 'Set');
   $('lbl-open-presets-title').textContent = t('流派预设与极品锻造', 'Build Presets & God-Roll');
   $('lbl-open-presets-sub').textContent = t('内置 4 套毕业模板 + 自定义配装一键发放/锻造', '4 meta templates + saved builds in 1 tap');
+  const fTitle = $('lbl-open-forge-title');
+  const fSub = $('lbl-open-forge-sub');
+  if (fTitle) fTitle.textContent = t('装备定制工坊 (原版UI)', 'Gear Forge Studio (In-Game UI)');
+  if (fSub) fSub.textContent = t('官方纹理检视卡 · 符文/宝石/融合/词条全合规定制', 'Official tooltip textures · runes, gems, fusion & affixes');
+  const fLink = $('link-open-forge-studio');
+  if (fLink) {
+    const base = (api.apiBase || '').replace(/\/+$/, '');
+    const pin = api.getPin();
+    fLink.href = `${base}/forge${pin ? `?pin=${encodeURIComponent(pin)}` : ''}`;
+  }
   $('input-bag-search').placeholder = t('搜索背包物品…', 'Search bag items…');
   $('btn-unlock-recipes').textContent = t('一键全解锁', 'Unlock All');
   $('lbl-fab-spawn').textContent = api.lastSnapshot?.writeAllowed ? t('刷装备', 'Spawn') : t('物品图鉴', 'Item catalog');
@@ -831,6 +938,23 @@ function applyTranslations() {
   $('btn-sheet-conn-save').textContent = t('保存并重新连接', 'Save & Reconnect');
   $('btn-sheet-conn-clear-pin').textContent = t('清除 PIN', 'Clear PIN');
   $('btn-sheet-open-hub').textContent = t('原生发现页', 'Native Hub');
+  if ($('lbl-sheet-access-mode')) {
+    $('lbl-sheet-access-mode').textContent = t('权限模式', 'Access Mode');
+    $('btn-mode-readonly').textContent = t('只读', 'Read-Only');
+    $('btn-mode-default').textContent = t('默认', 'Auto');
+    $('btn-mode-risk').textContent = t('风险', 'Risk');
+    $('access-mode-hint').textContent = t(
+      '默认按会话自动判定；「风险」允许全部操作，风险由玩家自行承担。',
+      'Auto detects per session. Risk unlocks all actions at your own risk.',
+    );
+    $('dialog-risk-title').textContent = t('启用风险模式？', 'Enable Risk Mode?');
+    $('dialog-risk-desc').textContent = t(
+      '风险模式将解除联机/未确认会话的写入限制，允许全部修改操作（含世界时间、天气、F7 免费升级/附魔/建造、额外开关、场景机关与一键配装等）。可能导致联机不同步、回滚、掉线、崩溃或存档异常，所有风险均由玩家自行承担。重启修改器后自动恢复默认。',
+      'Risk Mode overrides co-op and unverified session write locks, unlocking all actions (including time, weather, F7 free upgrades/Danos, extra toggles, world shortcuts, and loadouts). This may cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Resets on trainer restart.',
+    );
+    $('btn-risk-cancel').textContent = t('取消', 'Cancel');
+    $('btn-risk-confirm').textContent = t('风险自负并启用', 'Assume Risk & Enable');
+  }
 
   $('sheet-presets-title').textContent = t('流派预设与极品锻造', 'Presets & God-Roll Forge');
   $('input-preset-name').placeholder = t('输入新预设名称…', 'Preset name…');
@@ -881,11 +1005,20 @@ function populateRaritySelect(selectEl, includeAuto, maxRarity) {
 }
 
 // ==================== STATUS PILL & CONNECTION ====================
+function syncAccessModeButtons(snap) {
+  const mode = snap?.accessMode || (snap?.riskModeActive ? 'risk' : snap?.readOnlyForced ? 'readonly' : 'default');
+  for (const [id, key] of [['btn-mode-readonly', 'readonly'], ['btn-mode-default', 'default'], ['btn-mode-risk', 'risk']]) {
+    const el = $(id);
+    if (el) el.setAttribute('aria-pressed', mode === key ? 'true' : 'false');
+  }
+}
+
 function updateStatusPill() {
   const pill = $('btn-status-pill');
   const txt = $('status-text');
   const snap = api.lastSnapshot;
-  pill.classList.remove('is-online', 'is-waiting', 'is-mismatch');
+  pill.classList.remove('is-online', 'is-waiting', 'is-mismatch', 'is-risk');
+  syncAccessModeButtons(snap);
 
   if (api.connectionState === 'version-mismatch') {
     txt.textContent = t('版本不匹配', 'Version Mismatch');
@@ -895,6 +1028,12 @@ function updateStatusPill() {
     pill.classList.add('is-waiting');
   } else if (api.connectionState === 'offline') {
     txt.textContent = t('离线', 'Offline');
+  } else if (snap && snap.riskModeActive) {
+    txt.textContent = snap.demoMode ? t('演示·风险', 'DEMO·Risk') : t('风险', 'Risk');
+    pill.classList.add('is-risk');
+  } else if (snap && snap.readOnlyForced) {
+    txt.textContent = snap.demoMode ? t('演示·只读', 'DEMO·RO') : t('只读', 'Read only');
+    pill.classList.add('is-waiting');
   } else if (snap && snap.demoMode) {
     txt.textContent = t('演示', 'DEMO');
     pill.classList.add('is-waiting');
@@ -2008,12 +2147,74 @@ function renderFinleyWorld(snap, force = false) {
     renderFinleyOffersCarousel(liveOffers, catOffers);
   }
 
+  // Nearest fast-travel Whisper callout on Mobile Finley card
+  const nwPill = $('finley-nearest-whisper');
+  const nwText = $('finley-nearest-whisper-text');
+  const nwDot = $('finley-nearest-whisper-dot');
+  if (nwPill && nwText) {
+    const swirlUrl = officialAssetUrl('IconWhisperSwirl');
+    if (nwDot && swirlUrl) {
+      nwDot.style.maskImage = `url("${swirlUrl}")`;
+      nwDot.style.webkitMaskImage = `url("${swirlUrl}")`;
+    }
+    if (activeSpot) {
+      const nearest = resolveNearestFastTravelWhisper(activeSpot, snap);
+      if (nearest.whisper) {
+        const nw = nearest.whisper;
+        const nwName = getLang() === 'en' ? (nw.nameEn || nw.nameZh) : (nw.nameZh || nw.nameEn);
+        const sameSurf = !activeSpot.isUnderground && !activeSpot.isInterior && !nw.isUnderground && !nw.isInterior;
+        const sameUg = activeSpot.isUnderground && activeSpot.isInterior && nw.isUnderground && nw.isInterior;
+        let lbl = nearest.fastTravelVerified
+          ? t(`最近可快传低语：${nwName}`, `Nearest Fast-Travel: ${nwName}`)
+          : t(`最近低语：${nwName}`, `Nearest Whisper: ${nwName}`);
+        if ((sameSurf || sameUg) && nearest.distance > 0) {
+          lbl += ` · ${Math.round(nearest.distance)}m ${compassDirection(activeSpot.x - nw.x, activeSpot.z - nw.z)}`;
+        }
+        nwText.textContent = lbl;
+        nwPill.classList.toggle('is-fallback', !nearest.fastTravelVerified);
+        if (nwDot) nwDot.className = `whisper-swirl-dot ${nearest.fastTravelVerified ? 'is-ft' : 'is-activated'}`;
+        nwPill.onclick = () => {
+          if (!nw.isUnderground && !nw.isInterior && isSurfaceUv(nw.mapU, nw.mapV)) {
+            setMapFollowHero(false);
+            const m = getWorldMapMetrics();
+            if (m) {
+              state.mapZoom = Math.max(state.mapZoom, 1.8);
+              const drawSize = Math.max(m.W, m.H) * state.mapZoom;
+              state.mapPanX = (0.5 - nw.mapU) * drawSize;
+              state.mapPanY = (0.5 - nw.mapV) * drawSize;
+              clampMapPan(m.W, m.H);
+              drawWorldMap();
+            }
+            $('world-map-canvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          } else {
+            openMapPinSheet({ kind: 'whisper', whisper: nw, live: nearest.live });
+          }
+        };
+        nwPill.hidden = false;
+      } else if (nearest.noneFastTravelUnlocked) {
+        nwText.textContent = t('暂无已解锁快速传送的低语', 'No fast-travel Whisper unlocked');
+        nwPill.classList.add('is-fallback');
+        if (nwDot) nwDot.className = 'whisper-swirl-dot is-locked';
+        nwPill.onclick = null;
+        nwPill.hidden = false;
+      } else {
+        nwPill.hidden = true;
+      }
+    } else {
+      nwPill.hidden = true;
+    }
+  }
+
   // Map Whisper counter & inset chips
   const ws = Array.isArray(snap.whispers) ? snap.whispers : [];
   const unlockedCount = ws.filter((w) => w.unlocked).length;
-  $('badge-map-whispers').textContent = t(`低语 ${unlockedCount} / ${ws.length || 31}`, `Whispers ${unlockedCount} / ${ws.length || 31}`);
+  const ftCount = ws.filter((w) => w.fastTravelUnlocked).length;
+  $('badge-map-whispers').textContent = t(
+    `快传 ${ftCount} · 激活 ${unlockedCount} / ${ws.length || 31}`,
+    `FT ${ftCount} · Act ${unlockedCount} / ${ws.length || 31}`
+  );
 
-  const insetSig = `${unlockedCount}:${f.activeSpotIndex}:${state.whispersCatalog ? state.whispersCatalog.count : 0}:${catSpots.length}:${getLang()}`;
+  const insetSig = `${ftCount}:${unlockedCount}:${f.activeSpotIndex}:${state.whispersCatalog ? state.whispersCatalog.count : 0}:${catSpots.length}:${getLang()}`;
   if (force || insetSig !== state.lastInsetSig) {
     state.lastInsetSig = insetSig;
     renderMapInsetChips(snap);
@@ -2208,12 +2409,14 @@ function renderMapInsetChips(snap) {
     frag.appendChild(chip);
   }
 
-  // Underground / interior Whispers
+  // Underground / interior Whispers (3-state: Yellow FT / White Activated / Grey Locked)
   for (const w of whispers) {
     if (!w.isUnderground && !w.isInterior && isSurfaceUv(w.mapU, w.mapV)) continue;
     const live = wsLiveByIdx.get(Number(w.catalogIndex));
-    const unlocked = Boolean(live && live.unlocked);
-    const chip = el('button', `inset-chip ${unlocked ? 'is-unlocked' : ''}`.trim());
+    const ft = Boolean(live && live.fastTravelUnlocked);
+    const act = Boolean(live && live.unlocked);
+    const stCls = ft ? 'is-fast-travel' : (act ? 'is-activated' : '');
+    const chip = el('button', `inset-chip ${stCls}`.trim());
     chip.type = 'button';
     chip.textContent = getLang() === 'en' ? (w.nameEn || w.nameZh) : (w.nameZh || w.nameEn);
     chip.addEventListener('click', () => openMapPinSheet({ kind: 'whisper', whisper: w, live }));
@@ -2278,42 +2481,77 @@ function drawWorldMap() {
     ctx.fill();
   }
 
-  // Surface Whispers
+  // Dashed golden route line from active Finley spot to its nearest fast-travel-unlocked Whisper
+  if (state.mapLayers.finley && state.finleyCatalog && Array.isArray(state.finleyCatalog.spots)) {
+    const f = snap.finley || {};
+    const activeSpot = state.finleyCatalog.spots.find((s) =>
+      (Number(f.state) === 2 && Number(f.activeSpotIndex) === Number(s.index)) ||
+      (Number(f.state) === 1 && s.kind === 'trapped'));
+    if (activeSpot && activeSpot.kind !== 'sacrament_sign' && !activeSpot.isUnderground && !activeSpot.isInterior && isSurfaceUv(activeSpot.mapU, activeSpot.mapV)) {
+      const nearest = resolveNearestFastTravelWhisper(activeSpot, snap);
+      const nw = nearest.whisper;
+      if (nw && !nw.isUnderground && !nw.isInterior && isSurfaceUv(nw.mapU, nw.mapV)) {
+        const pF = toScreen(activeSpot.mapU, activeSpot.mapV);
+        const pW = toScreen(nw.mapU, nw.mapV);
+        ctx.save();
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = 'rgba(246, 223, 30, 0.9)';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(pF.x, pF.y);
+        ctx.lineTo(pW.x, pW.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#F6DF1E';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(pW.x, pW.y, 14, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // Surface Whispers (official CerimWhispersMapIcon swirl: Yellow FT / White Activated / Grey Locked)
   if (state.mapLayers.whispers && state.whispersCatalog && Array.isArray(state.whispersCatalog.whispers)) {
-    const wsLive = Array.isArray(snap.whispers) ? snap.whispers : [];
-    const liveByIdx = new Map(wsLive.map((w) => [Number(w.catalogIndex), w]));
-    const iconOn = state.mapImages.WhisperUnlockedIcon;
-    const iconOff = state.mapImages.WhisperLockedIcon;
+    const liveByIdx = getMobileWhisperLiveMap(snap);
 
     for (const w of state.whispersCatalog.whispers) {
       if (w.isUnderground || w.isInterior || !isSurfaceUv(w.mapU, w.mapV)) continue;
       const pt = toScreen(w.mapU, w.mapV);
       if (pt.x < -20 || pt.x > W + 20 || pt.y < -20 || pt.y > H + 20) continue;
       const live = liveByIdx.get(Number(w.catalogIndex));
-      const unlocked = Boolean(live && live.unlocked);
-      const sz = unlocked ? 18 : 14;
+      const activated = Boolean(live && live.unlocked);
+      const ftUnlocked = Boolean(live && live.fastTravelUnlocked);
+      const variant = ftUnlocked ? 'fastTravel' : (activated ? 'activated' : 'locked');
+      const sz = ftUnlocked ? 20 : (activated ? 18 : 15);
+      const sprite = getTintedWhisperCanvas(variant);
 
-      if (unlocked && iconOn && iconOn.complete && iconOn.naturalWidth > 0) {
-        ctx.save();
+      if (ftUnlocked) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 12, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(246, 223, 30, 0.22)';
+        ctx.fill();
+      } else if (activated) {
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, 10, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(118, 231, 206, 0.2)';
-        ctx.fill();
-        ctx.drawImage(iconOn, pt.x - sz / 2, pt.y - sz / 2, sz, sz);
-        ctx.restore();
-      } else if (!unlocked && iconOff && iconOff.complete && iconOff.naturalWidth > 0) {
-        ctx.save();
-        ctx.globalAlpha = 0.72;
-        ctx.drawImage(iconOff, pt.x - sz / 2, pt.y - sz / 2, sz, sz);
-        ctx.restore();
-      } else {
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, unlocked ? 5 : 4, 0, Math.PI * 2);
-        ctx.fillStyle = unlocked ? '#76E7CE' : '#8A8072';
+        ctx.fillStyle = 'rgba(250, 248, 242, 0.14)';
         ctx.fill();
       }
 
-      hitboxes.push({ x: pt.x, y: pt.y, r: 20, payload: { kind: 'whisper', whisper: w, live } });
+      if (sprite) {
+        ctx.save();
+        ctx.globalAlpha = ftUnlocked ? 1 : (activated ? 0.94 : 0.55);
+        ctx.drawImage(sprite, pt.x - sz / 2, pt.y - sz / 2, sz, sz);
+        ctx.restore();
+      } else {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, ftUnlocked ? 6 : 5, 0, Math.PI * 2);
+        ctx.fillStyle = MOBILE_WHISPER_COLORS[variant];
+        ctx.fill();
+      }
+
+      hitboxes.push({ x: pt.x, y: pt.y, r: 22, payload: { kind: 'whisper', whisper: w, live } });
     }
   }
 
@@ -2506,6 +2744,11 @@ function openMapPinSheet(payload) {
       badgesEl.appendChild(el('span', 'insp-chip', getLang() === 'en' ? s.regionEn : s.regionZh));
     }
     descEl.textContent = getLang() === 'en' ? (s.landmarkTipEn || '') : (s.landmarkTipZh || '');
+    const nearestW = resolveNearestFastTravelWhisper(s, snap);
+    if (nearestW.whisper) {
+      const wn = getLang() === 'en' ? (nearestW.whisper.nameEn || nearestW.whisper.nameZh) : (nearestW.whisper.nameZh || nearestW.whisper.nameEn);
+      badgesEl.appendChild(el('span', 'insp-chip', (nearestW.fastTravelVerified ? t('最近快传: ', 'Nearest FT: ') : t('最近低语: ', 'Nearest: ')) + wn));
+    }
     coordsEl.textContent = `X: ${Number(s.x || 0).toFixed(1)} · Y: ${Number(s.y || 0).toFixed(1)} · Z: ${Number(s.z || 0).toFixed(1)}`;
 
     if (payload.isActive) {
@@ -2534,7 +2777,9 @@ function openMapPinSheet(payload) {
     const w = payload.whisper;
     const live = payload.live;
     titleEl.textContent = getLang() === 'en' ? (w.nameEn || w.nameZh) : (w.nameZh || w.nameEn);
-    badgesEl.appendChild(el('span', 'insp-chip', live && live.unlocked ? t('已解锁', 'Unlocked') : t('未解锁', 'Locked')));
+    const ft = Boolean(live && live.fastTravelUnlocked);
+    const act = Boolean(live && live.unlocked);
+    badgesEl.appendChild(el('span', 'insp-chip', ft ? t('已解锁快速传送', 'Fast Travel Unlocked') : (act ? t('已激活 · 未解锁快传', 'Activated · No Fast Travel') : t('未激活', 'Unactivated'))));
     badgesEl.appendChild(el('span', 'insp-chip', getLang() === 'en' ? (w.regionEn || '') : (w.regionZh || '')));
     if (w.isUnderground || w.isInterior) badgesEl.appendChild(el('span', 'insp-chip', t('地下/室内', 'Underground')));
     descEl.textContent = live && Number(live.distanceToHero) > 0
@@ -2587,7 +2832,11 @@ function openFinleySpotsSheet() {
       const name = getLang() === 'en' ? (s.nameEn || s.nameZh) : (s.nameZh || s.nameEn);
       meta.appendChild(el('div', 'spot-row-name', `${isAct ? '★ ' : ''}${name}`));
       const tip = getLang() === 'en' ? (s.landmarkTipEn || s.regionEn) : (s.landmarkTipZh || s.regionZh);
-      meta.appendChild(el('div', 'spot-row-sub', tip || ''));
+      const nw = resolveNearestFastTravelWhisper(s, api.lastSnapshot);
+      const nwLabel = nw.whisper
+        ? ((nw.fastTravelVerified ? t('最近快传: ', 'Nearest FT: ') : t('最近低语: ', 'Nearest: ')) + (getLang() === 'en' ? nw.whisper.nameEn : nw.whisper.nameZh))
+        : (nw.noneFastTravelUnlocked ? t('暂无快传低语', 'No FT Whisper') : '');
+      meta.appendChild(el('div', 'spot-row-sub', [tip, nwLabel].filter(Boolean).join(' · ')));
       card.appendChild(meta);
 
       if (s.kind === 'roaming') {
@@ -3411,11 +3660,13 @@ function findFinley(snap, hero) {
   let point = route.confirmed && Number.isFinite(f.x) && Number.isFinite(f.z) &&
     (f.x || f.z) ? f : spot;
   const inside = spot.isInterior || spot.isUnderground;
+  const nearestFt = resolveNearestFastTravelWhisper(spot, snap);
+  route.nearestFt = nearestFt;
   if (inside && surface) {
-    point = state.whispersCatalog?.whispers?.find(w => w.id === spot.nearestWhisperId &&
-      !w.isInterior && !w.isUnderground && isSurfaceUv(w.mapU, w.mapV));
-    if (!point) return route;
-    route.via = point;
+    const nw = nearestFt.whisper;
+    if (!nw || nw.isInterior || nw.isUnderground || !isSurfaceUv(nw.mapU, nw.mapV)) return route;
+    point = nw;
+    route.via = nw;
   } else if (!surface && (!inside || distance(point) > 250)) return route;
   const d = distance(point);
   if (!Number.isFinite(d)) return route;
@@ -3475,8 +3726,20 @@ function renderFinder(snap) {
     if (via) bearing += t(' · 先前往低语 ', ' · Via Whisper ') + t(via.nameZh, via.nameEn);
   }
   $('finder-bearing').textContent = bearing;
-  $('finder-tip').textContent = spot ? t(spot.landmarkTipZh, spot.landmarkTipEn) :
+  let tipText = spot ? t(spot.landmarkTipZh, spot.landmarkTipEn) :
     (t(snap?.finley?.statusNoteZh, snap?.finley?.statusNoteEn) || t('进入世界后自动定位芬利。', 'Tracks Finley after you enter a realm.'));
+  if (spot && route.nearestFt) {
+    if (route.nearestFt.whisper) {
+      const wn = getLang() === 'en' ? route.nearestFt.whisper.nameEn : route.nearestFt.whisper.nameZh;
+      const distSuffix = route.nearestFt.distance > 0 ? ` · ${Math.round(route.nearestFt.distance)}m` : '';
+      tipText = (route.nearestFt.fastTravelVerified
+        ? t(`最近可快传低语：${wn}${distSuffix}`, `Nearest Fast-Travel: ${wn}${distSuffix}`)
+        : t(`最近低语：${wn}${distSuffix}`, `Nearest Whisper: ${wn}${distSuffix}`)) + '\n' + tipText;
+    } else if (route.nearestFt.noneFastTravelUnlocked) {
+      tipText = t('暂无已解锁快速传送的低语', 'No fast-travel Whisper unlocked') + '\n' + tipText;
+    }
+  }
+  $('finder-tip').textContent = tipText;
 }
 
 function drawFinder(ctx, route, cx, cy, scale) {
@@ -3503,9 +3766,10 @@ function drawFinder(ctx, route, cx, cy, scale) {
   ctx.fill();
   ctx.stroke();
   if (!near) {
-    const pin = state.mapImages[route.via ? 'IconWhisperSwirl' :
-      route.confirmed ? 'FinleyPortraitPin' : 'FinleyMapPin'];
-    if (pin?.complete && pin.naturalWidth) ctx.drawImage(pin, x - 13, y - 13, 26, 26);
+    const pin = route.via
+      ? (getTintedWhisperCanvas('fastTravel') || state.mapImages.IconWhisperSwirl)
+      : state.mapImages[route.confirmed ? 'FinleyPortraitPin' : 'FinleyMapPin'];
+    if (pin && (pin instanceof HTMLCanvasElement || (pin.complete && pin.naturalWidth))) ctx.drawImage(pin, x - 13, y - 13, 26, 26);
     else {
       ctx.fillStyle = color;
       ctx.fillRect(x - 4, y - 4, 8, 8);
@@ -4457,8 +4721,51 @@ function bindEvents() {
     haptic('click');
     $('input-sheet-pin').value = api.getPin();
     $('input-sheet-host').value = api.apiBase;
+    syncAccessModeButtons(api.lastSnapshot);
     openSheet('sheet-connection');
   });
+
+  {
+    const riskDlg = $('dialog-risk-confirm');
+    const applyMobileMode = async (mode, ack = false) => {
+      try {
+        await api.setAccessMode(mode, ack);
+        showToast(mode === 'readonly'
+          ? t('已切换为只读模式', 'Switched to Read-Only mode')
+          : mode === 'risk'
+            ? t('已切换为风险模式（风险自负）', 'Switched to Risk Mode (at your own risk)')
+            : t('已恢复默认模式', 'Restored auto mode'));
+      } catch (err) {
+        showToast(err?.message || t('模式切换失败', 'Failed to switch mode'), true);
+      }
+    };
+    if (riskDlg) {
+      riskDlg.addEventListener('close', () => {
+        const res = riskDlg.returnValue;
+        riskDlg.returnValue = '';
+        if (res === 'confirm') applyMobileMode('risk', true);
+      });
+    }
+    for (const id of ['btn-mode-readonly', 'btn-mode-default', 'btn-mode-risk']) {
+      const btn = $(id);
+      if (!btn) continue;
+      btn.addEventListener('click', () => {
+        haptic('click');
+        const mode = btn.dataset.accessMode;
+        if (mode === 'risk' && !api.lastSnapshot?.riskModeActive) {
+          if (riskDlg && typeof riskDlg.showModal === 'function') {
+            riskDlg.returnValue = '';
+            riskDlg.showModal();
+            return;
+          }
+          if (!window.confirm(t('启用风险模式将允许全部操作，风险自负，确定继续？', 'Enable Risk Mode? All actions unlocked at your own risk.'))) return;
+          applyMobileMode('risk', true);
+          return;
+        }
+        applyMobileMode(mode, false);
+      });
+    }
+  }
 
   // Telemetry expand toggle
   $('btn-telemetry-expand').addEventListener('click', () => {

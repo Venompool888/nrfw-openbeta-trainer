@@ -20,7 +20,7 @@
 
 namespace nrfw {
 
-inline constexpr const wchar_t* kTrainerVersion = L"0.4.0-dev";
+inline constexpr const wchar_t* kTrainerVersion = L"0.4.0";
 #ifndef NRFW_BUILD_GIT_SHA
 #define NRFW_BUILD_GIT_SHA ""
 #endif

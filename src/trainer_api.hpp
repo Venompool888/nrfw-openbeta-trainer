@@ -33,6 +33,7 @@ inline constexpr int32_t kMaxCerimCoreCurrency = 99999; // Safe clamp (native At
 
 inline constexpr size_t kMaxItemAffixes = 6;
 inline constexpr size_t kMaxItemGems = 4;
+inline constexpr size_t kMaxItemRunes = 8;
 inline constexpr size_t kMaxLoadoutCores = 6;
 inline constexpr size_t kMaxLoadoutUtilityRunes = 8;
 inline constexpr size_t kMaxLoadoutClassTraits = 6;
@@ -142,6 +143,14 @@ struct ItemGemEntry {
     ItemAffixEntry enchantment{};
 };
 
+struct ItemRuneEntry {
+    uint8_t slot = 0;        // 0..7
+    int64_t runeGuid = 0;    // Resolved via SmallAssetRefStorage (+0x20, 0 if empty/unresolved)
+    uint16_t smallRefId = 0; // Runtime 1-based SmallRefHeroRuneData
+    uint8_t flags = 0;       // HeroRuneSlotFlags: IsStaticSlot=1, Unlocked=2, SlotOverwritten=4
+    bool unlocked = false;   // (flags & 0x02) != 0
+};
+
 struct BagItemSnapshot {
     int32_t slotIndex = 0;       // Index inside Inventory.items[]
     ItemRefHandle itemRef{};     // Stable handle used for mutations & equipped cross-ref
@@ -173,6 +182,7 @@ struct BagItemSnapshot {
 
     bool hasWeapon = false;
     int32_t armamentIdx = 0;
+    std::array<ItemRuneEntry, kMaxItemRunes> runes{};
 };
 
 // Zero-copy refcounted snapshot list (O(1) copy across worker/UI snapshots;
@@ -282,7 +292,8 @@ struct WhisperStateEntry {
     int32_t catalogIndex = 0;
     int32_t whisperId = 0;
     int64_t guid = 0;
-    bool unlocked = false;
+    bool unlocked = false;           // Activated (can rest here)
+    bool fastTravelUnlocked = false; // Fast-travelable (primary or upgraded bit 2) — Yellow icon
     bool unlockStateKnown = false;
     float distanceToHero = 0.0f;
 };
@@ -449,6 +460,59 @@ struct EditItemAffixesRequest {
     EditAffixSpec facet{};              // guid == 0 clears facet
 };
 
+struct EditRuneSpec {
+    uint8_t slot = 0;        // 0..kMaxItemRunes-1
+    int64_t runeGuid = 0;    // 0 clears slot
+    bool unlocked = true;
+};
+
+struct EditItemRunesRequest {
+    ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0;
+    std::vector<EditRuneSpec> runes;
+};
+
+struct EditGemSpec {
+    int64_t gemGuid = 0;
+    int64_t enchGuid = 0;
+    int16_t level = 1;       // 1..10 (or item drop-level curve for gems)
+    int16_t exaltStacks = 0; // 0..3
+};
+
+struct EditItemGemsRequest {
+    ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0;
+    std::vector<EditGemSpec> gems;
+};
+
+struct CustomizeGearRequest {
+    std::string mode; // "edit" | "transform" | "grant_and_forge"
+    ItemRefHandle itemRef{};
+    int64_t expectedGuid = 0;
+    int64_t targetGuid = 0;
+    bool setLevel = true;
+    uint8_t level = 1;
+    bool setRarity = true;
+    uint8_t rarity = 0;
+    bool repairDurability = false;
+    bool setPotentialGemSlots = false;
+    uint8_t potentialGemSlots = 1;
+    bool setFusionLinks = false;
+    uint8_t fusionLinks = 0;
+    bool setStoredPotential = false;
+    int32_t storedPotential = 0;
+    bool setExtraGemSlots = false;
+    uint8_t extraGemSlots = 0;
+    bool setAffixes = false;
+    std::vector<EditAffixSpec> affixes;
+    bool hasFacet = false;
+    EditAffixSpec facet{};
+    bool setGems = false;
+    std::vector<EditGemSpec> gems;
+    bool setRunes = false;
+    std::vector<EditRuneSpec> runes;
+};
+
 struct LoadoutEquipmentSlot {
     int32_t slot = -1;       // Quantum.EquipmentSlot (0..35)
     bool empty = true;       // true = explicitly empty (unequip on apply)
@@ -500,6 +564,13 @@ struct TogglePatch {
     std::optional<QolPatch> qol;
 };
 
+// Runtime-only access mode override (never persisted; defaults to auto-detect on launch).
+enum class AccessMode : uint8_t {
+    Default = 0,  // Auto-detect: Local = full, Coop = self-only, Multiplayer/Unverified = read-only
+    ReadOnly = 1, // Force read-only: block all memory writes and restore active toggles/patches
+    RiskAll = 2,  // Risk override: unlock all hero & realm/world/QoL/F7/shortcut/loadout operations (player assumes all risk)
+};
+
 struct LiveSnapshot {
     // Connection & frame state
     bool connected = false;
@@ -511,6 +582,9 @@ struct LiveSnapshot {
     std::optional<int32_t> predictionLead; // Local frame difference, never network latency
     bool writeAllowed = false; // Personal edits on a positively identified local hero
     bool realmWriteAllowed = false; // World triggers and process-wide changes need a solo realm
+    AccessMode accessMode = AccessMode::Default;
+    bool riskModeActive = false;
+    bool readOnlyForced = false;
     uint64_t worldRevision = 0; // Bind edits to the snapshot that populated the controls
     bool hasVerifiedFrame = false;
     bool hasPredictedFrame = false;
@@ -678,6 +752,10 @@ public:
     // Language switch for live statusMessage & action toast messages (thread-safe)
     void SetEnglishUi(bool english);
 
+    // Runtime-only access mode override (Default / ReadOnly / RiskAll)
+    void SetAccessMode(AccessMode mode);
+    AccessMode GetAccessMode() const noexcept;
+
     // Thread-safe snapshot copy for UI rendering (~20Hz)
     LiveSnapshot GetSnapshot() const;
 
@@ -726,6 +804,9 @@ public:
     bool RequestTransformBagItem(uint64_t revision, const TransformItemRequest& req);
     bool RequestEditBagItemStats(uint64_t revision, const EditItemStatsRequest& req);
     bool RequestSetBagItemAffixes(uint64_t revision, const EditItemAffixesRequest& req);
+    bool RequestSetBagItemRunes(uint64_t revision, const EditItemRunesRequest& req);
+    bool RequestSetBagItemGems(uint64_t revision, const EditItemGemsRequest& req);
+    bool RequestCustomizeGear(uint64_t revision, const CustomizeGearRequest& req);
     bool RequestSetGold(uint64_t revision, int32_t gold);
     bool RequestAddGold(uint64_t revision, int32_t deltaCopper);
     bool RequestSetCrucibleCurrency(uint64_t revision, int32_t amount);

@@ -63,6 +63,9 @@ public:
     bool DrawSprite(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
                     BYTE alpha = 255, bool keepAspect = true, bool pin = false);
 
+    bool DrawSpriteTinted(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
+                          COLORREF tintRgb, BYTE alpha = 255, bool keepAspect = true, bool pin = true);
+
     bool DrawSpriteCover(HDC hdc, uint32_t assetIndex, const RECT& dstRc,
                          BYTE alpha = 255, bool pin = true);
 
@@ -112,6 +115,7 @@ private:
     size_t maxUnpinned_ = kDefaultMaxUnpinnedSprites;
     std::list<uint32_t> lruOrder_; // front = most recently used, back = eviction victim
     std::unordered_map<uint32_t, CacheNode> venompoolBitmapCache_;
+    std::unordered_map<uint64_t, DecodedSprite> tintedSpriteCache_;
 };
 
 } // namespace trainer

@@ -26,11 +26,13 @@ const NON_GAME_ACTIONS = new Set([
   '/api/zh-patch/hot-reload', '/api/lang',
   '/api/whispers/refresh', '/api/presets/save', '/api/presets/delete',
   '/api/loadouts/save', '/api/loadouts/delete',
+  '/api/access-mode',
 ]);
 
 // Use live session permissions even when cached capabilities still describe a previous realm.
 export function canEditRealm(snap) {
-  return !!(snap?.inWorld && snap.writeAllowed && snap.realmWriteAllowed === true && !snap.coopAvailable);
+  return !!(snap?.inWorld && snap.writeAllowed && snap.realmWriteAllowed === true &&
+    (!snap.coopAvailable || snap.riskModeActive));
 }
 
 export function frameLabel(snap, fallback) {
@@ -610,9 +612,15 @@ export class TrainerApiClient {
         if (Array.isArray(bi.gems)) {
           for (const g of bi.gems) {
             if (g && g.gemGuid !== undefined) g.gemGuid = String(g.gemGuid);
+            if (g && g.enchGuid !== undefined) g.enchGuid = String(g.enchGuid);
             if (g && g.enchantment && g.enchantment.guid !== undefined) {
               g.enchantment.guid = String(g.enchantment.guid);
             }
+          }
+        }
+        if (Array.isArray(bi.runes)) {
+          for (const r of bi.runes) {
+            if (r && r.runeGuid !== undefined) r.runeGuid = String(r.runeGuid);
           }
         }
         if (bi.facet && bi.facet.guid !== undefined) {
@@ -920,6 +928,13 @@ export class TrainerApiClient {
     }
   }
 
+  setAccessMode(mode, acknowledgeRisk = false) {
+    return this._postAction('/api/access-mode', {
+      mode: String(mode || 'default'),
+      acknowledgeRisk: Boolean(acknowledgeRisk),
+    });
+  }
+
   setToggles(patch) {
     return this._postAction('/api/toggles', patch || {});
   }
@@ -1039,6 +1054,87 @@ export class TrainerApiClient {
       };
     }
     return this._postAction('/api/inventory/edit-affixes', payload);
+  }
+
+  editItemRunes(req) {
+    const payload = { ...(req || {}) };
+    if (payload.itemRef && typeof payload.itemRef === 'object') {
+      if (payload.refIndex === undefined) payload.refIndex = Number(payload.itemRef.refIndex);
+      if (payload.refVersion === undefined) payload.refVersion = Number(payload.itemRef.refVersion);
+      delete payload.itemRef;
+    }
+    delete payload.revision;
+    if (payload.expectedGuid !== undefined) payload.expectedGuid = String(payload.expectedGuid);
+    if (Array.isArray(payload.runes)) {
+      payload.runes = payload.runes.map((r) => ({
+        slot: Number(r.slot) || 0,
+        runeGuid: String(r.runeGuid ?? '0'),
+        unlocked: r.unlocked !== undefined ? Boolean(r.unlocked) : true,
+      }));
+    }
+    return this._postAction('/api/inventory/edit-runes', payload);
+  }
+
+  editItemGems(req) {
+    const payload = { ...(req || {}) };
+    if (payload.itemRef && typeof payload.itemRef === 'object') {
+      if (payload.refIndex === undefined) payload.refIndex = Number(payload.itemRef.refIndex);
+      if (payload.refVersion === undefined) payload.refVersion = Number(payload.itemRef.refVersion);
+      delete payload.itemRef;
+    }
+    delete payload.revision;
+    if (payload.expectedGuid !== undefined) payload.expectedGuid = String(payload.expectedGuid);
+    if (Array.isArray(payload.gems)) {
+      payload.gems = payload.gems.map((g) => ({
+        gemGuid: String(g.gemGuid ?? '0'),
+        enchGuid: String(g.enchGuid ?? '0'),
+        level: Number(g.level) || 1,
+        exaltStacks: Number(g.exaltStacks) || 0,
+      }));
+    }
+    return this._postAction('/api/inventory/edit-gems', payload);
+  }
+
+  customizeGear(req) {
+    const payload = { ...(req || {}) };
+    if (payload.itemRef && typeof payload.itemRef === 'object') {
+      if (payload.refIndex === undefined) payload.refIndex = Number(payload.itemRef.refIndex);
+      if (payload.refVersion === undefined) payload.refVersion = Number(payload.itemRef.refVersion);
+      delete payload.itemRef;
+    }
+    delete payload.revision;
+    if (payload.expectedGuid !== undefined) payload.expectedGuid = String(payload.expectedGuid);
+    if (payload.targetGuid !== undefined) payload.targetGuid = String(payload.targetGuid);
+    if (Array.isArray(payload.affixes)) {
+      payload.affixes = payload.affixes.map((af) => ({
+        guid: String(af.guid ?? '0'),
+        level: Number(af.level) || 1,
+        exaltStacks: Number(af.exaltStacks) || 0,
+      }));
+    }
+    if (payload.facet && typeof payload.facet === 'object') {
+      payload.facet = {
+        guid: String(payload.facet.guid ?? '0'),
+        level: Number(payload.facet.level) || 1,
+        exaltStacks: Number(payload.facet.exaltStacks) || 0,
+      };
+    }
+    if (Array.isArray(payload.gems)) {
+      payload.gems = payload.gems.map((g) => ({
+        gemGuid: String(g.gemGuid ?? '0'),
+        enchGuid: String(g.enchGuid ?? '0'),
+        level: Number(g.level) || 1,
+        exaltStacks: Number(g.exaltStacks) || 0,
+      }));
+    }
+    if (Array.isArray(payload.runes)) {
+      payload.runes = payload.runes.map((r) => ({
+        slot: Number(r.slot) || 0,
+        runeGuid: String(r.runeGuid ?? '0'),
+        unlocked: r.unlocked !== undefined ? Boolean(r.unlocked) : true,
+      }));
+    }
+    return this._postAction('/api/inventory/customize-gear', payload);
   }
 
   // ---- Nearby Shortcuts Radar ----

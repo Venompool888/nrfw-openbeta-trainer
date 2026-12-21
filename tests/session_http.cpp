@@ -714,6 +714,40 @@ void CheckHttp(TrainerEngine& engine) {
                 assert(arr && arr->type == JsonValue::Type::Array && arr->arrVal.empty());
             }
 
+            // 10b) POST /api/access-mode works even while read-only, enforces acknowledgeRisk for "risk",
+            // and exposes accessMode / riskModeActive / readOnlyForced in GET /api/snapshot.
+            {
+                postOn(demoServer, "/api/access-mode", R"({"mode":"bogus"})", 400);
+                postOn(demoServer, "/api/access-mode", R"({"mode":"risk"})", 400);
+                postOn(demoServer, "/api/access-mode", R"({"mode":"risk","acknowledgeRisk":false})", 400);
+
+                const std::string roBody = postOn(demoServer, "/api/access-mode", R"({"mode":"readonly"})", 200);
+                JsonValue roJson{};
+                assert(ParseJson(roBody, roJson));
+                bool bVal = false;
+                std::string sVal;
+                assert(TryGetString(roJson, "accessMode", sVal) && sVal == "readonly");
+                assert(TryGetBool(roJson, "readOnlyForced", bVal) && bVal);
+                assert(TryGetBool(roJson, "riskModeActive", bVal) && !bVal);
+
+                // Switching again while already read-only must return 200 (never 409).
+                const std::string riskBody = postOn(demoServer, "/api/access-mode",
+                    R"({"mode":"risk","acknowledgeRisk":true})", 200);
+                JsonValue riskJson{};
+                assert(ParseJson(riskBody, riskJson));
+                assert(TryGetString(riskJson, "accessMode", sVal) && sVal == "risk");
+                assert(TryGetBool(riskJson, "riskModeActive", bVal) && bVal);
+                assert(TryGetBool(riskJson, "readOnlyForced", bVal) && !bVal);
+
+                const std::string snapBody = getOn(demoServer, "/api/snapshot", 200);
+                JsonValue snapJson{};
+                assert(ParseJson(snapBody, snapJson));
+                assert(TryGetString(snapJson, "accessMode", sVal) && sVal == "risk");
+                assert(TryGetBool(snapJson, "riskModeActive", bVal) && bVal);
+
+                postOn(demoServer, "/api/access-mode", R"({"mode":"default"})", 200);
+            }
+
             demoEngine.Stop();
             DestroyWindow(dummyWnd);
             DeleteFileW(demoLoadoutsFile.c_str());

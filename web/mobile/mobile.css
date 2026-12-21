@@ -255,6 +255,55 @@ select, input {
 .status-dot.is-mismatch {
   background: #d84b4b;
 }
+.status-pill.is-risk {
+  border-color: rgba(216, 75, 75, 0.8);
+  background: rgba(52, 22, 22, 0.92);
+  color: #ffc5bf;
+}
+.status-pill.is-risk .status-dot {
+  background: #ef5350;
+}
+.access-mode-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  margin-bottom: 12px;
+}
+.access-mode-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--m3-text-dim);
+}
+.access-mode-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.access-mode-btn[aria-pressed="true"] {
+  border-color: rgba(207, 166, 91, 0.75);
+  background: rgba(207, 166, 91, 0.16);
+  color: #f3d79d;
+}
+.access-mode-btn.access-mode-risk[aria-pressed="true"] {
+  border-color: rgba(239, 83, 80, 0.85);
+  background: rgba(184, 52, 52, 0.28);
+  color: #ffc5bf;
+}
+.access-mode-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.risk-title { color: #ffaba4; }
+.btn-risk-confirm {
+  border-color: rgba(239, 108, 108, 0.8);
+  background: rgba(184, 52, 52, 0.82);
+  color: #fff;
+}
 
 .top-bar-actions {
   display: flex;
@@ -2939,6 +2988,42 @@ dialog.bottom-sheet::backdrop {
   color: var(--m3-text-muted);
 }
 
+.finley-nearest-whisper-pill {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(246, 223, 30, 0.45);
+  background: rgba(40, 35, 16, 0.88);
+  color: #f6df1e;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.finley-nearest-whisper-pill.is-fallback {
+  border-color: var(--m3-outline-var);
+  background: var(--m3-surf-low);
+  color: var(--m3-text-2);
+}
+.whisper-swirl-dot {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  background: #f6df1e;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+}
+.whisper-swirl-dot.is-activated { background: #faf8f2; }
+.whisper-swirl-dot.is-locked { background: #78726a; }
+
 .finley-cta-primary-row {
   margin-bottom: 8px;
 }
@@ -3222,9 +3307,21 @@ dialog.bottom-sheet::backdrop {
   gap: 5px;
 }
 
+.inset-chip.is-fast-travel {
+  border-color: rgba(246, 223, 30, 0.5);
+  background: rgba(40, 34, 16, 0.85);
+  color: #f6df1e;
+}
+
+.inset-chip.is-activated {
+  border-color: rgba(250, 248, 242, 0.36);
+  background: rgba(36, 35, 32, 0.82);
+  color: #faf8f2;
+}
+
 .inset-chip.is-unlocked {
-  border-color: rgba(118, 231, 206, 0.34);
-  color: #a9f0df;
+  border-color: rgba(250, 248, 242, 0.34);
+  color: #faf8f2;
 }
 
 .inset-chip.is-finley {

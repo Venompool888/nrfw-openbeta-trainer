@@ -18,6 +18,7 @@
 #include "theme.hpp"
 #include "trainer_api.hpp"
 #include "whisper_catalog.hpp"
+#include "whisper_routing.hpp"
 
 #include <algorithm>
 #include <array>
@@ -189,8 +190,9 @@ public:
         route.z = useLive ? f.z : sp.z;
         const bool inside = sp.isInterior || sp.isUnderground;
         if (inside && surface) {
-            // Different scenes do not share a navigable coordinate space.
-            const auto* w = nrfw::FindWhisperById(sp.nearestWhisperId);
+            // Different scenes do not share a navigable coordinate space; route via nearest fast-travel surface Whisper.
+            const auto nearest = nrfw::ResolveNearestFastTravelWhisper(&sp, snap);
+            const auto* w = nearest.whisper;
             if (!w || w->isInterior || w->isUnderground || !nrfw::IsMapUvOnSurface(w->mapU, w->mapV)) return route;
             route.via = w;
             route.x = w->x;
@@ -412,8 +414,12 @@ public:
                 DrawCircle(hdc, tx, ty, r, kBgPopover, color);
                 const auto sprite = find->via ? nrfw::UiSprite::IconWhisperSwirl :
                     find->confirmed ? nrfw::UiSprite::FinleyPortraitPin : nrfw::UiSprite::FinleyMapPin;
-                if (!assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(sprite),
-                                       {tx-r, ty-r, tx+r, ty+r}, 255, true, true))
+                const bool ok = find->via
+                    ? assets.DrawSpriteTinted(hdc, nrfw::GetUiSpriteAssetIndex(sprite),
+                                              {tx-r, ty-r, tx+r, ty+r}, RGB(0xF6, 0xDF, 0x1E), 255, true, true)
+                    : assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(sprite),
+                                        {tx-r, ty-r, tx+r, ty+r}, 255, true, true);
+                if (!ok)
                     DrawDiamond(hdc, tx, ty, S(6), color);
             } else {
                 DrawAlphaRing(hdc, cx, cy, S(16), 2, color, 220);
@@ -568,7 +574,8 @@ private:
 
     void DrawMapPins(HDC hdc, const nrfw::LiveSnapshot& snap, AssetLoader& assets, int cx, int cy,
                      int radius, float pxPerMeter, UINT dpi) const {
-        auto drawPin = [&](float x, float z, nrfw::UiSprite icon, int half, bool glow) {
+        auto drawPin = [&](float x, float z, nrfw::UiSprite icon, int half, COLORREF tint, BYTE alpha,
+                           bool hasGlow, COLORREF glowCol, BYTE glowAlpha) {
             const float dx = (x - pose_.x) * pxPerMeter, dy = (pose_.z - z) * pxPerMeter;
             const float distance = std::hypot(dx, dy);
             if (!std::isfinite(distance) || distance > radius) return;
@@ -582,10 +589,12 @@ private:
                 DeleteObject(clip);
             }
             const int px = cx + std::lround(dx), py = cy + std::lround(dy);
-            theme::DrawAlphaGlowDisc(hdc, px, py, static_cast<float>(half + theme::Scale(3, dpi)),
-                                     glow ? theme::kAccentGold : RGB(0, 0, 0), 190);
-            assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(icon),
-                              {px - half, py - half, px + half, py + half}, glow ? 255 : 220, true, true);
+            if (hasGlow) {
+                theme::DrawAlphaGlowDisc(hdc, px, py, static_cast<float>(half + theme::Scale(3, dpi)),
+                                         glowCol, glowAlpha);
+            }
+            assets.DrawSpriteTinted(hdc, nrfw::GetUiSpriteAssetIndex(icon),
+                                    {px - half, py - half, px + half, py + half}, tint, alpha, true, true);
             if (saved) RestoreDC(hdc, saved);
         };
         size_t count = 0;
@@ -593,9 +602,18 @@ private:
         for (size_t i = 0; i < count; ++i) {
             const auto& w = catalog[i];
             if (w.isUnderground || w.isInterior || !nrfw::IsMapUvOnSurface(w.mapU, w.mapV)) continue;
-            const bool unlocked = snap.whispers && std::any_of(snap.whispers->begin(), snap.whispers->end(),
-                [i](const auto& entry) { return entry.catalogIndex == static_cast<int32_t>(i) && entry.unlocked; });
-            drawPin(w.x, w.z, nrfw::UiSprite::IconWhisperSwirl, theme::Scale(unlocked ? 9 : 7, dpi), unlocked);
+            bool unlocked = false;
+            bool ftUnlocked = false;
+            if (snap.whispers && i < snap.whispers->size()) {
+                unlocked = (*snap.whispers)[i].unlocked;
+                ftUnlocked = (*snap.whispers)[i].fastTravelUnlocked;
+            }
+            const int half = theme::Scale(ftUnlocked ? 9 : (unlocked ? 8 : 7), dpi);
+            const COLORREF tint = ftUnlocked ? RGB(0xF6, 0xDF, 0x1E) : (unlocked ? RGB(0xFA, 0xF8, 0xF2) : RGB(0x78, 0x72, 0x6A));
+            const BYTE alpha = ftUnlocked ? 250 : (unlocked ? 230 : 135);
+            drawPin(w.x, w.z, nrfw::UiSprite::IconWhisperSwirl, half, tint, alpha,
+                    ftUnlocked || unlocked, ftUnlocked ? RGB(0xF6, 0xDF, 0x1E) : RGB(0xFA, 0xF8, 0xF2),
+                    ftUnlocked ? 90 : 55);
         }
     }
 

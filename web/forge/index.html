@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<!-- ============================================================================
+     Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
+     NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
+     Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
+                        https://pan.quark.cn/s/1815c6081126
+     Free non-commercial sharing & derivative works are permitted ONLY if 100%
+     free with full MoonKnight / Venompool888 attribution preserved. Commercial
+     use, monetization, resale, paid bundling, or removing author attribution
+     (manually or via automated/AI tools) is strictly prohibited.
+     See LICENSE and NOTICE in the repository root.
+     ============================================================================ -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#131211" />
+  <title>装备定制工坊 · Gear Forge Studio — NRFW Open Beta Trainer</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="../shared/tokens.css" />
+  <link rel="stylesheet" href="./forge.css" />
+</head>
+<body>
+  <div class="forge-shell" id="forgeShell">
+    <!-- ==================== TOP STUDIO BAR ==================== -->
+    <header class="forge-topbar">
+      <div class="topbar-main">
+        <div class="topbar-left">
+          <a id="linkBackPc" class="btn-ghost" href="/pc" data-sfx="tap">
+            <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span data-f-i18n="backPc">电脑端</span>
+          </a>
+          <a id="linkBackMobile" class="btn-ghost btn-ghost-compact" href="/mobile" data-sfx="tap">
+            <span data-f-i18n="backMobile">手机版</span>
+          </a>
+          <div class="brand-lockup">
+            <img id="forgeLogoImg" class="forge-logo" alt="No Rest for the Wicked" />
+            <div class="brand-copy">
+              <h1 class="forge-title" data-f-i18n="studioTitle">装备定制工坊</h1>
+              <span class="forge-subtitle" id="forgeSubtitle">GEAR FORGE STUDIO</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button id="btnQuickJump" type="button" class="cmd-chip" data-sfx="tap" title="Ctrl+K">
+            <img class="cmd-chip-icon" data-sprite="IconSearch" alt="" aria-hidden="true" />
+            <span data-f-i18n="quickJump">快速检索</span>
+            <kbd class="kbd-tag">Ctrl K</kbd>
+          </button>
+
+          <div id="forgeConnPill" class="conn-pill conn-connecting" aria-live="polite">
+            <span class="conn-dot"></span>
+            <span id="forgeConnText">连接中…</span>
+            <span id="forgeDemoBadge" class="badge-demo" hidden>DEMO</span>
+          </div>
+
+          <button id="btnForgeSfx" type="button" class="btn-icon-chip" data-sfx="none" aria-pressed="true" aria-label="音效开关" title="音效开关">
+            <svg class="ui-svg sfx-on" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M11 5 6.5 9H3.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3L11 19V5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="M15.2 9.2a4.3 4.3 0 0 1 0 5.6M18.1 6.7a8 8 0 0 1 0 10.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            <svg class="ui-svg sfx-off" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M11 5 6.5 9H3.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3L11 19V5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="m15.5 9.5 5 5M20.5 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <button id="btnTopRefresh" type="button" class="btn-chip btn-embed-only" data-sfx="tap" data-f-i18n="refresh">刷新</button>
+          <button id="btnForgePin" type="button" class="btn-chip" data-sfx="tap">PIN</button>
+          <button id="btnForgeLang" type="button" class="btn-chip" data-sfx="tap">EN</button>
+          <a id="linkPopout" class="btn-chip btn-popout" href="/forge/" target="_blank" rel="noopener noreferrer" data-sfx="tap" data-f-i18n="popoutBrowser">浏览器打开</a>
+        </div>
+      </div>
+
+      <div id="forgeFreewareStrip" class="freeware-whisper" role="note"></div>
+      <div class="topbar-ornament" aria-hidden="true">
+        <div class="divider-wicked" id="forgeHeaderDivider"></div>
+        <img class="ornament-center" data-sprite="OrnamentTopCentre" alt="" />
+      </div>
+    </header>
+
+    <!-- Mobile Section Switcher (visible <= 980px) -->
+    <nav class="mobile-stage-nav" id="mobileStageNav" role="tablist" aria-label="工坊视图">
+      <button type="button" role="tab" class="mobile-stage-btn" data-mobile-pane="left" aria-selected="false" data-f-i18n="mobGear">装备库</button>
+      <button type="button" role="tab" class="mobile-stage-btn" data-mobile-pane="center" aria-selected="true" data-f-i18n="mobInspect">检视卡</button>
+      <button type="button" role="tab" class="mobile-stage-btn" data-mobile-pane="right" aria-selected="false" data-f-i18n="mobConfig">配置器</button>
+    </nav>
+
+    <!-- Loading / Rules Alert Banner -->
+    <div id="forgeBannerAlert" class="forge-alert" role="status" hidden></div>
+
+    <!-- ==================== 3-COLUMN STUDIO WORKBENCH ==================== -->
+    <main class="forge-workbench" id="forgeWorkbench" data-mobile-pane="center">
+
+      <!-- ============ LEFT PANEL: PAPERDOLL & GEAR SELECTOR ============ -->
+      <aside class="forge-panel forge-left" aria-label="装备栏与物品选择">
+        <div class="panel-mode-tabs" role="tablist" aria-label="工作模式">
+          <button id="btnModeEdit" type="button" role="tab" class="mode-tab" aria-selected="true" data-sfx="tab" data-f-i18n="modeEdit">改造现有装备</button>
+          <button id="btnModeNew" type="button" role="tab" class="mode-tab" aria-selected="false" data-sfx="tab" data-f-i18n="modeNew">全新锻造定制</button>
+        </div>
+
+        <!-- Edit Owned Pane: Paperdoll + Bag Gear Grid -->
+        <div id="leftPaneEdit" class="left-pane-body">
+          <section class="paperdoll-section" aria-label="角色装备栏">
+            <div class="section-mini-head">
+              <span class="mini-title" data-f-i18n="paperdollTitle">角色装备栏</span>
+              <button id="btnRefreshBag" type="button" class="btn-mini" data-sfx="tap" data-f-i18n="refresh">刷新</button>
+            </div>
+            <div class="paperdoll-grid" id="paperdollGrid">
+              <!-- Weapons Column: 3 Mainhand + 3 Offhand -->
+              <div class="pd-group pd-weapons">
+                <div class="pd-col">
+                  <span class="pd-col-label" data-f-i18n="pdMainhand">主手</span>
+                  <div class="pd-slots-stack" id="pdMainhandSlots"></div>
+                </div>
+                <div class="pd-col">
+                  <span class="pd-col-label" data-f-i18n="pdOffhand">副手</span>
+                  <div class="pd-slots-stack" id="pdOffhandSlots"></div>
+                </div>
+              </div>
+              <!-- Armor + Rings Column -->
+              <div class="pd-group pd-armor-rings">
+                <div class="pd-col">
+                  <span class="pd-col-label" data-f-i18n="pdArmor">防具</span>
+                  <div class="pd-armor-grid" id="pdArmorSlots"></div>
+                </div>
+                <div class="pd-col">
+                  <span class="pd-col-label" data-f-i18n="pdRings">戒指</span>
+                  <div class="pd-rings-row" id="pdRingSlots"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div class="panel-ornament-line" aria-hidden="true"></div>
+
+          <section class="selector-section">
+            <div class="section-mini-head">
+              <span class="mini-title" data-f-i18n="bagGearTitle">背包装备</span>
+              <span id="bagGearCount" class="mini-count tabular">0</span>
+            </div>
+            <div class="search-field">
+              <img class="search-ico" data-sprite="IconSearch" alt="" aria-hidden="true" />
+              <input id="inputBagGearSearch" type="search" class="forge-input forge-input-search" autocomplete="off" placeholder="搜索背包装备…" data-f-ph="searchBagGear" />
+            </div>
+            <div id="bagGearGrid" class="gear-grid" role="listbox" aria-label="背包装备列表"></div>
+          </section>
+        </div>
+
+        <!-- Forge New Pane: Full Catalog Browser -->
+        <div id="leftPaneNew" class="left-pane-body" hidden>
+          <div class="search-field">
+            <img class="search-ico" data-sprite="IconSearch" alt="" aria-hidden="true" />
+            <input id="inputCatalogSearch" type="search" class="forge-input forge-input-search" autocomplete="off" placeholder="搜索装备名 / 英文 / 类型…" data-f-ph="searchCatalog" />
+          </div>
+          <div class="filter-chip-row" id="catalogCatPills" role="group" aria-label="装备分类"></div>
+          <div class="filter-chip-row filter-chip-row-sub" id="catalogSubPills" role="group" aria-label="子类型筛选" hidden></div>
+          <div class="filter-chip-row filter-chip-row-rarity" id="catalogRarityPills" role="group" aria-label="稀有度筛选"></div>
+          <div class="section-mini-head">
+            <span class="mini-title" data-f-i18n="catalogTitle">装备图鉴</span>
+            <span id="catalogGearCount" class="mini-count tabular">0</span>
+          </div>
+          <div id="catalogGearGrid" class="gear-grid" role="listbox" aria-label="装备图鉴列表"></div>
+          <button id="btnCatalogMore" type="button" class="btn-subtle btn-full" hidden data-f-i18n="loadMore">加载更多</button>
+        </div>
+      </aside>
+
+      <!-- ============ CENTER HERO STAGE: IN-GAME ITEM TOOLTIP CARD ============ -->
+      <section class="forge-center" aria-label="装备实时检视卡">
+        <div class="hero-stage-wrap">
+          <!-- THE STAR: Official Textured In-Game Tooltip Card -->
+          <article id="tooltipCard" class="nr-tooltip rarity-0" aria-live="polite">
+            <!-- Official Layered Texture Backdrop -->
+            <div class="tt-layers" aria-hidden="true">
+              <div class="tt-layer tt-panel-bg" id="ttLayerPanel"></div>
+              <div class="tt-layer tt-top-cap" id="ttLayerTop"></div>
+              <div class="tt-layer tt-fog-magical" id="ttLayerFog"></div>
+              <div class="tt-layer tt-veins-plagued" id="ttLayerVeins"></div>
+              <div class="tt-layer tt-exceptional-frame" id="ttLayerFrame"></div>
+            </div>
+
+            <div class="tt-content">
+              <!-- Tooltip Header -->
+              <header class="tt-header">
+                <div class="tt-header-badges">
+                  <span id="ttRarityTag" class="tt-rarity-tag">普通</span>
+                  <span id="ttModeTag" class="tt-mode-tag" hidden>预览</span>
+                  <span id="ttLevelBadge" class="tt-level-pill tabular">Lv. 1</span>
+                </div>
+                <h2 id="ttItemName" class="tt-item-name">请选择装备</h2>
+                <div id="ttItemSub" class="tt-item-sub">—</div>
+              </header>
+
+              <!-- Centered Item Icon Pedestal -->
+              <div class="tt-icon-stage">
+                <div class="tt-icon-pedestal" id="ttIconPedestal">
+                  <div class="tt-icon-wash" id="ttIconWash"></div>
+                  <img id="ttItemIcon" class="tt-item-icon" alt="" />
+                  <img id="ttExaltCrest" class="tt-exalt-crest" alt="" hidden />
+                </div>
+              </div>
+
+              <!-- Ornament Divider -->
+              <div class="tt-divider" id="ttDividerTop" aria-hidden="true"></div>
+
+              <!-- Base Stats & Attribute Requirements Row -->
+              <section id="ttStatsSection" class="tt-stats-section" aria-label="基础属性与需求">
+                <div id="ttPrimaryStats" class="tt-primary-stats"></div>
+                <div id="ttSecondaryStats" class="tt-secondary-stats"></div>
+                <div id="ttReqRow" class="tt-req-row" hidden></div>
+              </section>
+
+              <!-- Interactive 4-Slot Rune Strip (Hidden for Armor/Clothing/Rings!) -->
+              <section id="ttRuneSection" class="tt-rune-section" aria-label="符文槽位" hidden>
+                <div class="tt-rune-ornament-top" id="ttRuneOrnamentTop" aria-hidden="true"></div>
+                <div class="tt-section-label-row">
+                  <span class="tt-section-label" data-f-i18n="ttRunes">符文 (RUNES)</span>
+                  <span id="ttRuneHint" class="tt-section-hint">点击槽位编辑</span>
+                </div>
+                <div id="ttRuneNoCompat" class="tt-rune-notice" hidden></div>
+                <div id="ttRuneStrip" class="tt-rune-strip"></div>
+              </section>
+
+              <!-- Interactive Gem Sockets & Fusion Links Bar -->
+              <section id="ttGemSection" class="tt-gem-section" aria-label="宝石镶嵌与融合">
+                <div class="tt-gem-bg-arc" id="ttGemBgArc" aria-hidden="true"></div>
+                <div class="tt-section-label-row">
+                  <span class="tt-section-label" data-f-i18n="ttGems">宝石与融合 (GEMS)</span>
+                  <span id="ttGemSummary" class="tt-section-hint tabular">0 / 0</span>
+                </div>
+                <div id="ttGemStrip" class="tt-gem-strip"></div>
+                <div id="ttFusionBonuses" class="tt-fusion-bonuses" hidden></div>
+              </section>
+
+              <div class="tt-divider subtle" aria-hidden="true"></div>
+
+              <!-- Facet + Enchantment / Affix List -->
+              <section id="ttAffixSection" class="tt-affix-section" aria-label="刻面与词条">
+                <div class="tt-budget-bar" id="ttBudgetBar">
+                  <div class="tt-budget-item">
+                    <span data-f-i18n="budgetRegular">常规+宝石槽</span>
+                    <strong id="ttBudgetRegular" class="tabular">0 / 4</strong>
+                  </div>
+                  <div class="tt-budget-divider" id="ttBudgetDivider" aria-hidden="true"></div>
+                  <div class="tt-budget-item">
+                    <span data-f-i18n="budgetPlagued">瘟疫词条</span>
+                    <strong id="ttBudgetPlagued" class="tabular">0 / 2</strong>
+                  </div>
+                  <div class="tt-budget-item" id="ttBudgetStoredWrap" hidden>
+                    <span data-f-i18n="budgetStored">潜能点</span>
+                    <strong id="ttBudgetStored" class="tabular">0</strong>
+                  </div>
+                </div>
+
+                <!-- Facet Row -->
+                <div id="ttFacetSlot" class="tt-facet-row" role="button" tabindex="0" hidden></div>
+
+                <!-- Affix List -->
+                <div id="ttAffixList" class="tt-affix-list"></div>
+                <button id="btnQuickAddAffix" type="button" class="tt-add-affix-btn" data-sfx="tap">
+                  <span aria-hidden="true">＋</span>
+                  <span data-f-i18n="quickAddAffix">添加词条…</span>
+                </button>
+              </section>
+
+              <!-- Item Set Bonus Block -->
+              <section id="ttSetSection" class="tt-set-section" aria-label="套装加成" hidden>
+                <div class="tt-divider subtle" aria-hidden="true"></div>
+                <div class="tt-set-title" id="ttSetTitle"></div>
+                <div class="tt-set-desc" id="ttSetDesc"></div>
+              </section>
+
+              <!-- Footer Flavour / Metadata Line inside Tooltip -->
+              <footer class="tt-card-foot">
+                <span id="ttDurabilityText" class="tabular">—</span>
+                <span id="ttGuidShort" class="tabular">GUID —</span>
+              </footer>
+            </div>
+          </article>
+
+          <!-- Compliance & Primary Action Bar -->
+          <div class="forge-action-bar">
+            <div class="compliance-row">
+              <label class="strict-toggle">
+                <input id="chkStrictMode" type="checkbox" checked />
+                <span class="strict-track" aria-hidden="true"><span class="strict-thumb"></span></span>
+                <span class="strict-label" data-f-i18n="strictMode">严格遵守游戏原版规则</span>
+              </label>
+              <span id="compliancePill" class="compliance-pill is-ok">原版合法</span>
+            </div>
+
+            <div id="validationList" class="validation-list" role="status" hidden></div>
+
+            <div class="cta-row">
+              <button id="btnApplyForge" type="button" class="btn-brass-primary" data-sfx="primary">
+                <span id="lblApplyForge">应用改造到装备</span>
+              </button>
+              <button id="btnMaxExalt" type="button" class="btn-secondary" data-sfx="tap" data-f-i18n="maxExalt">一键满级升华</button>
+              <button id="btnAutoFix" type="button" class="btn-secondary" data-sfx="tap" data-f-i18n="autoFix" hidden>自动修正</button>
+              <button id="btnSavePresetQuick" type="button" class="btn-secondary" data-sfx="tap" data-f-i18n="savePreset">存预设</button>
+              <button id="btnResetDraft" type="button" class="btn-secondary btn-subtle-danger" data-sfx="tap" data-f-i18n="resetDraft">重置</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ RIGHT PANEL: CONTEXT-AWARE SMART CONFIGURATOR ============ -->
+      <aside class="forge-panel forge-right" aria-label="装备配置器">
+        <div class="config-tabs" role="tablist" aria-label="配置页签">
+          <button type="button" role="tab" class="cfg-tab" data-cfg-tab="base" aria-selected="true" data-sfx="tab" data-f-i18n="tabBase">基础</button>
+          <button type="button" role="tab" class="cfg-tab" data-cfg-tab="affixes" aria-selected="false" data-sfx="tab" data-f-i18n="tabAffixes">词条</button>
+          <button type="button" role="tab" class="cfg-tab" data-cfg-tab="runes" aria-selected="false" data-sfx="tab" data-f-i18n="tabRunes">符文</button>
+          <button type="button" role="tab" class="cfg-tab" data-cfg-tab="gems" aria-selected="false" data-sfx="tab" data-f-i18n="tabGems">宝石</button>
+          <button type="button" role="tab" class="cfg-tab" data-cfg-tab="presets" aria-selected="false" data-sfx="tab" data-f-i18n="tabPresets">预设</button>
+        </div>
+
+        <!-- Tab 1: Base & Potential -->
+        <div id="cfgPaneBase" class="cfg-pane" role="tabpanel">
+          <div class="cfg-group">
+            <div class="cfg-group-head">
+              <label class="cfg-label" for="inputForgeLevel" data-f-i18n="itemLevel">装备等级 (1–40)</label>
+              <span class="cfg-value-readout tabular" id="readoutLevel">Lv. 1</span>
+            </div>
+            <div class="slider-row">
+              <input id="rangeForgeLevel" type="range" min="1" max="40" value="1" class="forge-range" aria-label="装备等级滑块" />
+              <input id="inputForgeLevel" type="number" min="1" max="40" value="1" class="forge-input forge-input-num tabular" />
+            </div>
+          </div>
+
+          <div class="cfg-group">
+            <div class="cfg-group-head">
+              <span class="cfg-label" data-f-i18n="rarityLabel">稀有度 (Rarity)</span>
+              <span id="rarityRuleNote" class="cfg-hint"></span>
+            </div>
+            <div id="rarityCards" class="rarity-cards"></div>
+          </div>
+
+          <div class="cfg-group">
+            <label class="cfg-check-row">
+              <input id="chkRepairDurability" type="checkbox" checked />
+              <span data-f-i18n="repairDurability">应用时同时修满耐久度</span>
+            </label>
+          </div>
+
+          <div class="cfg-group" id="cfgPotentialGroup">
+            <div class="cfg-group-head">
+              <span class="cfg-label" data-f-i18n="potentialTitle">潜能与融合槽位</span>
+              <span id="potentialRuleHint" class="cfg-hint"></span>
+            </div>
+            <div class="cfg-field">
+              <span class="cfg-sublabel" data-f-i18n="gemSlotsLabel">宝石孔位</span>
+              <div id="gemSlotBtns" class="seg-btn-row"></div>
+            </div>
+            <div class="cfg-field">
+              <span class="cfg-sublabel" data-f-i18n="fusionLinksLabel">白装融合连接</span>
+              <div id="fusionLinkBtns" class="seg-btn-row"></div>
+            </div>
+            <div class="cfg-field">
+              <div class="cfg-group-head">
+                <label class="cfg-sublabel" for="inputStoredPotential" data-f-i18n="storedPotLabel">存储潜能点 (0–999)</label>
+                <span id="readoutStoredPot" class="cfg-hint tabular">0</span>
+              </div>
+              <div class="slider-row">
+                <input id="rangeStoredPotential" type="range" min="0" max="999" value="0" class="forge-range" aria-label="存储潜能滑块" />
+                <input id="inputStoredPotential" type="number" min="0" max="999" value="0" class="forge-input forge-input-num tabular" />
+              </div>
+            </div>
+          </div>
+
+          <div class="cfg-group">
+            <div class="cfg-group-head">
+              <span class="cfg-label" data-f-i18n="facetTitle">装备刻面 (Facet)</span>
+              <button id="btnClearFacet" type="button" class="btn-mini" data-sfx="tap" data-f-i18n="clear">清除</button>
+            </div>
+            <div class="search-field">
+              <img class="search-ico" data-sprite="IconSearch" alt="" aria-hidden="true" />
+              <input id="inputFacetSearch" type="search" class="forge-input forge-input-search" placeholder="搜索刻面…" data-f-ph="searchFacet" />
+            </div>
+            <div id="facetList" class="picker-list picker-list-sm"></div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Affix Library -->
+        <div id="cfgPaneAffixes" class="cfg-pane" role="tabpanel" hidden>
+          <div class="picker-toolbar">
+            <div class="search-field">
+              <img class="search-ico" data-sprite="IconSearch" alt="" aria-hidden="true" />
+              <input id="inputAffixSearch" type="search" class="forge-input forge-input-search" placeholder="搜索词条名 / 效果 / 组别…" data-f-ph="searchAffix" />
+            </div>
+            <div class="filter-chip-row" id="affixTypePills"></div>
+            <div class="picker-meta-row">
+              <label class="cfg-check-row-sm">
+                <input id="chkShowIncompatAffix" type="checkbox" checked />
+                <span data-f-i18n="showIncompatible">显示不兼容项</span>
+              </label>
+              <span id="affixPickerCount" class="mini-count tabular">0</span>
+            </div>
+            <div id="affixTargetBanner" class="target-slot-banner" hidden></div>
+          </div>
+          <div id="affixPickerList" class="picker-list"></div>
+        </div>
+
+        <!-- Tab 3: Rune Library -->
+        <div id="cfgPaneRunes" class="cfg-pane" role="tabpanel" hidden>
+          <div class="picker-toolbar">
+            <div class="slot-selector-bar" id="runeSlotSelector"></div>
+            <div class="search-field">
+              <img class="search-ico" data-sprite="IconSearch" alt="" aria-hidden="true" />
+              <input id="inputRuneSearch" type="search" class="forge-input forge-input-search" placeholder="搜索符文名 / 效果…" data-f-ph="searchRune" />
+            </div>
+            <div class="filter-chip-row" id="runeFilterPills"></div>
+            <div class="picker-meta-row">
+              <label class="cfg-check-row-sm">
+                <input id="chkShowIncompatRune" type="checkbox" checked />
+                <span data-f-i18n="showIncompatible">显示不兼容项</span>
+              </label>
+              <span id="runePickerCount" class="mini-count tabular">0</span>
+            </div>
+          </div>
+          <div id="runePickerList" class="picker-list"></div>
+        </div>
+
+        <!-- Tab 4: Gem Library -->
+        <div id="cfgPaneGems" class="cfg-pane" role="tabpanel" hidden>
+          <div class="picker-toolbar">
+            <div class="slot-selector-bar" id="gemSocketSelector"></div>
+            <div class="search-field">
+              <img class="search-ico" data-sprite="IconSearch" alt="" aria-hidden="true" />
+              <input id="inputGemSearch" type="search" class="forge-input forge-input-search" placeholder="搜索宝石 / 词条效果…" data-f-ph="searchGem" />
+            </div>
+            <div class="picker-meta-row">
+              <label class="cfg-check-row-sm">
+                <input id="chkShowIncompatGem" type="checkbox" checked />
+                <span data-f-i18n="showIncompatible">显示不兼容项</span>
+              </label>
+              <span id="gemPickerCount" class="mini-count tabular">0</span>
+            </div>
+          </div>
+          <div id="gemPickerList" class="picker-list"></div>
+        </div>
+
+        <!-- Tab 5: Build Presets -->
+        <div id="cfgPanePresets" class="cfg-pane" role="tabpanel" hidden>
+          <div class="preset-toolbar">
+            <div class="preset-save-row">
+              <input id="inputPresetName" type="text" maxlength="48" class="forge-input" placeholder="输入配装预设名称…" data-f-ph="presetNamePh" />
+              <button id="btnPresetSave" type="button" class="btn-brass-sm" data-sfx="primary" data-f-i18n="save">保存</button>
+            </div>
+            <div class="preset-io-row">
+              <button id="btnPresetExport" type="button" class="btn-mini" data-sfx="tap" data-f-i18n="exportJson">导出 JSON</button>
+              <button id="btnPresetImport" type="button" class="btn-mini" data-sfx="tap" data-f-i18n="importJson">导入 JSON</button>
+              <input id="inputPresetFile" type="file" accept=".json,application/json" hidden />
+            </div>
+          </div>
+          <div id="presetList" class="picker-list"></div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- ==================== FOOTER ATTRIBUTION ==================== -->
+    <footer class="forge-footer">
+      <div class="footer-divider" aria-hidden="true"></div>
+      <div class="footer-row">
+        <span id="forgeFooterStamp" class="footer-stamp"></span>
+        <span id="forgeStatusText" class="footer-status" role="status" aria-live="polite"></span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Toast -->
+  <div id="forgeToast" class="forge-toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- Ctrl+K Quick Item Jump Dialog -->
+  <dialog id="quickJumpDialog" class="forge-dialog" closedby="any" aria-label="快速检索装备">
+    <div class="dlg-inner">
+      <div class="dlg-head">
+        <img class="search-ico" data-sprite="IconSearch" alt="" aria-hidden="true" />
+        <input id="quickJumpInput" type="search" class="dlg-search" autocomplete="off" placeholder="搜索背包装备或全部图鉴装备…" autofocus />
+        <button id="btnQuickJumpClose" type="button" class="btn-mini">Esc</button>
+      </div>
+      <div id="quickJumpResults" class="dlg-results" role="listbox"></div>
+    </div>
+  </dialog>
+
+  <!-- PIN Dialog -->
+  <dialog id="forgePinDialog" class="forge-dialog forge-dialog-sm" closedby="any" aria-labelledby="forgePinTitle">
+    <form id="forgePinForm" method="dialog" class="dlg-form">
+      <h2 id="forgePinTitle" class="dlg-title" data-f-i18n="pinTitle">输入访问 PIN</h2>
+      <p class="dlg-desc" data-f-i18n="pinDesc">请输入电脑端修改器显示的 LAN 访问 PIN（未启用可留空）。</p>
+      <input id="forgePinInput" type="password" inputmode="numeric" maxlength="16" class="forge-input forge-input-pin tabular" placeholder="PIN" autofocus />
+      <p id="forgePinError" class="dlg-err" hidden></p>
+      <div class="dlg-actions">
+        <button id="btnForgePinClear" type="button" class="btn-secondary" data-f-i18n="clearPin">清除</button>
+        <div class="dlg-actions-right">
+          <button id="btnForgePinCancel" type="button" class="btn-secondary" data-f-i18n="cancel">取消</button>
+          <button type="submit" class="btn-brass-sm" data-f-i18n="unlock">解锁</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="../shared/sfx.js"></script>
+  <script type="module" src="./forge.js"></script>
+</body>
+</html>
