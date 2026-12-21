@@ -20,13 +20,21 @@ import {
   affixTypeName,
   compassBearing,
   compassDirection,
+  countNonZeroGuids,
+  exportLog,
+  exportLogFail,
+  exportLogOk,
   finleyStateLabel,
   formatCountdown,
   formatHeightDelta,
   formatHourHHMM,
+  formatLoadoutUpdatedAt,
   getLang,
   isOnSurfaceMap,
   itemCatName,
+  loadoutCountsLabel,
+  loadoutHandLabel,
+  loadoutSwapState,
   mapUVToWorld,
   matchesBagFilter,
   rarityName,
@@ -160,6 +168,7 @@ const I18N_DICT = {
   tgCatSurvival: ['生存与战斗防护', 'Survival & Crafting'],
   tgCatQol: ['体验增强 (QoL · 安全可还原)', 'Quality of Life (Restorable)'],
   qolSpeed: ['移动加速倍率', 'Move Speed Mult'],
+  qolParry: ['弹反窗口倍率 (1.0–3.0×)', 'Parry Window (1.0–3.0×)'],
   tgHp: ['实时锁血', 'Lock HP'],
   tgStamina: ['实时锁体力', 'Lock Stamina'],
   tgFocus: ['无限专注', 'Infinite Focus'],
@@ -168,11 +177,22 @@ const I18N_DICT = {
   tgDurability: ['无限耐久', 'Inf Durability'],
   tgFreeUpgrades: ['装备升级、附魔与达诺斯建造免费', 'Free gear upgrades, enchants & Danos projects'],
   tgFreeUpgradesHint: ['免材料和金钱 · 仅限离线单人', 'No materials or coins · Offline single-player only'],
-  secProgression: ['角色等级与塞利姆核心', 'Level & Cerim Core'],
+  secProgression: ['等级与塞利姆核心', 'Level & Cerim Core'],
   lblLevel: ['等级 (1–60)', 'Level (1–60)'],
   lblCerim: ['塞利姆核心 (0–99,999)', 'Cerim Core (0–99,999)'],
+  unlockAllCores: ['全部解锁', 'Unlock All'],
   apply: ['应用', 'Apply'],
   max60: ['满级 60', 'Max 60'],
+  secLoadouts: ['配装方案 (Loadouts)', 'Build Loadouts'],
+  loLiveHandLbl: ['主手', 'Hand'],
+  loLiveCoresLbl: ['核心', 'Cores'],
+  loLiveRunesLbl: ['符文', 'Runes'],
+  loLiveTraitsLbl: ['特质', 'Traits'],
+  loInCombat: ['战斗中', 'In Combat'],
+  loadoutNameLbl: ['配装名称', 'Loadout name'],
+  loadoutNamePh: ['输入配装名称（如：暗影镰刀）...', 'Loadout name (e.g. Shadow Scythe)...'],
+  loadoutSave: ['保存当前', 'Save Current'],
+  loadoutOverwrite: ['覆盖所选', 'Overwrite'],
   secClasses: ['职业领悟 (24 职业)', 'Class Insight (24 Classes)'],
   allAdd10k: ['全职业 +10k', 'All +10k'],
   unlockAllClasses: ['全部解锁', 'Unlock All'],
@@ -276,6 +296,7 @@ const I18N_DICT = {
   colDy: ['高度差', 'ΔY'],
   colStatus: ['状态', 'Status'],
   colAction: ['操作', 'Action'],
+  secUpdatesMain: ['软件与汉化更新', 'Software & ZH Updates'],
   secTrainerUpdate: ['修改器版本与更新', 'Trainer Updates'],
   secZhPatch: ['nrfw_zh 汉化包状态', 'nrfw_zh Patch Status'],
   secLanInfo: ['LAN 连接与安全', 'LAN Connection & Security'],
@@ -299,6 +320,7 @@ const I18N_DICT = {
   attachDiag: ['进程附加诊断', 'Attach Diagnostics'],
   configPin: ['设置 / 清除 PIN', 'Set / Clear PIN'],
   reconnect: ['重新连接', 'Reconnect'],
+  exportLog,
   pinDialogTitle: ['输入访问 PIN', 'Enter Access PIN'],
   pinDialogDesc: [
     '请输入电脑端修改器显示的 4–8 位 LAN 访问 PIN（若电脑端未设置 PIN 可留空）。',
@@ -352,6 +374,8 @@ const state = {
   mapZoom: 1.0,
   mapPanX: 0,
   mapPanY: 0,
+  mapFollowHero: true,
+  mapAutoZoomed: false,
   mapDragging: false,
   mapDragStartX: 0,
   mapDragStartY: 0,
@@ -361,12 +385,26 @@ const state = {
   mapHoveredPin: null,
   mapSelectedPin: null,
   heroTrail: [], // [{x, z}]
+  poseTarget: { valid: false, x: 0, y: 0, z: 0, yaw: 0, hasYaw: false },
+  poseSmooth: { valid: false, x: 0, y: 0, z: 0, yaw: 0, hasYaw: false },
+  lastMoveSample: { valid: false, x: 0, z: 0 },
+  barGhosts: {
+    hp: { ratio: 0, timer: null },
+    stamina: { ratio: 0, timer: null },
+    focus: { ratio: 0, timer: null },
+  },
   // Radar compass state
   radarBlips: [], // [{sx, sy, r, key, label, sc}]
   radarHoveredKey: null,
   // Command palette state
   cmdItems: [],
   cmdActiveIdx: 0,
+  // Loadouts state
+  selectedLoadoutId: '',
+  pendingDeleteLoadoutId: '',
+  pendingDeleteLoadoutTimer: null,
+  loadoutBusy: false,
+  lastLoadoutsListSig: '',
 };
 
 // Cached loaded HTMLImageElements for Canvas rendering
@@ -456,30 +494,12 @@ function hydrateSprites() {
   // Load Canvas sprites for World Map
   loadImageCached('isola', resolveBestAsset('MapIsolaSacra'));
   loadImageCached('bg', resolveBestAsset('MapAtmosphereBackdrop'));
+  loadImageCached('playerArrow', spriteUrl('MapPlayerArrow'));
   loadImageCached('finleyPin', spriteUrl('FinleyMapPin'));
   loadImageCached('finleyPortraitPin', spriteUrl('FinleyPortraitPin'));
   loadImageCached('whisperOn', spriteUrl('WhisperUnlockedIcon'));
   loadImageCached('whisperOff', spriteUrl('WhisperLockedIcon'));
   loadImageCached('plague', spriteUrl('PlagueZoneIcon'));
-
-  const barMap = [
-    ['barHpWrap', 'BarHpBack', 'BarHpFill'],
-    ['barStaminaWrap', 'BarStaminaBack', 'BarStaminaFill'],
-    ['barFocusWrap', 'BarFocusBack', 'BarFocusFill'],
-  ];
-  for (const [wrapId, backName, fillName] of barMap) {
-    const wrap = $(wrapId);
-    if (!wrap) continue;
-    const backEl = wrap.querySelector('.bar-back');
-    const fillEl = wrap.querySelector('.bar-fill');
-    const backUrl = spriteUrl(backName);
-    const fillUrl = spriteUrl(fillName);
-    if (backEl && backUrl) backEl.style.backgroundImage = `url("${backUrl}")`;
-    if (fillEl && fillUrl) {
-      fillEl.style.backgroundImage = `url("${fillUrl}")`;
-      fillEl.style.backgroundColor = 'transparent';
-    }
-  }
 
   renderBagCategoryBar();
   renderTimeAndWeatherChips();
@@ -672,8 +692,10 @@ function switchTab(tabKey, { skipFocus, silent } = {}) {
   if (tabKey === 'updates') refreshUpdaterInfo();
   if (tabKey === 'finley') {
     ensureFinleyAndWhisperCatalogs();
+    if (state.snapshot) updatePcPoseTarget(state.snapshot);
     renderFinleyAndWorld();
     resizeIsolaCanvas();
+    if (state.mapFollowHero) stepPcMapFollow(1);
     ensureAnimLoop();
   }
   if (tabKey === 'items' && state.editorMode === 'forge') {
@@ -688,16 +710,25 @@ function switchTab(tabKey, { skipFocus, silent } = {}) {
 
 // ---- Shared Animation Loop (Runs ONLY while Finley Map or Radar Compass is visible!) ----
 let animRafId = 0;
+let animLastTs = 0;
 function ensureAnimLoop() {
   if (animRafId) return;
+  animLastTs = performance.now();
   const tick = (now) => {
     const needMap = state.activeTab === 'finley';
     const needRadar = state.activeTab === 'shortcuts';
     if (!needMap && !needRadar) {
       animRafId = 0;
+      animLastTs = 0;
       return;
     }
-    if (needMap) drawIsolaMap(now);
+    const dt = animLastTs ? Math.min(Math.max((now - animLastTs) / 1000, 0.001), 0.1) : 0.016;
+    animLastTs = now;
+    if (needMap) {
+      stepPcPoseSmooth(dt);
+      stepPcMapFollow(dt);
+      drawIsolaMap(now);
+    }
     if (needRadar) drawRadarCompass(now);
     animRafId = requestAnimationFrame(tick);
   };
@@ -705,15 +736,28 @@ function ensureAnimLoop() {
 }
 
 // ---- TAB 1: Vitals (with Trailing Ghost Bars), Combat Telemetry & QoL ----
-function setVitalBar(clipId, ghostId, textId, cur, max) {
-  const c = Number(cur) || 0;
-  const m = Number(max) || 0;
-  const pct = m > 0 ? clamp((c / m) * 100, 0, 100) : 0;
-  const inset = `inset(0 ${(100 - pct).toFixed(2)}% 0 0)`;
-  const clip = $(clipId);
-  if (clip) clip.style.clipPath = inset;
+function setVitalBar(key, fillId, ghostId, textId, cur, max) {
+  const c = Math.max(0, Number(cur) || 0);
+  const m = Math.max(0, Number(max) || 0);
+  const ratio = m > 0 ? clamp(c / m, 0, 1) : 0;
+  const pct = `${(ratio * 100).toFixed(2)}%`;
+  const fill = $(fillId);
+  if (fill) fill.style.width = pct;
   const ghost = $(ghostId);
-  if (ghost) ghost.style.clipPath = inset;
+  const gState = state.barGhosts?.[key];
+  if (ghost && gState) {
+    if (ratio < gState.ratio - 0.005) {
+      clearTimeout(gState.timer);
+      const targetPct = pct;
+      gState.timer = setTimeout(() => { ghost.style.width = targetPct; }, 260);
+    } else {
+      clearTimeout(gState.timer);
+      ghost.style.width = pct;
+    }
+    gState.ratio = ratio;
+  } else if (ghost) {
+    ghost.style.width = pct;
+  }
   const txt = $(textId);
   if (txt) txt.textContent = `${Math.round(c)} / ${Math.round(m)}`;
 }
@@ -812,6 +856,22 @@ function renderQolToggles() {
     spdRange.value = m.toFixed(1);
     if (spdVal) spdVal.textContent = `${m.toFixed(1)}×`;
   }
+
+  // Parry window multiplier row
+  const parryRange = $('rangeParryMult');
+  const parryInput = $('inputParryMult');
+  const parryAvail = isSolo && Boolean(qol.parryWindowAvailable);
+  if (parryRange) parryRange.disabled = !parryAvail;
+  if (parryInput) parryInput.disabled = !parryAvail;
+  if (Number.isFinite(qol.parryWindowMultiplier)) {
+    const pm = clamp(qol.parryWindowMultiplier, 1.0, 3.0);
+    if (parryRange && !state.dirtyInputs.has('rangeParryMult') && document.activeElement !== parryRange) {
+      parryRange.value = pm.toFixed(2);
+    }
+    if (parryInput && !state.dirtyInputs.has('inputParryMult') && document.activeElement !== parryInput) {
+      parryInput.value = pm.toFixed(2);
+    }
+  }
 }
 
 function renderCombatTelemetry() {
@@ -875,9 +935,9 @@ function renderVitalsAndToggles() {
     } else diagEl.hidden = true;
   }
 
-  setVitalBar('barHpClip', 'barHpGhost', 'valHp', s.hp, s.maxHp);
-  setVitalBar('barStaminaClip', 'barStaminaGhost', 'valStamina', s.stamina, s.maxStamina);
-  setVitalBar('barFocusClip', 'barFocusGhost', 'valFocus', s.focus, s.maxFocus);
+  setVitalBar('hp', 'barHpFill', 'barHpGhost', 'valHp', s.hp, s.maxHp);
+  setVitalBar('stamina', 'barStaminaFill', 'barStaminaGhost', 'valStamina', s.stamina, s.maxStamina);
+  setVitalBar('focus', 'barFocusFill', 'barFocusGhost', 'valFocus', s.focus, s.maxFocus);
 
   const fb = $('frameBadge');
   if (fb) {
@@ -910,6 +970,7 @@ function renderVitalsAndToggles() {
 
   renderQolToggles();
   renderCombatTelemetry();
+  renderLoadouts();
 
   if (s.lastActionSeq && s.lastActionSeq !== state.lastActionSeq) {
     state.lastActionSeq = s.lastActionSeq;
@@ -1354,8 +1415,199 @@ function resizeIsolaCanvas() {
   canvas.height = Math.round(r.height * dpr);
 }
 
+function wrapPcAngleRad(a) {
+  let r = Number(a) || 0;
+  while (r > Math.PI) r -= Math.PI * 2;
+  while (r < -Math.PI) r += Math.PI * 2;
+  return r;
+}
+
+function updatePcPoseTarget(snap) {
+  if (!snap || !snap.heroPosValid || !snap.heroPos) {
+    state.poseTarget.valid = false;
+    state.poseSmooth.valid = false;
+    state.lastMoveSample.valid = false;
+    return;
+  }
+  const x = Number(snap.heroPos.x) || 0;
+  const y = Number(snap.heroPos.y) || 0;
+  const z = Number(snap.heroPos.z) || 0;
+  const wasValid = state.poseTarget.valid;
+  const jump = wasValid ? Math.hypot(x - state.poseTarget.x, z - state.poseTarget.z) : 999;
+
+  state.poseTarget.valid = true;
+  state.poseTarget.x = x;
+  state.poseTarget.y = y;
+  state.poseTarget.z = z;
+
+  const explicitYaw = snap.heroYawValid && Number.isFinite(Number(snap.heroYaw));
+  if (explicitYaw) {
+    state.poseTarget.yaw = wrapPcAngleRad(Number(snap.heroYaw));
+    state.poseTarget.hasYaw = true;
+  } else if (Number.isFinite(Number(snap.heroPos.yaw)) && Number(snap.heroPos.yaw) !== 0) {
+    state.poseTarget.yaw = wrapPcAngleRad(Number(snap.heroPos.yaw));
+    state.poseTarget.hasYaw = true;
+  } else {
+    if (state.lastMoveSample.valid) {
+      const mdx = x - state.lastMoveSample.x;
+      const mdz = z - state.lastMoveSample.z;
+      if (Math.hypot(mdx, mdz) > 0.22) {
+        state.poseTarget.yaw = Math.atan2(mdx, mdz);
+        state.poseTarget.hasYaw = true;
+        state.lastMoveSample.x = x;
+        state.lastMoveSample.z = z;
+      }
+    } else {
+      state.lastMoveSample.valid = true;
+      state.lastMoveSample.x = x;
+      state.lastMoveSample.z = z;
+    }
+  }
+
+  if (!state.poseSmooth.valid || jump > 15) {
+    state.poseSmooth.valid = true;
+    state.poseSmooth.x = x;
+    state.poseSmooth.y = y;
+    state.poseSmooth.z = z;
+    if (state.poseTarget.hasYaw) {
+      state.poseSmooth.yaw = state.poseTarget.yaw;
+      state.poseSmooth.hasYaw = true;
+    }
+  }
+}
+
+function stepPcPoseSmooth(dt) {
+  if (!state.poseTarget.valid) return;
+  const clampedDt = Math.min(Math.max(dt, 0.001), 0.1);
+  const alpha = 1 - Math.exp(-clampedDt * 20);
+  state.poseSmooth.x += (state.poseTarget.x - state.poseSmooth.x) * alpha;
+  state.poseSmooth.y += (state.poseTarget.y - state.poseSmooth.y) * alpha;
+  state.poseSmooth.z += (state.poseTarget.z - state.poseSmooth.z) * alpha;
+  if (state.poseTarget.hasYaw) {
+    if (!state.poseSmooth.hasYaw) {
+      state.poseSmooth.yaw = state.poseTarget.yaw;
+      state.poseSmooth.hasYaw = true;
+    } else {
+      const diff = wrapPcAngleRad(state.poseTarget.yaw - state.poseSmooth.yaw);
+      state.poseSmooth.yaw = wrapPcAngleRad(state.poseSmooth.yaw + diff * alpha);
+    }
+  }
+}
+
+function getPcMapSize() {
+  const canvas = $('isolaMapCanvas');
+  if (!canvas) return null;
+  const r = canvas.getBoundingClientRect();
+  if (r.width < 10 || r.height < 10) return null;
+  return { w: r.width, h: r.height };
+}
+
+function clampPcMapPan(w, h) {
+  if (!(w > 0 && h > 0)) {
+    const m = getPcMapSize();
+    if (!m) return;
+    w = m.w;
+    h = m.h;
+  }
+  const drawn = Math.max(w, h) * state.mapZoom;
+  const maxPanX = Math.max(0, (drawn - w) / 2);
+  const maxPanY = Math.max(0, (drawn - h) / 2);
+  state.mapPanX = clamp(state.mapPanX, -maxPanX, maxPanX);
+  state.mapPanY = clamp(state.mapPanY, -maxPanY, maxPanY);
+}
+
+function setPcMapFollowHero(on) {
+  const next = Boolean(on);
+  state.mapFollowHero = next;
+  const btn = $('btnMapFollow');
+  if (btn) {
+    btn.classList.toggle('is-active', next);
+    btn.setAttribute('aria-pressed', String(next));
+    btn.title = next ? t('跟随角色：开', 'Follow Hero: On') : t('跟随角色：关', 'Follow Hero: Off');
+  }
+}
+
+function stepPcMapFollow(dt) {
+  if (!state.mapFollowHero || state.mapDragging) return;
+  const snap = state.snapshot;
+  const hasHero = state.poseSmooth.valid || Boolean(snap?.heroPosValid && snap?.heroPos);
+  if (!hasHero) return;
+  const m = getPcMapSize();
+  if (!m) return;
+  const { w, h } = m;
+
+  const proj = api.finleyCatalog?.projection || ISOLA_MAP_PROJECTION;
+  const hx = state.poseSmooth.valid ? state.poseSmooth.x : (Number(snap?.heroPos?.x) || 0);
+  const hz = state.poseSmooth.valid ? state.poseSmooth.z : (Number(snap?.heroPos?.z) || 0);
+  const uv = worldToMapUV(hx, hz, proj);
+  if (!isOnSurfaceMap(uv.u, uv.v)) return;
+
+  if (!state.mapAutoZoomed && state.mapZoom < 1.35) {
+    state.mapZoom = 1.8;
+    state.mapAutoZoomed = true;
+  }
+
+  const drawn = Math.max(w, h) * state.mapZoom;
+  const maxPanX = Math.max(0, (drawn - w) / 2);
+  const maxPanY = Math.max(0, (drawn - h) / 2);
+
+  const yaw = state.poseSmooth.hasYaw ? state.poseSmooth.yaw : (Number(snap?.heroYaw) || 0);
+  const lead = Math.min(w, h) * 0.09;
+  const leadX = Math.sin(yaw) * lead;
+  const leadY = -Math.cos(yaw) * lead;
+
+  const targetPanX = clamp((0.5 - uv.u) * drawn - leadX, -maxPanX, maxPanX);
+  const targetPanY = clamp((0.5 - uv.v) * drawn - leadY, -maxPanY, maxPanY);
+
+  const dx = targetPanX - state.mapPanX;
+  const dy = targetPanY - state.mapPanY;
+  const dist = Math.hypot(dx, dy);
+  const deadzone = Math.min(w, h) * 0.06;
+
+  if (dt >= 1) {
+    state.mapPanX = targetPanX;
+    state.mapPanY = targetPanY;
+  } else if (dist > deadzone) {
+    const alpha = 1 - Math.exp(-4.8 * Math.min(Math.max(dt, 0.001), 0.1));
+    state.mapPanX += dx * alpha;
+    state.mapPanY += dy * alpha;
+  }
+  clampPcMapPan(w, h);
+}
+
+function drawPcPlayerDirectionArrow(ctx, x, y, yaw, size) {
+  const arrowImg = mapImages.playerArrow;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.arc(0, 0, size * 0.52, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(248, 216, 78, 0.22)';
+  ctx.fill();
+  ctx.rotate(yaw);
+  if (arrowImg && arrowImg.complete && arrowImg.naturalWidth > 0) {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
+    ctx.shadowBlur = 4;
+    ctx.drawImage(arrowImg, -size / 2, -size / 2, size, size);
+  } else {
+    const r = size * 0.48;
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.lineTo(r * 0.72, r * 0.72);
+    ctx.lineTo(0, r * 0.34);
+    ctx.lineTo(-r * 0.72, r * 0.72);
+    ctx.closePath();
+    ctx.fillStyle = '#F8D84E';
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#12100E';
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function getMapTransform(w, h) {
-  const baseSize = Math.min(w, h) * 0.96;
+  const baseSize = Math.max(w, h);
+  clampPcMapPan(w, h);
   const drawn = baseSize * state.mapZoom;
   const ox = (w - drawn) / 2 + state.mapPanX;
   const oy = (h - drawn) / 2 + state.mapPanY;
@@ -1511,23 +1763,16 @@ function drawIsolaMap(now) {
     }
   }
 
-  // Hero position marker
-  if (state.snapshot?.heroPosValid) {
-    const hp = state.snapshot.heroPos;
-    const uv = worldToMapUV(hp.x, hp.z, proj);
+  // Hero direction marker
+  if (state.poseSmooth.valid || state.snapshot?.heroPosValid) {
+    const hp = state.snapshot?.heroPos || {};
+    const hx = state.poseSmooth.valid ? state.poseSmooth.x : (Number(hp.x) || 0);
+    const hz = state.poseSmooth.valid ? state.poseSmooth.z : (Number(hp.z) || 0);
+    const hyaw = state.poseSmooth.hasYaw ? state.poseSmooth.yaw : (Number(state.snapshot?.heroYaw) || Number(hp.yaw) || 0);
+    const uv = worldToMapUV(hx, hz, proj);
     if (isOnSurfaceMap(uv.u, uv.v)) {
       const { sx, sy } = toXY(uv.u, uv.v);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-      ctx.beginPath();
-      ctx.arc(sx, sy, 10, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#131211';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(sx, sy, 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      drawPcPlayerDirectionArrow(ctx, sx, sy, hyaw, 24);
     }
   }
 
@@ -1888,6 +2133,240 @@ function renderAffixCatalog() {
   listEl.appendChild(frag);
 }
 
+// ---- Loadouts (Build Presets / One-Click Swap) ----
+async function refreshLoadouts() {
+  try {
+    await api.getLoadouts();
+    state.lastLoadoutsListSig = '';
+    renderLoadouts();
+  } catch { /* ignore */ }
+}
+
+function clearPendingLoadoutDelete() {
+  if (state.pendingDeleteLoadoutTimer) {
+    clearTimeout(state.pendingDeleteLoadoutTimer);
+    state.pendingDeleteLoadoutTimer = null;
+  }
+  state.pendingDeleteLoadoutId = '';
+}
+
+function renderLoadouts() {
+  const listEl = $('loadoutsList');
+  if (!listEl) return;
+  const s = state.snapshot;
+  const isSolo = canEditRealm(s);
+  const swapState = loadoutSwapState(s, isSolo);
+
+  const badge = $('loadoutStatusBadge');
+  if (badge) {
+    badge.textContent = swapState.badgeText;
+    badge.className = `badge ${swapState.badgeCls}`;
+  }
+
+  const handEl = $('loLiveHand');
+  if (handEl) {
+    const idx = Number(s?.activeHandIndex);
+    handEl.textContent = s?.inWorld && Number.isInteger(idx) && idx >= 0 && idx <= 2 ? `#${idx + 1}` : '—';
+  }
+  const coresEl = $('loLiveCores');
+  if (coresEl) coresEl.textContent = s?.inWorld ? `${countNonZeroGuids(s.equippedCores)}/6` : '—';
+  const runesEl = $('loLiveRunes');
+  if (runesEl) runesEl.textContent = s?.inWorld ? `${countNonZeroGuids(s.utilityRunes)}/8` : '—';
+  const traitsEl = $('loLiveTraits');
+  if (traitsEl) traitsEl.textContent = s?.inWorld ? `${countNonZeroGuids(s.classTraits)}/6` : '—';
+  const combatPill = $('loCombatPill');
+  if (combatPill) combatPill.hidden = !(s?.inWorld && s.inCombat);
+
+  const noticeEl = $('loadoutNotice');
+  if (noticeEl) {
+    if (swapState.reason) {
+      noticeEl.textContent = swapState.reason;
+      noticeEl.className = `loadout-notice${s?.inCombat ? ' is-danger' : ''}`;
+      noticeEl.hidden = false;
+    } else {
+      noticeEl.hidden = true;
+    }
+  }
+
+  const loadouts = Array.isArray(api.loadouts) ? api.loadouts : [];
+  if (state.selectedLoadoutId && !loadouts.some((x) => x.id === state.selectedLoadoutId)) {
+    state.selectedLoadoutId = '';
+  }
+  const selectedLo = loadouts.find((x) => x.id === state.selectedLoadoutId) || null;
+
+  const saveBtn = $('btnLoadoutSave');
+  if (saveBtn) {
+    saveBtn.disabled = state.loadoutBusy || !s?.inWorld;
+    saveBtn.title = s?.inWorld
+      ? t('保存当前装备、核心、符文与职业特质为新方案', 'Save current gear, cores, runes & traits as a new loadout')
+      : t('进入游戏世界后可保存当前配装', 'Enter the game world to save current loadout');
+  }
+  const overwriteBtn = $('btnLoadoutOverwrite');
+  if (overwriteBtn) {
+    overwriteBtn.hidden = !selectedLo;
+    overwriteBtn.disabled = state.loadoutBusy || !s?.inWorld || !selectedLo;
+    if (selectedLo) {
+      overwriteBtn.title = t(`用当前配装覆盖「${selectedLo.name}」`, `Overwrite "${selectedLo.name}" with current build`);
+    }
+  }
+
+  const listSig = [
+    getLang(),
+    swapState.canSwap ? 1 : 0,
+    swapState.reason,
+    state.loadoutBusy ? 1 : 0,
+    state.selectedLoadoutId,
+    state.pendingDeleteLoadoutId,
+    api.classes.length,
+    loadouts.map((lo) => `${lo.id}|${lo.name}|${lo.boundClassId}|${lo.activeHandIndex}|${lo.equipmentCount}|${lo.coreCount}|${lo.runeCount}|${lo.traitCount}|${lo.updatedAt || ''}`).join(';'),
+  ].join('::');
+  if (listSig === state.lastLoadoutsListSig) return;
+  state.lastLoadoutsListSig = listSig;
+
+  clearEl(listEl);
+  if (!loadouts.length) {
+    listEl.appendChild(el('div', {
+      className: 'loadout-empty',
+      textContent: t('暂无已保存的配装方案 · 输入名称并点击「保存当前」即可创建', 'No saved loadouts yet — enter a name and click "Save Current"'),
+    }));
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const lo of loadouts) {
+    const selected = lo.id === state.selectedLoadoutId;
+    const confirmingDel = lo.id === state.pendingDeleteLoadoutId;
+    const boundCls = Number(lo.boundClassId) > 0 ? api.classesById.get(Number(lo.boundClassId)) : null;
+    const clsName = boundCls ? (getLang() === 'en' ? (boundCls.nameEn || boundCls.nameZh) : (boundCls.nameZh || boundCls.nameEn)) : '';
+    const updatedStr = formatLoadoutUpdatedAt(lo.updatedAt);
+    const metaParts = [loadoutCountsLabel(lo)];
+    if (clsName) metaParts.push(clsName);
+    if (updatedStr) metaParts.push(updatedStr);
+
+    const row = el('div', {
+      className: `loadout-row${selected ? ' is-selected' : ''}`,
+      role: 'option',
+      'aria-selected': selected ? 'true' : 'false',
+    }, [
+      el('button', {
+        type: 'button',
+        className: 'loadout-row-select',
+        onclick: () => {
+          state.selectedLoadoutId = selected ? '' : lo.id;
+          const inp = $('inputLoadoutName');
+          if (!selected && inp && !inp.value.trim()) inp.value = lo.name || '';
+          playSfx('tap');
+          renderLoadouts();
+        },
+      }, [
+        boundCls ? el('img', {
+          className: 'loadout-crest',
+          src: classIconUrl(boundCls.classId, boundCls.icon),
+          alt: '',
+          'aria-hidden': 'true',
+        }) : null,
+        el('div', { className: 'loadout-row-body' }, [
+          el('div', { className: 'loadout-row-head' }, [
+            el('span', { className: 'loadout-row-name', textContent: lo.name || lo.id }),
+            el('span', { className: 'badge badge-muted mono', textContent: loadoutHandLabel(lo.activeHandIndex) }),
+          ]),
+          el('span', { className: 'loadout-row-meta', textContent: metaParts.join(' · ') }),
+        ]),
+      ]),
+      el('div', { className: 'loadout-row-actions' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-primary',
+          disabled: state.loadoutBusy || !swapState.canSwap,
+          title: swapState.canSwap
+            ? t(`一键切换配装「${lo.name}」`, `Swap to "${lo.name}"`)
+            : swapState.reason,
+          textContent: t('一键切换', 'Swap'),
+          onclick: async () => {
+            if (!state.snapshot || !loadoutSwapState(state.snapshot, canEditRealm(state.snapshot)).canSwap) return;
+            state.loadoutBusy = true;
+            renderLoadouts();
+            playSfx('primary');
+            try {
+              const res = await api.applyLoadout({
+                revision: state.snapshot.worldRevision,
+                id: lo.id,
+              });
+              if (res?.message) showToast(res.message, true);
+            } catch { /* toast from api */ } finally {
+              state.loadoutBusy = false;
+              renderLoadouts();
+            }
+          },
+        }),
+        el('button', {
+          type: 'button',
+          className: `btn btn-xs ${confirmingDel ? 'btn-danger' : ''}`,
+          disabled: state.loadoutBusy,
+          title: confirmingDel
+            ? t('再次点击确认删除该配装', 'Click again to confirm delete')
+            : t('删除该配装方案', 'Delete this loadout'),
+          textContent: confirmingDel ? t('确认删除?', 'Confirm?') : t('删除', 'Delete'),
+          onclick: async () => {
+            if (!confirmingDel) {
+              clearPendingLoadoutDelete();
+              state.pendingDeleteLoadoutId = lo.id;
+              state.pendingDeleteLoadoutTimer = setTimeout(() => {
+                state.pendingDeleteLoadoutId = '';
+                state.pendingDeleteLoadoutTimer = null;
+                renderLoadouts();
+              }, 3500);
+              playSfx('tap');
+              renderLoadouts();
+              return;
+            }
+            clearPendingLoadoutDelete();
+            state.loadoutBusy = true;
+            renderLoadouts();
+            try {
+              const res = await api.deleteLoadout({ id: lo.id });
+              if (state.selectedLoadoutId === lo.id) state.selectedLoadoutId = '';
+              if (!Array.isArray(res?.loadouts)) await api.getLoadouts().catch(() => null);
+              showToast(res?.message || t(`已删除配装「${lo.name}」`, `Deleted "${lo.name}"`), true);
+            } catch { /* toast from api */ } finally {
+              state.loadoutBusy = false;
+              renderLoadouts();
+            }
+          },
+        }),
+      ]),
+    ]);
+    frag.appendChild(row);
+  }
+  listEl.appendChild(frag);
+}
+
+async function handleSaveLoadout(overwriteId = '') {
+  const inp = $('inputLoadoutName');
+  const rawName = inp ? inp.value.trim() : '';
+  const selectedLo = overwriteId ? (api.loadouts || []).find((x) => x.id === overwriteId) : null;
+  const activeCls = state.snapshot?.activeClassId ? api.classesById.get(Number(state.snapshot.activeClassId)) : null;
+  const fallbackName = selectedLo?.name
+    || (activeCls ? (getLang() === 'en' ? (activeCls.nameEn || activeCls.nameZh) : (activeCls.nameZh || activeCls.nameEn)) : '')
+    || t(`配装 ${(api.loadouts?.length || 0) + 1}`, `Loadout ${(api.loadouts?.length || 0) + 1}`);
+  const finalName = rawName || fallbackName;
+
+  state.loadoutBusy = true;
+  renderLoadouts();
+  playSfx('primary');
+  try {
+    const payload = overwriteId ? { name: finalName, id: overwriteId } : { name: finalName };
+    const res = await api.saveLoadout(payload);
+    if (!Array.isArray(res?.loadouts)) await api.getLoadouts().catch(() => null);
+    if (res?.id) state.selectedLoadoutId = String(res.id);
+    if (inp && !overwriteId) inp.value = '';
+    showToast(res?.message || t(`已保存配装「${finalName}」`, `Saved "${finalName}"`), true);
+  } catch { /* toast from api */ } finally {
+    state.loadoutBusy = false;
+    renderLoadouts();
+  }
+}
+
 // ---- Forge & Presets ----
 async function refreshPresets() {
   try {
@@ -2169,13 +2648,38 @@ async function triggerShortcutItem(sc, action = 'open') {
   } catch { /* api toast */ }
 }
 
-// ---- TAB 5: Updates, Capabilities & Companion ----
+// ---- TAB 5: Updates, Capabilities & Companion (Scheme B) ----
+let updPollTimer = null;
+
+function formatPkgBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '';
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+function isUpdPhaseBusy(phase) {
+  return phase === 1 || phase === 5 || phase === 6 || phase === 8 || phase === 9;
+}
+
+function ensureUpdaterPolling(active) {
+  if (active && !updPollTimer) {
+    updPollTimer = setInterval(refreshUpdaterInfo, 450);
+  } else if (!active && updPollTimer) {
+    clearInterval(updPollTimer);
+    updPollTimer = null;
+  }
+}
+
 async function refreshUpdaterInfo() {
   try {
     const [upd, info] = await Promise.all([api.getUpdaterStatus().catch(() => null), api.getInfo().catch(() => null)]);
     if (upd) state.updaterStatus = upd;
     if (info) state.info = info;
     renderUpdatesAndLan();
+    const tr = upd?.trainer || {}, zh = upd?.zhPatch || {};
+    ensureUpdaterPolling(isUpdPhaseBusy(tr.phase) || isUpdPhaseBusy(zh.phase) || Boolean(zh.waitingForGameClose));
   } catch { /* ignore */ }
 }
 
@@ -2183,16 +2687,168 @@ function renderUpdatesAndLan() {
   const upd = state.updaterStatus;
   if (upd) {
     const tr = upd.trainer || {}, zh = upd.zhPatch || {};
-    $('trainerVerBadge').textContent = `v${tr.localVersion || state.info?.version || '0.3.9'}`;
-    $('updTrainerLocal').textContent = tr.localVersion || '—';
-    $('updTrainerRemote').textContent = tr.remoteVersion || '—';
-    $('updTrainerStatus').textContent = tr.statusMessage || (tr.updateAvailable ? t('有新版本可用', 'Update available') : t('已是最新', 'Up to date'));
-    $('zhPatchBadge').textContent = zh.zhPatchDetected ? t('已安装', 'Installed') : t('未检测到', 'Not Found');
-    $('zhPatchBadge').className = `badge ${zh.zhPatchDetected ? 'badge-green' : 'badge-muted'}`;
-    $('updZhLocal').textContent = zh.localVersion || '—';
-    $('updZhRemote').textContent = zh.remoteVersion || '—';
-    $('updGameDir').textContent = upd.detectedGameDir || '—';
-    $('updZhStatus').textContent = zh.statusMessage || '—';
+    const srcPref = upd.config?.updateSource || 'auto';
+    const effRoute = upd.effectiveRoute || 'github';
+    const useQuark = effRoute === 'quark';
+
+    for (const [id, key] of [['btnUpdSrcAuto', 'auto'], ['btnUpdSrcGithub', 'github'], ['btnUpdSrcQuark', 'quark']]) {
+      const b = $(id);
+      if (b) b.setAttribute('aria-pressed', String(srcPref === key));
+    }
+    const subEl = $('updRouteSubtitle');
+    if (subEl) {
+      if (srcPref === 'quark') subEl.textContent = t('已记住偏好：国内夸克网盘（免提取码）', 'Saved preference: Quark Drive (CN)');
+      else if (srcPref === 'github') subEl.textContent = t('已记住偏好：海外 GitHub 直连', 'Saved preference: GitHub Direct');
+      else if (useQuark) subEl.textContent = t('自动识别为国内环境，已切换夸克网盘通道', 'Auto-routed to Quark Drive (CN)');
+      else subEl.textContent = t('自动识别直连就绪，支持一键热更新', 'Auto-routed to GitHub hot-update');
+    }
+
+    // Trainer section
+    const trLocal = tr.localVersion || state.info?.version || '0.4.0-dev';
+    const trRemote = tr.remoteVersion || '';
+    const trBusy = isUpdPhaseBusy(tr.phase);
+    const trDone = tr.phase === 2 && !tr.updateAvailable;
+    if ($('trainerVerBadge')) $('trainerVerBadge').textContent = `v${trLocal}`;
+    if ($('updTrainerLocal')) $('updTrainerLocal').textContent = trLocal;
+    if ($('updTrainerRemote')) $('updTrainerRemote').textContent = trRemote || '—';
+    if ($('updTrainerStatus')) $('updTrainerStatus').textContent = tr.statusMessage || '';
+
+    const trVerEl = $('updTrainerVerDelta');
+    if (trVerEl) {
+      trVerEl.textContent = trDone ? `v${trLocal} · ${t('已是最新版', 'Up to date')}` : (trRemote && tr.updateAvailable ? `v${trLocal} → v${trRemote}` : `v${trLocal}`);
+      trVerEl.className = `upd-ver-delta tabular${trDone ? ' is-ok' : ''}`;
+    }
+    const trMeta = $('updTrainerPkgMeta');
+    if (trMeta) {
+      const sz = formatPkgBytes(tr.packageSizeBytes);
+      trMeta.textContent = `${tr.packageName || 'NRFW_OpenBeta_Trainer.exe'}${sz ? ` · ${sz}` : ''}`;
+    }
+    const trDesc = $('updTrainerDesc');
+    if (trDesc) {
+      trDesc.textContent = tr.statusMessage || t('检查 GitHub Release 官方安装包，校验 SHA-256 后自动关闭并重启。', 'Downloads official installer, verifies SHA-256, and restarts.');
+      trDesc.className = `upd-item-desc${trDone ? ' is-ok' : ''}`;
+    }
+    const btnTr = $('btnApplyTrainer'), qkTr = $('linkQuarkTrainer');
+    const trShowQuark = useQuark || !tr.directDownloadReady;
+    if (btnTr && qkTr) {
+      if (trDone) {
+        btnTr.hidden = false; qkTr.hidden = true; btnTr.disabled = true; btnTr.textContent = t('已是最新版', 'Up to date');
+      } else if (trBusy) {
+        btnTr.hidden = false; qkTr.hidden = true; btnTr.disabled = true; btnTr.textContent = tr.phase === 9 ? t('即将重启...', 'Restarting...') : t('更新中...', 'Updating...');
+      } else if (trShowQuark && tr.updateAvailable) {
+        btnTr.hidden = true; qkTr.hidden = false; qkTr.href = tr.externalUrl || QUARK_TRAINER_URL;
+      } else {
+        btnTr.hidden = false; qkTr.hidden = true; btnTr.disabled = !tr.updateAvailable; btnTr.textContent = t('更新并重启', 'Update & Restart');
+      }
+    }
+    const trProg = $('updTrainerProgWrap');
+    if (trProg) {
+      const show = tr.phase === 5 || tr.phase === 6 || tr.phase === 8 || tr.phase === 9;
+      trProg.hidden = !show;
+      if (show) {
+        $('updTrainerProgStage').textContent = tr.progressStage || t('正在更新...', 'Updating...');
+        $('updTrainerProgPct').textContent = `${tr.progressPercent || 0}%`;
+        $('updTrainerProgFill').style.width = `${Math.max(0, Math.min(100, tr.progressPercent || 0))}%`;
+      }
+    }
+    if ($('updTrainerSha')) {
+      const sha = tr.packageSha256 || '';
+      $('updTrainerSha').textContent = sha.length >= 24 ? `SHA-256: ${sha.slice(0, 14)}…${sha.slice(-8)}` : (tr.checkedViaFallback ? t('已检测到新版，直连受限请走夸克网盘', 'Update found; use Quark Drive') : t('支持 SHA-256 校验与自动重启', 'SHA-256 verified auto-restart'));
+    }
+
+    // ZH Patch section
+    const zhLocal = zh.localVersion || '—';
+    const zhRemote = zh.remoteVersion || '';
+    const zhBusy = isUpdPhaseBusy(zh.phase);
+    const zhDone = zh.phase === 2 && !zh.updateAvailable;
+    const isJsonOnly = zh.zhUpdateKind === 1;
+    if ($('zhPatchBadge')) {
+      $('zhPatchBadge').textContent = zh.zhPatchDetected ? t('已安装', 'Installed') : t('未检测到', 'Not Found');
+      $('zhPatchBadge').className = `badge ${zh.zhPatchDetected ? 'badge-green' : 'badge-muted'}`;
+    }
+    if ($('updZhLocal')) $('updZhLocal').textContent = zhLocal;
+    if ($('updZhRemote')) $('updZhRemote').textContent = zhRemote || '—';
+    if ($('updGameDir')) $('updGameDir').textContent = upd.detectedGameDir || '—';
+    if ($('updZhStatus')) $('updZhStatus').textContent = zh.statusMessage || '—';
+    const dirInp = $('inputGameDir');
+    if (dirInp && document.activeElement !== dirInp) {
+      dirInp.value = upd.config?.gameDirOverride || upd.detectedGameDir || '';
+    }
+
+    const zhVerEl = $('updZhVerDelta');
+    if (zhVerEl) {
+      zhVerEl.textContent = zhDone ? `v${zhLocal} · ${t('已是最新版', 'Up to date')}` : (zhRemote && zh.updateAvailable ? `${zhLocal} → v${zhRemote}` : zhLocal);
+      zhVerEl.className = `upd-ver-delta tabular${zhDone ? ' is-ok' : ''}`;
+    }
+    const zhMeta = $('updZhPkgMeta');
+    if (zhMeta) {
+      const sz = formatPkgBytes(zh.packageSizeBytes);
+      zhMeta.textContent = `${zh.packageName || 'runtime_patch_delta.json'}${sz ? ` · ${sz}` : ''}`;
+    }
+    const zhDesc = $('updZhDesc');
+    if (zhDesc) {
+      let cls = 'upd-item-desc';
+      if (zhDone) cls += ' is-ok';
+      else if (zh.updateAvailable && !isJsonOnly && upd.gameRunning) cls += ' is-warn';
+      zhDesc.className = cls;
+      zhDesc.textContent = zh.statusMessage || (isJsonOnly ? t('仅词库 JSON 更新，支持游戏内直接热重载。', 'JSON-only delta; live F9 reload.') : t('含核心 version.dll 更新，需先关闭游戏。', 'Core version.dll update; close game first.'));
+    }
+    const btnZh = $('btnApplyZh'), qkZh = $('linkQuarkZh');
+    const zhShowQuark = useQuark || !zh.directDownloadReady;
+    if (btnZh && qkZh) {
+      if (zhDone) {
+        btnZh.hidden = false; qkZh.hidden = true; btnZh.disabled = true; btnZh.textContent = t('已是最新版', 'Up to date');
+      } else if (zhBusy) {
+        btnZh.hidden = false; qkZh.hidden = true; btnZh.disabled = true; btnZh.textContent = t('更新中...', 'Updating...');
+      } else if (zhShowQuark && zh.updateAvailable) {
+        btnZh.hidden = true; qkZh.hidden = false; qkZh.href = zh.externalUrl || QUARK_ZH_URL;
+      } else {
+        btnZh.hidden = false; qkZh.hidden = true; btnZh.disabled = !zh.updateAvailable;
+        btnZh.textContent = isJsonOnly ? t('立即热更新', 'Hot-Update JSON') : t('更新汉化核心', 'Update ZH Patch');
+      }
+    }
+    const zhProg = $('updZhProgWrap');
+    if (zhProg) {
+      const show = zh.phase === 5 || zh.phase === 6 || zh.phase === 8;
+      zhProg.hidden = !show;
+      if (show) {
+        $('updZhProgStage').textContent = zh.progressStage || t('正在更新...', 'Updating...');
+        $('updZhProgPct').textContent = `${zh.progressPercent || 0}%`;
+        const fill = $('updZhProgFill');
+        fill.style.width = `${Math.max(0, Math.min(100, zh.progressPercent || 0))}%`;
+        fill.className = `upd-prog-fill${isJsonOnly ? ' is-emerald' : ''}`;
+      }
+    }
+    if ($('updZhSha')) {
+      const sha = zh.packageSha256 || '';
+      $('updZhSha').textContent = sha.length >= 24 ? `SHA-256: ${sha.slice(0, 14)}…${sha.slice(-8)}` : (zh.zhPatchDetected ? t('已检测到本地汉化包', 'Local ZH patch detected') : t('未检测到本地汉化包', 'ZH patch not installed'));
+    }
+
+    // Sync native <dialog id="dllUpdateDialog">
+    const dlg = $('dllUpdateDialog');
+    if (dlg && dlg.open) {
+      const running = Boolean(upd.gameRunning);
+      const done = zh.phase === 2 && !zh.updateAvailable;
+      const busy = zh.phase === 5 || zh.phase === 6 || zh.phase === 8;
+      dlg.setAttribute('closedby', busy ? 'none' : 'any');
+      $('dllDlgStatusRow').hidden = busy || done;
+      $('dllDlgProgWrap').hidden = !(busy || done);
+      $('dllDlgDot').className = `dll-dlg-dot${running ? '' : ' is-ready'}`;
+      $('dllDlgStatusText').textContent = running ? t('检测到游戏正在运行 (NoRestForTheWicked.exe)', 'Game running (NoRestForTheWicked.exe)') : t('游戏已关闭，可安全替换 version.dll', 'Game closed — ready to update');
+      if (busy || done) {
+        $('dllDlgProgStage').textContent = done ? t('核心汉化更新完成 (100%)', 'Core update complete (100%)') : (zh.progressStage || t('正在更新...', 'Updating...'));
+        $('dllDlgProgPct').textContent = `${done ? 100 : (zh.progressPercent || 0)}%`;
+        const f = $('dllDlgProgFill');
+        f.style.width = `${done ? 100 : (zh.progressPercent || 0)}%`;
+        f.className = `upd-prog-fill${done ? ' is-emerald' : ''}`;
+      }
+      const btnCancel = $('btnDllDlgCancel'), btnCont = $('btnDllDlgContinue');
+      btnCancel.hidden = done; btnCancel.disabled = busy;
+      if (done) { btnCont.disabled = false; btnCont.textContent = t('完成并关闭', 'Done'); }
+      else if (busy) { btnCont.disabled = true; btnCont.textContent = t('正在更新...', 'Updating...'); }
+      else if (running) { btnCont.disabled = true; btnCont.textContent = t('请先关闭游戏', 'Close Game First'); }
+      else { btnCont.disabled = false; btnCont.textContent = t('继续更新', 'Continue'); }
+    }
   }
   const info = state.info;
   if (info) {
@@ -2291,7 +2947,19 @@ function buildCommandList() {
   }
   if (realm) for (const def of QOL_TOGGLE_DEFS) {
     const on = Boolean(state.snapshot?.qol?.[def.key]);
+    if (!on && !state.snapshot?.qol?.[def.availKey]) continue;
     add(gTg, `${getLang() === 'en' ? def.labelEn : def.labelZh} (${on ? 'ON' : 'OFF'})`, def.hintEn, 'QoL', `${def.key} ${def.labelZh} ${def.labelEn}`, () => api.setQol({ [def.key]: !on }).catch(() => {}));
+  }
+
+  // Loadouts
+  const loSwap = loadoutSwapState(state.snapshot, realm);
+  if (loSwap.canSwap && Array.isArray(api.loadouts) && api.loadouts.length) {
+    const gLo = t('配装方案 (一键切换)', 'Build Loadouts');
+    for (const lo of api.loadouts) {
+      add(gLo, lo.name || lo.id, loadoutCountsLabel(lo), 'SWAP', `loadout swap ${lo.name || ''}`, () => {
+        api.applyLoadout({ revision: state.snapshot?.worldRevision, id: lo.id }).catch(() => {});
+      });
+    }
   }
 
   // Finley spots & Whispers
@@ -2381,6 +3049,7 @@ function executeCmdAt(idx) {
 function renderAll() {
   renderConnectionPill();
   renderVitalsAndToggles();
+  renderLoadouts();
   renderClasses();
   renderCurrencyAndRecipes();
   renderBagGrid();
@@ -2504,7 +3173,7 @@ function bindEvents() {
   };
   trackDirty('inputLevel'); trackDirty('inputCerim');
   trackDirty('inputGold', 'currencySplit'); trackDirty('inputSilver', 'currencySplit'); trackDirty('inputCopper', 'currencySplit');
-  trackDirty('inputCrucible'); trackDirty('rangeSpeedMult'); trackDirty('rangeRealmHour');
+  trackDirty('inputCrucible'); trackDirty('rangeSpeedMult'); trackDirty('rangeParryMult'); trackDirty('inputParryMult'); trackDirty('rangeRealmHour');
 
   // F1-F7 Toggles
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
@@ -2534,12 +3203,61 @@ function bindEvents() {
     api.setQol({ speedMultiplier: clamp(e.target.value, 1.0, 2.5) }).catch(() => {});
   });
 
+  // Parry window multiplier QoL (slider + numeric box)
+  const commitParryPc = (raw, send) => {
+    const num = Number(raw);
+    const val = Number.isFinite(num) ? Math.round(clamp(num, 1.0, 3.0) * 100) / 100 : 1.0;
+    const fmt = (val < 1.005 ? 1.0 : val).toFixed(2);
+    if ($('rangeParryMult') && document.activeElement !== $('rangeParryMult')) $('rangeParryMult').value = fmt;
+    if ($('inputParryMult') && document.activeElement !== $('inputParryMult')) $('inputParryMult').value = fmt;
+    if (send) {
+      api.setQol({ parryWindowMultiplier: Number(fmt) }).catch(() => {});
+    }
+    return Number(fmt);
+  };
+  $('rangeParryMult')?.addEventListener('input', (e) => {
+    const v = Math.round(clamp(Number(e.target.value) || 1.0, 1.0, 3.0) * 100) / 100;
+    if ($('inputParryMult')) $('inputParryMult').value = v.toFixed(2);
+  });
+  $('rangeParryMult')?.addEventListener('change', (e) => {
+    const v = commitParryPc(e.target.value, true);
+    if ($('inputParryMult')) $('inputParryMult').value = v.toFixed(2);
+  });
+  $('inputParryMult')?.addEventListener('change', (e) => {
+    const v = commitParryPc(e.target.value, true);
+    e.target.value = v.toFixed(2);
+    if ($('rangeParryMult')) $('rangeParryMult').value = v.toFixed(2);
+  });
+  $('inputParryMult')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      state.dirtyInputs.delete('inputParryMult');
+      const v = commitParryPc(e.target.value, true);
+      e.target.value = v.toFixed(2);
+      if ($('rangeParryMult')) $('rangeParryMult').value = v.toFixed(2);
+      e.target.blur();
+    }
+  });
+
   // Level / Cerim / Classes
   $('btnLevelApply').addEventListener('click', () => { state.dirtyInputs.delete('inputLevel'); playSfx('primary'); api.setLevel(clamp($('inputLevel').value, 1, 60)).catch(() => {}); });
   $('btnLevelMax').addEventListener('click', () => { state.dirtyInputs.delete('inputLevel'); playSfx('primary'); api.setLevel(60).catch(() => {}); });
   for (const b of document.querySelectorAll('[data-level-delta]')) b.addEventListener('click', () => { playSfx('tap'); api.addLevel(Number(b.dataset.levelDelta)).catch(() => {}); });
   $('btnCerimApply').addEventListener('click', () => { state.dirtyInputs.delete('inputCerim'); playSfx('primary'); api.setCerimCore(clamp($('inputCerim').value, 0, 99999)).catch(() => {}); });
   for (const b of document.querySelectorAll('[data-cerim-delta]')) b.addEventListener('click', () => { playSfx('tap'); api.addCerimCore(Number(b.dataset.cerimDelta)).catch(() => {}); });
+  $('btnCerimUnlockAll')?.addEventListener('click', () => { playSfx('primary'); api.unlockAllCores().catch(() => {}); });
+
+  // Loadouts
+  $('btnLoadoutRefresh')?.addEventListener('click', () => { playSfx('tap'); refreshLoadouts(); });
+  $('loadoutSaveForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (e.isComposing) return;
+    handleSaveLoadout('');
+  });
+  $('btnLoadoutOverwrite')?.addEventListener('click', () => {
+    if (!state.selectedLoadoutId) return;
+    handleSaveLoadout(state.selectedLoadoutId);
+  });
 
   $('btnActiveSet').addEventListener('click', () => { playSfx('primary'); api.setClassInsight(Number(state.snapshot?.activeClassId) || state.selectedClassId, clamp($('inputActiveInsight').value, 0, 60000), true).catch(() => {}); });
   $('btnActiveMax').addEventListener('click', () => { playSfx('primary'); api.setClassInsight(Number(state.snapshot?.activeClassId) || state.selectedClassId, 60000, true).catch(() => {}); });
@@ -2587,16 +3305,26 @@ function bindEvents() {
       drawIsolaMap(performance.now());
     });
   }
-  $('btnMapZoomIn')?.addEventListener('click', () => { state.mapZoom = clamp(state.mapZoom * 1.3, 1, 4); drawIsolaMap(performance.now()); });
-  $('btnMapZoomOut')?.addEventListener('click', () => { state.mapZoom = clamp(state.mapZoom / 1.3, 1, 4); drawIsolaMap(performance.now()); });
-  $('btnMapReset')?.addEventListener('click', () => { state.mapZoom = 1; state.mapPanX = 0; state.mapPanY = 0; drawIsolaMap(performance.now()); });
+  $('btnMapFollow')?.addEventListener('click', () => {
+    state.mapAutoZoomed = true;
+    if (state.mapZoom < 1.35) state.mapZoom = 1.8;
+    setPcMapFollowHero(true);
+    stepPcMapFollow(1);
+    playSfx('tap');
+    drawIsolaMap(performance.now());
+  });
+  $('btnMapZoomIn')?.addEventListener('click', () => { state.mapZoom = clamp(state.mapZoom * 1.3, 1, 4.5); clampPcMapPan(); drawIsolaMap(performance.now()); });
+  $('btnMapZoomOut')?.addEventListener('click', () => { state.mapZoom = clamp(state.mapZoom / 1.3, 1, 4.5); if (state.mapZoom === 1) { state.mapPanX = 0; state.mapPanY = 0; } clampPcMapPan(); drawIsolaMap(performance.now()); });
+  $('btnMapReset')?.addEventListener('click', () => { state.mapZoom = 1; state.mapPanX = 0; state.mapPanY = 0; state.mapAutoZoomed = true; setPcMapFollowHero(false); drawIsolaMap(performance.now()); });
   $('btnMapDetailClose')?.addEventListener('click', () => { $('mapDetailCard').hidden = true; state.mapSelectedPin = null; });
 
   const mapCanvas = $('isolaMapCanvas');
   if (mapCanvas) {
     mapCanvas.addEventListener('wheel', (e) => {
       e.preventDefault();
-      state.mapZoom = clamp(state.mapZoom * (e.deltaY < 0 ? 1.15 : 0.87), 1, 4);
+      state.mapZoom = clamp(state.mapZoom * (e.deltaY < 0 ? 1.15 : 0.87), 1, 4.5);
+      if (state.mapZoom === 1) { state.mapPanX = 0; state.mapPanY = 0; }
+      clampPcMapPan();
       drawIsolaMap(performance.now());
     }, { passive: false });
     mapCanvas.addEventListener('pointerdown', (e) => {
@@ -2610,8 +3338,13 @@ function bindEvents() {
       const mx = e.clientX - r.left, my = e.clientY - r.top;
       if (state.mapDragging) {
         const nx = e.clientX - state.mapDragStartX, ny = e.clientY - state.mapDragStartY;
-        if (Math.hypot(nx - state.mapPanX, ny - state.mapPanY) > 3) state.mapDragMoved = true;
+        if (Math.hypot(nx - state.mapPanX, ny - state.mapPanY) > 3) {
+          state.mapDragMoved = true;
+          setPcMapFollowHero(false);
+        }
         state.mapPanX = nx; state.mapPanY = ny;
+        clampPcMapPan(r.width, r.height);
+        drawIsolaMap(performance.now());
         return;
       }
       const { ox, oy, size } = getMapTransform(r.width, r.height);
@@ -2636,7 +3369,13 @@ function bindEvents() {
       mapCanvas.releasePointerCapture?.(e.pointerId);
     });
   }
-  window.addEventListener('resize', () => { if (state.activeTab === 'finley') resizeIsolaCanvas(); });
+  window.addEventListener('resize', () => {
+    if (state.activeTab === 'finley') {
+      resizeIsolaCanvas();
+      clampPcMapPan();
+      drawIsolaMap(performance.now());
+    }
+  });
 
   // Currency & recipes
   $('btnGoldSet').addEventListener('click', () => { state.dirtyInputs.delete('currencySplit'); playSfx('coin'); api.setGoldSplit($('inputGold').value, $('inputSilver').value, $('inputCopper').value).catch(() => {}); });
@@ -2907,10 +3646,101 @@ function bindEvents() {
     });
   }
 
-  // Updates & LAN
-  $('btnCheckUpdates').addEventListener('click', async () => { try { await api.checkUpdates(); showToast(t('已开始检测更新', 'Update check started'), true); setTimeout(refreshUpdaterInfo, 1800); } catch { /* api */ } });
-  $('btnHotReload').addEventListener('click', async () => { try { const res = await api.hotReloadZhPatch(); showToast(res?.message || t('已发送 F9 热重载信号', 'F9 hot-reload sent'), res?.ok !== false); } catch { /* api */ } });
-  $('btnReconnect').addEventListener('click', () => bootstrapConnection());
+  // Updates & LAN (Scheme B)
+  for (const id of ['btnUpdSrcAuto', 'btnUpdSrcGithub', 'btnUpdSrcQuark']) {
+    $(id)?.addEventListener('click', async (ev) => {
+      const src = ev.currentTarget.dataset.updSource || 'auto';
+      try {
+        const res = await api.setUpdateSource(src);
+        if (res) { state.updaterStatus = res; renderUpdatesAndLan(); }
+        showToast(t('已记住更新渠道偏好', 'Update source preference saved'), true);
+      } catch { /* api */ }
+    });
+  }
+  $('btnCheckUpdates')?.addEventListener('click', async () => {
+    try { await api.checkUpdates('all'); showToast(t('已开始检测更新', 'Update check started'), true); ensureUpdaterPolling(true); setTimeout(refreshUpdaterInfo, 600); } catch { /* api */ }
+  });
+  $('btnApplyTrainer')?.addEventListener('click', async () => {
+    try { await api.applyTrainerUpdate(); ensureUpdaterPolling(true); setTimeout(refreshUpdaterInfo, 350); } catch { /* api */ }
+  });
+  $('btnApplyZh')?.addEventListener('click', async () => {
+    const upd = state.updaterStatus || {};
+    const zh = upd.zhPatch || {};
+    const dlg = $('dllUpdateDialog');
+    if (zh.zhUpdateKind !== 1 && upd.gameRunning && dlg) {
+      dlg.showModal();
+      renderUpdatesAndLan();
+      ensureUpdaterPolling(true);
+      return;
+    }
+    try { await api.applyZhUpdate(true); ensureUpdaterPolling(true); setTimeout(refreshUpdaterInfo, 350); } catch { /* api */ }
+  });
+  $('btnDllDlgCancel')?.addEventListener('click', () => {
+    api.cancelZhUpdate().catch(() => {});
+    $('dllUpdateDialog')?.close('cancel');
+  });
+  $('btnDllDlgContinue')?.addEventListener('click', async () => {
+    const upd = state.updaterStatus || {};
+    const zh = upd.zhPatch || {};
+    if (zh.phase === 2 && !zh.updateAvailable) {
+      $('dllUpdateDialog')?.close('done');
+      return;
+    }
+    if (!upd.gameRunning) {
+      try { await api.applyZhUpdate(false); ensureUpdaterPolling(true); setTimeout(refreshUpdaterInfo, 300); } catch { /* api */ }
+    }
+  });
+  $('dllUpdateDialog')?.addEventListener('close', () => { const d = $('dllUpdateDialog'); if (d) d.returnValue = ''; });
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const dlg = $('dllUpdateDialog');
+    if (dlg) {
+      const outside = (e) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let downOut = false;
+      dlg.addEventListener('pointerdown', (e) => { downOut = outside(e); });
+      dlg.addEventListener('pointerup', (e) => {
+        if (downOut && outside(e) && dlg.getAttribute('closedby') === 'any') dlg.close('backdrop');
+      });
+    }
+  }
+  $('btnSaveGameDir')?.addEventListener('click', async () => {
+    try { const res = await api.setGameDir($('inputGameDir')?.value || ''); if (res) { state.updaterStatus = res; renderUpdatesAndLan(); } showToast(t('已保存游戏目录', 'Game folder saved'), true); } catch { /* api */ }
+  });
+  $('btnAutoGameDir')?.addEventListener('click', async () => {
+    try { const res = await api.setGameDir(''); if (res) { state.updaterStatus = res; renderUpdatesAndLan(); } showToast(t('已恢复自动检测', 'Auto-detect restored'), true); } catch { /* api */ }
+  });
+  $('btnHotReload')?.addEventListener('click', async () => { try { const res = await api.hotReloadZhPatch(); showToast(res?.message || t('已发送 F9 热重载信号', 'F9 hot-reload sent'), res?.ok !== false); } catch { /* api */ } });
+  $('btnReconnect')?.addEventListener('click', () => bootstrapConnection());
+  $('btnExportDiagLog')?.addEventListener('click', async () => {
+    const btn = $('btnExportDiagLog');
+    if (btn) btn.disabled = true;
+    playSfx('primary');
+    try {
+      const { text, filename } = await api.fetchDiagnosticsLog();
+      const blob = new Blob(['\uFEFF', text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      showToast(t(...exportLogOk), true);
+    } catch (err) {
+      if (!err?.authRequired) {
+        showToast(err?.message ? `${t(...exportLogFail)}: ${err.message}` : t(...exportLogFail), false);
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   window.addEventListener('pagehide', () => { api.setShortcutsViewActive(false); api.disconnect(); });
 }
@@ -2932,10 +3762,28 @@ function wireApiEvents() {
     if (!api.lastSnapshot && state.snapshot) {
       state.snapshot = null;
       state.selectedShortcutKey = '';
+      updatePcPoseTarget(null);
       renderShortcuts();
     }
     renderConnectionPill();
     renderUpgradeControl();
+  });
+  api.on('pose', (pose) => {
+    updatePcPoseTarget(pose);
+    if (state.activeTab === 'finley' && !animRafId) {
+      if (state.poseTarget.valid) {
+        state.poseSmooth.valid = true;
+        state.poseSmooth.x = state.poseTarget.x;
+        state.poseSmooth.y = state.poseTarget.y;
+        state.poseSmooth.z = state.poseTarget.z;
+        if (state.poseTarget.hasYaw) {
+          state.poseSmooth.yaw = state.poseTarget.yaw;
+          state.poseSmooth.hasYaw = true;
+        }
+      }
+      stepPcMapFollow(1);
+      drawIsolaMap(performance.now());
+    }
   });
   api.on('auth-required', () => {
     renderConnectionPill();
@@ -2957,7 +3805,7 @@ function wireApiEvents() {
       state.selectedClassId = snap.activeClassId || 1;
       $('inputActiveInsight').value = $('inputClassInsight').value = '10000';
       for (const control of document.querySelectorAll([
-        '#btnLevelApply', '#btnLevelMax', '[data-level-delta]', '#btnCerimApply', '[data-cerim-delta]',
+        '#btnLevelApply', '#btnLevelMax', '[data-level-delta]', '#btnCerimApply', '[data-cerim-delta]', '#btnCerimUnlockAll',
         '#btnActiveSet', '#btnActiveMax', '[data-active-delta]', '#btnClassSet', '#btnClassMax',
         '[data-class-delta]', '#btnAllAdd10k', '#btnUnlockAllClasses', '#btnGoldSet', '[data-gold-delta]',
         '#btnCrucibleSet', '#btnGiveItem', '#btnTransformItem', '#btnAffixApply', '#btnForgeGodRoll',
@@ -2965,6 +3813,7 @@ function wireApiEvents() {
       $('btnScCloseSel').disabled = $('btnScTriggerSel').disabled = $('btnScTriggerNearest').disabled = true;
     }
     state.snapshot = snap;
+    updatePcPoseTarget(snap);
     if (Number.isFinite(snap.finley?.dailyResetSecondsRemaining) && snap.finley.dailyResetSecondsRemaining > 0) {
       state.finleyCountdownBaseSec = snap.finley.dailyResetSecondsRemaining;
       state.finleyCountdownCapturedAt = Date.now();
@@ -2989,6 +3838,7 @@ function wireApiEvents() {
 
   api.on('vitals', (snap) => {
     state.snapshot = snap;
+    updatePcPoseTarget(snap);
     recordHeroTrail(snap);
     renderVitalsAndToggles();
     if (!snap.inWorld) state.selectedShortcutKey = '';
@@ -3026,9 +3876,11 @@ async function bootstrapConnection() {
     api.getFinleyCatalog().catch(() => null),
     api.getWhisperCatalog().catch(() => null),
     api.getPresets().catch(() => null),
+    api.getLoadouts().catch(() => null),
   ]).then(() => {
     renderFinleySpotOptions();
     renderPresetsList();
+    renderLoadouts();
     if (state.activeTab === 'finley') renderFinleyAndWorld();
   });
 

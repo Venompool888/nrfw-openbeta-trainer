@@ -20,7 +20,17 @@
 
 namespace nrfw {
 
-inline constexpr const wchar_t* kTrainerVersion = L"0.3.9";
+inline constexpr const wchar_t* kTrainerVersion = L"0.4.0-dev";
+#ifndef NRFW_BUILD_GIT_SHA
+#define NRFW_BUILD_GIT_SHA ""
+#endif
+#ifndef NRFW_BUILD_IS_DEV
+#define NRFW_BUILD_IS_DEV 0
+#endif
+#define NRFW_WIDE_IMPL(x) L##x
+#define NRFW_WIDE(x) NRFW_WIDE_IMPL(x)
+inline constexpr const wchar_t* kBuildGitSha = NRFW_WIDE(NRFW_BUILD_GIT_SHA);
+inline constexpr bool kBuildIsDev = (NRFW_BUILD_IS_DEV != 0);
 inline constexpr const wchar_t* kMoonKnightVenompoolUpdaterOwner = moonknight_venompool::provenance::kAuthorDisplayW;
 inline constexpr const wchar_t* kDefaultConfigFileName = L"updater_config.json";
 inline constexpr const wchar_t* kZhVersionMetaFileName = L"nrfw_zh_version.json";
@@ -30,12 +40,36 @@ enum class UpdateChannel : uint8_t {
     ZhPatch = 1, // "探测汉化包升级" (version.dll + runtime_patch_delta.json)
 };
 
+enum class UpdateSourcePref : uint8_t {
+    Auto = 0,
+    GitHub = 1,
+    Quark = 2,
+};
+
+enum class NetworkRoute : uint8_t {
+    Unknown = 0,
+    DirectGitHub = 1,
+    DomesticQuark = 2,
+    Offline = 3,
+};
+
+enum class ZhUpdateKind : uint8_t {
+    None = 0,
+    JsonOnly = 1,
+    CoreDll = 2,
+};
+
 enum class UpdatePhase : uint8_t {
     Idle = 0,
     Checking = 1,
     UpToDate = 2,
     UpdateAvailable = 3,
     Error = 4,
+    Downloading = 5,
+    Verifying = 6,
+    WaitingGameClose = 7,
+    Applying = 8,
+    Restarting = 9,
 };
 
 struct ChannelUpdateStatus {
@@ -50,9 +84,26 @@ struct ChannelUpdateStatus {
     std::wstring externalLabel;  // Button label (e.g. L"夸克网盘下载")
     std::wstring githubUrl;      // Latest GitHub Release URL
 
-    bool githubReachable = false; // True only after GitHub Releases API responds successfully
+    // Release asset metadata for direct in-app updates
+    std::wstring packageName;
+    uint64_t packageSizeBytes = 0;
+    std::wstring packageSha256;
+    std::wstring downloadUrl;
+    std::wstring secondaryDownloadUrl;
+    std::wstring secondarySha256;
+    ZhUpdateKind zhUpdateKind = ZhUpdateKind::None;
+
+    bool githubReachable = false;     // True only after GitHub Releases API responds directly
+    bool checkedViaFallback = false;  // True when version metadata was read via proxy fallback (no downloads!)
+    bool directDownloadReady = false; // True only after outbound 204 + 1-byte asset probe succeed
     bool updateAvailable = false;
-    bool zhPatchDetected = false; // Valid for ZhPatch: both files exist in detected game dir
+    bool zhPatchDetected = false;     // Valid for ZhPatch: both files exist in detected game dir
+
+    // Active update progress & modal/restart flags
+    int progressPercent = 0;
+    std::wstring progressStage;
+    bool waitingForGameClose = false;
+    bool selfUpdateRestartPending = false;
 
     // Monotonic sequence bumped on every user-visible state transition / toast event
     uint64_t statusSeq = 0;
@@ -63,6 +114,7 @@ struct ChannelUpdateStatus {
 struct UpdaterConfig {
     std::wstring gameDirOverride; // Optional manual override for Open Beta game root
     std::wstring language;        // L"" = auto-detect, L"zh" = Chinese, L"en" = English
+    UpdateSourcePref updateSource = UpdateSourcePref::Auto;
     bool remoteEnabled = false;   // LAN Web / Android Companion HTTP+mDNS server (always OFF at startup unless CLI flag)
     int remotePort = 0;           // 0 = auto dynamic port, or 1024..65535
     std::string remotePin;        // 4-8 char PIN (empty = no PIN required)
@@ -72,6 +124,10 @@ struct UpdaterSnapshot {
     UpdaterConfig config;
     std::wstring detectedGameDir; // Auto-detected or overridden game root
     bool gameRunning = false;     // True if NoRestForTheWicked.exe is currently running
+    NetworkRoute effectiveRoute = NetworkRoute::Unknown;
+    bool outboundOk = false;
+    bool isChinaRegion = false;
+    bool proxyDetected = false;
     ChannelUpdateStatus trainer;
     ChannelUpdateStatus zhPatch;
 };
@@ -101,6 +157,7 @@ public:
     // Config helpers (persisted to updater_config.json)
     bool SetGameDirOverride(const std::wstring& gameDir);
     bool SetLanguagePreference(const std::wstring& lang);
+    bool SetUpdateSourcePref(UpdateSourcePref pref);
     bool SetRemoteConfig(bool enabled, int port, const std::string& pin);
     void SetEnglishUi(bool english);
     bool ReloadConfig();
@@ -110,6 +167,11 @@ public:
     // Returns false if that channel already has an active check in flight.
     bool CheckForUpdateAsync(UpdateChannel channel);
     bool CheckAllAsync();
+
+    // Direct in-app updates (strictly GitHub official hosts only; never uses fallback proxy)
+    bool StartTrainerSelfUpdateAsync();
+    bool StartZhPatchUpdateAsync(bool allowWaitForGameClose = true);
+    bool CancelZhPatchWaiting();
 
     // Opens the channel's permanent Quark Drive link in the default browser (http/https only).
     bool OpenExternalDownloadLink(UpdateChannel channel);

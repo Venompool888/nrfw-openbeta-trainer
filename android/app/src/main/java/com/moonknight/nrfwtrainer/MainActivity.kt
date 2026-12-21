@@ -15,6 +15,7 @@ package com.moonknight.nrfwtrainer
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -37,6 +38,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.CountDownLatch
@@ -63,6 +65,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webErrorOverlay: View
     private lateinit var tvWebErrorBody: TextView
 
+    private lateinit var versionMismatchOverlay: View
+    private lateinit var tvMismatchMobileVer: TextView
+    private lateinit var tvMismatchMobileBadge: TextView
+    private lateinit var tvMismatchTrainerVer: TextView
+    private lateinit var tvMismatchTrainerBadge: TextView
+    private lateinit var tvMismatchTarget: TextView
+    private lateinit var tvMismatchGuidance: TextView
+
     private lateinit var progressScan: ProgressBar
     private lateinit var tvScanStatus: TextView
     private lateinit var cardEmptyDiscovered: View
@@ -87,6 +97,19 @@ class MainActivity : AppCompatActivity() {
     private var autoConnectAttempted: Boolean = false
     private var webViewInitialized: Boolean = false
     private var probingInFlight: Boolean = false
+    private var pendingMismatchTarget: PendingTarget? = null
+
+    private data class PendingTarget(
+        val host: String,
+        val port: Int,
+        val pin: String,
+        val label: String
+    )
+
+    private data class ApiProbeResult(
+        val reachable: Boolean,
+        val serverVersion: String
+    )
 
     private val qrLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -152,6 +175,14 @@ class MainActivity : AppCompatActivity() {
         webErrorOverlay = findViewById(R.id.webErrorOverlay)
         tvWebErrorBody = findViewById(R.id.tvWebErrorBody)
 
+        versionMismatchOverlay = findViewById(R.id.versionMismatchOverlay)
+        tvMismatchMobileVer = findViewById(R.id.tvMismatchMobileVer)
+        tvMismatchMobileBadge = findViewById(R.id.tvMismatchMobileBadge)
+        tvMismatchTrainerVer = findViewById(R.id.tvMismatchTrainerVer)
+        tvMismatchTrainerBadge = findViewById(R.id.tvMismatchTrainerBadge)
+        tvMismatchTarget = findViewById(R.id.tvMismatchTarget)
+        tvMismatchGuidance = findViewById(R.id.tvMismatchGuidance)
+
         progressScan = findViewById(R.id.progressScan)
         tvScanStatus = findViewById(R.id.tvScanStatus)
         cardEmptyDiscovered = findViewById(R.id.cardEmptyDiscovered)
@@ -200,6 +231,14 @@ class MainActivity : AppCompatActivity() {
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
             v.setPadding(errPad + bars.left, errPad + bars.top, errPad + bars.right, errPad + bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(versionMismatchOverlay) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             WindowInsetsCompat.CONSUMED
         }
     }
@@ -283,12 +322,49 @@ class MainActivity : AppCompatActivity() {
             webErrorOverlay.visibility = View.GONE
             loadTrainerWebView()
         }
+
+        findViewById<MaterialButton>(R.id.btnMismatchQuark).setOnClickListener { view ->
+            uiSfx.playTap(view)
+            openExternalUrl(Provenance.QUARK_TRAINER_URL)
+        }
+
+        findViewById<MaterialButton>(R.id.btnMismatchGithub).setOnClickListener { view ->
+            uiSfx.playTap(view)
+            openExternalUrl("${Provenance.GITHUB_URL}/releases/latest")
+        }
+
+        findViewById<MaterialButton>(R.id.btnMismatchRecheck).setOnClickListener { view ->
+            uiSfx.playPrimary(view)
+            val target = pendingMismatchTarget
+            if (target != null) {
+                connectTo(target.host, target.port, target.pin, target.label, fromRecheck = true)
+            } else {
+                hideVersionMismatchOverlay()
+                showConnectionHub()
+            }
+        }
+
+        findViewById<MaterialButton>(R.id.btnMismatchBackHub).setOnClickListener { view ->
+            uiSfx.playTap(view)
+            hideVersionMismatchOverlay()
+            showConnectionHub()
+        }
+    }
+
+    private fun openExternalUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+        }
     }
 
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (inWebViewMode) {
+                if (versionMismatchOverlay.visibility == View.VISIBLE) {
+                    hideVersionMismatchOverlay()
+                    showConnectionHub()
+                } else if (inWebViewMode) {
                     if (webView.canGoBack()) {
                         webView.goBack()
                     } else {
@@ -354,14 +430,14 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, R.string.probing_endpoints, Toast.LENGTH_SHORT).show()
 
         probeExecutor.execute {
-            val winner = AtomicReference<String?>(null)
+            val winner = AtomicReference<Pair<String, ApiProbeResult>?>(null)
             val latch = CountDownLatch(1)
             val remaining = java.util.concurrent.atomic.AtomicInteger(candidates.size)
 
             for (ip in candidates) {
                 probeExecutor.execute {
-                    val reachable = probeApiInfo(ip, port, PROBE_TIMEOUT_MS)
-                    if (reachable && winner.compareAndSet(null, ip)) {
+                    val res = fetchApiInfo(ip, port, PROBE_TIMEOUT_MS)
+                    if (res.reachable && winner.compareAndSet(null, ip to res)) {
                         latch.countDown()
                     } else if (remaining.decrementAndGet() == 0) {
                         latch.countDown()
@@ -379,7 +455,7 @@ class MainActivity : AppCompatActivity() {
                 probingInFlight = false
                 if (!isFinishing && !isDestroyed) {
                     if (chosen != null) {
-                        connectTo(chosen, port, pin, label)
+                        handleProbeOutcome(chosen.first, port, pin, label, chosen.second, fromRecheck = false)
                     } else {
                         Toast.makeText(this, R.string.probe_fallback, Toast.LENGTH_SHORT).show()
                         connectTo(candidates.first(), port, pin, label)
@@ -389,7 +465,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun probeApiInfo(host: String, port: Int, timeoutMs: Int): Boolean {
+    private fun fetchApiInfo(host: String, port: Int, timeoutMs: Int): ApiProbeResult {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL("http://$host:$port/api/info")
@@ -399,15 +475,100 @@ class MainActivity : AppCompatActivity() {
                 readTimeout = timeoutMs
                 useCaches = false
             }
-            conn.responseCode in 200..299
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val ver = try {
+                    JSONObject(body).optString("version", "").trim()
+                } catch (_: Exception) {
+                    ""
+                }
+                ApiProbeResult(reachable = true, serverVersion = ver)
+            } else {
+                ApiProbeResult(reachable = false, serverVersion = "")
+            }
         } catch (_: Exception) {
-            false
+            ApiProbeResult(reachable = false, serverVersion = "")
         } finally {
             try {
                 conn?.disconnect()
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun handleProbeOutcome(
+        host: String,
+        port: Int,
+        pin: String,
+        label: String,
+        probe: ApiProbeResult,
+        fromRecheck: Boolean
+    ) {
+        if (probe.reachable) {
+            val check = VersionCompat.check(BuildConfig.VERSION_NAME, probe.serverVersion)
+            if (!check.compatible) {
+                pendingMismatchTarget = PendingTarget(host, port, pin, label)
+                if (fromRecheck) {
+                    Toast.makeText(this, R.string.toast_version_still_mismatch, Toast.LENGTH_SHORT).show()
+                }
+                showVersionMismatchOverlay(check)
+                return
+            }
+        }
+        pendingMismatchTarget = null
+        hideVersionMismatchOverlay()
+        proceedToWebView(host, port, pin, label)
+    }
+
+    private fun showVersionMismatchOverlay(check: VersionCheckResult) {
+        val mobileVer = if (check.mobileVersion.isNotEmpty()) "v${check.mobileVersion}" else getString(R.string.version_unknown)
+        val trainerVer = if (check.trainerVersion.isNotEmpty()) "v${check.trainerVersion}" else getString(R.string.version_unknown)
+        val targetVer = if (check.targetVersion.isNotEmpty()) "v${check.targetVersion}" else "相同最新版"
+
+        tvMismatchMobileVer.text = mobileVer
+        tvMismatchTrainerVer.text = trainerVer
+
+        when (check.outdatedSide) {
+            OutdatedSide.MOBILE -> {
+                tvMismatchMobileBadge.text = getString(R.string.status_outdated_upgrade)
+                tvMismatchMobileBadge.setBackgroundResource(R.color.nrfw_danger_bg)
+                tvMismatchMobileBadge.setTextColor(getColor(R.color.nrfw_text))
+                tvMismatchTrainerBadge.text = getString(R.string.status_newer_side)
+                tvMismatchTrainerBadge.setBackgroundResource(R.color.nrfw_gold_container)
+                tvMismatchTrainerBadge.setTextColor(getColor(R.color.nrfw_gold))
+                tvMismatchTarget.text = "请升级【手机端】至 $targetVer"
+                tvMismatchGuidance.text = "检测到手机伴侣 ($mobileVer) 低于电脑修改器 ($trainerVer)，已禁止连接使用。请从下方渠道下载安装新版 Android 伴侣 APK ($targetVer)，再点击「升级完成后重新检测」。"
+            }
+            OutdatedSide.TRAINER -> {
+                tvMismatchMobileBadge.text = getString(R.string.status_newer_side)
+                tvMismatchMobileBadge.setBackgroundResource(R.color.nrfw_gold_container)
+                tvMismatchMobileBadge.setTextColor(getColor(R.color.nrfw_gold))
+                tvMismatchTrainerBadge.text = getString(R.string.status_outdated_upgrade)
+                tvMismatchTrainerBadge.setBackgroundResource(R.color.nrfw_danger_bg)
+                tvMismatchTrainerBadge.setTextColor(getColor(R.color.nrfw_text))
+                tvMismatchTarget.text = "请升级【电脑端修改器】至 $targetVer"
+                tvMismatchGuidance.text = "检测到电脑修改器 ($trainerVer) 低于手机伴侣 ($mobileVer)，已禁止连接使用。请在电脑上下载并启动新版修改器 ($targetVer)，再点击「升级完成后重新检测」。"
+            }
+            else -> {
+                tvMismatchMobileBadge.text = getString(R.string.status_verify_version)
+                tvMismatchMobileBadge.setBackgroundResource(R.color.nrfw_danger_bg)
+                tvMismatchMobileBadge.setTextColor(getColor(R.color.nrfw_text))
+                tvMismatchTrainerBadge.text = getString(R.string.status_verify_version)
+                tvMismatchTrainerBadge.setBackgroundResource(R.color.nrfw_danger_bg)
+                tvMismatchTrainerBadge.setTextColor(getColor(R.color.nrfw_text))
+                tvMismatchTarget.text = "请将两端更新至相同最新版"
+                tvMismatchGuidance.text = "无法自动判定新旧顺序（手机端 $mobileVer / 修改器 $trainerVer）。请从官方渠道下载同一版本的 EXE 和 APK。"
+            }
+        }
+
+        uiSfx.playError(versionMismatchOverlay)
+        lanDiscovery.stop()
+        versionMismatchOverlay.visibility = View.VISIBLE
+    }
+
+    private fun hideVersionMismatchOverlay() {
+        versionMismatchOverlay.visibility = View.GONE
     }
 
     private fun cleanHost(raw: String): String {
@@ -418,9 +579,25 @@ class MainActivity : AppCompatActivity() {
             .trim()
     }
 
-    private fun connectTo(host: String, port: Int, pin: String, label: String) {
+    private fun connectTo(host: String, port: Int, pin: String, label: String, fromRecheck: Boolean = false) {
         val cleaned = cleanHost(host)
         if (cleaned.isEmpty()) return
+        if (probingInFlight) return
+        probingInFlight = true
+        Toast.makeText(this, R.string.toast_version_checking, Toast.LENGTH_SHORT).show()
+
+        probeExecutor.execute {
+            val probe = fetchApiInfo(cleaned, port, PROBE_TIMEOUT_MS)
+            runOnUiThread {
+                probingInFlight = false
+                if (!isFinishing && !isDestroyed) {
+                    handleProbeOutcome(cleaned, port, pin, label, probe, fromRecheck)
+                }
+            }
+        }
+    }
+
+    private fun proceedToWebView(cleaned: String, port: Int, pin: String, label: String) {
         activeApiBase = "http://$cleaned:$port"
         activePin = pin
         activeHostLabel = "$cleaned:$port"
@@ -576,10 +753,22 @@ class MainActivity : AppCompatActivity() {
             val ctx = holder.itemView.context
             holder.tvHost.text = pc.hostName
             val extraCount = pc.altIps.size
+            val verDisplay = if (pc.version.isNotBlank()) "v${pc.version}" else ctx.getString(R.string.version_unknown)
             holder.tvEndpoint.text = if (extraCount > 0) {
-                "${pc.ip}:${pc.port} (+$extraCount) · v${pc.version}"
+                "${pc.ip}:${pc.port} (+$extraCount) · $verDisplay"
             } else {
-                "${pc.ip}:${pc.port} · v${pc.version}"
+                "${pc.ip}:${pc.port} · $verDisplay"
+            }
+            val compat = VersionCompat.check(BuildConfig.VERSION_NAME, pc.version)
+            if (!compat.compatible) {
+                holder.tvVersionMismatch.visibility = View.VISIBLE
+                holder.tvVersionMismatch.text = when (compat.outdatedSide) {
+                    OutdatedSide.MOBILE -> ctx.getString(R.string.badge_upgrade_mobile)
+                    OutdatedSide.TRAINER -> ctx.getString(R.string.badge_upgrade_trainer)
+                    else -> ctx.getString(R.string.badge_version_mismatch)
+                }
+            } else {
+                holder.tvVersionMismatch.visibility = View.GONE
             }
             holder.viewDot.setBackgroundResource(
                 if (pc.connected) R.drawable.bg_status_dot_online else R.drawable.bg_status_dot_waiting
@@ -616,6 +805,7 @@ class MainActivity : AppCompatActivity() {
             val tvLan: TextView = v.findViewById(R.id.tvLanBadge)
             val tvVpn: TextView = v.findViewById(R.id.tvVpnBadge)
             val tvPin: TextView = v.findViewById(R.id.tvPinBadge)
+            val tvVersionMismatch: TextView = v.findViewById(R.id.tvVersionMismatchBadge)
             val btnConnect: MaterialButton = v.findViewById(R.id.btnCardConnect)
         }
     }

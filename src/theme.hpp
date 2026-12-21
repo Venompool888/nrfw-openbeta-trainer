@@ -64,17 +64,18 @@ inline constexpr COLORREF kTextMuted       = RGB(0x73, 0x6A, 0x5F); // #736A5F q
 inline constexpr COLORREF kTextDark        = RGB(0x14, 0x11, 0x0D); // #14110D crisp deep-obsidian ink on burnished brass CTA
 inline constexpr COLORREF kTextAlert       = RGB(0xDF, 0x80, 0x80); // #DF8080 calm muted crimson alert text
 
-// Vitals Fallback Colors (used when painterly sprites unavailable or for smooth progress tracks)
-inline constexpr COLORREF kBarTrack         = RGB(0x12, 0x10, 0x0E);
-inline constexpr COLORREF kHpColor          = RGB(0xBD, 0x46, 0x44);
-inline constexpr COLORREF kHpHighlight      = RGB(0xD6, 0x5F, 0x5B);
-inline constexpr COLORREF kHpTrail          = RGB(0xE8, 0xC6, 0xB0); // trailing damage-delta ghost
-inline constexpr COLORREF kStaminaColor     = RGB(0x55, 0x9B, 0x61);
-inline constexpr COLORREF kStaminaHighlight = RGB(0x70, 0xB4, 0x7B);
-inline constexpr COLORREF kStaminaTrail     = RGB(0xC8, 0xE0, 0xCC);
-inline constexpr COLORREF kFocusColor       = RGB(0xC9, 0x97, 0x44); // warm burnished amber matching official focus bar
-inline constexpr COLORREF kFocusHighlight   = RGB(0xDF, 0xB2, 0x62);
-inline constexpr COLORREF kFocusTrail       = RGB(0xF0, 0xD5, 0x9C);
+// Vitals Progress Bar Colors (sleek modern RPG palette)
+inline constexpr COLORREF kBarTrack         = RGB(0x14, 0x12, 0x10);
+inline constexpr COLORREF kBarBorder        = RGB(0x2F, 0x2B, 0x26);
+inline constexpr COLORREF kHpColor          = RGB(0xC6, 0x3D, 0x39);
+inline constexpr COLORREF kHpHighlight      = RGB(0xE0, 0x61, 0x5B);
+inline constexpr COLORREF kHpTrail          = RGB(0xE8, 0x9C, 0x96); // trailing damage-delta ghost
+inline constexpr COLORREF kStaminaColor     = RGB(0x43, 0xA2, 0x52);
+inline constexpr COLORREF kStaminaHighlight = RGB(0x68, 0xC6, 0x72);
+inline constexpr COLORREF kStaminaTrail     = RGB(0x9E, 0xDF, 0xA4);
+inline constexpr COLORREF kFocusColor       = RGB(0xD4, 0x86, 0x2E);
+inline constexpr COLORREF kFocusHighlight   = RGB(0xEC, 0xA6, 0x4E);
+inline constexpr COLORREF kFocusTrail       = RGB(0xF0, 0xCB, 0x8E);
 
 // Status Indicators (softened for long-session eye comfort)
 inline constexpr COLORREF kStatusConnected = RGB(0x63, 0xAD, 0x77);
@@ -435,6 +436,12 @@ inline void DrawHLine(HDC hdc, int x1, int x2, int y, COLORREF color) noexcept {
     SelectObject(hdc, oldPen);
 }
 
+inline void DrawVLine(HDC hdc, int x, int y1, int y2, COLORREF color) noexcept {
+    if (y2 <= y1) return;
+    RECT rc = { x, y1, x + 1, y2 };
+    FillSolidRect(hdc, rc, color);
+}
+
 inline void DrawDiamond(HDC hdc, int cx, int cy, int r, COLORREF fill) noexcept {
     if (r <= 0) return;
     POINT pts[4] = {
@@ -516,47 +523,82 @@ inline void DrawCardPanel(HDC hdc, const RECT& rc, const wchar_t* title, const F
     }
 }
 
+inline void AlphaFillRect(HDC hdc, const RECT& rc, COLORREF color, BYTE alpha) noexcept;
+
 inline void DrawVitalBar(
     HDC hdc,
     const RECT& trackRc,
     float ratio,
     COLORREF fillMain,
     COLORREF fillTop,
-    UINT dpi) noexcept
+    UINT dpi,
+    float ghostRatio = 0.0f,
+    COLORREF trailColor = CLR_INVALID) noexcept
 {
     ratio = std::clamp(ratio, 0.0f, 1.0f);
-    const int trackH = std::max(1, static_cast<int>(trackRc.bottom - trackRc.top));
-    const int rad = std::min(Scale(5, dpi), trackH / 2);
-    // Borderless recessed pill track
-    DrawRoundRect(hdc, trackRc, rad, kBarTrack, CLR_INVALID, 0);
+    ghostRatio = std::clamp(ghostRatio, ratio, 1.0f);
+    const LONG trackH = std::max<LONG>(1, trackRc.bottom - trackRc.top);
+    const int rad = std::min(Scale(6, dpi), static_cast<int>(trackH / 2));
 
-    const int innerW = (trackRc.right - trackRc.left) - 2;
-    const int innerH = (trackRc.bottom - trackRc.top) - 2;
-    if (innerW <= 0 || innerH <= 0 || ratio <= 0.001f) return;
+    // Recessed rounded pill track with subtle 1px border
+    DrawRoundRect(hdc, trackRc, rad, kBarTrack, kBarBorder, 1);
 
-    int fillW = static_cast<int>(static_cast<float>(innerW) * ratio + 0.5f);
-    if (fillW < Scale(4, dpi) && ratio > 0.0f) {
-        fillW = std::min(innerW, Scale(4, dpi));
-    }
+    const LONG innerL = trackRc.left + 1;
+    const LONG innerT = trackRc.top + 1;
+    const LONG innerR = trackRc.right - 1;
+    const LONG innerB = trackRc.bottom - 1;
+    const LONG innerW = innerR - innerL;
+    const LONG innerH = innerB - innerT;
+    if (innerW <= 0 || innerH <= 0) return;
 
-    RECT fillRc = {
-        trackRc.left + 1,
-        trackRc.top + 1,
-        trackRc.left + 1 + fillW,
-        trackRc.bottom - 1
-    };
-
+    const int innerDiam = std::max(2, rad * 2 - 2);
     HRGN clipRgn = CreateRoundRectRgn(
-        trackRc.left + 1, trackRc.top + 1, trackRc.right, trackRc.bottom,
-        std::max(2, rad * 2 - 2), std::max(2, rad * 2 - 2));
-    int saved = SaveDC(hdc);
+        static_cast<int>(innerL), static_cast<int>(innerT),
+        static_cast<int>(trackRc.right), static_cast<int>(trackRc.bottom),
+        innerDiam, innerDiam);
+    if (!clipRgn) return;
+
+    const int saved = SaveDC(hdc);
     SelectClipRgn(hdc, clipRgn);
 
-    const LONG splitY = fillRc.top + std::max<LONG>(1, (fillRc.bottom - fillRc.top) * 2 / 5);
-    RECT topBand = { fillRc.left, fillRc.top, fillRc.right, splitY };
-    RECT botBand = { fillRc.left, splitY, fillRc.right, fillRc.bottom };
-    FillSolidRect(hdc, topBand, fillTop);
-    FillSolidRect(hdc, botBand, fillMain);
+    // Subtle inset top shadow inside empty track for recessed depth
+    AlphaFillRect(hdc, { innerL, innerT, innerR, std::min<LONG>(innerB, innerT + 1) }, RGB(0x00, 0x00, 0x00), 85);
+
+    const LONG minFillW = static_cast<LONG>(std::min(static_cast<int>(innerW), Scale(4, dpi)));
+    LONG fillW = 0;
+    if (ratio > 0.001f) {
+        fillW = static_cast<LONG>(static_cast<float>(innerW) * ratio + 0.5f);
+        fillW = std::clamp<LONG>(fillW, minFillW, innerW);
+    }
+
+    // Trailing delta ghost segment (only visible when trailing past live fill)
+    if (trailColor != CLR_INVALID && ghostRatio > ratio + 0.005f) {
+        LONG ghostW = static_cast<LONG>(static_cast<float>(innerW) * ghostRatio + 0.5f);
+        ghostW = std::clamp<LONG>(ghostW, minFillW, innerW);
+        const LONG gx0 = innerL + fillW;
+        const LONG gx1 = innerL + ghostW;
+        if (gx1 > gx0) {
+            AlphaFillRect(hdc, { gx0, innerT, gx1, innerB }, trailColor, 140);
+        }
+    }
+
+    // Smooth vertical two-tone gradient fill inside rounded pill clip
+    if (fillW > 0) {
+        const LONG fillR = innerL + fillW;
+        const LONG bands = std::clamp<LONG>(innerH, 1, 12);
+        for (LONG b = 0; b < bands; ++b) {
+            const LONG y0 = innerT + (innerH * b) / bands;
+            const LONG y1 = innerT + (innerH * (b + 1)) / bands;
+            if (y1 <= y0) continue;
+            const float t = (bands > 1)
+                ? static_cast<float>(b) / static_cast<float>(bands - 1)
+                : 0.0f;
+            FillSolidRect(hdc, { innerL, y0, fillR, y1 }, LerpColor(fillTop, fillMain, t));
+        }
+        // Soft 1px top specular sheen
+        AlphaFillRect(hdc, { innerL, innerT, fillR, std::min<LONG>(innerB, innerT + 1) },
+                      RGB(0xFF, 0xFF, 0xFF), 36);
+    }
 
     RestoreDC(hdc, saved);
     DeleteObject(clipRgn);

@@ -131,12 +131,14 @@ class TrainerWebViewClient(
         val apiBaseJson = JSONObject.quote(apiBaseProvider())
         val assetBaseJson = JSONObject.quote(Provenance.VIRTUAL_ORIGIN)
         val pinJson = JSONObject.quote(pinProvider())
+        val clientVerJson = JSONObject.quote(VersionCompat.normalizeVersion(BuildConfig.VERSION_NAME))
         val scriptTag = buildString {
             append("<script>")
             append("document.documentElement.classList.add('android-native-insets');")
             append("window.NRFW_API_BASE=").append(apiBaseJson).append(';')
             append("window.NRFW_ASSET_BASE=").append(assetBaseJson).append(';')
             append("window.NRFW_PIN=").append(pinJson).append(';')
+            append("window.NRFW_CLIENT_VERSION=").append(clientVerJson).append(';')
             append("window.NRFW_IS_ANDROID=true;")
             append("</script>")
         }

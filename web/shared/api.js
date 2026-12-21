@@ -12,6 +12,7 @@
 
 import { initSprites, setSpriteMap } from './sprites.js';
 import { t } from './i18n.js';
+import { CLIENT_VERSION, evaluateVersionCompatibility, normalizeVersion } from './version.js';
 
 const PIN_STORAGE_KEY = 'nrfw_pin';
 export const PERSONAL_TOGGLES = Object.freeze([
@@ -20,8 +21,11 @@ export const PERSONAL_TOGGLES = Object.freeze([
 
 const NON_GAME_ACTIONS = new Set([
   '/api/inventory/refresh', '/api/shortcuts/scan', '/api/shortcuts/refresh',
-  '/api/updater/check', '/api/zh-patch/hot-reload', '/api/lang',
+  '/api/updater/check', '/api/updater/source', '/api/updater/apply-trainer',
+  '/api/updater/apply-zh', '/api/updater/cancel-zh', '/api/updater/game-dir',
+  '/api/zh-patch/hot-reload', '/api/lang',
   '/api/whispers/refresh', '/api/presets/save', '/api/presets/delete',
+  '/api/loadouts/save', '/api/loadouts/delete',
 ]);
 
 // Use live session permissions even when cached capabilities still describe a previous realm.
@@ -108,6 +112,31 @@ export class TrainerApiClient {
     );
     this.pin = options.pin !== undefined ? String(options.pin) : readInitialPin();
 
+    let bridgeVer = '';
+    try {
+      if (typeof win.AndroidBridge?.getVersionName === 'function') {
+        bridgeVer = win.AndroidBridge.getVersionName();
+      }
+    } catch {
+      bridgeVer = '';
+    }
+    this.clientVersion = normalizeVersion(
+      options.clientVersion ?? win.NRFW_CLIENT_VERSION ?? bridgeVer ?? CLIENT_VERSION
+    ) || CLIENT_VERSION;
+    let isAndroid = false;
+    try {
+      isAndroid = Boolean(win.NRFW_IS_ANDROID || win.AndroidBridge?.isAndroidApp?.());
+    } catch {
+      isAndroid = Boolean(win.NRFW_IS_ANDROID);
+    }
+    this.clientKind = options.clientKind !== undefined
+      ? String(options.clientKind)
+      : (isAndroid ? 'android-companion' : '');
+    this.enforceVersionMatch = options.enforceVersionMatch === true;
+    this._versionBlocked = false;
+    this._infoVerified = false;
+    this.versionMismatch = null;
+
     initSprites(this.apiBase, this.assetBase || this.apiBase);
 
     this.items = [];
@@ -119,11 +148,12 @@ export class TrainerApiClient {
     this.finleyCatalog = null;
     this.whisperCatalog = null;
     this.presets = [];
+    this.loadouts = [];
     this.catalogsLoaded = false;
 
     this.lastSnapshot = null;
     this.info = null;
-    this.connectionState = 'connecting'; // 'connecting' | 'sse' | 'polling' | 'auth' | 'offline'
+    this.connectionState = 'connecting'; // 'connecting' | 'sse' | 'polling' | 'auth' | 'offline' | 'version-mismatch'
 
     this._toggleInputs = new Map();
     this._listeners = new Map();
@@ -171,9 +201,51 @@ export class TrainerApiClient {
 
   setApiBase(apiBase) {
     const next = stripTrailingSlash(apiBase);
-    if (next !== this.apiBase) this.disconnect();
+    if (next !== this.apiBase) {
+      this.disconnect();
+      this.clearVersionMismatch();
+    }
     this.apiBase = next;
     initSprites(this.apiBase, this.assetBase || this.apiBase);
+  }
+
+  clearVersionMismatch() {
+    this._versionBlocked = false;
+    this._infoVerified = false;
+    this.versionMismatch = null;
+  }
+
+  _makeVersionError(compat, message = 'Version mismatch', data = null) {
+    const err = new Error(message);
+    err.status = 426;
+    err.versionMismatch = true;
+    err.mismatch = compat;
+    if (data !== null) err.data = data;
+    return err;
+  }
+
+  _tripVersionMismatch(compat) {
+    this._versionBlocked = true;
+    this._infoVerified = false;
+    this.versionMismatch = compat;
+    this._closeEventSource();
+    this._stopPolling();
+    this._clearSseRetry();
+    this._stopShortcutsHeartbeat();
+    this._shortcutsActive = false;
+    this._setConnectionState('version-mismatch');
+    this._emit('version-mismatch', compat);
+  }
+
+  _verifyServerVersion(serverVersion) {
+    if (!this.enforceVersionMatch) {
+      return { compatible: true };
+    }
+    const compat = evaluateVersionCompatibility(this.clientVersion, serverVersion);
+    if (!compat.compatible) {
+      this._tripVersionMismatch(compat);
+    }
+    return compat;
   }
 
   getPin() {
@@ -203,13 +275,19 @@ export class TrainerApiClient {
     }
   }
 
-  _buildHeaders(hasBody = false) {
+  _buildHeaders(hasBody = false, includeVersionHeaders = true) {
     const headers = {};
     if (hasBody) {
       headers['Content-Type'] = 'application/json';
     }
     if (this.pin) {
       headers['X-NRFW-Pin'] = this.pin;
+    }
+    if (includeVersionHeaders && this.enforceVersionMatch && this.clientVersion) {
+      headers['X-NRFW-Client-Version'] = this.clientVersion;
+      if (this.clientKind) {
+        headers['X-NRFW-Client-Kind'] = this.clientKind;
+      }
     }
     return headers;
   }
@@ -220,7 +298,22 @@ export class TrainerApiClient {
     return `${url}${sep}pin=${encodeURIComponent(this.pin)}`;
   }
 
+  _withEventQuery(url) {
+    const params = [];
+    if (this.pin) params.push(`pin=${encodeURIComponent(this.pin)}`);
+    if (this.enforceVersionMatch && this.clientVersion) {
+      params.push(`clientVersion=${encodeURIComponent(this.clientVersion)}`);
+      if (this.clientKind) params.push(`clientKind=${encodeURIComponent(this.clientKind)}`);
+    }
+    if (!params.length) return url;
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url}${sep}${params.join('&')}`;
+  }
+
   async _fetchJson(path, options = {}) {
+    if (this._versionBlocked && !options.allowWhenVersionBlocked) {
+      throw this._makeVersionError(this.versionMismatch, 'Version mismatch');
+    }
     const method = options.method || 'GET';
     const hasBody = options.body !== undefined;
     const url = `${this.apiBase}${path}`;
@@ -228,7 +321,7 @@ export class TrainerApiClient {
     const res = await fetch(url, {
       method,
       headers: {
-        ...this._buildHeaders(hasBody),
+        ...this._buildHeaders(hasBody, !options.skipVersionHeaders),
         ...(options.headers || {}),
       },
       body: hasBody ? JSON.stringify(options.body) : undefined,
@@ -257,6 +350,22 @@ export class TrainerApiClient {
       }
     }
 
+    if (res.status === 426) {
+      const compat = evaluateVersionCompatibility(
+        data?.clientVersion || this.clientVersion,
+        data?.serverVersion ?? ''
+      );
+      if (data?.outdatedSide && compat.outdatedSide === 'unknown') {
+        compat.outdatedSide = data.outdatedSide;
+      }
+      this._tripVersionMismatch(compat);
+      throw this._makeVersionError(
+        compat,
+        (data && (data.message || data.error)) || 'Version mismatch',
+        data
+      );
+    }
+
     if (!res.ok) {
       const msg = (data && (data.error || data.message)) || `HTTP ${res.status}`;
       const err = new Error(msg);
@@ -270,6 +379,9 @@ export class TrainerApiClient {
 
   async _postAction(path, body = {}) {
     try {
+      if (this._versionBlocked) {
+        throw this._makeVersionError(this.versionMismatch, 'Version mismatch');
+      }
       if (!NON_GAME_ACTIONS.has(path)) {
         const snap = this.lastSnapshot;
         if (!snap?.writeAllowed || !Number.isSafeInteger(snap.worldRevision)) {
@@ -281,6 +393,7 @@ export class TrainerApiClient {
         const realmAction = path === '/api/qol' || path.startsWith('/api/world/') ||
           path.startsWith('/api/finley/') || path.startsWith('/api/whispers/') ||
           path === '/api/shortcuts/trigger' || path === '/api/shortcuts/close' ||
+          path === '/api/loadouts/apply' ||
           (path === '/api/toggles' && Object.keys(body).some(key =>
             key !== 'worldRevision' && !PERSONAL_TOGGLES.includes(key)));
         if (realmAction && !canEditRealm(snap)) {
@@ -301,7 +414,7 @@ export class TrainerApiClient {
       }
       return data;
     } catch (err) {
-      if (!err.authRequired) {
+      if (!err.authRequired && !err.versionMismatch) {
         this._emit('error', err);
         const message = err.message === 'free_upgrades_unavailable'
           ? t('F7 暂不可用，请进入受支持的离线单人王国', 'F7 unavailable. Enter a supported offline realm.')
@@ -314,12 +427,12 @@ export class TrainerApiClient {
 
   _setConnectionState(state) {
     if (this.connectionState === state) return;
-    if (state === 'auth' || state === 'offline') {
+    if (state === 'auth' || state === 'offline' || state === 'version-mismatch') {
       this.lastSnapshot = null;
       this._toggleInputs.clear();
     }
     this.connectionState = state;
-    if (state === 'offline' || state === 'auth') {
+    if (state === 'offline' || state === 'auth' || state === 'version-mismatch') {
       // Drop the old controls and modal targets even when SSE stops abruptly.
       this._emit('snapshot', { connected: false, inWorld: false, worldRevision: null,
         writeAllowed: false, realmWriteAllowed: false, classInsights: [], bagItems: [], shortcuts: [], toggles: {} });
@@ -328,8 +441,22 @@ export class TrainerApiClient {
   }
 
   async getInfo() {
-    const info = await this._fetchJson('/api/info');
+    // Omit custom version headers on /api/info so CORS preflight never blocks checking old PC trainers (<= 0.3.9).
+    const info = await this._fetchJson('/api/info', {
+      skipVersionHeaders: true,
+      allowWhenVersionBlocked: true,
+    });
     this.info = info;
+    if (this.enforceVersionMatch) {
+      const compat = this._verifyServerVersion(info?.version ?? '');
+      if (!compat.compatible) {
+        throw this._makeVersionError(compat, 'Version mismatch', info);
+      }
+      this._infoVerified = true;
+      this._versionBlocked = false;
+      this.versionMismatch = null;
+      this._emit('version-verified', info);
+    }
     return info;
   }
 
@@ -394,6 +521,10 @@ export class TrainerApiClient {
 
   _handleSnapshot(data) {
     if (!data || typeof data !== 'object') return;
+    if (this.enforceVersionMatch && data.version !== undefined && data.version !== null) {
+      const compat = this._verifyServerVersion(data.version);
+      if (!compat.compatible) return;
+    }
     if (data.inWorld === false) data.shortcuts = [];
     if (Array.isArray(data.bagItems)) {
       for (const bi of data.bagItems) {
@@ -454,6 +585,15 @@ export class TrainerApiClient {
       if (!Array.isArray(data.danosProjects) && Array.isArray(this.lastSnapshot.danosProjects)) {
         merged.danosProjects = this.lastSnapshot.danosProjects;
       }
+      if (!Array.isArray(data.equippedCores) && Array.isArray(this.lastSnapshot.equippedCores)) {
+        merged.equippedCores = this.lastSnapshot.equippedCores;
+      }
+      if (!Array.isArray(data.utilityRunes) && Array.isArray(this.lastSnapshot.utilityRunes)) {
+        merged.utilityRunes = this.lastSnapshot.utilityRunes;
+      }
+      if (!Array.isArray(data.classTraits) && Array.isArray(this.lastSnapshot.classTraits)) {
+        merged.classTraits = this.lastSnapshot.classTraits;
+      }
       if (data.finley && this.lastSnapshot.finley && !Array.isArray(data.finley.offers) && Array.isArray(this.lastSnapshot.finley.offers)) {
         merged.finley = { ...data.finley, offers: this.lastSnapshot.finley.offers };
       }
@@ -486,31 +626,45 @@ export class TrainerApiClient {
   }
 
   connectSSE() {
+    if (this._versionBlocked) return;
     this._stopped = false;
     this._authBlocked = false;
     this._closeEventSource();
     this._stopPolling();
     this._clearSseRetry();
 
+    if (this.enforceVersionMatch && !this._infoVerified) {
+      const connId = this._connectionId;
+      this.getInfo().then(() => {
+        if (this._stopped || this._versionBlocked || connId !== this._connectionId) return;
+        this.connectSSE();
+      }).catch((err) => {
+        if (this._stopped || this._versionBlocked || err?.versionMismatch || connId !== this._connectionId) return;
+        this._setConnectionState('offline');
+        this._startPolling();
+      });
+      return;
+    }
+
     if (typeof EventSource === 'undefined') {
       this._startPolling();
       return;
     }
 
-    const url = this._withPinQuery(`${this.apiBase}/api/events`);
+    const url = this._withEventQuery(`${this.apiBase}/api/events`);
     try {
       const es = new EventSource(url);
       this._eventSource = es;
 
       es.addEventListener('open', () => {
-        if (this._stopped || this._eventSource !== es) return;
+        if (this._stopped || this._versionBlocked || this._eventSource !== es) return;
         this._sseRetryDelay = 1500;
         this._stopPolling();
         this._setConnectionState('sse');
       });
 
       es.addEventListener('snapshot', (ev) => {
-        if (this._stopped || this._eventSource !== es) return;
+        if (this._stopped || this._versionBlocked || this._eventSource !== es) return;
         this._setConnectionState('sse');
         try {
           this._handleSnapshot(JSON.parse(ev.data));
@@ -520,7 +674,7 @@ export class TrainerApiClient {
       });
 
       es.addEventListener('vitals', (ev) => {
-        if (this._stopped || this._eventSource !== es) return;
+        if (this._stopped || this._versionBlocked || this._eventSource !== es) return;
         this._setConnectionState('sse');
         try {
           this._handleVitals(JSON.parse(ev.data));
@@ -530,7 +684,7 @@ export class TrainerApiClient {
       });
 
       es.addEventListener('pose', (ev) => {
-        if (this._stopped || this._eventSource !== es) return;
+        if (this._stopped || this._versionBlocked || this._eventSource !== es) return;
         this._setConnectionState('sse');
         try {
           this._handlePose(JSON.parse(ev.data));
@@ -542,7 +696,8 @@ export class TrainerApiClient {
       es.addEventListener('error', () => {
         if (this._stopped || this._eventSource !== es) return;
         this._closeEventSource();
-        if (this._authBlocked) return;
+        if (this.enforceVersionMatch) this._infoVerified = false;
+        if (this._authBlocked || this._versionBlocked) return;
         this._startPolling();
         this._scheduleSseRetry();
       });
@@ -572,35 +727,42 @@ export class TrainerApiClient {
 
   _scheduleSseRetry() {
     this._clearSseRetry();
-    if (this._stopped || this._authBlocked) return;
+    if (this._stopped || this._authBlocked || this._versionBlocked) return;
     const delay = this._sseRetryDelay;
     this._sseRetryDelay = Math.min(this._sseRetryDelay * 1.5, 10000);
     this._sseRetryTimer = setTimeout(() => {
-      if (this._stopped || this._authBlocked) return;
+      if (this._stopped || this._authBlocked || this._versionBlocked) return;
       this.connectSSE();
     }, delay);
   }
 
   _startPolling() {
-    if (this._pollTimer || this._stopped || this._authBlocked) return;
+    if (this._pollTimer || this._stopped || this._authBlocked || this._versionBlocked) return;
     this._setConnectionState('polling');
 
     let inFlight = false;
     const tick = async () => {
       if (inFlight) return;
-      if (this._stopped || this._authBlocked) {
+      if (this._stopped || this._authBlocked || this._versionBlocked) {
         this._stopPolling();
         return;
       }
       inFlight = true;
       try {
+        if (this.enforceVersionMatch && !this._infoVerified) {
+          await this.getInfo();
+          if (this._pollTimer !== timer || this._stopped || this._authBlocked || this._versionBlocked) return;
+          this._stopPolling();
+          this.connectSSE();
+          return;
+        }
         const snap = await this._fetchJson('/api/snapshot');
-        if (this._pollTimer !== timer || this._stopped || this._authBlocked) return;
+        if (this._pollTimer !== timer || this._stopped || this._authBlocked || this._versionBlocked) return;
         this._setConnectionState('polling');
         this._handleSnapshot(snap);
       } catch (err) {
         if (this._pollTimer !== timer || this._stopped) return;
-        if (err.authRequired) {
+        if (err.authRequired || err.versionMismatch) {
           this._stopPolling();
           this._clearSseRetry();
           return;
@@ -627,6 +789,7 @@ export class TrainerApiClient {
   disconnect() {
     ++this._connectionId;
     this._stopped = true;
+    this._infoVerified = false;
     this.lastSnapshot = null;
     this._setConnectionState('offline');
     this._closeEventSource();
@@ -703,6 +866,10 @@ export class TrainerApiClient {
 
   addCerimCore(delta) {
     return this._postAction('/api/cerim-core', { delta: Number(delta) });
+  }
+
+  unlockAllCores() {
+    return this._postAction('/api/action/unlock-all-cores', {});
   }
 
   setClassInsight(classId, points, discovered = true) {
@@ -858,8 +1025,28 @@ export class TrainerApiClient {
     return this._fetchJson('/api/updater/status');
   }
 
-  checkUpdates() {
-    return this._postAction('/api/updater/check', {});
+  checkUpdates(channel = 'all') {
+    return this._postAction('/api/updater/check', { channel });
+  }
+
+  setUpdateSource(source) {
+    return this._postAction('/api/updater/source', { source });
+  }
+
+  applyTrainerUpdate() {
+    return this._postAction('/api/updater/apply-trainer', {});
+  }
+
+  applyZhUpdate(allowWait = true) {
+    return this._postAction('/api/updater/apply-zh', { allowWait: Boolean(allowWait) });
+  }
+
+  cancelZhUpdate() {
+    return this._postAction('/api/updater/cancel-zh', {});
+  }
+
+  setGameDir(gameDir) {
+    return this._postAction('/api/updater/game-dir', { gameDir: String(gameDir || '') });
   }
 
   hotReloadZhPatch() {
@@ -868,6 +1055,72 @@ export class TrainerApiClient {
 
   setServerLang(lang) {
     return this._postAction('/api/lang', { lang: lang === 'en' ? 'en' : 'zh' });
+  }
+
+  // ---- Diagnostics ----
+
+  async fetchDiagnosticsLog() {
+    const url = `${this.apiBase}/api/diagnostics/log`;
+    const connectionId = this._connectionId;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: this._buildHeaders(false),
+      cache: 'no-store',
+    });
+
+    if (connectionId !== this._connectionId) throw new Error('Connection changed');
+    if (res.status === 401) {
+      this._authBlocked = true;
+      this._setConnectionState('auth');
+      this._emit('auth-required', { path: '/api/diagnostics/log', status: 401 });
+      const err = new Error('PIN required or invalid');
+      err.status = 401;
+      err.authRequired = true;
+      throw err;
+    }
+
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const raw = await res.text();
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            msg = parsed.error || parsed.message || msg;
+          } catch {
+            msg = raw.slice(0, 200);
+          }
+        }
+      } catch {
+        // ignore read error
+      }
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+
+    const text = await res.text();
+    if (connectionId !== this._connectionId) throw new Error('Connection changed');
+
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const fallbackName = `nrfw_diag_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.log`;
+    let filename = fallbackName;
+    const cd = res.headers.get('Content-Disposition') || '';
+    const utf8Match = cd.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+    const plainMatch = cd.match(/filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
+    if (utf8Match && utf8Match[1]) {
+      try {
+        filename = decodeURIComponent(utf8Match[1].trim());
+      } catch {
+        filename = utf8Match[1].trim();
+      }
+    } else if (plainMatch) {
+      filename = (plainMatch[1] || plainMatch[2] || '').trim() || fallbackName;
+    }
+    filename = filename.replace(/[\\/:*?"<>|\r\n]+/g, '_') || fallbackName;
+
+    return { text, filename };
   }
 
   // ---- v0.4.0 Finley, Whispers, World, QoL, Forge & Presets ----
@@ -963,5 +1216,44 @@ export class TrainerApiClient {
 
   applyPreset(req) {
     return this._postAction('/api/presets/apply', req || {});
+  }
+
+  // ---- Loadouts (Build Presets / One-Click Swap) ----
+
+  async getLoadouts() {
+    const data = await this._fetchJson('/api/loadouts');
+    this.loadouts = Array.isArray(data?.loadouts) ? data.loadouts : [];
+    return data;
+  }
+
+  async saveLoadout({ name, id } = {}) {
+    const payload = { name: String(name ?? '').trim() };
+    if (id !== undefined && id !== null && String(id).trim() !== '') {
+      payload.id = String(id).trim();
+    }
+    const data = await this._postAction('/api/loadouts/save', payload);
+    if (Array.isArray(data?.loadouts)) {
+      this.loadouts = data.loadouts;
+    }
+    return data;
+  }
+
+  applyLoadout({ revision, id } = {}) {
+    const rev = revision !== undefined && revision !== null
+      ? Number(revision)
+      : Number(this.lastSnapshot?.worldRevision);
+    return this._postAction('/api/loadouts/apply', {
+      revision: rev,
+      id: String(id ?? ''),
+    });
+  }
+
+  async deleteLoadout(arg = {}) {
+    const id = typeof arg === 'object' && arg !== null ? arg.id : arg;
+    const data = await this._postAction('/api/loadouts/delete', { id: String(id ?? '') });
+    if (Array.isArray(data?.loadouts)) {
+      this.loadouts = data.loadouts;
+    }
+    return data;
   }
 }

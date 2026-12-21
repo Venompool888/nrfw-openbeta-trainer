@@ -40,13 +40,23 @@ import {
   shortcutKindShort,
   shortcutKindLong,
   compassDirection,
+  countNonZeroGuids,
   formatHeightDelta,
+  formatLoadoutUpdatedAt,
+  loadoutCountsLabel,
+  loadoutHandLabel,
+  loadoutSwapState,
   BAG_FILTER_TABS,
   matchesBagFilter,
   soundToggleLabel,
   soundToggleToast,
+  exportLog,
+  exportLogOk,
+  exportLogCopied,
+  exportLogFail,
 } from '../shared/i18n.js';
 import { TrainerApiClient, canEditRealm, frameLabel, PERSONAL_TOGGLES, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
+import { CLIENT_VERSION, normalizeVersion, formatVersionBadge } from '../shared/version.js';
 
 // ==================== CONSTANTS & HELPERS ====================
 const HOST_STORAGE_KEY = 'nrfw_host_override';
@@ -57,12 +67,11 @@ const TOGGLE_KEYS = [...PERSONAL_TOGGLES, 'freeUpgrades'];
 const QOL_KEYS = [
   'infinitePoise',
   'ignoreItemReqs',
-  'ignoreTraitReqs',
-  'keepItemsOnDeath',
   'forceTornDrops',
   'losslessFishing',
   'rareOnlyFishing',
   'instagib',
+  'weightless',
 ];
 
 const RARITY_COLORS = ['#CBC3B6', '#74B2FA', '#C484F8', '#E6B458'];
@@ -155,6 +164,23 @@ function isAndroidApp() {
   } catch {
     return false;
   }
+}
+
+function getClientVersion() {
+  try {
+    if (typeof window !== 'undefined' && window.NRFW_CLIENT_VERSION) {
+      const injected = normalizeVersion(window.NRFW_CLIENT_VERSION);
+      if (injected) return injected;
+    }
+    const br = safeAndroidBridge();
+    if (br && typeof br.getVersionName === 'function') {
+      const nativeVer = normalizeVersion(br.getVersionName());
+      if (nativeVer) return nativeVer;
+    }
+  } catch {
+    // ignore
+  }
+  return normalizeVersion(CLIENT_VERSION) || CLIENT_VERSION;
 }
 
 function playSfx(kind, opts) {
@@ -265,6 +291,9 @@ function matchesTokens(text, tokens) {
 const api = new TrainerApiClient({
   apiBase: getInitialApiBase(),
   assetBase: typeof window !== 'undefined' ? window.NRFW_ASSET_BASE || '' : '',
+  clientVersion: getClientVersion(),
+  clientKind: isAndroidApp() ? 'android-companion' : 'mobile-web',
+  enforceVersionMatch: true,
 });
 
 // Direct REST helpers (immune to shared/api.js timing while preserving PIN auth)
@@ -276,12 +305,21 @@ function officialAssetUrl(spriteName) {
 }
 
 async function mobileFetchJson(path, options = {}) {
+  if (api._versionBlocked) {
+    const err = new Error('Version mismatch');
+    err.status = 426;
+    err.versionMismatch = true;
+    err.mismatch = api.versionMismatch;
+    throw err;
+  }
   const method = options.method || 'GET';
   const hasBody = options.body !== undefined;
-  const headers = {};
-  if (hasBody) headers['Content-Type'] = 'application/json';
-  const pin = api.getPin();
-  if (pin) headers['X-NRFW-Pin'] = pin;
+  const headers = api._buildHeaders ? api._buildHeaders(hasBody, !options.skipVersionHeaders) : {};
+  if (!api._buildHeaders) {
+    if (hasBody) headers['Content-Type'] = 'application/json';
+    const pin = api.getPin();
+    if (pin) headers['X-NRFW-Pin'] = pin;
+  }
   const url = `${(api.apiBase || '').replace(/\/+$/, '')}${path}`;
   const res = await fetch(url, {
     method,
@@ -299,6 +337,22 @@ async function mobileFetchJson(path, options = {}) {
   const txt = await res.text();
   if (txt) {
     try { data = JSON.parse(txt); } catch { data = { ok: res.ok, raw: txt }; }
+  }
+  if (res.status === 426) {
+    const mismatch = {
+      compatible: false,
+      mobileVersion: normalizeVersion(data?.clientVersion || getClientVersion()),
+      trainerVersion: normalizeVersion(data?.serverVersion ?? ''),
+      outdatedSide: data?.outdatedSide || 'unknown',
+      targetVersion: normalizeVersion(data?.serverVersion || data?.clientVersion || getClientVersion()),
+    };
+    api._tripVersionMismatch?.(mismatch);
+    const err = new Error((data && (data.message || data.error)) || 'Version mismatch');
+    err.status = 426;
+    err.versionMismatch = true;
+    err.mismatch = mismatch;
+    err.data = data;
+    throw err;
   }
   if (!res.ok) {
     const err = new Error((data && (data.error || data.message)) || `HTTP ${res.status}`);
@@ -319,6 +373,8 @@ async function mobilePostAction(path, body = {}, okMsg = '') {
 const state = {
   activeTab: 'core',
   android: isAndroidApp(),
+  versionMismatch: null,
+  switchingHostFromMismatch: false,
   keepScreenOn: false,
   lastActionSeqSeen: -1,
   worldRevision: null,
@@ -332,6 +388,7 @@ const state = {
   // Telemetry & QoL
   telemetryExpanded: false,
   speedSliderTimer: null,
+  parrySliderTimer: null,
 
   // Trailing delta ghost bars
   ghosts: {
@@ -392,11 +449,18 @@ const state = {
   mapZoom: 1.0,
   mapPanX: 0,
   mapPanY: 0,
+  mapFollowHero: true,
+  mapAutoZoomed: false,
+  mapLastTs: 0,
   mapImages: {},
   mapPinsHitbox: [],
   mapRafId: 0,
   mapPinchDist: 0,
   mapPinchZoomStart: 1,
+  mapPinchMidXStart: 0,
+  mapPinchMidYStart: 0,
+  mapPinchPanXStart: 0,
+  mapPinchPanYStart: 0,
   mapPointers: new Map(),
   mapDragStart: null,
   mapDragged: false,
@@ -406,6 +470,14 @@ const state = {
   presets: [],
   presetsLoaded: false,
   presetsTargetItem: null, // BagItem when opened from inspector
+
+  // Loadouts
+  lastLoadoutsSig: '',
+  pendingDeleteLoadoutId: '',
+  pendingDeleteLoadoutTimer: null,
+  pendingOverwriteLoadoutId: '',
+  pendingOverwriteLoadoutTimer: null,
+  loadoutBusy: false,
 
   // Item Inspector draft
   inspItem: null,
@@ -489,12 +561,6 @@ function closeSheet(dialogId) {
 // ==================== SPRITE INITIALIZATION ====================
 function applyStaticSprites() {
   setImgSrc($('brand-logo'), spriteUrl('LogoHorizontal'));
-  setImgSrc($('img-bar-hp-back'), spriteUrl('BarHpBack'));
-  setImgSrc($('img-bar-hp-fill'), spriteUrl('BarHpFill'));
-  setImgSrc($('img-bar-stam-back'), spriteUrl('BarStaminaBack'));
-  setImgSrc($('img-bar-stam-fill'), spriteUrl('BarStaminaFill'));
-  setImgSrc($('img-bar-focus-back'), spriteUrl('BarFocusBack'));
-  setImgSrc($('img-bar-focus-fill'), spriteUrl('BarFocusFill'));
 
   setImgSrc($('img-cur-gold'), spriteUrl('CurrencyGold'));
   setImgSrc($('img-cur-silver'), spriteUrl('CurrencySilver'));
@@ -532,20 +598,6 @@ function applyStaticSprites() {
   setImgSrc($('img-attr-divider'), spriteUrl('DividerWicked'));
   setImgSrc($('img-gem-socket'), spriteUrl('GemSocketEmpty'));
   setImgSrc($('insp-eq-badge'), spriteUrl('SlotEquippedBadge'));
-
-  // Graceful bar fallback if sprites fail to load
-  const pairs = [
-    ['bar-hp', 'img-bar-hp-back'],
-    ['bar-stamina', 'img-bar-stam-back'],
-    ['bar-focus', 'img-bar-focus-back'],
-  ];
-  for (const [barId, imgId] of pairs) {
-    const bar = $(barId);
-    const img = $(imgId);
-    if (!bar || !img) continue;
-    img.addEventListener('error', () => bar.classList.add('use-fallback'), { once: true });
-    img.addEventListener('load', () => bar.classList.remove('use-fallback'));
-  }
 
   preloadMapImages();
 }
@@ -600,7 +652,7 @@ function applyTranslations() {
   $('lbl-telemetry-title').textContent = t('实时战斗属性', 'Combat Telemetry');
   $('btn-telemetry-expand').textContent = state.telemetryExpanded ? t('收起 ▴', 'Less ▴') : t('详情 ▾', 'More ▾');
   $('btn-core-basic').textContent = t('生存与锻造', 'Survival');
-  $('btn-core-extra').textContent = t('风云', 'Extras');
+  $('btn-core-extra').textContent = t('扩展功能', 'Extras');
   $('title-toggles').textContent = t('基础开关', 'Basic controls');
   $('lbl-tgl-hp').textContent = t('锁血', 'Lock HP');
   $('lbl-tgl-stam').textContent = t('无限耐力', 'Inf Stamina');
@@ -609,16 +661,12 @@ function applyTranslations() {
   $('lbl-tgl-invis').textContent = t('隐身', 'Invisible');
   $('lbl-tgl-dura').textContent = t('无限耐久', 'Inf Durability');
   $('lbl-tgl-free-upgrades').textContent = t('装备升级、附魔与达诺斯建造免费', 'Free gear upgrades, enchants & Danos projects');
-  $('title-qol').textContent = t('小键盘 1–8', 'Num 1–8');
+  $('title-qol').textContent = t('小键盘 1–7', 'Num 1–7');
   $('hint-qol').textContent = t('离线单人 · 自动还原', 'Offline solo · Auto-restore');
   $('lbl-qol-poise').textContent = t('霸体 / 无限韧性', 'Infinite Poise');
   $('hint-qol-poise').textContent = t('防硬直', 'Uninterruptible');
   $('lbl-qol-item-reqs').textContent = t('无视装备需求', 'Ignore Item Reqs');
   $('hint-qol-item-reqs').textContent = t('免等级/属性', 'Any level/stat');
-  $('lbl-qol-trait-reqs').textContent = t('无视特质需求', 'Ignore Trait Reqs');
-  $('hint-qol-trait-reqs').textContent = t('免点数限制', 'Bypass traits');
-  $('lbl-qol-keep-items').textContent = t('死亡不掉落', 'Keep Items');
-  $('hint-qol-keep-items').textContent = t('保留物资', 'No death loss');
   $('lbl-qol-torn-drops').textContent = t('必掉撕裂战利品', 'Force Torn Drops');
   $('hint-qol-torn-drops').textContent = t('强制掉落', 'Guaranteed');
   $('lbl-qol-fish-lossless').textContent = t('无损钓鱼', 'Lossless Fishing');
@@ -627,15 +675,30 @@ function applyTranslations() {
   $('hint-qol-fish-rare').textContent = t('垂钓增强', 'Rare catches');
   $('lbl-qol-instagib').textContent = t('一击必杀 ⚠', 'Instagib ⚠');
   $('hint-qol-instagib').textContent = t('慎用 · 仅单人离线', 'Caution · Solo only');
+  if ($('lbl-qol-weightless')) $('lbl-qol-weightless').textContent = t('轻盈无负重', 'Weightless Load');
+  if ($('hint-qol-weightless')) $('hint-qol-weightless').textContent = t('负重归零 · 轻盈翻滚', 'Zero load · Light roll');
   for (const [i, key] of QOL_KEYS.entries()) {
-    const hint = $(`qol-${key}`).closest('.m3-toggle-tile').querySelector('.toggle-key');
-    hint.textContent = `Num ${i + 1} · ${hint.textContent}`;
+    const input = $(`qol-${key}`);
+    const hint = input ? input.closest('.m3-toggle-tile')?.querySelector('.toggle-key') : null;
+    if (hint) hint.textContent = `Num ${i + 1} · ${hint.textContent}`;
   }
   $('lbl-qol-speed').textContent = t('移速倍率', 'Move Speed');
-  $('title-level').textContent = t('角色等级', 'Character Level');
+  if ($('lbl-qol-parry')) $('lbl-qol-parry').textContent = t('弹反窗口倍率 (1.0–3.0×)', 'Parry Window (1.0–3.0×)');
+  $('title-level').textContent = t('等级', 'Level');
   $('btn-lvl-apply').textContent = t('应用', 'Set');
-  $('title-cerim').textContent = t('圣灵核心', 'Cerim Core');
+  $('title-cerim').textContent = t('塞利姆核心', 'Cerim Core');
   $('btn-cerim-apply').textContent = t('应用', 'Set');
+  if ($('btn-cerim-unlock-all')) $('btn-cerim-unlock-all').textContent = t('全部解锁', 'Unlock All');
+  if ($('title-loadouts')) $('title-loadouts').textContent = t('配装方案', 'Build Loadouts');
+  if ($('btn-loadouts-refresh')) $('btn-loadouts-refresh').textContent = t('刷新', 'Refresh');
+  if ($('lbl-lo-hand')) $('lbl-lo-hand').textContent = t('主手', 'Hand');
+  if ($('lbl-lo-cores')) $('lbl-lo-cores').textContent = t('核心', 'Cores');
+  if ($('lbl-lo-runes')) $('lbl-lo-runes').textContent = t('符文', 'Runes');
+  if ($('lbl-lo-traits')) $('lbl-lo-traits').textContent = t('特质', 'Traits');
+  if ($('lbl-loadout-name')) $('lbl-loadout-name').textContent = t('配装名称', 'Loadout name');
+  if ($('input-loadout-name')) $('input-loadout-name').placeholder = t('输入配装名称（如：暗影镰刀）…', 'Loadout name (e.g. Shadow Scythe)…');
+  if ($('btn-loadout-save')) $('btn-loadout-save').textContent = t('保存当前', 'Save Current');
+  renderLoadouts(api.lastSnapshot);
   $('title-classes').textContent = t(`职业领悟 (${api.classes.length || 24})`, `Class Insights (${api.classes.length || 24})`);
   $('btn-classes-add-all').textContent = '+10k';
   $('btn-classes-unlock-all').textContent = t('全部解锁', 'Unlock All');
@@ -716,6 +779,7 @@ function applyTranslations() {
   $('lbl-conn-diag').textContent = t('附加诊断', 'Attach Diagnostics');
   $('lbl-caps-title').textContent = t('引擎能力状态', 'Engine Capabilities');
   $('lbl-conn-endpoints').textContent = t('局域网 / VPN 端点', 'LAN / VPN Endpoints');
+  if ($('btn-export-diag-log')) $('btn-export-diag-log').textContent = t(...exportLog);
   $('lbl-keep-screen').textContent = t('保持屏幕常亮', 'Keep Screen On');
   $('btn-updates-open-hub').textContent = t('打开原生局域网发现页', 'Open Native LAN Hub');
   $('title-updater').textContent = t('版本与汉化补丁', 'Updates & ZH Patch');
@@ -797,6 +861,11 @@ function applyTranslations() {
   if (api.lastSnapshot) {
     renderVitals(api.lastSnapshot);
     renderFinleyWorld(api.lastSnapshot, true);
+  }
+  const topPill = $('top-ver-pill');
+  if (topPill) topPill.textContent = formatVersionBadge(getClientVersion());
+  document.title = `NRFW Open Beta Trainer ${formatVersionBadge(getClientVersion())} — Mobile Companion`;
+  if (state.versionMismatch) renderVersionMismatchModal();
     renderClasses(api.lastSnapshot);
     renderBag(api.lastSnapshot, true);
     renderShortcuts(api.lastSnapshot, true);
@@ -831,9 +900,12 @@ function updateStatusPill() {
   const pill = $('btn-status-pill');
   const txt = $('status-text');
   const snap = api.lastSnapshot;
-  pill.classList.remove('is-online', 'is-waiting');
+  pill.classList.remove('is-online', 'is-waiting', 'is-mismatch');
 
-  if (api.connectionState === 'auth') {
+  if (api.connectionState === 'version-mismatch') {
+    txt.textContent = t('版本不匹配', 'Version Mismatch');
+    pill.classList.add('is-mismatch');
+  } else if (api.connectionState === 'auth') {
     txt.textContent = t('需PIN', 'PIN');
     pill.classList.add('is-waiting');
   } else if (api.connectionState === 'offline') {
@@ -907,9 +979,10 @@ function renderCapabilitiesGrid() {
     [t('昼夜时间', 'Time'), realm && Boolean(snap.realmTime?.writable), false],
     [t('动态天气', 'Weather'), realm && Boolean(snap.weather?.writable), false],
     [t('无限韧性', 'Poise'), realm && Boolean(qol.infinitePoiseAvailable), false],
-    [t('死亡不掉落', 'NoDrop'), realm && Boolean(qol.keepItemsOnDeathAvailable), false],
     [t('无损钓鱼', 'Fishing'), realm && Boolean(qol.losslessFishingAvailable), false],
+    [t('轻盈无负重', 'Weightless'), realm && Boolean(qol.weightlessAvailable), false],
     [t('单人秒杀', 'Instagib'), realm && Boolean(qol.instagibAvailable), false],
+    [t('配装方案', 'Loadouts'), realm && Boolean(snap.loadoutsAvailable), false],
     [t(`素材 ${caps.spriteCount || 124}`, `Sprites ${caps.spriteCount || 124}`), true, false],
   ];
 
@@ -997,18 +1070,46 @@ function renderConnectionInfo() {
   }
 }
 
+let mobUpdPollTimer = null;
+
+function isMobUpdBusy(phase) {
+  return phase === 1 || phase === 5 || phase === 6 || phase === 8 || phase === 9;
+}
+
+function ensureMobUpdaterPolling(active) {
+  if (active && !mobUpdPollTimer) {
+    mobUpdPollTimer = setInterval(refreshUpdaterStatus, 450);
+  } else if (!active && mobUpdPollTimer) {
+    clearInterval(mobUpdPollTimer);
+    mobUpdPollTimer = null;
+  }
+}
+
 function renderUpdaterInfo() {
   const u = state.updaterStatus;
   if (!u) {
-    $('val-upd-trainer').textContent = (api.info && api.info.version) || '0.3.9';
+    $('val-upd-trainer').textContent = (api.info && api.info.version) || getClientVersion();
     $('val-upd-zh').textContent = '--';
     $('val-upd-msg').textContent = t('点击检查更新获取最新状态', 'Tap Check for update status');
     return;
   }
   const tr = u.trainer || {};
   const zh = u.zhPatch || {};
+  const srcPref = (u.config && u.config.updateSource) || 'auto';
+  const useQuark = u.effectiveRoute === 'quark';
 
-  const curT = tr.localVersion || u.trainerVersion || (api.info && api.info.version) || '0.3.9';
+  for (const btn of document.querySelectorAll('[data-mob-upd-source]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.mobUpdSource === srcPref));
+  }
+  const routeEl = $('val-upd-route');
+  if (routeEl) {
+    if (srcPref === 'quark') routeEl.textContent = t('已记住偏好：国内夸克网盘（免提取码）', 'Saved: Quark Drive (CN)');
+    else if (srcPref === 'github') routeEl.textContent = t('已记住偏好：海外 GitHub 直连', 'Saved: GitHub Direct');
+    else if (useQuark) routeEl.textContent = t('自动识别为国内环境，推荐夸克网盘', 'Auto-routed: Quark Drive (CN)');
+    else routeEl.textContent = t('自动识别直连就绪，支持一键热更新', 'Auto-routed: GitHub hot-update');
+  }
+
+  const curT = tr.localVersion || u.trainerVersion || (api.info && api.info.version) || getClientVersion();
   const latT = tr.remoteVersion || u.latestTrainerVersion || '';
   const updAvailT = Boolean(tr.updateAvailable);
   $('val-upd-trainer').textContent = (latT && latT !== curT)
@@ -1017,14 +1118,84 @@ function renderUpdaterInfo() {
 
   const curZ = zh.localVersion || (zh.zhPatchDetected ? t('已安装', 'Installed') : t('未检测到', 'Not found'));
   const latZ = zh.remoteVersion || '';
-  $('val-upd-zh').textContent = (latZ && latZ !== zh.localVersion) ? `${curZ} → ${latZ}` : curZ;
+  const zhKindNote = zh.updateAvailable
+    ? (zh.zhUpdateKind === 1 ? t('（词库热更）', ' (JSON)') : t('（含 core dll）', ' (Core DLL)'))
+    : '';
+  $('val-upd-zh').textContent = ((latZ && latZ !== zh.localVersion) ? `${curZ} → ${latZ}` : curZ) + zhKindNote;
 
-  const msg = tr.statusMessage || zh.statusMessage || u.statusMessage || (
+  const msg = zh.progressStage || tr.progressStage || tr.statusMessage || zh.statusMessage || u.statusMessage || (
     (tr.updateAvailable || zh.updateAvailable)
       ? t('发现新版本', 'Update available')
       : t('已是最新', 'Up to date')
   );
   $('val-upd-msg').textContent = msg;
+
+  const activeItem = (zh.phase === 5 || zh.phase === 6 || zh.phase === 8) ? zh
+    : (tr.phase === 5 || tr.phase === 6 || tr.phase === 8 || tr.phase === 9) ? tr : null;
+  const progEl = $('mob-upd-prog');
+  if (progEl) {
+    progEl.hidden = !activeItem;
+    if (activeItem) {
+      $('mob-upd-prog-stage').textContent = activeItem.progressStage || t('正在更新...', 'Updating...');
+      $('mob-upd-prog-pct').textContent = `${activeItem.progressPercent || 0}%`;
+      const fill = $('mob-upd-prog-fill');
+      fill.style.width = `${Math.max(0, Math.min(100, activeItem.progressPercent || 0))}%`;
+      fill.className = `mob-upd-prog-fill${activeItem === zh && zh.zhUpdateKind === 1 ? ' is-emerald' : ''}`;
+    }
+  }
+
+  const btnTr = $('btn-mob-apply-trainer');
+  if (btnTr) {
+    const busy = isMobUpdBusy(tr.phase);
+    const done = tr.phase === 2 && !tr.updateAvailable;
+    if (done) { btnTr.disabled = true; btnTr.textContent = t('修改器已是最新', 'Trainer Latest'); }
+    else if (busy) { btnTr.disabled = true; btnTr.textContent = t('更新中...', 'Updating...'); }
+    else if (useQuark || !tr.directDownloadReady) {
+      btnTr.disabled = !tr.updateAvailable; btnTr.textContent = t('修改器走夸克', 'Trainer (Quark)');
+    } else {
+      btnTr.disabled = !tr.updateAvailable; btnTr.textContent = t('更新并重启', 'Update & Restart');
+    }
+  }
+
+  const btnZh = $('btn-mob-apply-zh');
+  if (btnZh) {
+    const busy = isMobUpdBusy(zh.phase);
+    const done = zh.phase === 2 && !zh.updateAvailable;
+    if (done) { btnZh.disabled = true; btnZh.textContent = t('汉化已是最新', 'ZH Latest'); }
+    else if (busy) { btnZh.disabled = true; btnZh.textContent = t('更新中...', 'Updating...'); }
+    else if (useQuark || !zh.directDownloadReady) {
+      btnZh.disabled = !zh.updateAvailable; btnZh.textContent = t('汉化走夸克', 'ZH (Quark)');
+    } else {
+      btnZh.disabled = !zh.updateAvailable;
+      btnZh.textContent = zh.zhUpdateKind === 1 ? t('热更汉化词库', 'Hot-Update JSON') : t('更新汉化核心', 'Update ZH Core');
+    }
+  }
+
+  const dlg = $('mob-dll-dialog');
+  if (dlg && dlg.open) {
+    const running = Boolean(u.gameRunning);
+    const done = zh.phase === 2 && !zh.updateAvailable;
+    const busy = zh.phase === 5 || zh.phase === 6 || zh.phase === 8;
+    dlg.setAttribute('closedby', busy ? 'none' : 'any');
+    $('mob-dll-status').hidden = busy || done;
+    $('mob-dll-status').textContent = running
+      ? t('检测到游戏正在运行 (NoRestForTheWicked.exe)', 'Game running (NoRestForTheWicked.exe)')
+      : t('游戏已关闭，可安全替换 version.dll', 'Game closed — ready to update');
+    $('mob-dll-prog').hidden = !(busy || done);
+    if (busy || done) {
+      $('mob-dll-prog-stage').textContent = done ? t('核心汉化更新完成 (100%)', 'Update complete (100%)') : (zh.progressStage || t('正在更新...', 'Updating...'));
+      $('mob-dll-prog-pct').textContent = `${done ? 100 : (zh.progressPercent || 0)}%`;
+      const f = $('mob-dll-prog-fill');
+      f.style.width = `${done ? 100 : (zh.progressPercent || 0)}%`;
+      f.className = `mob-upd-prog-fill${done ? ' is-emerald' : ''}`;
+    }
+    const cBtn = $('btn-mob-dll-cancel'), goBtn = $('btn-mob-dll-continue');
+    cBtn.hidden = done; cBtn.disabled = busy;
+    if (done) { goBtn.disabled = false; goBtn.textContent = t('完成并关闭', 'Done'); }
+    else if (busy) { goBtn.disabled = true; goBtn.textContent = t('正在更新...', 'Updating...'); }
+    else if (running) { goBtn.disabled = true; goBtn.textContent = t('请先关闭游戏', 'Close Game First'); }
+    else { goBtn.disabled = false; goBtn.textContent = t('继续更新', 'Continue'); }
+  }
 }
 
 // ==================== TAB NAVIGATION ====================
@@ -1052,13 +1223,21 @@ function setTab(tabName, opts = {}) {
 
   if (next === 'core' && api.lastSnapshot) {
     renderVitals(api.lastSnapshot);
+    renderLoadouts(api.lastSnapshot);
     renderClasses(api.lastSnapshot);
   }
 
   if (next === 'finley') {
     ensureWorldCatalogs();
-    if (api.lastSnapshot) renderFinleyWorld(api.lastSnapshot, false);
-    requestAnimationFrame(() => drawWorldMap());
+    preloadMapImages();
+    if (api.lastSnapshot) {
+      updatePoseTarget(api.lastSnapshot);
+      renderFinleyWorld(api.lastSnapshot, false);
+    }
+    requestAnimationFrame(() => {
+      if (state.mapFollowHero) stepMapFollow(1);
+      drawWorldMap();
+    });
     startMapPulseLoop();
   } else {
     stopMapPulseLoop();
@@ -1094,15 +1273,13 @@ function syncShortcutsScanLease() {
 }
 
 // ==================== TAB 1: VITALS (TRAILING DELTA), TELEMETRY, TOGGLES, QOL ====================
-function updateBarFill(key, clipId, fallbackId, ghostId, val, max) {
+function updateBarFill(key, fillId, ghostId, val, max) {
   const cur = Math.max(0, Number(val) || 0);
   const mx = Math.max(0, Number(max) || 0);
   const ratio = mx > 0 ? Math.max(0, Math.min(1, cur / mx)) : 0;
   const pct = (ratio * 100).toFixed(2);
-  const clip = $(clipId);
-  if (clip) clip.style.clipPath = `inset(0 ${(100 - ratio * 100).toFixed(2)}% 0 0)`;
-  const fb = $(fallbackId);
-  if (fb) fb.style.width = `${pct}%`;
+  const fill = $(fillId);
+  if (fill) fill.style.width = `${pct}%`;
 
   const ghost = $(ghostId);
   const gState = state.ghosts[key];
@@ -1223,9 +1400,8 @@ function renderQolToggles(snap) {
     const input = $(`qol-${k}`);
     if (!input) continue;
     const availKey = `${k}Available`;
-    const available = canEditRealm(snap) && Boolean(qol[availKey]);
     const on = Boolean(qol[k]);
-    input.disabled = !available;
+    input.disabled = !canEditRealm(snap) || (!on && !qol[availKey]);
     if (input.checked !== on) input.checked = on;
     const tile = input.closest('.m3-toggle-tile');
     if (tile) tile.classList.toggle('is-on', on);
@@ -1245,6 +1421,17 @@ function renderQolToggles(snap) {
       if ($('val-qol-speed')) $('val-qol-speed').textContent = `${val.toFixed(2)}×`;
     }
   }
+
+  // Parry window multiplier row
+  const parrySl = $('slider-qol-parry');
+  const parryIn = $('input-qol-parry');
+  const parryAvail = canEditRealm(snap) && Boolean(qol.parryWindowAvailable);
+  if (parrySl) parrySl.disabled = !parryAvail;
+  if (parryIn) parryIn.disabled = !parryAvail;
+  const pVal = Math.min(3.0, Math.max(1.0, Number(qol.parryWindowMultiplier) || 1.0));
+  if (parrySl && document.activeElement !== parrySl) parrySl.value = pVal.toFixed(2);
+  if (parryIn && document.activeElement !== parryIn) parryIn.value = pVal.toFixed(2);
+  if ($('val-qol-parry')) $('val-qol-parry').textContent = `${pVal.toFixed(2)}×`;
 }
 
 function renderVitals(snap) {
@@ -1282,9 +1469,9 @@ function renderVitals(snap) {
   $('val-stamina').textContent = `${Math.round(snap.stamina || 0)} / ${Math.round(snap.maxStamina || 0)}`;
   $('val-focus').textContent = `${Math.round(snap.focus || 0)} / ${Math.round(snap.maxFocus || 0)}`;
 
-  updateBarFill('hp', 'fill-hp-clip', 'fallback-hp', 'ghost-hp', snap.hp, snap.maxHp);
-  updateBarFill('stam', 'fill-stam-clip', 'fallback-stam', 'ghost-stam', snap.stamina, snap.maxStamina);
-  updateBarFill('focus', 'fill-focus-clip', 'fallback-focus', 'ghost-focus', snap.focus, snap.maxFocus);
+  updateBarFill('hp', 'fill-hp', 'ghost-hp', snap.hp, snap.maxHp);
+  updateBarFill('stam', 'fill-stam', 'ghost-stam', snap.stamina, snap.maxStamina);
+  updateBarFill('focus', 'fill-focus', 'ghost-focus', snap.focus, snap.maxFocus);
 
   renderCombatTelemetry(snap);
 
@@ -1315,6 +1502,7 @@ function renderVitals(snap) {
   }
 
   renderQolToggles(snap);
+  renderLoadouts(snap);
 
   // Level & Cerim badges
   $('val-level-badge').textContent = snap.level ? `Lv. ${snap.level}` : 'Lv. --';
@@ -1356,6 +1544,249 @@ function renderVitals(snap) {
       }
     }
   }
+}
+
+// ==================== LOADOUTS (ONE-CLICK SWAP) ====================
+async function refreshLoadouts() {
+  try {
+    await api.getLoadouts();
+    state.lastLoadoutsSig = '';
+    renderLoadouts(api.lastSnapshot);
+  } catch { /* ignore */ }
+}
+
+function clearMobileLoadoutConfirms() {
+  if (state.pendingDeleteLoadoutTimer) {
+    clearTimeout(state.pendingDeleteLoadoutTimer);
+    state.pendingDeleteLoadoutTimer = null;
+  }
+  if (state.pendingOverwriteLoadoutTimer) {
+    clearTimeout(state.pendingOverwriteLoadoutTimer);
+    state.pendingOverwriteLoadoutTimer = null;
+  }
+  state.pendingDeleteLoadoutId = '';
+  state.pendingOverwriteLoadoutId = '';
+}
+
+async function handleMobileSaveLoadout(overwriteId = '', fallbackName = '') {
+  const input = $('input-loadout-name');
+  const rawName = input ? input.value.trim() : '';
+  const snap = api.lastSnapshot;
+  const activeCls = snap?.activeClassId ? api.classesById.get(Number(snap.activeClassId)) : null;
+  const defaultName = fallbackName
+    || (activeCls ? (getLang() === 'en' ? (activeCls.nameEn || activeCls.nameZh) : (activeCls.nameZh || activeCls.nameEn)) : '')
+    || t(`配装 ${(api.loadouts?.length || 0) + 1}`, `Loadout ${(api.loadouts?.length || 0) + 1}`);
+  const finalName = overwriteId ? (rawName || fallbackName || defaultName) : (rawName || defaultName);
+
+  state.loadoutBusy = true;
+  renderLoadouts(snap);
+  playSfx('primary');
+  haptic('success');
+  try {
+    const payload = overwriteId ? { name: finalName, id: overwriteId } : { name: finalName };
+    const res = await api.saveLoadout(payload);
+    if (!Array.isArray(res?.loadouts)) await api.getLoadouts().catch(() => null);
+    if (input && !overwriteId) input.value = '';
+    showToast(res?.message || t(`已保存配装「${finalName}」`, `Saved "${finalName}"`), 'ok');
+  } catch { /* toast from api */ } finally {
+    state.loadoutBusy = false;
+    state.lastLoadoutsSig = '';
+    renderLoadouts(api.lastSnapshot);
+  }
+}
+
+function renderLoadouts(snap) {
+  const list = $('loadouts-list');
+  if (!list) return;
+  const isSolo = canEditRealm(snap);
+  const swapState = loadoutSwapState(snap, isSolo);
+
+  const pill = $('loadouts-status-pill');
+  if (pill) {
+    pill.textContent = swapState.badgeText;
+    pill.className = `loadout-status-pill ${swapState.badgeCls}`;
+  }
+
+  const handEl = $('val-lo-hand');
+  if (handEl) {
+    const idx = Number(snap?.activeHandIndex);
+    handEl.textContent = snap?.inWorld && Number.isInteger(idx) && idx >= 0 && idx <= 2 ? `#${idx + 1}` : '--';
+  }
+  if ($('val-lo-cores')) $('val-lo-cores').textContent = snap?.inWorld ? `${countNonZeroGuids(snap.equippedCores)}/6` : '--';
+  if ($('val-lo-runes')) $('val-lo-runes').textContent = snap?.inWorld ? `${countNonZeroGuids(snap.utilityRunes)}/8` : '--';
+  if ($('val-lo-traits')) $('val-lo-traits').textContent = snap?.inWorld ? `${countNonZeroGuids(snap.classTraits)}/6` : '--';
+
+  const warn = $('loadouts-warning');
+  if (warn) {
+    if (swapState.reason) {
+      warn.textContent = snap?.inCombat ? `⚠ ${swapState.reason}` : swapState.reason;
+      warn.className = `loadout-warning${snap?.inCombat ? ' is-danger' : ''}`;
+      warn.hidden = false;
+    } else {
+      warn.hidden = true;
+    }
+  }
+
+  const saveBtn = $('btn-loadout-save');
+  if (saveBtn) {
+    saveBtn.disabled = state.loadoutBusy || !snap?.inWorld;
+  }
+
+  if (state.activeTab !== 'core') return;
+
+  const loadouts = Array.isArray(api.loadouts) ? api.loadouts : [];
+  const sig = [
+    getLang(),
+    swapState.canSwap ? 1 : 0,
+    swapState.reason,
+    snap?.inWorld ? 1 : 0,
+    state.loadoutBusy ? 1 : 0,
+    state.pendingDeleteLoadoutId,
+    state.pendingOverwriteLoadoutId,
+    api.classes.length,
+    loadouts.map((lo) => `${lo.id}|${lo.name}|${lo.boundClassId}|${lo.activeHandIndex}|${lo.equipmentCount}|${lo.coreCount}|${lo.runeCount}|${lo.traitCount}|${lo.updatedAt || ''}`).join(';'),
+  ].join('::');
+  if (sig === state.lastLoadoutsSig) return;
+  state.lastLoadoutsSig = sig;
+
+  clearNode(list);
+  if (!loadouts.length) {
+    list.appendChild(el(
+      'p',
+      'loadout-empty-note',
+      t('暂无配装方案 · 输入名称后点击「保存当前」快速存档', 'No saved loadouts yet — enter a name and tap "Save Current"')
+    ));
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const lo of loadouts) {
+    const card = el('div', 'loadout-item');
+    const top = el('div', 'loadout-item-top');
+    const boundCls = Number(lo.boundClassId) > 0 ? api.classesById.get(Number(lo.boundClassId)) : null;
+    if (boundCls) {
+      const crest = el('img', 'loadout-item-crest');
+      crest.alt = '';
+      crest.setAttribute('aria-hidden', 'true');
+      setImgSrc(crest, classIconUrl(boundCls.classId, boundCls.icon));
+      top.appendChild(crest);
+    }
+
+    const info = el('div', 'loadout-item-info');
+    const titleRow = el('div', 'loadout-item-title-row');
+    titleRow.appendChild(el('span', 'loadout-item-name', lo.name || lo.id));
+    titleRow.appendChild(el('span', 'loadout-item-hand', loadoutHandLabel(lo.activeHandIndex)));
+    info.appendChild(titleRow);
+
+    const metaParts = [loadoutCountsLabel(lo)];
+    if (boundCls) {
+      metaParts.push(getLang() === 'en' ? (boundCls.nameEn || boundCls.nameZh) : (boundCls.nameZh || boundCls.nameEn));
+    }
+    const upd = formatLoadoutUpdatedAt(lo.updatedAt);
+    if (upd) metaParts.push(upd);
+    info.appendChild(el('div', 'loadout-item-meta', metaParts.join(' · ')));
+
+    top.appendChild(info);
+    card.appendChild(top);
+
+    const actions = el('div', 'loadout-item-actions');
+
+    const btnSwap = el('button', 'm3-btn-tonal-gold sm loadout-btn-swap', t('一键切换', 'Swap'));
+    btnSwap.type = 'button';
+    btnSwap.disabled = state.loadoutBusy || !swapState.canSwap;
+    btnSwap.title = swapState.canSwap
+      ? t(`一键切换配装「${lo.name}」`, `Swap to "${lo.name}"`)
+      : swapState.reason;
+    btnSwap.addEventListener('click', async () => {
+      const live = api.lastSnapshot;
+      if (!live || !loadoutSwapState(live, canEditRealm(live)).canSwap) return;
+      state.loadoutBusy = true;
+      state.lastLoadoutsSig = '';
+      renderLoadouts(live);
+      playSfx('primary');
+      haptic('success');
+      try {
+        const res = await api.applyLoadout({ revision: live.worldRevision, id: lo.id });
+        if (res?.message) showToast(res.message, 'ok');
+      } catch { /* toast from api */ } finally {
+        state.loadoutBusy = false;
+        state.lastLoadoutsSig = '';
+        renderLoadouts(api.lastSnapshot);
+      }
+    });
+    actions.appendChild(btnSwap);
+
+    const confirmingOw = state.pendingOverwriteLoadoutId === lo.id;
+    const btnOw = el('button', 'm3-btn-outlined sm', confirmingOw ? t('确认覆盖?', 'Confirm?') : t('覆盖', 'Overwrite'));
+    btnOw.type = 'button';
+    btnOw.disabled = state.loadoutBusy || !snap?.inWorld;
+    btnOw.addEventListener('click', () => {
+      if (!confirmingOw) {
+        clearMobileLoadoutConfirms();
+        state.pendingOverwriteLoadoutId = lo.id;
+        state.pendingOverwriteLoadoutTimer = setTimeout(() => {
+          state.pendingOverwriteLoadoutId = '';
+          state.pendingOverwriteLoadoutTimer = null;
+          state.lastLoadoutsSig = '';
+          renderLoadouts(api.lastSnapshot);
+        }, 3500);
+        playSfx('tap');
+        haptic('click');
+        state.lastLoadoutsSig = '';
+        renderLoadouts(api.lastSnapshot);
+        return;
+      }
+      clearMobileLoadoutConfirms();
+      handleMobileSaveLoadout(lo.id, lo.name || '');
+    });
+    actions.appendChild(btnOw);
+
+    const confirmingDel = state.pendingDeleteLoadoutId === lo.id;
+    const btnDel = el(
+      'button',
+      `m3-btn-outlined sm${confirmingDel ? ' is-danger' : ''}`,
+      confirmingDel ? t('确认删除?', 'Confirm?') : t('删除', 'Delete')
+    );
+    btnDel.type = 'button';
+    btnDel.disabled = state.loadoutBusy;
+    btnDel.addEventListener('click', async () => {
+      if (!confirmingDel) {
+        clearMobileLoadoutConfirms();
+        state.pendingDeleteLoadoutId = lo.id;
+        state.pendingDeleteLoadoutTimer = setTimeout(() => {
+          state.pendingDeleteLoadoutId = '';
+          state.pendingDeleteLoadoutTimer = null;
+          state.lastLoadoutsSig = '';
+          renderLoadouts(api.lastSnapshot);
+        }, 3500);
+        playSfx('tap');
+        haptic('click');
+        state.lastLoadoutsSig = '';
+        renderLoadouts(api.lastSnapshot);
+        return;
+      }
+      clearMobileLoadoutConfirms();
+      state.loadoutBusy = true;
+      state.lastLoadoutsSig = '';
+      renderLoadouts(api.lastSnapshot);
+      playSfx('tap');
+      haptic('click');
+      try {
+        const res = await api.deleteLoadout({ id: lo.id });
+        if (!Array.isArray(res?.loadouts)) await api.getLoadouts().catch(() => null);
+        showToast(res?.message || t(`已删除配装「${lo.name}」`, `Deleted "${lo.name}"`), 'ok');
+      } catch { /* toast from api */ } finally {
+        state.loadoutBusy = false;
+        state.lastLoadoutsSig = '';
+        renderLoadouts(api.lastSnapshot);
+      }
+    });
+    actions.appendChild(btnDel);
+
+    card.appendChild(actions);
+    frag.appendChild(card);
+  }
+  list.appendChild(frag);
 }
 
 function renderClasses(snap) {
@@ -1827,7 +2258,8 @@ function drawWorldMap() {
   const H = rect.height;
   ctx.clearRect(0, 0, W, H);
 
-  const baseSize = Math.min(W, H);
+  const baseSize = Math.max(W, H);
+  clampMapPan(W, H);
   const drawSize = baseSize * state.mapZoom;
   const ox = (W - drawSize) / 2 + state.mapPanX;
   const oy = (H - drawSize) / 2 + state.mapPanY;
@@ -1964,11 +2396,18 @@ function drawWorldMap() {
 
 function startMapPulseLoop() {
   if (state.mapRafId || PREFERS_REDUCED_MOTION) return;
-  const tick = () => {
+  state.mapLastTs = performance.now();
+  const tick = (ts) => {
     if (state.activeTab !== 'finley' || document.visibilityState !== 'visible') {
       state.mapRafId = 0;
+      state.mapLastTs = 0;
       return;
     }
+    const now = Number.isFinite(ts) ? ts : performance.now();
+    const dt = state.mapLastTs ? Math.min(Math.max((now - state.mapLastTs) / 1000, 0.001), 0.1) : 0.016;
+    state.mapLastTs = now;
+    stepPoseSmooth(dt);
+    stepMapFollow(dt);
     drawWorldMap();
     state.mapRafId = requestAnimationFrame(tick);
   };
@@ -1980,12 +2419,87 @@ function stopMapPulseLoop() {
     cancelAnimationFrame(state.mapRafId);
     state.mapRafId = 0;
   }
+  state.mapLastTs = 0;
 }
 
-function clampMapPan() {
-  const maxPan = 220 * state.mapZoom;
-  state.mapPanX = clamp(state.mapPanX, -maxPan, maxPan);
-  state.mapPanY = clamp(state.mapPanY, -maxPan, maxPan);
+function getWorldMapMetrics() {
+  const canvas = $('world-map-canvas');
+  if (!canvas) return null;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return null;
+  return { W: rect.width, H: rect.height };
+}
+
+function clampMapPan(W, H) {
+  if (!(W > 0 && H > 0)) {
+    const m = getWorldMapMetrics();
+    if (!m) return;
+    W = m.W;
+    H = m.H;
+  }
+  const drawSize = Math.max(W, H) * state.mapZoom;
+  const maxPanX = Math.max(0, (drawSize - W) / 2);
+  const maxPanY = Math.max(0, (drawSize - H) / 2);
+  state.mapPanX = clamp(state.mapPanX, -maxPanX, maxPanX);
+  state.mapPanY = clamp(state.mapPanY, -maxPanY, maxPanY);
+}
+
+function setMapFollowHero(on) {
+  const next = Boolean(on);
+  state.mapFollowHero = next;
+  const btn = $('btn-map-follow');
+  if (btn) {
+    btn.classList.toggle('is-active', next);
+    btn.setAttribute('aria-pressed', String(next));
+    btn.title = next ? t('跟随角色：开', 'Follow Hero: On') : t('跟随角色：关', 'Follow Hero: Off');
+  }
+}
+
+function stepMapFollow(dt) {
+  if (!state.mapFollowHero || state.mapPointers.size > 0) return;
+  const snap = api.lastSnapshot;
+  const hasHero = state.poseSmooth.valid || (snap && snap.heroPosValid && snap.heroPos);
+  if (!hasHero) return;
+  const m = getWorldMapMetrics();
+  if (!m) return;
+  const { W, H } = m;
+
+  const hx = state.poseSmooth.valid ? state.poseSmooth.x : (Number(snap?.heroPos?.x) || 0);
+  const hz = state.poseSmooth.valid ? state.poseSmooth.z : (Number(snap?.heroPos?.z) || 0);
+  const uv = worldToMapUv(hx, hz);
+  if (!isSurfaceUv(uv.u, uv.v)) return;
+
+  if (!state.mapAutoZoomed && state.mapZoom < 1.35) {
+    state.mapZoom = 1.8;
+    state.mapAutoZoomed = true;
+  }
+
+  const drawSize = Math.max(W, H) * state.mapZoom;
+  const maxPanX = Math.max(0, (drawSize - W) / 2);
+  const maxPanY = Math.max(0, (drawSize - H) / 2);
+
+  const yaw = state.poseSmooth.hasYaw ? state.poseSmooth.yaw : (Number(snap?.heroYaw) || 0);
+  const lead = Math.min(W, H) * 0.09;
+  const leadX = Math.sin(yaw) * lead;
+  const leadY = -Math.cos(yaw) * lead;
+
+  const targetPanX = clamp((0.5 - uv.u) * drawSize - leadX, -maxPanX, maxPanX);
+  const targetPanY = clamp((0.5 - uv.v) * drawSize - leadY, -maxPanY, maxPanY);
+
+  const dx = targetPanX - state.mapPanX;
+  const dy = targetPanY - state.mapPanY;
+  const dist = Math.hypot(dx, dy);
+  const deadzone = Math.min(W, H) * 0.06;
+
+  if (dt >= 1) {
+    state.mapPanX = targetPanX;
+    state.mapPanY = targetPanY;
+  } else if (dist > deadzone) {
+    const alpha = 1 - Math.exp(-4.8 * Math.min(Math.max(dt, 0.001), 0.1));
+    state.mapPanX += dx * alpha;
+    state.mapPanY += dy * alpha;
+  }
+  clampMapPan(W, H);
 }
 
 function openMapPinSheet(payload) {
@@ -3358,10 +3872,11 @@ function renderShortcutReadonlyNote(snap) {
   const missingCaps = snap.writeAllowed === undefined || snap.realmWriteAllowed === undefined;
   let msg = '';
   if (missingCaps) {
-    const ver = (api.info && api.info.version) || snap.version || '0.3.8';
+    const ver = (api.info && api.info.version) || snap.version || 'unknown';
+    const curVer = formatVersionBadge(getClientVersion());
     msg = t(
-      `检测到旧版电脑端修改器 (v${ver})，当前处于只读保护模式。请更新电脑端至 v0.3.9 后即可点击开启/关闭捷径。`,
-      `Older PC trainer (v${ver}) detected — read-only mode. Update the PC trainer to v0.3.9 to enable Open/Close shortcuts.`
+      `检测到旧版电脑端修改器 (v${ver})，当前处于只读保护模式。请更新电脑端至 ${curVer} 后即可点击开启/关闭捷径。`,
+      `Older PC trainer (v${ver}) detected — read-only mode. Update the PC trainer to ${curVer} to enable Open/Close shortcuts.`
     );
   } else if (snap.coopAvailable || (snap.writeAllowed && !snap.realmWriteAllowed)) {
     msg = t(
@@ -3588,29 +4103,189 @@ function renderShortcuts(snap, force = false) {
   }
 }
 
+// ==================== STRICT VERSION MISMATCH GATE ====================
+function renderVersionMismatchModal() {
+  const m = state.versionMismatch;
+  if (!m) return;
+  const mobileVer = m.mobileVersion ? formatVersionBadge(m.mobileVersion) : t('未知版本', 'Unknown');
+  const trainerVer = m.trainerVersion ? formatVersionBadge(m.trainerVersion) : t('未知版本', 'Unknown');
+  const targetVer = m.targetVersion ? formatVersionBadge(m.targetVersion) : t('相同最新版', 'matching latest version');
+  const outdated = m.outdatedSide || 'unknown';
+
+  const pill = $('ver-mismatch-pill');
+  const title = $('ver-mismatch-title');
+  const desc = $('ver-mismatch-desc');
+  const lblM = $('lbl-ver-mobile');
+  const valM = $('val-ver-mobile');
+  const badgeM = $('badge-ver-mobile');
+  const lblT = $('lbl-ver-trainer');
+  const valT = $('val-ver-trainer');
+  const badgeT = $('badge-ver-trainer');
+  const targetEl = $('ver-upgrade-target');
+  const stepsEl = $('ver-upgrade-steps');
+  const linkQuark = $('link-ver-quark');
+  const linkGithub = $('link-ver-github');
+  const btnRecheck = $('btn-ver-recheck');
+  const btnReload = $('btn-ver-reload');
+  const btnBackHub = $('btn-ver-back-hub');
+  const btnSwitchHost = $('btn-ver-switch-host');
+
+  if (pill) pill.textContent = t('版本强制校验未通过', 'Version Check Failed');
+  if (title) title.textContent = t('版本不匹配 · 无法使用', 'Version Mismatch · Blocked');
+  if (desc) {
+    desc.textContent = t(
+      '手机端与电脑端修改器的版本号必须完全一致，否则已禁止所有操作。请由版本较旧的一方进行升级。',
+      'Mobile companion and PC trainer versions must match strictly. All controls are disabled until the outdated side is upgraded.'
+    );
+  }
+  if (lblM) lblM.textContent = t('手机端当前版本', 'Mobile Version');
+  if (valM) valM.textContent = mobileVer;
+  if (lblT) lblT.textContent = t('修改器当前版本', 'PC Trainer Version');
+  if (valT) valT.textContent = trainerVer;
+
+  if (badgeM && badgeT) {
+    badgeM.className = 'ver-status-chip';
+    badgeT.className = 'ver-status-chip';
+    if (outdated === 'mobile') {
+      badgeM.textContent = t('版本较旧 · 必须升级', 'Outdated · Upgrade');
+      badgeM.classList.add('is-outdated');
+      badgeT.textContent = t('当前较新', 'Newer');
+      badgeT.classList.add('is-ok');
+    } else if (outdated === 'trainer') {
+      badgeM.textContent = t('当前较新', 'Newer');
+      badgeM.classList.add('is-ok');
+      badgeT.textContent = t('版本较旧 · 必须升级', 'Outdated · Upgrade');
+      badgeT.classList.add('is-outdated');
+    } else {
+      badgeM.textContent = t('需核对升级', 'Verify Version');
+      badgeM.classList.add('is-outdated');
+      badgeT.textContent = t('需核对升级', 'Verify Version');
+      badgeT.classList.add('is-outdated');
+    }
+  }
+
+  if (targetEl && stepsEl) {
+    if (outdated === 'mobile') {
+      targetEl.textContent = t(`请升级【手机端】至 ${targetVer}`, `Upgrade [Mobile] to ${targetVer}`);
+      stepsEl.textContent = state.android
+        ? t(
+          `检测到手机伴侣 (${mobileVer}) 低于电脑修改器 (${trainerVer})。请下载并安装新版 Android 伴侣 APK (${targetVer}) 后点击重新检测。`,
+          `Mobile companion (${mobileVer}) is older than the PC trainer (${trainerVer}). Install the updated APK (${targetVer}), then tap Recheck.`
+        )
+        : t(
+          `检测到手机端页面 (${mobileVer}) 低于电脑修改器 (${trainerVer})。请点击下方「刷新页面清除缓存」加载新版页面。`,
+          `Mobile web client (${mobileVer}) is older than the PC trainer (${trainerVer}). Reload this page to fetch the updated version.`
+        );
+    } else if (outdated === 'trainer') {
+      targetEl.textContent = t(`请升级【电脑端修改器】至 ${targetVer}`, `Upgrade [PC Trainer] to ${targetVer}`);
+      stepsEl.textContent = t(
+        `检测到电脑修改器 (${trainerVer}) 低于手机端 (${mobileVer})。请在电脑上下载并启动新版修改器 (${targetVer}) 后点击重新检测。`,
+        `PC trainer (${trainerVer}) is older than the mobile client (${mobileVer}). Download and launch PC trainer ${targetVer}, then tap Recheck.`
+      );
+    } else {
+      targetEl.textContent = t('请将两端更新至相同最新版', 'Update Both Sides to Matching Version');
+      stepsEl.textContent = t(
+        `无法自动判定新旧顺序（手机端 ${mobileVer} / 修改器 ${trainerVer}）。请从官方渠道下载同一版本的 EXE 和 APK。`,
+        `Could not determine which version is older (mobile ${mobileVer} / trainer ${trainerVer}). Download matching EXE and APK from official channels.`
+      );
+    }
+  }
+
+  if (linkQuark) {
+    linkQuark.href = QUARK_TRAINER_URL;
+    linkQuark.textContent = t('夸克网盘下载', 'Quark Drive');
+  }
+  if (linkGithub) {
+    linkGithub.href = `${GITHUB_URL}/releases/latest`;
+    linkGithub.textContent = t('GitHub 下载', 'GitHub Releases');
+  }
+  if (btnRecheck) btnRecheck.textContent = t('升级完成后重新检测', 'Recheck After Upgrade');
+  if (btnReload) {
+    btnReload.textContent = t('刷新页面清除缓存', 'Reload Page');
+    btnReload.hidden = state.android || outdated !== 'mobile';
+  }
+  if (btnBackHub) {
+    btnBackHub.textContent = t('返回连接页', 'Back to Hub');
+    btnBackHub.hidden = !state.android;
+  }
+  if (btnSwitchHost) {
+    btnSwitchHost.textContent = t('切换服务器地址', 'Switch Server URL');
+    btnSwitchHost.hidden = state.android;
+  }
+}
+
+function showVersionMismatchModal(mismatch) {
+  state.versionMismatch = mismatch;
+  for (const id of [
+    'sheet-affix', 'sheet-spawner', 'sheet-item', 'sheet-presets',
+    'sheet-map-pin', 'sheet-finley-spots', 'sheet-connection', 'mob-dll-dialog',
+  ]) {
+    closeSheet(id);
+  }
+  document.querySelector('.app-shell')?.classList.add('is-version-blocked');
+  renderVersionMismatchModal();
+  const dlg = $('dlg-version-mismatch');
+  if (dlg && !dlg.open) {
+    playSfx('error');
+    haptic('error');
+    dlg.showModal();
+  }
+  updateStatusPill();
+}
+
+function hideVersionMismatchModal() {
+  state.versionMismatch = null;
+  state.switchingHostFromMismatch = false;
+  document.querySelector('.app-shell')?.classList.remove('is-version-blocked');
+  const dlg = $('dlg-version-mismatch');
+  if (dlg && dlg.open) dlg.close();
+  updateStatusPill();
+}
+
 // ==================== UPDATER & BOOTSTRAP ====================
 async function refreshUpdaterStatus() {
   try {
     state.updaterStatus = await api.getUpdaterStatus();
     renderUpdaterInfo();
+    const tr = state.updaterStatus?.trainer || {};
+    const zh = state.updaterStatus?.zhPatch || {};
+    ensureMobUpdaterPolling(isMobUpdBusy(tr.phase) || isMobUpdBusy(zh.phase) || Boolean(zh.waitingForGameClose));
   } catch { /* ignore */ }
 }
 
 async function bootstrapConnection() {
-  try { await api.getInfo(); } catch { /* ignore */ }
-  renderConnectionInfo();
   try {
-    await api.loadCatalogs();
-    applyStaticSprites();
-    applyTranslations();
-    ensureWorldCatalogs();
+    await api.getInfo();
   } catch (err) {
-    if (err && err.authRequired) openSheet('sheet-connection');
+    if (err && err.versionMismatch) {
+      showVersionMismatchModal(err.mismatch);
+      return false;
+    }
+    /* offline — connectSSE will retry /api/info before snapshot/SSE */
+  }
+  if (api._versionBlocked) return false;
+  if (api._infoVerified) hideVersionMismatchModal();
+  renderConnectionInfo();
+  if (api._infoVerified) {
+    try {
+      await api.loadCatalogs();
+      applyStaticSprites();
+      applyTranslations();
+      ensureWorldCatalogs();
+      refreshLoadouts();
+    } catch (err) {
+      if (err && err.versionMismatch) {
+        showVersionMismatchModal(err.mismatch);
+        return false;
+      }
+      if (err && err.authRequired) openSheet('sheet-connection');
+    }
   }
   api.connectSSE();
   syncShortcutsScanLease();
   startFinleyCountdownTicker();
   renderUpdaterInfo();
+  return api._infoVerified;
 }
 
 // ==================== EVENT WIRING ====================
@@ -3626,9 +4301,15 @@ function bindMapInteractions() {
       state.mapDragged = false;
     } else if (state.mapPointers.size === 2) {
       const pts = [...state.mapPointers.values()];
+      const rect = canvas.getBoundingClientRect();
       state.mapPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       state.mapPinchZoomStart = state.mapZoom;
+      state.mapPinchMidXStart = ((pts[0].x + pts[1].x) / 2) - (rect.left + rect.width / 2);
+      state.mapPinchMidYStart = ((pts[0].y + pts[1].y) / 2) - (rect.top + rect.height / 2);
+      state.mapPinchPanXStart = state.mapPanX;
+      state.mapPinchPanYStart = state.mapPanY;
       state.mapDragged = true;
+      setMapFollowHero(false);
     }
   });
 
@@ -3638,14 +4319,25 @@ function bindMapInteractions() {
 
     if (state.mapPointers.size === 2 && state.mapPinchDist > 10) {
       const pts = [...state.mapPointers.values()];
+      const rect = canvas.getBoundingClientRect();
       const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      state.mapZoom = clamp(state.mapPinchZoomStart * (d / state.mapPinchDist), 1.0, 3.8);
-      clampMapPan();
+      const midX = ((pts[0].x + pts[1].x) / 2) - (rect.left + rect.width / 2);
+      const midY = ((pts[0].y + pts[1].y) / 2) - (rect.top + rect.height / 2);
+      const newZoom = clamp(state.mapPinchZoomStart * (d / state.mapPinchDist), 1.0, 4.5);
+      const scaleRatio = newZoom / (state.mapPinchZoomStart || 1);
+      state.mapZoom = newZoom;
+      state.mapPanX = midX - (state.mapPinchMidXStart - state.mapPinchPanXStart) * scaleRatio;
+      state.mapPanY = midY - (state.mapPinchMidYStart - state.mapPinchPanYStart) * scaleRatio;
+      setMapFollowHero(false);
+      clampMapPan(rect.width, rect.height);
       drawWorldMap();
     } else if (state.mapPointers.size === 1 && state.mapDragStart) {
       const dx = e.clientX - state.mapDragStart.x;
       const dy = e.clientY - state.mapDragStart.y;
-      if (Math.hypot(dx, dy) > 6) state.mapDragged = true;
+      if (Math.hypot(dx, dy) > 6) {
+        state.mapDragged = true;
+        setMapFollowHero(false);
+      }
       if (state.mapDragged) {
         state.mapPanX = state.mapDragStart.px + dx;
         state.mapPanY = state.mapDragStart.py + dy;
@@ -3677,13 +4369,20 @@ function bindMapInteractions() {
         const now = Date.now();
         if (now - state.mapLastTapMs < 290) {
           state.mapZoom = state.mapZoom > 1.6 ? 1.0 : 2.2;
-          if (state.mapZoom === 1.0) { state.mapPanX = 0; state.mapPanY = 0; }
+          if (state.mapZoom === 1.0) { state.mapPanX = 0; state.mapPanY = 0; setMapFollowHero(false); }
+          clampMapPan();
           drawWorldMap();
         }
         state.mapLastTapMs = now;
       }
     }
-    if (state.mapPointers.size === 0) state.mapDragStart = null;
+    if (state.mapPointers.size === 1) {
+      const rem = [...state.mapPointers.values()][0];
+      state.mapDragStart = { x: rem.x, y: rem.y, px: state.mapPanX, py: state.mapPanY };
+      state.mapDragged = true;
+    } else if (state.mapPointers.size === 0) {
+      state.mapDragStart = null;
+    }
   };
   canvas.addEventListener('pointerup', endPtr);
   canvas.addEventListener('pointercancel', endPtr);
@@ -3691,26 +4390,42 @@ function bindMapInteractions() {
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.18 : 0.85;
-    state.mapZoom = clamp(state.mapZoom * factor, 1.0, 3.8);
+    state.mapZoom = clamp(state.mapZoom * factor, 1.0, 4.5);
     if (state.mapZoom === 1.0) { state.mapPanX = 0; state.mapPanY = 0; }
     clampMapPan();
     drawWorldMap();
   }, { passive: false });
 
+  $('btn-map-follow')?.addEventListener('click', () => {
+    state.mapAutoZoomed = true;
+    if (state.mapZoom < 1.35) state.mapZoom = 1.8;
+    setMapFollowHero(true);
+    stepMapFollow(1);
+    haptic('click');
+    drawWorldMap();
+  });
   $('btn-map-zoom-in').addEventListener('click', () => {
-    state.mapZoom = clamp(state.mapZoom * 1.35, 1.0, 3.8);
+    state.mapZoom = clamp(state.mapZoom * 1.35, 1.0, 4.5);
     clampMapPan();
     drawWorldMap();
   });
   $('btn-map-zoom-out').addEventListener('click', () => {
-    state.mapZoom = clamp(state.mapZoom / 1.35, 1.0, 3.8);
+    state.mapZoom = clamp(state.mapZoom / 1.35, 1.0, 4.5);
     if (state.mapZoom === 1.0) { state.mapPanX = 0; state.mapPanY = 0; }
     clampMapPan();
     drawWorldMap();
   });
   $('btn-map-reset').addEventListener('click', () => {
     state.mapZoom = 1.0; state.mapPanX = 0; state.mapPanY = 0;
+    state.mapAutoZoomed = true;
+    setMapFollowHero(false);
     drawWorldMap();
+  });
+  window.addEventListener('resize', () => {
+    if (state.activeTab === 'finley') {
+      clampMapPan();
+      drawWorldMap();
+    }
   });
 
   for (const chip of document.querySelectorAll('.map-chip')) {
@@ -3872,6 +4587,43 @@ function bindEvents() {
     });
   }
 
+  const parrySl = $('slider-qol-parry');
+  const parryIn = $('input-qol-parry');
+  const commitMobileParry = (raw, debounceMs = 0) => {
+    const parsed = Number(raw);
+    const val = Number.isFinite(parsed) ? Math.min(3.0, Math.max(1.0, Math.round(parsed * 100) / 100)) : 1.0;
+    const finalVal = val < 1.005 ? 1.0 : val;
+    const fmt = finalVal.toFixed(2);
+    if (parrySl && document.activeElement !== parrySl) parrySl.value = fmt;
+    if (parryIn && document.activeElement !== parryIn) parryIn.value = fmt;
+    if ($('val-qol-parry')) $('val-qol-parry').textContent = `${fmt}×`;
+    clearTimeout(state.parrySliderTimer);
+    if (debounceMs > 0) {
+      state.parrySliderTimer = setTimeout(() => {
+        mobilePostAction('/api/qol', { parryWindowMultiplier: finalVal }).catch(() => {});
+      }, debounceMs);
+    } else {
+      mobilePostAction('/api/qol', { parryWindowMultiplier: finalVal }).catch(() => {});
+    }
+    return finalVal;
+  };
+  if (parrySl) {
+    parrySl.addEventListener('input', () => {
+      const val = Math.min(3.0, Math.max(1.0, Math.round((Number(parrySl.value) || 1.0) * 100) / 100));
+      if (parryIn) parryIn.value = val.toFixed(2);
+      if ($('val-qol-parry')) $('val-qol-parry').textContent = `${val.toFixed(2)}×`;
+      commitMobileParry(val, 150);
+    });
+    parrySl.addEventListener('change', () => commitMobileParry(parrySl.value, 0));
+  }
+  if (parryIn) {
+    parryIn.addEventListener('change', () => {
+      const v = commitMobileParry(parryIn.value, 0);
+      parryIn.value = v.toFixed(2);
+      if (parrySl) parrySl.value = v.toFixed(2);
+    });
+  }
+
   // Finley & World actions
   $('btn-finley-restock').addEventListener('click', () => {
     playSfx('primary');
@@ -3996,6 +4748,21 @@ function bindEvents() {
       playSfx('primary'); haptic('success'); api.setCerimCore(v).catch(() => {});
     });
   }
+  $('btn-cerim-unlock-all')?.addEventListener('click', () => {
+    playSfx('primary'); haptic('success');
+    api.unlockAllCores().catch(() => {});
+  });
+
+  // Loadouts
+  $('btn-loadouts-refresh')?.addEventListener('click', () => {
+    playSfx('tap'); haptic('click');
+    refreshLoadouts();
+  });
+  $('form-loadout-save')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (e.isComposing) return;
+    handleMobileSaveLoadout('', '');
+  });
 
   // Class batch actions
   $('btn-classes-add-all').addEventListener('click', () => { playSfx('primary'); haptic('success'); api.addAllClassesInsight(10000).catch(() => {}); });
@@ -4222,14 +4989,167 @@ function bindEvents() {
     $('input-sheet-host').value = api.apiBase;
     openSheet('sheet-connection');
   });
+  $('btn-export-diag-log')?.addEventListener('click', async () => {
+    const btn = $('btn-export-diag-log');
+    if (btn) btn.disabled = true;
+    playSfx('primary'); haptic('click');
+    const copyDiagText = async (txt) => {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(txt);
+          return true;
+        } catch {
+          // fallback for insecure http:// LAN contexts or restricted WebView
+        }
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = txt;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, txt.length);
+        const ok = document.execCommand('copy');
+        ta.remove();
+        return ok;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      const { text, filename } = await api.fetchDiagnosticsLog();
+      const canDownload = !isAndroidApp()
+        && typeof URL !== 'undefined'
+        && typeof URL.createObjectURL === 'function'
+        && typeof HTMLAnchorElement !== 'undefined'
+        && 'download' in HTMLAnchorElement.prototype;
+      if (canDownload) {
+        try {
+          const blob = new Blob(['\uFEFF', text], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          try {
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          } finally {
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }
+          haptic('success');
+          showToast(t(...exportLogOk), 'ok');
+          return;
+        } catch {
+          // fall through to clipboard / share
+        }
+      }
+      if (await copyDiagText(text)) {
+        haptic('success');
+        showToast(t(...exportLogCopied), 'ok');
+        return;
+      }
+      if (typeof navigator.share === 'function') {
+        try {
+          const file = typeof File === 'function'
+            ? new File(['\uFEFF', text], filename, { type: 'text/plain;charset=utf-8' })
+            : null;
+          if (file && typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+            await navigator.share({ title: filename, files: [file] });
+          } else {
+            await navigator.share({ title: filename, text });
+          }
+          haptic('success');
+          showToast(t(...exportLogOk), 'ok');
+          return;
+        } catch (shareErr) {
+          if (shareErr?.name === 'AbortError') return;
+        }
+      }
+      showToast(t(...exportLogFail), 'error');
+    } catch (err) {
+      if (!err?.authRequired) {
+        showToast(err?.message ? `${t(...exportLogFail)}: ${err.message}` : t(...exportLogFail), 'error');
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
   $('btn-check-updates').addEventListener('click', async () => {
     playSfx('primary'); haptic('click');
     try {
-      await api.checkUpdates();
+      await api.checkUpdates('all');
       showToast(t('已请求检查更新', 'Update check requested'), 'ok');
-      setTimeout(refreshUpdaterStatus, 1200);
+      ensureMobUpdaterPolling(true);
+      setTimeout(refreshUpdaterStatus, 600);
     } catch { /* toast shown */ }
   });
+  for (const btn of document.querySelectorAll('[data-mob-upd-source]')) {
+    btn.addEventListener('click', async () => {
+      playSfx('tap'); haptic('click');
+      try {
+        const res = await api.setUpdateSource(btn.dataset.mobUpdSource);
+        if (res) { state.updaterStatus = res; renderUpdaterInfo(); }
+        showToast(t('已记住渠道偏好', 'Source preference saved'), 'ok');
+      } catch { /* ignore */ }
+    });
+  }
+  $('btn-mob-apply-trainer')?.addEventListener('click', async () => {
+    const u = state.updaterStatus || {};
+    const tr = u.trainer || {};
+    if (u.effectiveRoute === 'quark' || !tr.directDownloadReady) {
+      window.open(tr.externalUrl || QUARK_TRAINER_URL, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    try { await api.applyTrainerUpdate(); ensureMobUpdaterPolling(true); setTimeout(refreshUpdaterStatus, 350); } catch { /* ignore */ }
+  });
+  $('btn-mob-apply-zh')?.addEventListener('click', async () => {
+    const u = state.updaterStatus || {};
+    const zh = u.zhPatch || {};
+    if (u.effectiveRoute === 'quark' || !zh.directDownloadReady) {
+      window.open(zh.externalUrl || QUARK_ZH_URL, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const dlg = $('mob-dll-dialog');
+    if (zh.zhUpdateKind !== 1 && u.gameRunning && dlg) {
+      dlg.showModal();
+      renderUpdaterInfo();
+      ensureMobUpdaterPolling(true);
+      return;
+    }
+    try { await api.applyZhUpdate(true); ensureMobUpdaterPolling(true); setTimeout(refreshUpdaterStatus, 350); } catch { /* ignore */ }
+  });
+  $('btn-mob-dll-cancel')?.addEventListener('click', () => {
+    api.cancelZhUpdate().catch(() => {});
+    $('mob-dll-dialog')?.close('cancel');
+  });
+  $('btn-mob-dll-continue')?.addEventListener('click', async () => {
+    const u = state.updaterStatus || {};
+    const zh = u.zhPatch || {};
+    if (zh.phase === 2 && !zh.updateAvailable) { $('mob-dll-dialog')?.close('done'); return; }
+    if (!u.gameRunning) {
+      try { await api.applyZhUpdate(false); ensureMobUpdaterPolling(true); setTimeout(refreshUpdaterStatus, 300); } catch { /* ignore */ }
+    }
+  });
+  $('mob-dll-dialog')?.addEventListener('close', () => { const d = $('mob-dll-dialog'); if (d) d.returnValue = ''; });
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const dlg = $('mob-dll-dialog');
+    if (dlg) {
+      const outside = (e) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let downOut = false;
+      dlg.addEventListener('pointerdown', (e) => { downOut = outside(e); });
+      dlg.addEventListener('pointerup', (e) => {
+        if (downOut && outside(e) && dlg.getAttribute('closedby') === 'any') dlg.close('backdrop');
+      });
+    }
+  }
   $('btn-hot-reload-zh').addEventListener('click', () => { playSfx('primary'); haptic('success'); api.hotReloadZhPatch().catch(() => {}); });
 
   // Sheet close buttons
@@ -4355,6 +5275,59 @@ function bindEvents() {
     affixTimer = setTimeout(() => { state.affixSearch = e.target.value || ''; state.affixPage = 1; renderAffixResults(); }, 100);
   });
 
+  // Version mismatch blocking dialog wiring
+  const verDlg = $('dlg-version-mismatch');
+  verDlg?.addEventListener('cancel', (e) => {
+    if (state.versionMismatch) e.preventDefault();
+  });
+  verDlg?.addEventListener('close', () => {
+    if (state.versionMismatch && !state.switchingHostFromMismatch) {
+      queueMicrotask(() => {
+        if (state.versionMismatch && !state.switchingHostFromMismatch && !verDlg.open) {
+          verDlg.showModal();
+        }
+      });
+    }
+  });
+  $('btn-ver-recheck')?.addEventListener('click', async () => {
+    const btn = $('btn-ver-recheck');
+    if (btn) btn.disabled = true;
+    try {
+      api.clearVersionMismatch();
+      const ok = await bootstrapConnection();
+      if (ok) {
+        showToast(t('版本校验通过，已连接修改器', 'Version verified and connected'), 'ok');
+      } else if (!state.versionMismatch) {
+        showToast(t('暂未检测到修改器，请确认电脑端已开启', 'Trainer not reachable yet. Make sure PC trainer is running.'), 'error');
+      } else {
+        showToast(t('版本仍不匹配，请先升级较旧一方', 'Versions still do not match. Upgrade the outdated side first.'), 'error');
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+  $('btn-ver-reload')?.addEventListener('click', () => {
+    window.location.reload();
+  });
+  $('btn-ver-back-hub')?.addEventListener('click', () => {
+    safeAndroidBridge()?.openConnectionHub?.();
+  });
+  $('btn-ver-switch-host')?.addEventListener('click', () => {
+    state.switchingHostFromMismatch = true;
+    if (verDlg?.open) verDlg.close();
+    $('input-sheet-pin').value = api.getPin();
+    $('input-sheet-host').value = api.apiBase;
+    openSheet('sheet-connection');
+  });
+  $('sheet-connection')?.addEventListener('close', () => {
+    if (state.switchingHostFromMismatch && state.versionMismatch) {
+      state.switchingHostFromMismatch = false;
+      queueMicrotask(() => {
+        if (state.versionMismatch && verDlg && !verDlg.open) verDlg.showModal();
+      });
+    }
+  });
+
   // Connection sheet actions
   $('btn-sheet-conn-save').addEventListener('click', async () => {
     api.setPin(($('input-sheet-pin').value || '').trim());
@@ -4367,6 +5340,8 @@ function bindEvents() {
         applyStaticSprites();
       }
     }
+    state.switchingHostFromMismatch = false;
+    api.clearVersionMismatch();
     playSfx('primary'); haptic('success');
     closeSheet('sheet-connection');
     api.disconnect();
@@ -4391,6 +5366,20 @@ function bindEvents() {
   });
   api.on('pose', (pose) => {
     updatePoseTarget(pose);
+    if (state.activeTab === 'finley' && (PREFERS_REDUCED_MOTION || !state.mapRafId)) {
+      if (state.poseTarget.valid) {
+        state.poseSmooth.valid = true;
+        state.poseSmooth.x = state.poseTarget.x;
+        state.poseSmooth.y = state.poseTarget.y;
+        state.poseSmooth.z = state.poseTarget.z;
+        if (state.poseTarget.hasYaw) {
+          state.poseSmooth.yaw = state.poseTarget.yaw;
+          state.poseSmooth.hasYaw = true;
+        }
+      }
+      stepMapFollow(1);
+      drawWorldMap();
+    }
   });
   api.on('vitals', (snap) => {
     updatePoseTarget(snap);
@@ -4413,6 +5402,7 @@ function bindEvents() {
       state.lastBagRevRendered = -1;
       state.lastShortcutView = null;
       clearTimeout(state.speedSliderTimer);
+      clearTimeout(state.parrySliderTimer);
       state.presetsTargetItem = null;
       for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item', 'sheet-presets', 'sheet-map-pin']) closeSheet(id);
       state.selectedBagRef = state.inspItem = state.affixTarget = null;
@@ -4461,7 +5451,24 @@ function bindEvents() {
       }
     }
   });
+  api.on('version-mismatch', (mismatch) => {
+    showVersionMismatchModal(mismatch);
+  });
+  api.on('version-verified', () => {
+    hideVersionMismatchModal();
+    if (!api.catalogsLoaded) {
+      api.loadCatalogs().then(() => {
+        applyStaticSprites();
+        applyTranslations();
+        ensureWorldCatalogs();
+        refreshLoadouts();
+      }).catch((err) => {
+        if (err?.authRequired) openSheet('sheet-connection');
+      });
+    }
+  });
   api.on('auth-required', () => {
+    if (state.versionMismatch) return;
     updateStatusPill();
     showToast(t('需要输入有效 PIN 码', 'Valid PIN required'), 'error');
     if (!$('sheet-connection').open) {
@@ -4525,10 +5532,11 @@ window.nrfwMobileApp = {
   refresh: () => api.getSnapshot().catch(() => {}),
   getStatus: () => ({
     tab: state.activeTab,
-    version: '0.3.9',
+    version: getClientVersion(),
     connectionState: api.connectionState,
     android: state.android,
     apiBase: api.apiBase,
+    versionMismatch: state.versionMismatch,
     nativeInsets: document.documentElement.classList.contains('android-native-insets'),
   }),
 };

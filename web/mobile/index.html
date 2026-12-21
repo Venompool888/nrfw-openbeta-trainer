@@ -20,7 +20,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>NRFW Open Beta Trainer v0.3.9 — Mobile Companion</title>
+  <title>NRFW Open Beta Trainer v0.4.0-dev — Mobile Companion</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="icon" type="image/png" href="../icons/icon-192.png">
   <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
@@ -33,7 +33,7 @@
     <header class="top-app-bar" id="top-app-bar">
       <div class="top-bar-left">
         <img class="brand-logo" id="brand-logo" alt="No Rest for the Wicked" width="128" height="36">
-        <span class="ver-pill" id="top-ver-pill">v0.3.9</span>
+        <span class="ver-pill" id="top-ver-pill">v0.4.0-dev</span>
         <button type="button" class="status-pill" id="btn-status-pill" aria-label="Connection status">
           <span class="status-dot" id="status-dot" aria-hidden="true"></span>
           <span class="status-text" id="status-text">离线</span>
@@ -101,13 +101,9 @@
                 <span class="vital-name hp-text" id="lbl-hp">生命 HP</span>
                 <span class="vital-val" id="val-hp">0 / 0</span>
               </div>
-              <div class="painterly-bar bar-hp" id="bar-hp">
-                <img class="bar-back" id="img-bar-hp-back" alt="" aria-hidden="true">
+              <div class="vital-bar bar-hp" id="bar-hp">
                 <div class="bar-ghost bar-ghost-hp" id="ghost-hp"></div>
-                <div class="bar-fill-clip" id="fill-hp-clip">
-                  <img class="bar-fill" id="img-bar-hp-fill" alt="" aria-hidden="true">
-                </div>
-                <div class="bar-fallback-fill bar-hp-fallback" id="fallback-hp"></div>
+                <div class="bar-fill bar-fill-hp" id="fill-hp"></div>
               </div>
             </div>
 
@@ -116,13 +112,9 @@
                 <span class="vital-name stamina-text" id="lbl-stamina">耐力 STAM</span>
                 <span class="vital-val" id="val-stamina">0 / 0</span>
               </div>
-              <div class="painterly-bar bar-thin" id="bar-stamina">
-                <img class="bar-back" id="img-bar-stam-back" alt="" aria-hidden="true">
+              <div class="vital-bar bar-stamina" id="bar-stamina">
                 <div class="bar-ghost bar-ghost-stam" id="ghost-stam"></div>
-                <div class="bar-fill-clip" id="fill-stam-clip">
-                  <img class="bar-fill" id="img-bar-stam-fill" alt="" aria-hidden="true">
-                </div>
-                <div class="bar-fallback-fill bar-stam-fallback" id="fallback-stam"></div>
+                <div class="bar-fill bar-fill-stam" id="fill-stam"></div>
               </div>
             </div>
 
@@ -131,13 +123,9 @@
                 <span class="vital-name focus-text" id="lbl-focus">专注 FOCUS</span>
                 <span class="vital-val" id="val-focus">0 / 0</span>
               </div>
-              <div class="painterly-bar bar-thin" id="bar-focus">
-                <img class="bar-back" id="img-bar-focus-back" alt="" aria-hidden="true">
+              <div class="vital-bar bar-focus" id="bar-focus">
                 <div class="bar-ghost bar-ghost-focus" id="ghost-focus"></div>
-                <div class="bar-fill-clip" id="fill-focus-clip">
-                  <img class="bar-fill" id="img-bar-focus-fill" alt="" aria-hidden="true">
-                </div>
-                <div class="bar-fallback-fill bar-focus-fallback" id="fallback-focus"></div>
+                <div class="bar-fill bar-fill-focus" id="fill-focus"></div>
               </div>
             </div>
           </div>
@@ -157,7 +145,7 @@
 
         <div class="segmented-switch core-pages" role="group" aria-label="Controls">
           <button type="button" class="seg-btn is-active" aria-pressed="true" id="btn-core-basic">生存与锻造</button>
-          <button type="button" class="seg-btn" aria-pressed="false" id="btn-core-extra">风云</button>
+          <button type="button" class="seg-btn" aria-pressed="false" id="btn-core-extra">扩展功能</button>
         </div>
         <article class="m3-card" id="core-basic">
           <div class="card-head">
@@ -219,7 +207,7 @@
 
         <article class="m3-card" id="core-extra" hidden>
           <div class="card-head">
-            <h2 class="card-title" id="title-qol">小键盘 1–8</h2>
+            <h2 class="card-title" id="title-qol">小键盘 1–7</h2>
             <span class="card-hint" id="hint-qol">离线单人 · 自动还原</span>
           </div>
           <div class="toggle-grid" id="qol-toggle-grid">
@@ -236,20 +224,6 @@
                 <span class="toggle-key" id="hint-qol-item-reqs">免等级/属性</span>
               </span>
               <input class="m3-switch" type="checkbox" switch role="switch" id="qol-ignoreItemReqs" disabled>
-            </label>
-            <label class="m3-toggle-tile" data-qol="ignoreTraitReqs">
-              <span class="toggle-meta">
-                <span class="toggle-label" id="lbl-qol-trait-reqs">无视特质需求</span>
-                <span class="toggle-key" id="hint-qol-trait-reqs">免点数限制</span>
-              </span>
-              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-ignoreTraitReqs" disabled>
-            </label>
-            <label class="m3-toggle-tile" data-qol="keepItemsOnDeath">
-              <span class="toggle-meta">
-                <span class="toggle-label" id="lbl-qol-keep-items">死亡不掉落</span>
-                <span class="toggle-key" id="hint-qol-keep-items">保留物资</span>
-              </span>
-              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-keepItemsOnDeath" disabled>
             </label>
             <label class="m3-toggle-tile" data-qol="forceTornDrops">
               <span class="toggle-meta">
@@ -279,6 +253,13 @@
               </span>
               <input class="m3-switch" type="checkbox" switch role="switch" id="qol-instagib" disabled>
             </label>
+            <label class="m3-toggle-tile" data-qol="weightless">
+              <span class="toggle-meta">
+                <span class="toggle-label" id="lbl-qol-weightless">轻盈无负重</span>
+                <span class="toggle-key" id="hint-qol-weightless">负重归零 · 轻盈翻滚</span>
+              </span>
+              <input class="m3-switch" type="checkbox" switch role="switch" id="qol-weightless" disabled>
+            </label>
           </div>
           <!-- Deferred QoL compact status row (only interactive when engine marks available) -->
           <div class="qol-extra-row" id="qol-speed-row" hidden>
@@ -291,13 +272,23 @@
               <input class="m3-switch" type="checkbox" switch role="switch" id="qol-speedMultEnabled" aria-label="Enable speed multiplier">
             </div>
           </div>
+          <div class="qol-extra-row" id="qol-parry-row">
+            <div class="qol-speed-head">
+              <span id="lbl-qol-parry">弹反窗口倍率 (1.0–3.0×)</span>
+              <span class="mono-val" id="val-qol-parry">1.00×</span>
+            </div>
+            <div class="qol-speed-ctrls">
+              <input type="range" class="m3-slider" id="slider-qol-parry" min="1.0" max="3.0" step="0.05" value="1.00" aria-label="Parry window multiplier">
+              <input type="number" class="m3-num-input m3-num-parry" id="input-qol-parry" min="1.0" max="3.0" step="0.05" inputmode="decimal" value="1.00" aria-label="Parry multiplier value">
+            </div>
+          </div>
         </article>
 
         <!-- Level & Cerim Core Steppers -->
         <div class="split-card-stack">
           <article class="m3-card">
             <div class="card-head">
-              <h2 class="card-title" id="title-level">角色等级</h2>
+              <h2 class="card-title" id="title-level">等级</h2>
               <span class="card-stat" id="val-level-badge">Lv. --</span>
             </div>
             <div class="stepper-row">
@@ -318,7 +309,7 @@
 
           <article class="m3-card">
             <div class="card-head">
-              <h2 class="card-title" id="title-cerim">圣灵核心</h2>
+              <h2 class="card-title" id="title-cerim">塞利姆核心</h2>
               <span class="card-stat" id="val-cerim-badge">--</span>
             </div>
             <div class="stepper-row">
@@ -333,9 +324,38 @@
               <button type="button" class="m3-quick-pill" data-cerim-add="10">+10</button>
               <button type="button" class="m3-quick-pill" data-cerim-add="50">+50</button>
               <button type="button" class="m3-quick-pill pill-gold" data-cerim-set="999">999</button>
+              <button type="button" class="m3-quick-pill pill-gold" id="btn-cerim-unlock-all">全部解锁</button>
             </div>
           </article>
         </div>
+
+        <!-- Loadouts (One-Click Build Swap) -->
+        <article class="m3-card loadout-card" id="card-loadouts">
+          <div class="card-head">
+            <h2 class="card-title" id="title-loadouts">配装方案</h2>
+            <div class="inline-actions">
+              <span class="loadout-status-pill" id="loadouts-status-pill">--</span>
+              <button type="button" class="m3-mini-btn" id="btn-loadouts-refresh">刷新</button>
+            </div>
+          </div>
+
+          <div class="loadout-live-chips" id="loadout-live-chips">
+            <span class="loadout-chip"><span id="lbl-lo-hand">主手</span> <strong id="val-lo-hand">--</strong></span>
+            <span class="loadout-chip"><span id="lbl-lo-cores">核心</span> <strong id="val-lo-cores">0/6</strong></span>
+            <span class="loadout-chip"><span id="lbl-lo-runes">符文</span> <strong id="val-lo-runes">0/8</strong></span>
+            <span class="loadout-chip"><span id="lbl-lo-traits">特质</span> <strong id="val-lo-traits">0/6</strong></span>
+          </div>
+
+          <div class="loadout-warning" id="loadouts-warning" role="status" hidden></div>
+
+          <form class="loadout-save-row" id="form-loadout-save" novalidate>
+            <label class="sr-only" for="input-loadout-name" id="lbl-loadout-name">配装名称</label>
+            <input type="text" class="m3-text-input loadout-name-input" id="input-loadout-name" name="loadoutName" maxlength="48" autocomplete="off" enterkeyhint="done" placeholder="输入配装名称…">
+            <button type="submit" class="m3-btn-tonal-gold" id="btn-loadout-save">保存当前</button>
+          </form>
+
+          <div class="loadouts-list" id="loadouts-list"></div>
+        </article>
 
         <!-- Active Class & 24-Class Insight List -->
         <article class="m3-card">
@@ -431,6 +451,13 @@
             <img class="map-backdrop" id="img-map-backdrop" alt="" aria-hidden="true">
             <canvas class="map-canvas" id="world-map-canvas" aria-label="Isola Sacra interactive map"></canvas>
             <div class="map-zoom-controls">
+              <button type="button" class="map-ctrl-btn is-active" id="btn-map-follow" aria-pressed="true" aria-label="Follow hero" title="跟随角色">
+                <svg class="map-ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="2"/>
+                  <circle cx="12" cy="12" r="1.8" fill="currentColor"/>
+                  <path d="M12 2.5v3.2M12 18.3v3.2M2.5 12h3.2M18.3 12h3.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+              </button>
               <button type="button" class="map-ctrl-btn" id="btn-map-zoom-in" aria-label="Zoom in">+</button>
               <button type="button" class="map-ctrl-btn" id="btn-map-zoom-out" aria-label="Zoom out">−</button>
               <button type="button" class="map-ctrl-btn" id="btn-map-reset" aria-label="Reset map">⟲</button>
@@ -775,6 +802,7 @@
             <div class="endpoints-title" id="lbl-conn-endpoints">局域网 / VPN 端点</div>
             <div class="endpoints-list" id="conn-endpoints-list"></div>
           </div>
+          <button type="button" class="m3-btn-outlined full-w" id="btn-export-diag-log">导出诊断日志</button>
           <div class="android-only android-settings-block" id="android-settings-block" hidden>
             <label class="m3-switch-row">
               <span id="lbl-keep-screen">保持屏幕常亮</span>
@@ -786,9 +814,15 @@
 
         <article class="m3-card">
           <div class="card-head">
-            <h2 class="card-title" id="title-updater">版本与汉化补丁</h2>
+            <h2 class="card-title" id="title-updater">软件与汉化更新</h2>
             <button type="button" class="m3-mini-btn mini-gold" id="btn-check-updates">检查更新</button>
           </div>
+          <div class="mob-upd-seg" role="group" aria-label="下载渠道偏好">
+            <button type="button" class="mob-upd-seg-btn" data-mob-upd-source="auto" aria-pressed="true">自动</button>
+            <button type="button" class="mob-upd-seg-btn" data-mob-upd-source="github" aria-pressed="false">GitHub</button>
+            <button type="button" class="mob-upd-seg-btn" data-mob-upd-source="quark" aria-pressed="false">夸克</button>
+          </div>
+          <div class="mob-upd-route" id="val-upd-route">自动检测更新通道</div>
           <div class="kv-list">
             <div class="kv-row">
               <span class="kv-k" id="lbl-upd-trainer">修改器版本</span>
@@ -803,8 +837,19 @@
               <span class="kv-v" id="val-upd-msg">--</span>
             </div>
           </div>
+          <div class="mob-upd-prog" id="mob-upd-prog" hidden>
+            <div class="mob-upd-prog-head">
+              <span id="mob-upd-prog-stage">正在更新...</span>
+              <span id="mob-upd-prog-pct">0%</span>
+            </div>
+            <div class="mob-upd-prog-track"><div class="mob-upd-prog-fill" id="mob-upd-prog-fill"></div></div>
+          </div>
           <div class="action-stack">
-            <button type="button" class="m3-btn-tonal-gold full-w" id="btn-hot-reload-zh">热重载汉化补丁 (F9)</button>
+            <div class="mob-upd-actions">
+              <button type="button" class="m3-btn-tonal-gold" id="btn-mob-apply-trainer" disabled>更新修改器</button>
+              <button type="button" class="m3-btn-tonal-gold" id="btn-mob-apply-zh" disabled>更新汉化包</button>
+            </div>
+            <button type="button" class="m3-btn-outlined full-w" id="btn-hot-reload-zh">热重载汉化补丁 (F9)</button>
             <div class="link-grid">
               <a class="m3-btn-outlined" id="link-github" target="_blank" rel="noopener noreferrer">GitHub</a>
               <a class="m3-btn-outlined" id="link-quark-trainer" target="_blank" rel="noopener noreferrer">夸克修改器</a>
@@ -812,6 +857,25 @@
             </div>
           </div>
         </article>
+
+        <dialog id="mob-dll-dialog" closedby="any" aria-labelledby="mob-dll-title">
+          <div class="mob-dll-inner">
+            <h2 id="mob-dll-title" class="mob-dll-title">更新核心文件 version.dll</h2>
+            <p id="mob-dll-desc" class="mob-dll-desc">本次汉化更新包含核心文件 version.dll，请先在电脑上关闭《恶意不息》，再点击「继续更新」。</p>
+            <div id="mob-dll-status" class="mob-dll-status">检测到游戏正在运行 (NoRestForTheWicked.exe)</div>
+            <div class="mob-upd-prog" id="mob-dll-prog" hidden>
+              <div class="mob-upd-prog-head">
+                <span id="mob-dll-prog-stage">正在更新...</span>
+                <span id="mob-dll-prog-pct">0%</span>
+              </div>
+              <div class="mob-upd-prog-track"><div class="mob-upd-prog-fill" id="mob-dll-prog-fill"></div></div>
+            </div>
+            <div class="mob-dll-actions">
+              <button type="button" class="m3-btn-outlined" id="btn-mob-dll-cancel" autofocus>取消</button>
+              <button type="button" class="m3-btn-tonal-gold" id="btn-mob-dll-continue" disabled>请先关闭游戏</button>
+            </div>
+          </div>
+        </dialog>
 
         <article class="m3-card attribution-card">
           <img class="attr-ornament" id="img-attr-ornament" alt="" aria-hidden="true">
@@ -1088,6 +1152,51 @@
       <button type="button" class="sheet-close-btn" id="btn-close-sheet-finley-spots" aria-label="Close">✕</button>
     </header>
     <div class="sheet-body sheet-scroll-list" id="finley-spots-list"></div>
+  </dialog>
+
+  <!-- ==================== STRICT VERSION MISMATCH GATE ==================== -->
+  <dialog id="dlg-version-mismatch" class="ver-mismatch-dialog" closedby="none" aria-labelledby="ver-mismatch-title" aria-describedby="ver-mismatch-desc">
+    <div class="ver-mismatch-inner">
+      <div class="ver-mismatch-badge-row">
+        <span class="ver-mismatch-pill" id="ver-mismatch-pill">版本不匹配</span>
+      </div>
+      <h1 class="ver-mismatch-title" id="ver-mismatch-title">版本不匹配 · 无法使用</h1>
+      <p class="ver-mismatch-desc" id="ver-mismatch-desc">手机端与电脑端修改器的版本号必须完全一致。请将版本较旧的一方升级后再使用。</p>
+
+      <div class="ver-compare-card">
+        <div class="ver-compare-row">
+          <div class="ver-compare-meta">
+            <span class="ver-compare-label" id="lbl-ver-mobile">手机端版本</span>
+            <span class="ver-compare-val" id="val-ver-mobile">--</span>
+          </div>
+          <span class="ver-status-chip" id="badge-ver-mobile">--</span>
+        </div>
+        <div class="ver-compare-row">
+          <div class="ver-compare-meta">
+            <span class="ver-compare-label" id="lbl-ver-trainer">修改器版本</span>
+            <span class="ver-compare-val" id="val-ver-trainer">--</span>
+          </div>
+          <span class="ver-status-chip" id="badge-ver-trainer">--</span>
+        </div>
+      </div>
+
+      <div class="ver-upgrade-box">
+        <div class="ver-upgrade-target" id="ver-upgrade-target">--</div>
+        <p class="ver-upgrade-steps" id="ver-upgrade-steps">--</p>
+      </div>
+
+      <div class="ver-links-row">
+        <a class="m3-btn-outlined grow" id="link-ver-quark" target="_blank" rel="noopener noreferrer">夸克网盘下载</a>
+        <a class="m3-btn-outlined grow" id="link-ver-github" target="_blank" rel="noopener noreferrer">GitHub 下载</a>
+      </div>
+
+      <div class="ver-actions-stack">
+        <button type="button" class="m3-btn-tonal-gold full-w" id="btn-ver-recheck" autofocus>升级完成后重新检测</button>
+        <button type="button" class="m3-btn-outlined full-w" id="btn-ver-reload" hidden>刷新页面清除缓存</button>
+        <button type="button" class="m3-btn-outlined full-w" id="btn-ver-back-hub" hidden>返回连接页</button>
+        <button type="button" class="m3-btn-outlined full-w" id="btn-ver-switch-host" hidden>切换服务器地址</button>
+      </div>
+    </div>
   </dialog>
 
   <script src="../shared/sfx.js"></script>

@@ -65,6 +65,7 @@ public:
             MapZoomIn,
             MapZoomOut,
             MapZoomReset,
+            MapFollow,
             MapArea,
             MapPin,
             InsetChip,
@@ -124,32 +125,87 @@ public:
         mapCacheValid_ = false;
     }
 
-    void SetBounds(const RECT& areaRc) noexcept { area_ = areaRc; }
+    void SetBounds(const RECT& areaRc) noexcept {
+        area_ = areaRc;
+        ClampMapPan();
+    }
     const RECT& GetMapCanvasRect() const noexcept { return mapCanvasRc_; }
     const RECT& GetOffersListRect() const noexcept { return offersListRc_; }
     void SelectFinleySpot(int32_t idx) noexcept { inspectedSpot_ = std::clamp(idx, -1, 6); }
     void SelectWhisperId(int32_t id) noexcept { selectedWhisperId_ = id; }
     void ResetMapView() noexcept {
+        followHero_ = false;
+        followSnapNext_ = false;
         targetZoom_ = 1.0f;
-        targetPanX_ = -0.02f;
-        targetPanY_ = 0.04f;
+        targetPanX_ = 0.0f;
+        targetPanY_ = 0.0f;
         ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
+    }
+
+    void UpdateHeroPose(const nrfw::LiveSnapshot& snap) noexcept {
+        const float x = snap.heroPosX;
+        const float z = snap.heroPosZ;
+        if (!snap.inWorld || !snap.heroPosValid || !std::isfinite(x) || !std::isfinite(z)) {
+            heroPoseValid_ = false;
+            heroHasYaw_ = false;
+            heroWorldRev_ = 0;
+            followAutoZoomPending_ = true;
+            return;
+        }
+
+        const float dx = x - heroSampleX_;
+        const float dz = z - heroSampleZ_;
+        const float moved = std::hypot(dx, dz);
+        const bool worldChanged = (heroWorldRev_ != snap.worldRevision);
+        const bool reset = !heroPoseValid_ || worldChanged || moved > 15.0f;
+        if (worldChanged) {
+            followAutoZoomPending_ = true;
+        }
+
+        heroPoseValid_ = true;
+        heroWorldRev_ = snap.worldRevision;
+        heroTargetX_ = x;
+        heroTargetZ_ = z;
+        if (reset) {
+            heroSmoothX_ = x;
+            heroSmoothZ_ = z;
+        }
+
+        // Match radar widget movement-inferred yaw fallback and ignore teleports.
+        const bool hadYaw = heroHasYaw_ && !reset;
+        const bool liveYaw = snap.heroYawValid && std::isfinite(snap.heroYaw);
+        const bool infer = !reset && moved > 0.22f;
+        if (reset || liveYaw || infer) {
+            heroSampleX_ = x;
+            heroSampleZ_ = z;
+        }
+        heroHasYaw_ = hadYaw || liveYaw || infer;
+        if (liveYaw) {
+            heroTargetYaw_ = snap.heroYaw;
+        } else if (infer) {
+            heroTargetYaw_ = std::atan2(dx, dz);
+        } else if (reset) {
+            heroTargetYaw_ = 0.0f;
+        }
+        if (!hadYaw) {
+            heroSmoothYaw_ = heroTargetYaw_;
+        }
     }
 
     void FocusWorldPoint(float wx, float wz, float zoom = 1.9f) noexcept {
         float u = 0.5f, v = 0.5f;
         nrfw::ProjectWorldToMapUv(wx, wz, u, v);
         if (!nrfw::IsMapUvOnSurface(u, v)) return;
-        targetZoom_ = std::clamp(zoom, 1.0f, 4.0f);
+        followHero_ = false;
+        followSnapNext_ = false;
+        targetZoom_ = std::clamp(zoom, 1.0f, 4.5f);
         targetPanX_ = 0.5f - u;
         targetPanY_ = 0.5f - v;
         ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
     }
 
     bool IsMapMotionActive() const noexcept {
-        return std::fabs(targetZoom_ - mapZoom_) > 0.001f ||
-               std::fabs(targetPanX_ - mapPanX_) > 0.0004f ||
-               std::fabs(targetPanY_ - mapPanY_) > 0.0004f;
+        return IsMapCameraMotionActive() || IsHeroPoseMoving() || IsFollowCameraPending();
     }
 
     bool IsOffersScrollActive() const noexcept {
@@ -161,12 +217,68 @@ public:
         outOffersDirty = false;
         dt = std::clamp(dt, 0.0005f, 0.05f);
 
-        if (IsMapMotionActive()) {
-            const float k = 1.0f - std::exp(-16.0f * dt);
-            mapZoom_ += (targetZoom_ - mapZoom_) * k;
-            mapPanX_ += (targetPanX_ - mapPanX_) * k;
-            mapPanY_ += (targetPanY_ - mapPanY_) * k;
-            if (!IsMapMotionActive()) {
+        // Smooth hero position & yaw (shortest-arc across +/- pi).
+        if (heroPoseValid_) {
+            const float posDist = std::hypot(heroTargetX_ - heroSmoothX_, heroTargetZ_ - heroSmoothZ_);
+            const float yawDelta = heroHasYaw_ ? std::remainder(heroTargetYaw_ - heroSmoothYaw_, kTwoPi) : 0.0f;
+            if (posDist > 0.02f || std::fabs(yawDelta) > 0.005f) {
+                const float kPose = 1.0f - std::exp(-16.0f * dt);
+                heroSmoothX_ += (heroTargetX_ - heroSmoothX_) * kPose;
+                heroSmoothZ_ += (heroTargetZ_ - heroSmoothZ_) * kPose;
+                if (heroHasYaw_) {
+                    heroSmoothYaw_ = std::remainder(heroSmoothYaw_ + yawDelta * kPose, kTwoPi);
+                }
+                if (std::hypot(heroTargetX_ - heroSmoothX_, heroTargetZ_ - heroSmoothZ_) <= 0.02f) {
+                    heroSmoothX_ = heroTargetX_;
+                    heroSmoothZ_ = heroTargetZ_;
+                }
+                if (!heroHasYaw_ || std::fabs(std::remainder(heroTargetYaw_ - heroSmoothYaw_, kTwoPi)) <= 0.005f) {
+                    heroSmoothYaw_ = heroTargetYaw_;
+                }
+                outMapDirty = true;
+            }
+        }
+
+        // Navigation-style camera follow with gentle forward lead and deadzone.
+        const bool followingActive = followHero_ && heroPoseValid_ && !draggingMap_;
+        if (followingActive) {
+            float hu = 0.0f, hv = 0.0f;
+            nrfw::ProjectWorldToMapUv(heroSmoothX_, heroSmoothZ_, hu, hv);
+            if (nrfw::IsMapUvOnSurface(hu, hv)) {
+                if (followAutoZoomPending_) {
+                    followAutoZoomPending_ = false;
+                    followSnapNext_ = true;
+                    if (targetZoom_ < 1.35f) {
+                        targetZoom_ = 1.8f;
+                    }
+                }
+                float desiredX = targetPanX_;
+                float desiredY = targetPanY_;
+                if (ComputeFollowTarget(desiredX, desiredY, targetZoom_)) {
+                    float viewW = 1.0f, viewH = 1.0f;
+                    GetMapViewDims(viewW, viewH);
+                    const float minDim = std::min(viewW, viewH);
+                    const float imgSz = ComputeBaseMapSize(viewW, viewH) * std::max(1.0f, targetZoom_);
+                    const float deadzone = 0.045f * minDim / imgSz;
+                    const float dist = std::hypot(desiredX - targetPanX_, desiredY - targetPanY_);
+                    if (followSnapNext_ || dist > deadzone) {
+                        targetPanX_ = desiredX;
+                        targetPanY_ = desiredY;
+                        followSnapNext_ = false;
+                    }
+                }
+            }
+        }
+
+        if (IsMapCameraMotionActive()) {
+            const float kZoom = 1.0f - std::exp(-16.0f * dt);
+            const float kPan = followingActive
+                ? (1.0f - std::exp(-4.8f * dt))
+                : kZoom;
+            mapZoom_ += (targetZoom_ - mapZoom_) * kZoom;
+            mapPanX_ += (targetPanX_ - mapPanX_) * kPan;
+            mapPanY_ += (targetPanY_ - mapPanY_) * kPan;
+            if (!IsMapCameraMotionActive()) {
                 mapZoom_ = targetZoom_;
                 mapPanX_ = targetPanX_;
                 mapPanY_ = targetPanY_;
@@ -194,10 +306,13 @@ public:
     bool OnMouseMove(int mx, int my, const nrfw::LiveSnapshot& snap, bool isEn) noexcept {
         bool dirty = false;
         if (draggingMap_) {
-            const int mw = std::max(1, static_cast<int>(mapCanvasRc_.right - mapCanvasRc_.left));
-            const int mh = std::max(1, static_cast<int>(mapCanvasRc_.bottom - mapCanvasRc_.top));
-            const float dx = static_cast<float>(mx - dragStartX_) / (static_cast<float>(mw) * mapZoom_);
-            const float dy = static_cast<float>(my - dragStartY_) / (static_cast<float>(mh) * mapZoom_);
+            followHero_ = false;
+            followSnapNext_ = false;
+            float viewW = 1.0f, viewH = 1.0f;
+            GetMapViewDims(viewW, viewH);
+            const float imgSz = ComputeBaseMapSize(viewW, viewH) * std::max(1.0f, mapZoom_);
+            const float dx = static_cast<float>(mx - dragStartX_) / imgSz;
+            const float dy = static_cast<float>(my - dragStartY_) / imgSz;
             mapPanX_ = dragStartPanX_ + dx;
             mapPanY_ = dragStartPanY_ + dy;
             ClampMapPan();
@@ -260,17 +375,23 @@ public:
         }
         if (PtInRect(&mapCanvasRc_, { mx, my })) {
             const float factor = (delta > 0) ? 1.24f : (1.0f / 1.24f);
-            const float newZoom = std::clamp(targetZoom_ * factor, 1.0f, 4.0f);
+            const float newZoom = std::clamp(targetZoom_ * factor, 1.0f, 4.5f);
             if (std::fabs(newZoom - targetZoom_) < 0.001f) return false;
-            // Zoom centered slightly toward mouse cursor
-            const float mw = std::max(1.0f, static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left));
-            const float mh = std::max(1.0f, static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top));
-            const float nx = (static_cast<float>(mx - mapCanvasRc_.left) / mw) - 0.5f;
-            const float ny = (static_cast<float>(my - mapCanvasRc_.top) / mh) - 0.5f;
-            const float ratio = 1.0f / targetZoom_ - 1.0f / newZoom;
-            targetPanX_ -= nx * ratio;
-            targetPanY_ -= ny * ratio;
+            if (!followHero_) {
+                // Zoom centered toward mouse cursor when panning freely.
+                float viewW = 1.0f, viewH = 1.0f;
+                GetMapViewDims(viewW, viewH);
+                const float baseSz = ComputeBaseMapSize(viewW, viewH);
+                const float mcx = static_cast<float>(mapCanvasRc_.left + mapCanvasRc_.right) * 0.5f;
+                const float mcy = static_cast<float>(mapCanvasRc_.top + mapCanvasRc_.bottom) * 0.5f;
+                const float ox = (static_cast<float>(mx) - mcx) / baseSz;
+                const float oy = (static_cast<float>(my) - mcy) / baseSz;
+                const float ratio = 1.0f / targetZoom_ - 1.0f / newZoom;
+                targetPanX_ -= ox * ratio;
+                targetPanY_ -= oy * ratio;
+            }
             targetZoom_ = newZoom;
+            followAutoZoomPending_ = false;
             ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
             return true;
         }
@@ -349,15 +470,30 @@ public:
                     showPlague_ = !showPlague_;
                     return ev;
                 case HitRect::MapZoomIn:
-                    targetZoom_ = std::clamp(targetZoom_ * 1.28f, 1.0f, 4.0f);
+                    targetZoom_ = std::clamp(targetZoom_ * 1.28f, 1.0f, 4.5f);
+                    followAutoZoomPending_ = false;
                     ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
                     return ev;
                 case HitRect::MapZoomOut:
-                    targetZoom_ = std::clamp(targetZoom_ / 1.28f, 1.0f, 4.0f);
+                    targetZoom_ = std::clamp(targetZoom_ / 1.28f, 1.0f, 4.5f);
+                    followAutoZoomPending_ = false;
                     ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
                     return ev;
                 case HitRect::MapZoomReset:
                     ResetMapView();
+                    return ev;
+                case HitRect::MapFollow:
+                    followHero_ = !followHero_;
+                    if (followHero_) {
+                        followAutoZoomPending_ = false;
+                        followSnapNext_ = true;
+                        if (targetZoom_ < 1.4f) {
+                            targetZoom_ = 1.8f;
+                            ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
+                        }
+                    } else {
+                        followSnapNext_ = false;
+                    }
                     return ev;
                 case HitRect::InsetChip: {
                     const bool isFinleyInset = (h.id < 0);
@@ -407,6 +543,8 @@ public:
                 }
             }
             draggingMap_ = true;
+            followHero_ = false;
+            followSnapNext_ = false;
             dragStartX_ = mx;
             dragStartY_ = my;
             dragStartPanX_ = mapPanX_;
@@ -433,6 +571,11 @@ public:
         timeSliderRc_ = {};
         leftHits_.clear();
         stripHits_.clear();
+        heroPoseValid_ = false;
+        heroHasYaw_ = false;
+        heroWorldRev_ = 0;
+        followAutoZoomPending_ = true;
+        followSnapNext_ = false;
     }
 
     bool IsDragging() const noexcept { return draggingMap_ || draggingTimeSlider_; }
@@ -513,14 +656,102 @@ private:
         }
     }
 
-    static void ClampPanForZoom(float& panX, float& panY, float zoom) noexcept {
-        const float maxPan = std::max(0.0f, 0.5f - 0.5f / (1.18f * std::max(1.0f, zoom)));
-        panX = std::clamp(panX, -maxPan, maxPan);
-        panY = std::clamp(panY, -maxPan, maxPan);
+    static constexpr float kTwoPi = 6.28318530718f;
+
+    void GetMapViewDims(float& viewW, float& viewH) const noexcept {
+        viewW = std::max(1.0f, static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left));
+        viewH = std::max(1.0f, static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top));
+    }
+
+    static float ComputeBaseMapSize(float viewW, float viewH) noexcept {
+        return std::max(std::max(1.0f, viewW), std::max(1.0f, viewH));
+    }
+
+    bool IsMapCameraMotionActive() const noexcept {
+        return std::fabs(targetZoom_ - mapZoom_) > 0.001f ||
+               std::fabs(targetPanX_ - mapPanX_) > 0.0004f ||
+               std::fabs(targetPanY_ - mapPanY_) > 0.0004f;
+    }
+
+    bool IsHeroPoseMoving() const noexcept {
+        if (!heroPoseValid_) return false;
+        const float posDist = std::hypot(heroTargetX_ - heroSmoothX_, heroTargetZ_ - heroSmoothZ_);
+        const float yawDiff = heroHasYaw_ ? std::fabs(std::remainder(heroTargetYaw_ - heroSmoothYaw_, kTwoPi)) : 0.0f;
+        return posDist > 0.02f || yawDiff > 0.005f;
+    }
+
+    bool ComputeFollowTarget(float& outPanX, float& outPanY, float zoom) const noexcept {
+        if (!followHero_ || !heroPoseValid_ || draggingMap_) return false;
+        float hu = 0.0f, hv = 0.0f;
+        nrfw::ProjectWorldToMapUv(heroSmoothX_, heroSmoothZ_, hu, hv);
+        if (!nrfw::IsMapUvOnSurface(hu, hv)) return false;
+
+        float viewW = 1.0f, viewH = 1.0f;
+        GetMapViewDims(viewW, viewH);
+        const float minDim = std::min(viewW, viewH);
+        const float imgSz = ComputeBaseMapSize(viewW, viewH) * std::max(1.0f, zoom);
+
+        float leadU = 0.0f, leadV = 0.0f;
+        if (heroHasYaw_) {
+            const float leadUv = 0.09f * minDim / imgSz;
+            leadU = std::sin(heroSmoothYaw_) * leadUv;
+            leadV = -std::cos(heroSmoothYaw_) * leadUv;
+        }
+        outPanX = 0.5f - (hu + leadU);
+        outPanY = 0.5f - (hv + leadV);
+        ClampPanForZoom(outPanX, outPanY, zoom);
+        return true;
+    }
+
+    bool IsFollowCameraPending() const noexcept {
+        if (!followHero_ || !heroPoseValid_ || draggingMap_) return false;
+        float desiredX = targetPanX_;
+        float desiredY = targetPanY_;
+        if (!ComputeFollowTarget(desiredX, desiredY, targetZoom_)) return false;
+        if (followAutoZoomPending_ || followSnapNext_) return true;
+        float viewW = 1.0f, viewH = 1.0f;
+        GetMapViewDims(viewW, viewH);
+        const float minDim = std::min(viewW, viewH);
+        const float imgSz = ComputeBaseMapSize(viewW, viewH) * std::max(1.0f, targetZoom_);
+        const float deadzone = 0.045f * minDim / imgSz;
+        return std::hypot(desiredX - targetPanX_, desiredY - targetPanY_) > deadzone;
+    }
+
+    void ClampPanForZoom(float& panX, float& panY, float zoom) const noexcept {
+        float viewW = 1.0f, viewH = 1.0f;
+        GetMapViewDims(viewW, viewH);
+        const float imgSz = ComputeBaseMapSize(viewW, viewH) * std::max(1.0f, zoom);
+        const float maxPanX = std::max(0.0f, (imgSz - viewW) * 0.5f / imgSz);
+        const float maxPanY = std::max(0.0f, (imgSz - viewH) * 0.5f / imgSz);
+        panX = std::clamp(panX, -maxPanX, maxPanX);
+        panY = std::clamp(panY, -maxPanY, maxPanY);
     }
 
     void ClampMapPan() noexcept {
         ClampPanForZoom(mapPanX_, mapPanY_, mapZoom_);
+    }
+
+    static void DrawPlayerArrow(HDC hdc, AssetLoader& assets, int cx, int cy, int half, float yaw) noexcept {
+        const float c = std::cos(yaw), s = std::sin(yaw);
+        const XFORM rot{ c, s, -s, c, static_cast<float>(cx), static_cast<float>(cy) };
+        const int saved = SaveDC(hdc);
+        const bool drawn = saved && SetGraphicsMode(hdc, GM_ADVANCED) && SetWorldTransform(hdc, &rot) &&
+            assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::MapPlayerArrow),
+                              { -half, -half, half, half }, 255, true, true);
+        if (saved) RestoreDC(hdc, saved);
+        if (drawn) return;
+
+        auto pt = [&](float x, float y) -> POINT {
+            return { cx + std::lround(half * (x * c - y * s)), cy + std::lround(half * (x * s + y * c)) };
+        };
+        const POINT arrow[] = { pt(0.0f, -1.0f), pt(0.72f, 0.72f), pt(0.0f, 0.34f), pt(-0.72f, 0.72f) };
+        const HGDIOBJ brush = SelectObject(hdc, GetStockObject(DC_BRUSH));
+        const HGDIOBJ pen = SelectObject(hdc, GetStockObject(BLACK_PEN));
+        const COLORREF color = SetDCBrushColor(hdc, RGB(248, 216, 78));
+        Polygon(hdc, arrow, 4);
+        SetDCBrushColor(hdc, color);
+        SelectObject(hdc, pen);
+        SelectObject(hdc, brush);
     }
 
     float ComputeTimeSliderValue(int mx) const noexcept {
@@ -531,11 +762,10 @@ private:
     void WorldToMapScreen(float wx, float wz, int& outX, int& outY) const noexcept {
         float u = 0.0f, v = 0.0f;
         nrfw::ProjectWorldToMapUv(wx, wz, u, v);
-        const float viewW = static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left);
-        const float viewH = static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top);
-        // Compute centered square image rect inside mapCanvasRc_ (must match PaintWorldMap baseSz!)
-        const float baseSz = std::min(viewW, viewH) * 1.18f;
-        const float imgSz = baseSz * mapZoom_;
+        float viewW = 1.0f, viewH = 1.0f;
+        GetMapViewDims(viewW, viewH);
+        // Compute cover-fit square image rect inside mapCanvasRc_ (must match PaintWorldMap!)
+        const float imgSz = ComputeBaseMapSize(viewW, viewH) * std::max(1.0f, mapZoom_);
         const float cx = static_cast<float>(mapCanvasRc_.left + mapCanvasRc_.right) * 0.5f;
         const float cy = static_cast<float>(mapCanvasRc_.top + mapCanvasRc_.bottom) * 0.5f;
         const float left = cx + (u - 0.5f + mapPanX_) * imgSz;
@@ -910,13 +1140,10 @@ private:
         const int hdrH = S(32);
         const int insetH = S(56);
         mapCanvasRc_ = { rc.left + S(6), rc.top + hdrH, rc.right - S(6), rc.bottom - insetH - S(6) };
+        ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
+        ClampMapPan();
 
-        // Map top toolbar: title + layer toggles + zoom buttons
-        DrawTextStyled(hdc, isEn ? L"ISOLA SACRA WORLD MAP" : L"圣地岛交互式世界地图",
-                       { rc.left + padX, rc.top + S(6), rc.left + S(210), rc.top + hdrH },
-                       fonts.section, kTextSection, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-        // Zoom controls (right-aligned)
+        // Zoom & layer controls (right-aligned)
         int rx = rc.right - padX;
         auto drawMiniBtn = [&](HitRect::Kind k, const wchar_t* lbl, int w, bool isLayer, bool active, COLORREF dotCol = 0) {
             RECT bRc = { rx - w, rc.top + S(6), rx, rc.top + hdrH - S(4) };
@@ -940,11 +1167,17 @@ private:
         drawMiniBtn(HitRect::MapZoomReset, isEn ? L"⟲" : L"重置", S(36), false, false);
         drawMiniBtn(HitRect::MapZoomOut,   L"−", S(24), false, false);
         drawMiniBtn(HitRect::MapZoomIn,    L"+", S(24), false, false);
+        drawMiniBtn(HitRect::MapFollow,    isEn ? L"Follow" : L"跟随", isEn ? S(56) : S(46), true, followHero_, kAccentGold);
 
         rx -= S(6);
         drawMiniBtn(HitRect::LayerPlague,   isEn ? L"Plague"   : L"瘟疫", isEn ? S(64) : S(50), true, showPlague_,   kAccentPlague);
         drawMiniBtn(HitRect::LayerFinley,   isEn ? L"Finley"   : L"芬利", isEn ? S(62) : S(50), true, showFinley_,   kAccentGold);
         drawMiniBtn(HitRect::LayerWhispers, isEn ? L"Whispers" : L"低语", isEn ? S(76) : S(50), true, showWhispers_, kAccentCyan);
+
+        // Map top toolbar title (clamped so it never overlaps buttons)
+        DrawTextStyled(hdc, isEn ? L"ISOLA SACRA WORLD MAP" : L"圣地岛交互式世界地图",
+                       { rc.left + padX, rc.top + S(6), std::max<LONG>(rc.left + padX, rx - S(6)), rc.top + hdrH },
+                       fonts.section, kTextSection, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         // Clip map rendering cleanly inside mapCanvasRc_
         int saved = SaveDC(hdc);
@@ -955,17 +1188,18 @@ private:
         // Seamless dark-ocean obsidian backing (matches MapIsolaSacra outer ocean with zero hard seam!)
         FillSolidRect(hdc, mapCanvasRc_, RGB(0x02, 0x03, 0x03));
 
-        // Render stitched 1024x1024 Isola Sacra ortho map centered tightly on the landmass (zero empty ocean bars!)
-        const float viewW = static_cast<float>(mapCanvasRc_.right - mapCanvasRc_.left);
-        const float viewH = static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top);
-        const float baseSz = std::min(viewW, viewH) * 1.18f;
-        const float imgSz = baseSz * mapZoom_;
+        // Render stitched 1024x1024 Isola Sacra ortho map using cover-fit (zero black borders on any aspect!)
+        float viewW = 1.0f, viewH = 1.0f;
+        GetMapViewDims(viewW, viewH);
+        const float imgSz = ComputeBaseMapSize(viewW, viewH) * std::max(1.0f, mapZoom_);
         const float mcx = static_cast<float>(mapCanvasRc_.left + mapCanvasRc_.right) * 0.5f;
         const float mcy = static_cast<float>(mapCanvasRc_.top + mapCanvasRc_.bottom) * 0.5f;
-        const int dstL = static_cast<int>(mcx + (-0.5f + mapPanX_) * imgSz + 0.5f);
-        const int dstT = static_cast<int>(mcy + (-0.5f + mapPanY_) * imgSz + 0.5f);
-        const int dstW = static_cast<int>(imgSz + 0.5f);
-        const int dstH = static_cast<int>(imgSz + 0.5f);
+        const int dstL = static_cast<int>(std::floor(mcx + (-0.5f + mapPanX_) * imgSz));
+        const int dstT = static_cast<int>(std::floor(mcy + (-0.5f + mapPanY_) * imgSz));
+        const int dstR = static_cast<int>(std::ceil(mcx + (0.5f + mapPanX_) * imgSz));
+        const int dstB = static_cast<int>(std::ceil(mcy + (0.5f + mapPanY_) * imgSz));
+        const int dstW = dstR - dstL;
+        const int dstH = dstB - dstT;
 
         if (assets.IsLoaded()) {
             const auto* mapSp = assets.GetSprite(nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::MapIsolaSacra), true);
@@ -974,7 +1208,7 @@ private:
                 const int mapH = std::max(1, static_cast<int>(mapCanvasRc_.bottom - mapCanvasRc_.top));
                 const int relL = dstL - mapCanvasRc_.left;
                 const int relT = dstT - mapCanvasRc_.top;
-                const bool interactiveMotion = draggingMap_ || IsMapMotionActive();
+                const bool interactiveMotion = draggingMap_ || IsMapCameraMotionActive();
 
                 if (!interactiveMotion) {
                     // Static or settled view: cache crisp HALFTONE-scaled map canvas so pulsing beacons do 1 fast BitBlt!
@@ -1210,17 +1444,22 @@ private:
             }
         }
 
-        // Live Hero marker
-        if (snap.heroPosValid) {
+        // Live Hero marker (official directional MapPlayerArrow + pulsing warm-gold halo)
+        if (heroPoseValid_ || snap.heroPosValid) {
+            const float hxWorld = heroPoseValid_ ? heroSmoothX_ : snap.heroPosX;
+            const float hzWorld = heroPoseValid_ ? heroSmoothZ_ : snap.heroPosZ;
+            const float hyaw = heroPoseValid_
+                ? (heroHasYaw_ ? heroSmoothYaw_ : 0.0f)
+                : ((snap.heroYawValid && std::isfinite(snap.heroYaw)) ? snap.heroYaw : 0.0f);
             float hu = 0.0f, hv = 0.0f;
-            nrfw::ProjectWorldToMapUv(snap.heroPosX, snap.heroPosZ, hu, hv);
+            nrfw::ProjectWorldToMapUv(hxWorld, hzWorld, hu, hv);
             if (nrfw::IsMapUvOnSurface(hu, hv)) {
                 int hx = 0, hy = 0;
-                WorldToMapScreen(snap.heroPosX, snap.heroPosZ, hx, hy);
-                const float hPulse = 0.5f + 0.5f * static_cast<float>(std::sin(animSeconds * 3.5));
-                DrawAlphaGlowDisc(hdc, hx, hy, static_cast<float>(S(10) + hPulse * S(4)), kTextPrimary, 78);
-                DrawCircle(hdc, hx, hy, S(5), RGB(0xFF, 0xFB, 0xF0), RGB(0x16, 0x13, 0x10));
-                DrawCircle(hdc, hx, hy, S(2), kAccentGold);
+                WorldToMapScreen(hxWorld, hzWorld, hx, hy);
+                const float hPulse = 0.5f + 0.5f * static_cast<float>(std::sin(animSeconds * 3.2));
+                DrawAlphaGlowDisc(hdc, hx, hy, static_cast<float>(S(11) + hPulse * S(4)), kAccentGold, 68);
+                DrawAlphaRing(hdc, hx, hy, static_cast<float>(S(8) + hPulse * S(2)), 1.2f, kAccentGoldHover, 110);
+                DrawPlayerArrow(hdc, assets, hx, hy, S(11), hyaw);
             }
         }
 
@@ -1544,14 +1783,30 @@ private:
     bool showPlague_ = true;
 
     float mapZoom_ = 1.0f;
-    float mapPanX_ = -0.02f;
-    float mapPanY_ = 0.04f;
+    float mapPanX_ = 0.0f;
+    float mapPanY_ = 0.0f;
     float targetZoom_ = 1.0f;
-    float targetPanX_ = -0.02f;
-    float targetPanY_ = 0.04f;
+    float targetPanX_ = 0.0f;
+    float targetPanY_ = 0.0f;
+    bool followHero_ = true;
+    bool followAutoZoomPending_ = true;
+    bool followSnapNext_ = false;
     bool draggingMap_ = false;
     int dragStartX_ = 0, dragStartY_ = 0;
     float dragStartPanX_ = 0.0f, dragStartPanY_ = 0.0f;
+
+    // Smooth hero pose for rotated direction arrow & nav follow camera
+    float heroSmoothX_ = 0.0f;
+    float heroSmoothZ_ = 0.0f;
+    float heroSmoothYaw_ = 0.0f;
+    float heroTargetX_ = 0.0f;
+    float heroTargetZ_ = 0.0f;
+    float heroTargetYaw_ = 0.0f;
+    float heroSampleX_ = 0.0f;
+    float heroSampleZ_ = 0.0f;
+    uint64_t heroWorldRev_ = 0;
+    bool heroPoseValid_ = false;
+    bool heroHasYaw_ = false;
 
     bool draggingTimeSlider_ = false;
     float hoverTimePreview_ = 0.0f;

@@ -9,7 +9,7 @@
 <resources>
     <string name="app_name">NRFW 伴侣</string>
     <string name="app_subtitle">Open Beta 局域网 / VPN 随行控制台 · mDNS Companion</string>
-    <string name="version_badge">v0.3.9</string>
+    <string name="version_badge">v0.4.0-dev</string>
 
     <string name="freeware_title">MoonKnight (Venompool888) · 100% 免费防倒卖</string>
     <string name="freeware_body">Original Author: MoonKnight (Venompool888 / venompool). 100% Freeware / Not For Sale. 若您在任何平台付费购买，请立即退款并举报倒卖者。</string>
@@ -56,4 +56,22 @@
     <string name="err_webview_body">无法与局域网或 VPN 电脑建立通信，请确认 PC 修改器仍处于开启状态且防火墙已放行。</string>
     <string name="qr_title">扫码配对 PC 修改器</string>
     <string name="qr_prompt">将电脑修改器「LAN 远程伴侣」中的二维码放入取景框\n自动支持 LAN / VPN 多地址优选</string>
+
+    <string name="badge_version_mismatch">版本不匹配</string>
+    <string name="badge_upgrade_mobile">需升级手机端</string>
+    <string name="badge_upgrade_trainer">需升级修改器</string>
+    <string name="version_mismatch_pill">版本强制校验未通过</string>
+    <string name="version_mismatch_title">版本不匹配 · 无法使用</string>
+    <string name="version_mismatch_desc">手机端与电脑端修改器的版本号必须完全一致，已拦截连接。请由版本较旧的一方进行升级后再使用。</string>
+    <string name="label_mobile_version">手机端当前版本</string>
+    <string name="label_trainer_version">修改器当前版本</string>
+    <string name="status_outdated_upgrade">版本较旧 · 必须升级</string>
+    <string name="status_newer_side">当前较新</string>
+    <string name="status_verify_version">需核对升级</string>
+    <string name="version_unknown">未知版本</string>
+    <string name="action_download_quark">夸克网盘下载</string>
+    <string name="action_download_github">GitHub 下载</string>
+    <string name="action_recheck_version">升级完成后重新检测</string>
+    <string name="toast_version_checking">正在核对修改器版本…</string>
+    <string name="toast_version_still_mismatch">版本仍不匹配，请先升级较旧一方</string>
 </resources>

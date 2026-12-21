@@ -33,6 +33,15 @@ inline constexpr int32_t kMaxCerimCoreCurrency = 99999; // Safe clamp (native At
 
 inline constexpr size_t kMaxItemAffixes = 6;
 inline constexpr size_t kMaxItemGems = 4;
+inline constexpr size_t kMaxLoadoutCores = 6;
+inline constexpr size_t kMaxLoadoutUtilityRunes = 8;
+inline constexpr size_t kMaxLoadoutClassTraits = 6;
+inline constexpr std::array<int32_t, 13> kLoadoutCoreEquipSlots = {
+    0, 1, 2, 3,       // Helm, Body, Pants, Gloves
+    5, 6, 7,          // LeftHand1..3
+    9, 10, 11,        // RightHand1..3
+    12, 13, 14        // Ring1..3
+};
 inline constexpr int32_t kMinItemLevel = 1;
 inline constexpr int32_t kMaxItemLevel = 40;
 inline constexpr int32_t kMaxAffixExalt = 3;
@@ -379,6 +388,8 @@ struct QolToggles {
     bool speedMultEnabled = false;  bool speedMultAvailable = false;
     float speedMultiplier = 1.0f;
     bool noFallDamage = false;      bool noFallDamageAvailable = false;
+    float parryWindowMultiplier = 1.0f;
+    bool parryWindowAvailable = false;
 };
 
 struct TransformItemRequest {
@@ -438,6 +449,29 @@ struct EditItemAffixesRequest {
     EditAffixSpec facet{};              // guid == 0 clears facet
 };
 
+struct LoadoutEquipmentSlot {
+    int32_t slot = -1;       // Quantum.EquipmentSlot (0..35)
+    bool empty = true;       // true = explicitly empty (unequip on apply)
+    ItemRefHandle itemRef{}; // Tier-1 exact match
+    int64_t itemGuid = 0;    // Tier-2/3 match key
+    uint8_t level = 0;       // Tier-2 match key
+    uint8_t rarity = 0;      // Tier-2 match key
+    uint64_t affixSig = 0;   // Tier-2 FNV-1a affix signature
+};
+
+struct LoadoutPreset {
+    int32_t schemaVersion = 1;
+    std::string id;
+    std::wstring name;
+    int32_t boundClassId = 0;
+    int32_t activeHandIndex = 0; // 0..2 (RightHand1..3)
+    bool includeTraits = true;
+    std::vector<LoadoutEquipmentSlot> equipment;
+    std::array<int64_t, kMaxLoadoutCores> cores{};
+    std::array<int64_t, kMaxLoadoutUtilityRunes> utilityRunes{};
+    std::array<int64_t, kMaxLoadoutClassTraits> classTraits{};
+};
+
 enum class AttachError : uint8_t {
     None = 0,
     ProcessNotFound = 1,
@@ -457,6 +491,7 @@ struct QolPatch {
     std::optional<bool> forceTornDrops, losslessFishing, rareOnlyFishing, instagib;
     std::optional<bool> weightless, speedMultEnabled, noFallDamage;
     std::optional<float> speedMultiplier;
+    std::optional<float> parryWindowMultiplier;
 };
 
 // F1 through F7 in UI order. Unspecified controls keep their current value.
@@ -588,6 +623,14 @@ struct LiveSnapshot {
     CombatTelemetry combat;
     QolToggles qol;
 
+    // P2: One-click Class / Equipment / Cores / Runes / Traits Loadout MVP
+    bool loadoutsAvailable = false;
+    bool inCombat = false;
+    int32_t activeHandIndex = 0;
+    std::array<int64_t, kMaxLoadoutCores> equippedCores{};
+    std::array<int64_t, kMaxLoadoutUtilityRunes> utilityRunes{};
+    std::array<int64_t, kMaxLoadoutClassTraits> classTraits{};
+
     // Monotonic action feedback for UI toast display
     uint64_t lastActionSeq = 0;
     bool lastActionSuccess = true;
@@ -646,6 +689,11 @@ public:
     // Returns the latest sequence number.
     uint64_t WaitForSnapshotSeq(uint64_t lastSeq, uint32_t timeoutMs) const noexcept;
 
+    // Thread-safe runtime diagnostic ring buffer & comprehensive UTF-8 report export
+    // (noexcept-safe internally; never throws C++ exceptions; omits PINs/secrets).
+    void AppendDiagnosticLog(const char* category, const char* level, std::wstring message);
+    std::string BuildDiagnosticReportUtf8(const std::string& extraContextUtf8 = "") const;
+
     // Pass the originating snapshot's worldRevision to all mutations. False
     // rejects stale or read-only submissions before queueing anything.
     // Real-time toggles (applied continuously on Verified + Predicted frames;
@@ -665,6 +713,7 @@ public:
     bool RequestSetLevel(uint64_t revision, int32_t level);
     bool RequestSetCerimCoreCurrency(uint64_t revision, int32_t amount);
     bool RequestAddCerimCoreCurrency(uint64_t revision, int32_t delta);
+    bool RequestUnlockAllCerimCores(uint64_t revision);
     bool RequestSetClassInsight(uint64_t revision, int32_t classId, int32_t currentPoints, bool setDiscovered = true);
     bool RequestAddClassInsight(uint64_t revision, int32_t classId, int32_t delta);
     bool RequestAddAllClassesInsight(uint64_t revision, int32_t delta);
@@ -722,6 +771,9 @@ public:
                              uint8_t targetLevel,
                              uint8_t targetRarity, uint8_t potentialGemSlots,
                              uint8_t fusionLinks, const std::vector<EditAffixSpec>& affixes);
+
+    // P2: One-click Loadout apply (solo local realm only, out-of-combat)
+    bool RequestApplyLoadout(uint64_t revision, const LoadoutPreset& preset);
 
 private:
     struct Impl;

@@ -28,6 +28,7 @@
 #include "finley_catalog.hpp"
 #include "i18n.hpp"
 #include "item_catalog.hpp"
+#include "loadout_store.hpp"
 #include "presets_store.hpp"
 #include "shortcut_catalog.hpp"
 #include "trainer_api.hpp"
@@ -187,6 +188,28 @@ void AppendJsonI64Str(std::string& out, int64_t v) {
         out.push_back('0');
     }
     out.push_back('"');
+}
+
+void AppendJsonU64Str(std::string& out, uint64_t v) {
+    char buf[32];
+    const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v);
+    out.push_back('"');
+    if (ec == std::errc{}) {
+        out.append(buf, ptr);
+    } else {
+        out.push_back('0');
+    }
+    out.push_back('"');
+}
+
+template <size_t N>
+void AppendGuidArrayJson(std::string& out, const std::array<int64_t, N>& arr) {
+    out.push_back('[');
+    for (size_t i = 0; i < N; ++i) {
+        if (i > 0) out.push_back(',');
+        AppendJsonI64Str(out, arr[i]);
+    }
+    out.push_back(']');
 }
 
 void AppendJsonI64(std::string& out, int64_t v) {
@@ -1147,10 +1170,46 @@ bool IsApiRoute(std::string_view path) noexcept {
     return path == "/api" || path.rfind("/api/", 0) == 0;
 }
 
+std::wstring Utf8ToWideLocal(std::string_view utf8) {
+    if (utf8.empty()) {
+        return {};
+    }
+    const int needed = MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) {
+        return {};
+    }
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    return out;
+}
+
+std::string NormalizeVersionAscii(std::string_view raw) {
+    std::string_view sv = TrimAscii(raw);
+    if (!sv.empty() && (sv.front() == 'v' || sv.front() == 'V')) {
+        sv.remove_prefix(1);
+        sv = TrimAscii(sv);
+    }
+    const size_t plusPos = sv.find('+');
+    if (plusPos != std::string_view::npos) {
+        sv = sv.substr(0, plusPos);
+        sv = TrimAscii(sv);
+    }
+    return std::string(sv);
+}
+
+bool StartsWithIgnoreCaseAscii(std::string_view text, std::string_view prefix) noexcept {
+    if (text.size() < prefix.size()) {
+        return false;
+    }
+    return IEqualsAscii(text.substr(0, prefix.size()), prefix);
+}
+
 void AppendCorsHeaders(std::string& hdr) {
     hdr += "Access-Control-Allow-Origin: *\r\n";
     hdr += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
-    hdr += "Access-Control-Allow-Headers: Content-Type, X-NRFW-Pin, Authorization\r\n";
+    hdr += "Access-Control-Allow-Headers: Content-Type, X-NRFW-Pin, Authorization, X-NRFW-Client-Version, X-NRFW-Client-Kind\r\n";
     hdr += "Access-Control-Allow-Private-Network: true\r\n";
 }
 
@@ -1622,6 +1681,8 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.qol.speedMultEnabled);
     out += ",\"noFallDamage\":";
     AppendJsonBool(out, snap.qol.noFallDamage);
+    out += ",\"parryWindowMultiplier\":";
+    AppendJsonFloatExact(out, snap.qol.parryWindowMultiplier);
     out += "}";
     out += ",\"freeUpgradesAvailable\":";
     AppendJsonBool(out, snap.freeUpgradesAvailable);
@@ -2021,8 +2082,26 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
         AppendJsonBool(out, q.noFallDamage);
         out += ",\"noFallDamageAvailable\":";
         AppendJsonBool(out, q.noFallDamageAvailable);
+        out += ",\"parryWindowMultiplier\":";
+        AppendJsonFloatExact(out, q.parryWindowMultiplier);
+        out += ",\"parryWindowAvailable\":";
+        AppendJsonBool(out, q.parryWindowAvailable);
         out.push_back('}');
     }
+
+    // P2: One-click Loadouts state (emitted on both full snapshot & vitals)
+    out += ",\"loadoutsAvailable\":";
+    AppendJsonBool(out, snap.loadoutsAvailable);
+    out += ",\"inCombat\":";
+    AppendJsonBool(out, snap.inCombat);
+    out += ",\"activeHandIndex\":";
+    AppendJsonI64(out, snap.activeHandIndex);
+    out += ",\"equippedCores\":";
+    AppendGuidArrayJson(out, snap.equippedCores);
+    out += ",\"utilityRunes\":";
+    AppendGuidArrayJson(out, snap.utilityRunes);
+    out += ",\"classTraits\":";
+    AppendGuidArrayJson(out, snap.classTraits);
 
     out += ",\"lastActionSeq\":";
     AppendJsonU64(out, snap.lastActionSeq);
@@ -2057,12 +2136,32 @@ void AppendChannelStatusJson(std::string& out, const ChannelUpdateStatus& c) {
     AppendJsonWide(out, c.externalLabel);
     out += ",\"githubUrl\":";
     AppendJsonWide(out, c.githubUrl);
+    out += ",\"packageName\":";
+    AppendJsonWide(out, c.packageName);
+    out += ",\"packageSizeBytes\":";
+    AppendJsonU64(out, c.packageSizeBytes);
+    out += ",\"packageSha256\":";
+    AppendJsonWide(out, c.packageSha256);
+    out += ",\"zhUpdateKind\":";
+    AppendJsonI64(out, static_cast<uint8_t>(c.zhUpdateKind));
     out += ",\"githubReachable\":";
     AppendJsonBool(out, c.githubReachable);
+    out += ",\"checkedViaFallback\":";
+    AppendJsonBool(out, c.checkedViaFallback);
+    out += ",\"directDownloadReady\":";
+    AppendJsonBool(out, c.directDownloadReady);
     out += ",\"updateAvailable\":";
     AppendJsonBool(out, c.updateAvailable);
     out += ",\"zhPatchDetected\":";
     AppendJsonBool(out, c.zhPatchDetected);
+    out += ",\"progressPercent\":";
+    AppendJsonI64(out, c.progressPercent);
+    out += ",\"progressStage\":";
+    AppendJsonWide(out, c.progressStage);
+    out += ",\"waitingForGameClose\":";
+    AppendJsonBool(out, c.waitingForGameClose);
+    out += ",\"selfUpdateRestartPending\":";
+    AppendJsonBool(out, c.selfUpdateRestartPending);
     out += ",\"statusSeq\":";
     AppendJsonU64(out, c.statusSeq);
     out += ",\"lastSuccess\":";
@@ -2074,16 +2173,31 @@ void AppendChannelStatusJson(std::string& out, const ChannelUpdateStatus& c) {
 
 std::string SerializeUpdaterStatus(const UpdaterSnapshot& us) {
     std::string out;
-    out.reserve(1024);
+    out.reserve(2048);
+    const char* srcStr = (us.config.updateSource == UpdateSourcePref::GitHub) ? "github"
+                       : (us.config.updateSource == UpdateSourcePref::Quark)  ? "quark" : "auto";
+    const char* routeStr = (us.effectiveRoute == NetworkRoute::DirectGitHub)   ? "github"
+                         : (us.effectiveRoute == NetworkRoute::DomesticQuark)  ? "quark"
+                         : (us.effectiveRoute == NetworkRoute::Offline)        ? "offline" : "unknown";
     out += "{\"ok\":true,\"detectedGameDir\":";
     AppendJsonWide(out, us.detectedGameDir);
     out += ",\"gameRunning\":";
     AppendJsonBool(out, us.gameRunning);
+    out += ",\"effectiveRoute\":\"";
+    out += routeStr;
+    out += "\",\"outboundOk\":";
+    AppendJsonBool(out, us.outboundOk);
+    out += ",\"isChinaRegion\":";
+    AppendJsonBool(out, us.isChinaRegion);
+    out += ",\"proxyDetected\":";
+    AppendJsonBool(out, us.proxyDetected);
     out += ",\"config\":{\"gameDirOverride\":";
     AppendJsonWide(out, us.config.gameDirOverride);
     out += ",\"language\":";
     AppendJsonWide(out, us.config.language);
-    out += "},\"trainer\":";
+    out += ",\"updateSource\":\"";
+    out += srcStr;
+    out += "\"},\"trainer\":";
     AppendChannelStatusJson(out, us.trainer);
     out += ",\"zhPatch\":";
     AppendChannelStatusJson(out, us.zhPatch);
@@ -2472,6 +2586,75 @@ std::string BuildPresetsListJson() {
     }
     out += "]}";
     return out;
+}
+
+template <size_t N>
+size_t CountNonZeroGuids(const std::array<int64_t, N>& arr) noexcept {
+    size_t n = 0;
+    for (int64_t v : arr) {
+        if (v != 0) ++n;
+    }
+    return n;
+}
+
+void AppendLoadoutPresetJson(std::string& out, const LoadoutPreset& p, int64_t updatedAtMs) {
+    size_t equipCount = 0;
+    for (const auto& eq : p.equipment) {
+        if (!eq.empty && eq.itemGuid != 0) {
+            ++equipCount;
+        }
+    }
+    out += "{\"schemaVersion\":";
+    AppendJsonI64(out, p.schemaVersion > 0 ? p.schemaVersion : 1);
+    out += ",\"id\":";
+    AppendJsonEscaped(out, p.id);
+    out += ",\"name\":";
+    AppendJsonWide(out, p.name);
+    out += ",\"boundClassId\":";
+    AppendJsonI64(out, p.boundClassId);
+    out += ",\"activeHandIndex\":";
+    AppendJsonI64(out, std::clamp(p.activeHandIndex, 0, 2));
+    out += ",\"includeTraits\":";
+    AppendJsonBool(out, p.includeTraits);
+    out += ",\"equipmentCount\":";
+    AppendJsonU64(out, equipCount);
+    out += ",\"coreCount\":";
+    AppendJsonU64(out, CountNonZeroGuids(p.cores));
+    out += ",\"runeCount\":";
+    AppendJsonU64(out, CountNonZeroGuids(p.utilityRunes));
+    out += ",\"traitCount\":";
+    AppendJsonU64(out, CountNonZeroGuids(p.classTraits));
+    out += ",\"updatedAt\":";
+    AppendJsonI64(out, updatedAtMs);
+    out += ",\"equipment\":[";
+    for (size_t i = 0; i < p.equipment.size(); ++i) {
+        const auto& eq = p.equipment[i];
+        if (i > 0) out.push_back(',');
+        out += "{\"slot\":";
+        AppendJsonI64(out, eq.slot);
+        out += ",\"empty\":";
+        AppendJsonBool(out, eq.empty);
+        out += ",\"itemRef\":{\"index\":";
+        AppendJsonI64(out, eq.itemRef.index);
+        out += ",\"version\":";
+        AppendJsonI64(out, eq.itemRef.version);
+        out += "},\"itemGuid\":";
+        AppendJsonI64Str(out, eq.itemGuid);
+        out += ",\"level\":";
+        AppendJsonI64(out, eq.level);
+        out += ",\"rarity\":";
+        AppendJsonI64(out, eq.rarity);
+        out += ",\"affixSig\":";
+        AppendJsonU64Str(out, eq.affixSig);
+        out.push_back('}');
+    }
+    out += "],\"cores\":";
+    AppendGuidArrayJson(out, p.cores);
+    out += ",\"utilityRunes\":";
+    AppendGuidArrayJson(out, p.utilityRunes);
+    out += ",\"classTraits\":";
+    AppendGuidArrayJson(out, p.classTraits);
+    out.push_back('}');
 }
 
 // ============================================================================
@@ -2870,6 +3053,49 @@ struct RemoteServer::Impl {
     std::once_flag whispersOnce;
     std::string whispersJson;
 
+    mutable std::mutex loadoutsMu;
+    std::wstring loadoutsPath; // Empty = default GetLoadoutsFilePath()
+    std::unordered_map<std::string, int64_t> loadoutUpdatedAtMs;
+
+    static int64_t CurrentEpochMs() noexcept {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    }
+
+    void SetLoadoutsPath(std::wstring path) {
+        std::lock_guard<std::mutex> lock(loadoutsMu);
+        loadoutsPath = std::move(path);
+        loadoutUpdatedAtMs.clear();
+    }
+
+    void AppendLoadoutsArrayJsonLocked(std::string& out, const std::vector<LoadoutPreset>& list) const {
+        out.push_back('[');
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (i > 0) out.push_back(',');
+            int64_t updated = 0;
+            const auto it = loadoutUpdatedAtMs.find(list[i].id);
+            if (it != loadoutUpdatedAtMs.end()) {
+                updated = it->second;
+            }
+            AppendLoadoutPresetJson(out, list[i], updated);
+        }
+        out.push_back(']');
+    }
+
+    std::string BuildLoadoutsListJson() const {
+        std::lock_guard<std::mutex> lock(loadoutsMu);
+        const std::vector<LoadoutPreset> list = LoadLoadouts(loadoutsPath);
+        std::string out;
+        out.reserve(list.size() * 768u + 64u);
+        out += "{\"ok\":true,\"count\":";
+        AppendJsonU64(out, list.size());
+        out += ",\"loadouts\":";
+        AppendLoadoutsArrayJsonLocked(out, list);
+        out.push_back('}');
+        return out;
+    }
+
     Impl(TrainerEngine* e, UpdateManager* u) : engine(e), updater(u) {
         hostName = GetComputerNameUtf8();
         mdnsSafeHost = MakeSafeDnsHost(hostName);
@@ -2897,6 +3123,87 @@ struct RemoteServer::Impl {
     void SetPinValue(const std::string& p) {
         std::lock_guard<std::mutex> lock(stateMu);
         pin = p;
+    }
+
+    static bool IsAndroidCompanionOrigin(const HttpRequest& req) noexcept {
+        constexpr std::string_view kOrigin = "https://nrfw.local";
+        const std::string_view origin = TrimAscii(req.GetHeader("origin"));
+        if (StartsWithIgnoreCaseAscii(origin, kOrigin)) {
+            if (origin.size() == kOrigin.size() || origin[kOrigin.size()] == '/' || origin[kOrigin.size()] == ':') {
+                return true;
+            }
+        }
+        const std::string_view referer = TrimAscii(req.GetHeader("referer"));
+        if (StartsWithIgnoreCaseAscii(referer, kOrigin)) {
+            if (referer.size() == kOrigin.size() || referer[kOrigin.size()] == '/' || referer[kOrigin.size()] == ':') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool CheckClientVersion(const HttpRequest& req, std::string& outErrorJson) const {
+        std::string rawClientVer(TrimAscii(req.GetHeader("x-nrfw-client-version")));
+        if (rawClientVer.empty()) {
+            rawClientVer = std::string(TrimAscii(GetQueryParam(req.query, "clientVersion")));
+        }
+        std::string clientKind(TrimAscii(req.GetHeader("x-nrfw-client-kind")));
+        if (clientKind.empty()) {
+            clientKind = std::string(TrimAscii(GetQueryParam(req.query, "clientKind")));
+        }
+        const bool hasClientVer = !rawClientVer.empty();
+        const bool isMobileClient = IsAndroidCompanionOrigin(req) ||
+            IEqualsAscii(clientKind, "android-companion") ||
+            IEqualsAscii(clientKind, "mobile-web");
+        if (!hasClientVer && !isMobileClient) {
+            return true;
+        }
+        const std::string normClient = NormalizeVersionAscii(rawClientVer);
+        const std::string normServer = NormalizeVersionAscii(WidePtrToUtf8(kTrainerVersion));
+        if (!normClient.empty() && IEqualsAscii(normClient, normServer)) {
+            return true;
+        }
+        const char* outdatedSide = "unknown";
+        if (normClient.empty()) {
+            outdatedSide = "mobile";
+        } else {
+            const int cmp = UpdateManager::CompareSemVer(
+                Utf8ToWideLocal(normClient), Utf8ToWideLocal(normServer));
+            if (cmp < 0) outdatedSide = "mobile";
+            else if (cmp > 0) outdatedSide = "trainer";
+            else outdatedSide = "unknown";
+        }
+        const bool en = englishUi.load(std::memory_order_relaxed);
+        std::string msg;
+        if (std::strcmp(outdatedSide, "mobile") == 0 && normClient.empty()) {
+            msg = en
+                ? "Mobile companion is outdated for PC trainer (v" + normServer + "). Upgrade the mobile app to v" + normServer + "."
+                : "手机伴侣版本过旧，与 PC 修改器 (v" + normServer + ") 不匹配，无法使用。请升级手机端 APK 至 v" + normServer + "。";
+        } else if (std::strcmp(outdatedSide, "mobile") == 0) {
+            msg = en
+                ? "Version mismatch: mobile (v" + normClient + ") is older than trainer (v" + normServer + "). Upgrade mobile to v" + normServer + "."
+                : "版本不匹配：手机端 (v" + normClient + ") 低于修改器 (v" + normServer + ")，无法使用。请升级手机端至 v" + normServer + "。";
+        } else if (std::strcmp(outdatedSide, "trainer") == 0) {
+            msg = en
+                ? "Version mismatch: trainer (v" + normServer + ") is older than mobile (v" + normClient + "). Upgrade the PC trainer to v" + normClient + "."
+                : "版本不匹配：修改器 (v" + normServer + ") 低于手机端 (v" + normClient + ")，无法使用。请升级电脑端修改器至 v" + normClient + "。";
+        } else {
+            msg = en
+                ? "Version mismatch (mobile: " + normClient + " / trainer: v" + normServer + "). Update both sides to the same latest version."
+                : "版本不匹配（手机端: " + normClient + " / 修改器: v" + normServer + "），请将两端更新至相同最新版。";
+        }
+        outErrorJson.clear();
+        outErrorJson.reserve(320);
+        outErrorJson += "{\"ok\":false,\"error\":\"version_mismatch\",\"clientVersion\":";
+        AppendJsonEscaped(outErrorJson, normClient);
+        outErrorJson += ",\"serverVersion\":";
+        AppendJsonEscaped(outErrorJson, normServer);
+        outErrorJson += ",\"outdatedSide\":";
+        AppendJsonEscaped(outErrorJson, outdatedSide);
+        outErrorJson += ",\"message\":";
+        AppendJsonEscaped(outErrorJson, msg);
+        outErrorJson.push_back('}');
+        return false;
     }
 
     bool CheckRequestPin(const HttpRequest& req) const {
@@ -3160,11 +3467,17 @@ struct RemoteServer::Impl {
                 snap.classInsights != candidate.classInsights || snap.hasRecipeProgress != candidate.hasRecipeProgress ||
                 snap.learnedRecipeCount != candidate.learnedRecipeCount || snap.playerCount != candidate.playerCount ||
                 snap.rosterPending != candidate.rosterPending || snap.gold != candidate.gold ||
-                snap.crucibleCurrency != candidate.crucibleCurrency;
+                snap.crucibleCurrency != candidate.crucibleCurrency ||
+                snap.activeHandIndex != candidate.activeHandIndex ||
+                snap.equippedCores != candidate.equippedCores ||
+                snap.utilityRunes != candidate.utilityRunes ||
+                snap.classTraits != candidate.classTraits;
             const bool capabilityChanged = snap.inWorld != candidate.inWorld ||
                 snap.writeAllowed != candidate.writeAllowed ||
                 snap.realmWriteAllowed != candidate.realmWriteAllowed ||
-                snap.shortcutBridgeReady != candidate.shortcutBridgeReady;
+                snap.shortcutBridgeReady != candidate.shortcutBridgeReady ||
+                snap.loadoutsAvailable != candidate.loadoutsAvailable ||
+                snap.inCombat != candidate.inCombat;
             const bool fullSnapshotNeeded = progressChanged || capabilityChanged ||
                 candidate.bagRevision != lastBagRev || candidate.shortcutsRevision != lastShortRev ||
                 candidate.shortcutsScanSeq != lastShortScanSeq ||
@@ -3280,7 +3593,7 @@ struct RemoteServer::Impl {
             lookup = "pc/index.html";
         } else if (req.path == "/mobile/") {
             lookup = "mobile/index.html";
-        } else {
+        } else if (!req.path.empty() && req.path.front() == '/') {
             lookup = req.path.substr(1);
         }
 
@@ -3312,11 +3625,9 @@ struct RemoteServer::Impl {
             return;
         }
 
-        const bool isHtml = (std::strstr(view.contentType, "text/html") != nullptr);
         const bool isAudio = (std::strstr(view.contentType, "audio/") != nullptr);
-        const char* cacheHdr = isHtml ? "Cache-Control: no-cache\r\n"
-                                      : (isAudio ? "Cache-Control: public, max-age=86400\r\n"
-                                                 : "Cache-Control: public, max-age=300\r\n");
+        const char* cacheHdr = isAudio ? "Cache-Control: public, max-age=86400\r\n"
+                                       : "Cache-Control: no-cache\r\n";
         SendHttpResponse(s, 200, "OK", view.contentType,
                          reinterpret_cast<const char*>(view.data), view.size, isAudio, cacheHdr);
     }
@@ -3333,6 +3644,10 @@ struct RemoteServer::Impl {
         }
 
         const std::string_view prefix = "/api/assets/";
+        if (req.path.size() < prefix.size() || std::string_view(req.path).substr(0, prefix.size()) != prefix) {
+            SendJsonError(s, 404, "Not Found", "asset_not_found");
+            return;
+        }
         std::string_view rest = std::string_view(req.path).substr(prefix.size());
         if (rest.size() <= 4 || rest.substr(rest.size() - 4) != ".png") {
             SendJsonError(s, 404, "Not Found", "asset_not_found");
@@ -3357,6 +3672,10 @@ struct RemoteServer::Impl {
 
     void HandleApiAssetByName(SOCKET s, const HttpRequest& req) {
         const std::string_view prefix = "/api/asset/";
+        if (req.path.size() < prefix.size() || std::string_view(req.path).substr(0, prefix.size()) != prefix) {
+            SendJsonError(s, 404, "Not Found", "asset_not_found");
+            return;
+        }
         std::string_view name = std::string_view(req.path).substr(prefix.size());
         if (name.size() > 4 && IEqualsAscii(name.substr(name.size() - 4), ".png")) {
             name.remove_suffix(4);
@@ -3419,6 +3738,7 @@ struct RemoteServer::Impl {
         out += "],\"mdnsService\":";
         AppendJsonEscaped(out, kMdnsServiceType);
         out += ",\"discoveryMode\":\"mdns\"";
+        out += ",\"requireVersionMatch\":true";
         out += ",\"pinRequired\":";
         AppendJsonBool(out, pinRequired);
         out += ",\"pinValid\":";
@@ -3429,7 +3749,14 @@ struct RemoteServer::Impl {
         AppendJsonEscaped(out, device);
         out += ",\"demoMode\":";
         AppendJsonBool(out, demoMode);
-        out += ",\"capabilities\":{\"freeUpgradesAvailable\":";
+        out += ",\"capabilities\":";
+        AppendCapabilitiesObjectJson(out, snap);
+        out.push_back('}');
+        SendJson(s, 200, "OK", out);
+    }
+
+    static void AppendCapabilitiesObjectJson(std::string& out, const LiveSnapshot& snap) {
+        out += "{\"freeUpgradesAvailable\":";
         AppendJsonBool(out, snap.freeUpgradesAvailable);
         out += ",\"finleyCanRestock\":";
         AppendJsonBool(out, snap.finley.canRestock);
@@ -3449,6 +3776,11 @@ struct RemoteServer::Impl {
         AppendJsonBool(out, snap.realmTime.writable);
         out += ",\"weatherWritable\":";
         AppendJsonBool(out, snap.weather.writable);
+        out += ",\"loadoutsAvailable\":";
+        AppendJsonBool(out, snap.loadoutsAvailable);
+        out += ",\"loadouts\":";
+        AppendJsonBool(out, snap.loadoutsAvailable);
+        out += ",\"diagnosticsLog\":true";
         out += ",\"spriteCount\":";
         AppendJsonU64(out, static_cast<size_t>(UiSprite::Count));
         out += ",\"qol\":{\"infinitePoise\":";
@@ -3473,8 +3805,84 @@ struct RemoteServer::Impl {
         AppendJsonBool(out, snap.qol.speedMultAvailable);
         out += ",\"noFallDamage\":";
         AppendJsonBool(out, snap.qol.noFallDamageAvailable);
-        out += "}}}";
+        out += ",\"parryWindow\":";
+        AppendJsonBool(out, snap.qol.parryWindowAvailable);
+        out += "}}";
+    }
+
+    void HandleApiCapabilities(SOCKET s) {
+        const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
+        std::string out;
+        out.reserve(512);
+        out += "{\"ok\":true,\"demoMode\":";
+        AppendJsonBool(out, engine ? engine->IsDemoMode() : snap.demoMode);
+        out += ",\"loadouts\":";
+        AppendJsonBool(out, snap.loadoutsAvailable);
+        out += ",\"diagnosticsLog\":true";
+        out += ",\"capabilities\":";
+        AppendCapabilitiesObjectJson(out, snap);
+        out.push_back('}');
         SendJson(s, 200, "OK", out);
+    }
+
+    void HandleApiDiagnosticsLog(SOCKET s) {
+        if (!engine) {
+            SendJsonError(s, 503, "Service Unavailable", "engine_unavailable");
+            return;
+        }
+        std::string extra;
+        extra.reserve(320);
+        extra += "LAN.running: ";
+        extra += running.load(std::memory_order_acquire) ? "yes" : "no";
+        extra += "\r\nLAN.port: " + std::to_string(port.load(std::memory_order_acquire));
+        extra += "\r\nLAN.pinEnabled: ";
+        extra += GetPinCopy().empty() ? "no" : "yes";
+        extra += "\r\nLAN.activeClients: " + std::to_string(activeClients.load(std::memory_order_acquire));
+        extra += "\r\n";
+        if (updater) {
+            const UpdaterSnapshot us = updater->GetSnapshot();
+            const char* srcStr = (us.config.updateSource == UpdateSourcePref::GitHub) ? "github"
+                               : (us.config.updateSource == UpdateSourcePref::Quark)  ? "quark" : "auto";
+            const char* routeStr = (us.effectiveRoute == NetworkRoute::DirectGitHub)   ? "github"
+                                 : (us.effectiveRoute == NetworkRoute::DomesticQuark)  ? "quark"
+                                 : (us.effectiveRoute == NetworkRoute::Offline)        ? "offline" : "unknown";
+            const std::wstring gameDir = !us.config.gameDirOverride.empty()
+                ? us.config.gameDirOverride : us.detectedGameDir;
+            extra += "GameDir: ";
+            extra += gameDir.empty() ? std::string("(none)") : WideToUtf8(gameDir);
+            extra += "\r\nUpdater.source: ";
+            extra += srcStr;
+            extra += "\r\nUpdater.route: ";
+            extra += routeStr;
+            extra += "\r\nUpdater.gameRunning: ";
+            extra += us.gameRunning ? "yes" : "no";
+            extra += "\r\nUpdater.trainerPhase: " + std::to_string(static_cast<unsigned>(us.trainer.phase));
+            if (!us.trainer.remoteVersion.empty()) {
+                extra += " remote=" + WideToUtf8(us.trainer.remoteVersion);
+            }
+            extra += "\r\nUpdater.zhPhase: " + std::to_string(static_cast<unsigned>(us.zhPatch.phase));
+            if (!us.zhPatch.localVersion.empty()) {
+                extra += " local=" + WideToUtf8(us.zhPatch.localVersion);
+            }
+            if (!us.zhPatch.remoteVersion.empty()) {
+                extra += " remote=" + WideToUtf8(us.zhPatch.remoteVersion);
+            }
+            extra += "\r\n";
+        }
+        const std::string report = engine->BuildDiagnosticReportUtf8(extra);
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        char hdr[320]{};
+        std::snprintf(
+            hdr, sizeof(hdr),
+            "Content-Disposition: attachment; filename=\"nrfw_diag_%04u%02u%02u_%02u%02u%02u.log\"\r\n"
+            "Access-Control-Expose-Headers: Content-Disposition\r\n"
+            "Cache-Control: no-store\r\n"
+            "X-Content-Type-Options: nosniff\r\n",
+            static_cast<unsigned>(st.wYear), static_cast<unsigned>(st.wMonth), static_cast<unsigned>(st.wDay),
+            static_cast<unsigned>(st.wHour), static_cast<unsigned>(st.wMinute), static_cast<unsigned>(st.wSecond));
+        SendHttpResponse(s, 200, "OK", "text/plain; charset=utf-8",
+                         report.data(), report.size(), true, hdr);
     }
 
     static bool ParseQolField(const std::string& key, const JsonValue& value, QolPatch& patch) {
@@ -3483,6 +3891,15 @@ struct RemoteServer::Impl {
             if (patch.speedMultiplier || (value.type != JsonValue::Type::Number && value.type != JsonValue::Type::String) ||
                 !ParseDoubleToken(value.strVal, speed)) return false;
             patch.speedMultiplier = static_cast<float>(std::clamp(speed, 1.0, 2.5));
+            return true;
+        }
+        if (key == "parryWindowMultiplier") {
+            double mult = 1.0;
+            if (patch.parryWindowMultiplier || (value.type != JsonValue::Type::Number && value.type != JsonValue::Type::String) ||
+                !ParseDoubleToken(value.strVal, mult)) return false;
+            float clamped = static_cast<float>(std::clamp(mult, 1.0, 3.0));
+            if (clamped < 1.005f) clamped = 1.0f;
+            patch.parryWindowMultiplier = clamped;
             return true;
         }
         if (value.type != JsonValue::Type::Bool) return false;
@@ -3504,12 +3921,23 @@ struct RemoteServer::Impl {
     }
 
     void HandleApiPost(SOCKET s, const HttpRequest& req) {
+        std::string versionErrJson;
+        if (!CheckClientVersion(req, versionErrJson)) {
+            SendJson(s, 426, "Upgrade Required", versionErrJson);
+            return;
+        }
         if (!engine &&
             req.path != "/api/updater/check" &&
+            req.path != "/api/updater/source" &&
+            req.path != "/api/updater/apply-trainer" &&
+            req.path != "/api/updater/apply-zh" &&
+            req.path != "/api/updater/cancel-zh" &&
+            req.path != "/api/updater/game-dir" &&
             req.path != "/api/zh-patch/hot-reload" &&
             req.path != "/api/lang" &&
             req.path != "/api/presets/save" &&
-            req.path != "/api/presets/delete") {
+            req.path != "/api/presets/delete" &&
+            req.path != "/api/loadouts/delete") {
             SendJsonError(s, 503, "Service Unavailable", "engine_unavailable");
             return;
         }
@@ -3527,7 +3955,14 @@ struct RemoteServer::Impl {
         uint64_t revision = 0;
         const bool editsGame = path != "/api/inventory/refresh" && path != "/api/shortcuts/scan" &&
             path != "/api/shortcuts/refresh" && path != "/api/whispers/refresh" &&
-            path != "/api/presets/save" && path != "/api/presets/delete" && path != "/api/updater/check" &&
+            path != "/api/presets/save" && path != "/api/presets/delete" &&
+            path != "/api/loadouts/save" && path != "/api/loadouts/delete" &&
+            path != "/api/updater/check" &&
+            path != "/api/updater/source" &&
+            path != "/api/updater/apply-trainer" &&
+            path != "/api/updater/apply-zh" &&
+            path != "/api/updater/cancel-zh" &&
+            path != "/api/updater/game-dir" &&
             path != "/api/zh-patch/hot-reload" && path != "/api/lang";
         if (editsGame) {
             const LiveSnapshot snap = engine->GetSnapshot();
@@ -3536,16 +3971,36 @@ struct RemoteServer::Impl {
                 return;
             }
             if (!snap.realmWriteAllowed && (path.starts_with("/api/world/") || path.starts_with("/api/finley/") ||
-                path.starts_with("/api/whispers/") || path == "/api/qol" || path == "/api/shortcuts/trigger" || path == "/api/shortcuts/close" ||
+                path.starts_with("/api/whispers/") || path == "/api/qol" || path == "/api/shortcuts/trigger" ||
+                path == "/api/shortcuts/close" || path == "/api/loadouts/apply" ||
                 (path == "/api/toggles" && root.Find("freeUpgrades")))) {
                 SendJsonError(s, 409, "Conflict", englishUi.load() ? "Solo realm only" : "此操作会影响王国，仅限单人");
                 return;
             }
             revision = snap.worldRevision;
             int64_t origin = 0;
+            bool revisionOk = false;
+            if (path == "/api/loadouts/apply") {
+                const bool hasWorldRev = root.Find("worldRevision") != nullptr;
+                const bool hasRev = root.Find("revision") != nullptr;
+                if (hasWorldRev || hasRev) {
+                    revisionOk = true;
+                    if (hasWorldRev) {
+                        revisionOk = revisionOk && TryGetInt64(root, "worldRevision", origin) &&
+                            origin > 0 && static_cast<uint64_t>(origin) == revision;
+                    }
+                    if (hasRev) {
+                        int64_t revVal = 0;
+                        revisionOk = revisionOk && TryGetInt64(root, "revision", revVal) &&
+                            revVal > 0 && static_cast<uint64_t>(revVal) == revision;
+                    }
+                }
+            } else {
+                revisionOk = TryGetInt64(root, "worldRevision", origin) &&
+                    origin > 0 && static_cast<uint64_t>(origin) == revision;
+            }
             // A delayed request without a revision cannot be attributed to a character.
-            if (!TryGetInt64(root, "worldRevision", origin) ||
-                origin <= 0 || static_cast<uint64_t>(origin) != revision) {
+            if (!revisionOk) {
                 SendJsonError(s, 409, "Conflict", englishUi.load()
                     ? "Session changed or companion outdated. Refresh or update the companion."
                     : "会话已变化或伴侣版本过旧，请刷新页面或更新伴侣");
@@ -3617,8 +4072,11 @@ struct RemoteServer::Impl {
         if (path == "/api/cerim-core") {
             int32_t amount = 0;
             int32_t delta = 0;
+            bool unlockAll = false;
             bool ok = false;
-            if (TryGetInt32(root, "amount", amount)) {
+            if (TryGetBool(root, "unlockAll", unlockAll) && unlockAll) {
+                ok = engine->RequestUnlockAllCerimCores(revision);
+            } else if (TryGetInt32(root, "amount", amount)) {
                 amount = std::clamp(amount, 0, kMaxCerimCoreCurrency);
                 ok = engine->RequestSetCerimCoreCurrency(revision, amount);
             } else if (TryGetInt32(root, "delta", delta)) {
@@ -3629,6 +4087,12 @@ struct RemoteServer::Impl {
                 return;
             }
             if (ok) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/action/unlock-all-cores") {
+            if (engine->RequestUnlockAllCerimCores(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }
@@ -4000,6 +4464,68 @@ struct RemoteServer::Impl {
             }
             if (started) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "check_in_flight");
+            return;
+        }
+
+        if (path == "/api/updater/source") {
+            if (!updater) {
+                SendJsonError(s, 503, "Service Unavailable", "updater_unavailable");
+                return;
+            }
+            std::string src = "auto";
+            TryGetString(root, "source", src);
+            UpdateSourcePref pref = UpdateSourcePref::Auto;
+            if (src == "github") pref = UpdateSourcePref::GitHub;
+            else if (src == "quark") pref = UpdateSourcePref::Quark;
+            updater->SetUpdateSourcePref(pref);
+            SendJson(s, 200, "OK", SerializeUpdaterStatus(updater->GetSnapshot()));
+            return;
+        }
+
+        if (path == "/api/updater/apply-trainer") {
+            if (!updater) {
+                SendJsonError(s, 503, "Service Unavailable", "updater_unavailable");
+                return;
+            }
+            if (updater->StartTrainerSelfUpdateAsync()) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "update_in_flight");
+            return;
+        }
+
+        if (path == "/api/updater/apply-zh") {
+            if (!updater) {
+                SendJsonError(s, 503, "Service Unavailable", "updater_unavailable");
+                return;
+            }
+            bool allowWait = true;
+            if (const JsonValue* aw = root.Find("allowWait"); aw && aw->type == JsonValue::Type::Bool) {
+                allowWait = aw->boolVal;
+            }
+            if (updater->StartZhPatchUpdateAsync(allowWait)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "update_in_flight");
+            return;
+        }
+
+        if (path == "/api/updater/cancel-zh") {
+            if (!updater) {
+                SendJsonError(s, 503, "Service Unavailable", "updater_unavailable");
+                return;
+            }
+            updater->CancelZhPatchWaiting();
+            SendJsonOk(s);
+            return;
+        }
+
+        if (path == "/api/updater/game-dir") {
+            if (!updater) {
+                SendJsonError(s, 503, "Service Unavailable", "updater_unavailable");
+                return;
+            }
+            std::string dir;
+            TryGetString(root, "gameDir", dir);
+            const bool saved = updater->SetGameDirOverride(detail_loadouts::Utf8ToWide(dir));
+            if (saved) SendJson(s, 200, "OK", SerializeUpdaterStatus(updater->GetSnapshot()));
+            else SendJsonError(s, 500, "Internal Server Error", "save_failed");
             return;
         }
 
@@ -4475,6 +5001,188 @@ struct RemoteServer::Impl {
             return;
         }
 
+        // ---- P2: Build Loadouts (One-Click Class / Gear / Cores / Runes / Traits) ----
+        if (path == "/api/loadouts/save") {
+            const LiveSnapshot snap = engine->GetSnapshot();
+            if (!snap.inWorld) {
+                SendJsonError(s, 409, "Conflict", "not_in_world");
+                return;
+            }
+            std::string rawName;
+            if (!TryGetString(root, "name", rawName)) {
+                SendJsonError(s, 400, "Bad Request", "missing_loadout_name");
+                return;
+            }
+            const std::string_view trimmedName = TrimAscii(rawName);
+            if (trimmedName.empty()) {
+                SendJsonError(s, 400, "Bad Request", "missing_loadout_name");
+                return;
+            }
+            std::string cleanId;
+            if (const JsonValue* idVal = root.Find("id")) {
+                if (idVal->type != JsonValue::Type::Null) {
+                    if (idVal->type != JsonValue::Type::String) {
+                        SendJsonError(s, 400, "Bad Request", "invalid_loadout_id");
+                        return;
+                    }
+                    const std::string_view trimmedId = TrimAscii(idVal->strVal);
+                    if (!trimmedId.empty()) {
+                        cleanId = detail_loadouts::SanitizeId(trimmedId);
+                        if (cleanId.empty() || cleanId != trimmedId) {
+                            SendJsonError(s, 400, "Bad Request", "invalid_loadout_id");
+                            return;
+                        }
+                    }
+                }
+            }
+            bool includeTraits = true;
+            if (const JsonValue* traitsVal = root.Find("includeTraits")) {
+                if (traitsVal->type != JsonValue::Type::Bool) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_include_traits");
+                    return;
+                }
+                includeTraits = traitsVal->boolVal;
+            }
+
+            const std::wstring wideName = detail_loadouts::Utf8ToWide(trimmedName);
+            const LoadoutPreset preset = CaptureLoadoutFromSnapshot(snap, wideName, cleanId, includeTraits);
+
+            std::string savedId;
+            std::string out;
+            {
+                std::lock_guard<std::mutex> lock(loadoutsMu);
+                if (!SaveLoadout(preset, &savedId, loadoutsPath)) {
+                    SendJsonError(s, 500, "Internal Server Error", "loadout_save_failed");
+                    return;
+                }
+                loadoutUpdatedAtMs[savedId] = CurrentEpochMs();
+                const std::vector<LoadoutPreset> list = LoadLoadouts(loadoutsPath);
+                const std::string msg = englishUi.load(std::memory_order_relaxed)
+                    ? ("Saved loadout \"" + std::string(trimmedName) + "\"")
+                    : ("\xE5\xB7\xB2\xE4\xBF\x9D\xE5\xAD\x98\xE9\x85\x8D\xE8\xA3\x85\xE3\x80\x8C" +
+                       std::string(trimmedName) + "\xE3\x80\x8D");
+                out.reserve(list.size() * 768u + 160u);
+                out += "{\"ok\":true,\"id\":";
+                AppendJsonEscaped(out, savedId);
+                out += ",\"message\":";
+                AppendJsonEscaped(out, msg);
+                out += ",\"loadouts\":";
+                AppendLoadoutsArrayJsonLocked(out, list);
+                out.push_back('}');
+            }
+            SendJson(s, 200, "OK", out);
+            return;
+        }
+
+        if (path == "/api/loadouts/apply") {
+            std::string rawId;
+            if (!TryGetString(root, "id", rawId)) {
+                SendJsonError(s, 400, "Bad Request", "missing_loadout_id");
+                return;
+            }
+            const std::string_view trimmedId = TrimAscii(rawId);
+            if (trimmedId.empty()) {
+                SendJsonError(s, 400, "Bad Request", "missing_loadout_id");
+                return;
+            }
+            const std::string cleanId = detail_loadouts::SanitizeId(trimmedId);
+            if (cleanId.empty() || cleanId != trimmedId) {
+                SendJsonError(s, 400, "Bad Request", "invalid_loadout_id");
+                return;
+            }
+
+            LoadoutPreset found{};
+            bool exists = false;
+            {
+                std::lock_guard<std::mutex> lock(loadoutsMu);
+                const std::vector<LoadoutPreset> list = LoadLoadouts(loadoutsPath);
+                for (const auto& item : list) {
+                    if (item.id == cleanId) {
+                        found = item;
+                        exists = true;
+                        break;
+                    }
+                }
+            }
+            if (!exists) {
+                SendJsonError(s, 404, "Not Found", "loadout_not_found");
+                return;
+            }
+
+            const LiveSnapshot snap = engine->GetSnapshot();
+            if (!snap.inWorld) {
+                SendJsonError(s, 409, "Conflict", "not_in_world");
+                return;
+            }
+            if (!snap.loadoutsAvailable) {
+                SendJsonError(s, 409, "Conflict", "loadouts_unavailable");
+                return;
+            }
+            if (snap.inCombat) {
+                SendJsonError(s, 409, "Conflict", "in_combat");
+                return;
+            }
+            if (!engine->RequestApplyLoadout(revision, found)) {
+                SendJsonError(s, 409, "Conflict", "request_rejected");
+                return;
+            }
+
+            const std::string nameUtf8 = WideToUtf8(found.name);
+            const std::string msg = englishUi.load(std::memory_order_relaxed)
+                ? ("Loadout swap requested: \"" + nameUtf8 + "\"")
+                : ("\xE5\xB7\xB2\xE6\x8F\x90\xE4\xBA\xA4\xE9\x85\x8D\xE8\xA3\x85\xE5\x88\x87\xE6\x8D\xA2\xE3\x80\x8C" +
+                   nameUtf8 + "\xE3\x80\x8D");
+            std::string out = "{\"ok\":true,\"id\":";
+            AppendJsonEscaped(out, found.id);
+            out += ",\"message\":";
+            AppendJsonEscaped(out, msg);
+            out.push_back('}');
+            SendJson(s, 200, "OK", out);
+            return;
+        }
+
+        if (path == "/api/loadouts/delete") {
+            std::string rawId;
+            if (!TryGetString(root, "id", rawId)) {
+                SendJsonError(s, 400, "Bad Request", "missing_loadout_id");
+                return;
+            }
+            const std::string_view trimmedId = TrimAscii(rawId);
+            if (trimmedId.empty()) {
+                SendJsonError(s, 400, "Bad Request", "missing_loadout_id");
+                return;
+            }
+            const std::string cleanId = detail_loadouts::SanitizeId(trimmedId);
+            if (cleanId.empty() || cleanId != trimmedId) {
+                SendJsonError(s, 400, "Bad Request", "invalid_loadout_id");
+                return;
+            }
+
+            std::string out;
+            {
+                std::lock_guard<std::mutex> lock(loadoutsMu);
+                if (!DeleteLoadout(cleanId, loadoutsPath)) {
+                    SendJsonError(s, 404, "Not Found", "loadout_not_found");
+                    return;
+                }
+                loadoutUpdatedAtMs.erase(cleanId);
+                const std::vector<LoadoutPreset> list = LoadLoadouts(loadoutsPath);
+                const std::string msg = englishUi.load(std::memory_order_relaxed)
+                    ? "Loadout deleted"
+                    : "\xE5\xB7\xB2\xE5\x88\xA0\xE9\x99\xA4\xE9\x85\x8D\xE8\xA3\x85";
+                out.reserve(list.size() * 768u + 160u);
+                out += "{\"ok\":true,\"id\":";
+                AppendJsonEscaped(out, cleanId);
+                out += ",\"message\":";
+                AppendJsonEscaped(out, msg);
+                out += ",\"loadouts\":";
+                AppendLoadoutsArrayJsonLocked(out, list);
+                out.push_back('}');
+            }
+            SendJson(s, 200, "OK", out);
+            return;
+        }
+
         SendJsonError(s, 404, "Not Found", "route_not_found");
     }
 
@@ -4485,6 +5193,7 @@ struct RemoteServer::Impl {
         HttpRequest req;
         int errStatus = 400;
         const char* errReason = "Bad Request";
+        std::string versionErrJson;
         if (!ReadHttpRequest(s, req, errStatus, errReason)) {
             if (!stop.load(std::memory_order_relaxed)) {
                 SendJsonError(s, errStatus, errReason,
@@ -4496,6 +5205,8 @@ struct RemoteServer::Impl {
             AppendCorsHeaders(hdr);
             hdr += "\r\n";
             SendAll(s, hdr);
+        } else if (!IsPublicRoute(req.method, req.path) && !CheckClientVersion(req, versionErrJson)) {
+            SendJson(s, 426, "Upgrade Required", versionErrJson);
         } else if (!IsPublicRoute(req.method, req.path) && !CheckRequestPin(req)) {
             SendJsonError(s, 401, "Unauthorized", "pin_required");
         } else if (req.method == "GET" && req.path == "/") {
@@ -4539,10 +5250,16 @@ struct RemoteServer::Impl {
                              "Cache-Control: public, max-age=3600\r\n");
         } else if (req.method == "GET" && req.path == "/api/presets") {
             SendJson(s, 200, "OK", BuildPresetsListJson());
+        } else if (req.method == "GET" && req.path == "/api/loadouts") {
+            SendJson(s, 200, "OK", BuildLoadoutsListJson());
+        } else if (req.method == "GET" && req.path == "/api/capabilities") {
+            HandleApiCapabilities(s);
         } else if (req.method == "GET" && req.path == "/api/snapshot") {
             const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
             const std::string json = SerializeSnapshot(snap, true);
             SendJson(s, 200, "OK", json);
+        } else if (req.method == "GET" && req.path == "/api/diagnostics/log") {
+            HandleApiDiagnosticsLog(s);
         } else if (req.method == "GET" && req.path == "/api/shortcuts") {
             const LiveSnapshot snap = engine ? engine->GetSnapshot() : LiveSnapshot{};
             const std::string json = SerializeShortcutsOnly(snap);

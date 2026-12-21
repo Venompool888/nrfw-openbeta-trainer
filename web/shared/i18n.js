@@ -277,6 +277,11 @@ export function soundToggleToast(enabled) {
     : t('已关闭界面音效', 'UI sound effects muted');
 }
 
+export const exportLog = Object.freeze(['导出诊断日志', 'Export Log']);
+export const exportLogOk = Object.freeze(['诊断日志已导出', 'Diagnostic log exported']);
+export const exportLogCopied = Object.freeze(['诊断日志已复制到剪贴板', 'Diagnostic log copied to clipboard']);
+export const exportLogFail = Object.freeze(['导出诊断日志失败', 'Failed to export diagnostic log']);
+
 // ============================================================================
 // v0.4.0 Shared Constants & Helpers (Finley / Isola Sacra / QoL / World / Time)
 // ============================================================================
@@ -399,22 +404,6 @@ export const QOL_TOGGLE_DEFS = Object.freeze([
     hintEn: 'Bypass level & attribute equip checks',
   }),
   Object.freeze({
-    key: 'ignoreTraitReqs',
-    availKey: 'ignoreTraitReqsAvailable',
-    labelZh: '无视特质要求',
-    labelEn: 'Ignore Trait Reqs',
-    hintZh: '忽略武器/护甲特质激活门槛',
-    hintEn: 'Bypass trait unlock requirements',
-  }),
-  Object.freeze({
-    key: 'keepItemsOnDeath',
-    availKey: 'keepItemsOnDeathAvailable',
-    labelZh: '死亡不掉落',
-    labelEn: 'Keep Items on Death',
-    hintZh: '死亡时保留背包与战利品',
-    hintEn: 'Prevent losing items on death',
-  }),
-  Object.freeze({
     key: 'forceTornDrops',
     availKey: 'forceTornDropsAvailable',
     labelZh: '必掉撕裂材料',
@@ -474,4 +463,90 @@ export function finleyStateLabel(state) {
     case 3: return { zh: '在场 · 可交互', en: 'Active · Present', cls: 'badge-green' };
     default: return { zh: '状态未知', en: 'Unknown', cls: 'badge-muted' };
   }
+}
+
+// ============================================================================
+// Loadouts (Build Presets & One-Click Swap) Helpers
+// ============================================================================
+
+export function countNonZeroGuids(list) {
+  if (!Array.isArray(list)) return 0;
+  let count = 0;
+  for (const raw of list) {
+    if (raw === undefined || raw === null) continue;
+    const s = String(raw).trim();
+    if (s !== '' && s !== '0') count++;
+  }
+  return count;
+}
+
+export function loadoutHandLabel(index) {
+  const idx = Number(index);
+  if (!Number.isInteger(idx) || idx < 0 || idx > 2) return t('主手 —', 'Hand —');
+  return t(`主手 #${idx + 1}`, `Hand #${idx + 1}`);
+}
+
+export function loadoutCountsLabel(lo) {
+  const eq = Number(lo?.equipmentCount) || 0;
+  const core = Number(lo?.coreCount) || 0;
+  const rune = Number(lo?.runeCount) || 0;
+  const trait = Number(lo?.traitCount) || 0;
+  return t(
+    `装备 ${eq} · 核心 ${core} · 符文 ${rune} · 特质 ${trait}`,
+    `Gear ${eq} · Cores ${core} · Runes ${rune} · Traits ${trait}`
+  );
+}
+
+export function loadoutSwapState(snap, isSolo) {
+  if (!snap?.inWorld) {
+    return {
+      canSwap: false,
+      badgeCls: 'badge-muted',
+      badgeText: t('未入世界', 'Not In World'),
+      reason: t('进入游戏世界后可使用配装切换', 'Enter the game world to swap loadouts'),
+    };
+  }
+  if (!isSolo) {
+    return {
+      canSwap: false,
+      badgeCls: 'badge-amber',
+      badgeText: t('仅限单人王国', 'Solo Realm Only'),
+      reason: t('配装一键切换仅限单人本地王国（仍可查看与保存）', 'One-click swap requires a solo local realm (viewing & saving still available)'),
+    };
+  }
+  if (!snap.loadoutsAvailable) {
+    return {
+      canSwap: false,
+      badgeCls: 'badge-muted',
+      badgeText: t('未就绪', 'Unavailable'),
+      reason: t('配装切换未就绪（等待 SimBridge 或新版修改器）', 'Loadout swap not ready (waiting for SimBridge or updated trainer)'),
+    };
+  }
+  if (snap.inCombat) {
+    return {
+      canSwap: false,
+      badgeCls: 'badge-red',
+      badgeText: t('战斗中', 'In Combat'),
+      reason: t('战斗中不可切换配装，请脱战后再试（仍可保存当前配装）', 'Cannot swap loadouts in combat — leave combat first (saving still works)'),
+    };
+  }
+  return {
+    canSwap: true,
+    badgeCls: 'badge-green',
+    badgeText: t('可一键切换', 'Ready'),
+    reason: '',
+  };
+}
+
+export function formatLoadoutUpdatedAt(raw) {
+  if (!raw) return '';
+  const d = typeof raw === 'number'
+    ? new Date(raw > 1e12 ? raw : raw * 1000)
+    : new Date(String(raw));
+  if (Number.isNaN(d.getTime())) return '';
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${mi}`;
 }

@@ -16,8 +16,8 @@
 202 RCDATA "web_assets.pak"
 
 1 VERSIONINFO
-FILEVERSION     0,3,9,0
-PRODUCTVERSION  0,3,9,0
+FILEVERSION     0,4,0,0
+PRODUCTVERSION  0,4,0,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          0x40004L
@@ -31,13 +31,13 @@ BEGIN
             VALUE "Comments",         "100% FREEWARE - NOT FOR SALE. Author: MoonKnight (Venompool888). Non-commercial sharing/forks allowed only if 100% free with attribution kept; monetization, resale, or stripping attribution is strictly prohibited. https://github.com/Venompool888/nrfw-openbeta-trainer"
             VALUE "CompanyName",      "MoonKnight (Venompool888)"
             VALUE "FileDescription",  "NRFW Open Beta Trainer [100% FREE / NOT FOR SALE] by MoonKnight (Venompool888)"
-            VALUE "FileVersion",      "0.3.9"
+            VALUE "FileVersion",      "0.4.0-dev"
             VALUE "InternalName",     "MoonKnight_Venompool888_NRFW_OpenBeta_Trainer"
             VALUE "LegalCopyright",   "Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved. Freeware - Not For Sale."
             VALUE "LegalTrademarks",  "MoonKnight / Venompool888"
-            VALUE "OriginalFilename", "NRFW_OpenBeta_Trainer_v0.3.9.exe"
+            VALUE "OriginalFilename", "NRFW_OpenBeta_Trainer_v0.4.0-dev.exe"
             VALUE "ProductName",      "NRFW Open Beta Trainer by MoonKnight (Venompool888)"
-            VALUE "ProductVersion",   "0.3.9"
+            VALUE "ProductVersion",   "0.4.0-dev"
         END
     END
     BLOCK "VarFileInfo"

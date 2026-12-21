@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { TrainerApiClient, itemTarget } from '../web/shared/api.js';
+import { normalizeVersion, compareSemVer, evaluateVersionCompatibility } from '../web/shared/version.js';
 
 const api = new TrainerApiClient({ pin: '' });
 const sent = [];
@@ -93,6 +94,101 @@ controlled[2].resolve({ ok: true, toggleRevision: 6 });
 await third;
 assert.equal(controlled.length, 3);
 
+// Strict version compatibility & outdated-side detection tests.
+assert.equal(normalizeVersion('v0.4.0-dev+abc123+dirty'), '0.4.0-dev');
+assert.equal(compareSemVer('0.3.9', '0.3.10'), -1);
+assert.equal(compareSemVer('0.3.10', '0.4.0-dev'), -1);
+assert.equal(compareSemVer('0.4.0-dev', '0.4.0-beta.1'), 1); // ASCII 'd' > 'b' in SemVer 2.0
+assert.equal(compareSemVer('0.4.0-beta.1', '0.4.0-beta.2'), -1);
+assert.equal(compareSemVer('0.4.0-dev', '0.4.0'), -1);
+assert.equal(compareSemVer('0.4.0-dev+a1b2c3', '0.4.0-dev'), 0);
+assert.deepEqual(evaluateVersionCompatibility('0.4.0-dev+abc123+dirty', '0.4.0-dev'), {
+  compatible: true, mobileVersion: '0.4.0-dev', trainerVersion: '0.4.0-dev',
+  outdatedSide: 'none', targetVersion: '0.4.0-dev',
+});
+assert.deepEqual(evaluateVersionCompatibility('0.3.9', '0.4.0-dev'), {
+  compatible: false, mobileVersion: '0.3.9', trainerVersion: '0.4.0-dev',
+  outdatedSide: 'mobile', targetVersion: '0.4.0-dev',
+});
+assert.deepEqual(evaluateVersionCompatibility('0.4.0-dev', '0.3.9'), {
+  compatible: false, mobileVersion: '0.4.0-dev', trainerVersion: '0.3.9',
+  outdatedSide: 'trainer', targetVersion: '0.4.0-dev',
+});
+assert.equal(evaluateVersionCompatibility('0.4.0-dev', '').outdatedSide, 'trainer');
+assert.equal(evaluateVersionCompatibility('', '0.4.0-dev').outdatedSide, 'mobile');
+
+{
+  const realFetch = globalThis.fetch;
+  try {
+    const calls = [];
+    let mockInfoVersion = '0.3.9';
+    let mockStatus = 200;
+    let mockBody = null;
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({ url, headers: init.headers || {} });
+      const status = mockStatus;
+      const payload = mockBody !== null ? mockBody : { version: mockInfoVersion, ok: status === 200 };
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        text: async () => JSON.stringify(payload),
+      };
+    };
+
+    const verClient = new TrainerApiClient({
+      apiBase: 'http://127.0.0.1:27588',
+      pin: '',
+      clientVersion: '0.4.0-dev+sha123',
+      clientKind: 'android-companion',
+      enforceVersionMatch: true,
+    });
+    const mismatchEvents = [];
+    verClient.on('version-mismatch', (m) => mismatchEvents.push(m));
+
+    // /api/info MUST omit custom version headers for CORS compatibility with older PC trainers.
+    await assert.rejects(verClient.getInfo(), (err) =>
+      err.versionMismatch === true && err.status === 426 && err.mismatch.outdatedSide === 'trainer');
+    assert.equal(calls[0].headers['X-NRFW-Client-Version'], undefined);
+    assert.equal(calls[0].headers['X-NRFW-Client-Kind'], undefined);
+    assert.equal(verClient.connectionState, 'version-mismatch');
+    assert.equal(mismatchEvents.at(-1).outdatedSide, 'trainer');
+    // Blocked even for NON_GAME_ACTIONS.
+    await assert.rejects(verClient._postAction('/api/lang', { lang: 'en' }), { status: 426 });
+    assert.equal(calls.length, 1);
+
+    // Newer server -> outdatedSide is mobile.
+    verClient.clearVersionMismatch();
+    mockInfoVersion = '0.4.1';
+    await assert.rejects(verClient.getInfo(), (err) =>
+      err.versionMismatch === true && err.mismatch.outdatedSide === 'mobile');
+
+    // Matching server -> passes and sends version headers on subsequent requests.
+    verClient.clearVersionMismatch();
+    mockInfoVersion = '0.4.0-dev';
+    await verClient.getInfo();
+    assert.equal(verClient._infoVerified, true);
+    assert.equal(verClient._versionBlocked, false);
+    await verClient._fetchJson('/api/snapshot');
+    assert.equal(calls.at(-1).headers['X-NRFW-Client-Version'], '0.4.0-dev');
+    assert.equal(calls.at(-1).headers['X-NRFW-Client-Kind'], 'android-companion');
+
+    // Runtime snapshot mismatch trips version-mismatch immediately and drops snapshot.
+    verClient._handleSnapshot({ version: '0.3.9', worldRevision: 99, writeAllowed: true });
+    assert.equal(verClient._versionBlocked, true);
+    assert.equal(verClient.lastSnapshot, null);
+    await assert.rejects(verClient.setLevel(10), { status: 426 });
+
+    // Server HTTP 426 response also trips version-mismatch.
+    verClient.clearVersionMismatch();
+    mockStatus = 426;
+    mockBody = { ok: false, error: 'version_mismatch', clientVersion: '0.4.0-dev', serverVersion: '0.5.0', outdatedSide: 'mobile' };
+    await assert.rejects(verClient._fetchJson('/api/snapshot'), (err) =>
+      err.versionMismatch === true && err.mismatch.outdatedSide === 'mobile');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
 // Check the files actually shipped to desktop and Android.
 const read = (name) => fs.readFileSync(new URL('../' + name, import.meta.url));
 const pack = read('src/web_assets.pak');
@@ -107,7 +203,7 @@ for (let i = 0; i < pack.readUInt32LE(8); i++) {
   entries.set(slice(0).toString(), slice(8));
 }
 const normalize = b => b.toString().replace(/\r\n/g, '\n');
-for (const name of ['pc/pc.js', 'mobile/mobile.js', 'shared/api.js']) {
+for (const name of ['pc/pc.js', 'mobile/mobile.js', 'mobile/index.html', 'mobile/mobile.css', 'shared/api.js', 'shared/version.js']) {
   const src = normalize(read('web/' + name));
   assert.ok(normalize(entries.get(name)) === src, 'Stale embedded file ' + name);
   if (!name.startsWith('pc/')) {

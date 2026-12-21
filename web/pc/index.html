@@ -134,10 +134,9 @@
                   <span class="vital-label vital-hp"><img class="vital-glyph" data-sprite="IconVitalHealth" alt="" aria-hidden="true" /><span data-i18n="hp">生命 HP</span></span>
                   <span id="valHp" class="vital-num mono">0 / 0</span>
                 </div>
-                <div class="painterly-bar bar-hp" id="barHpWrap">
-                  <div class="bar-back"></div>
+                <div class="vital-bar bar-hp" id="barHpWrap">
                   <div class="bar-ghost" id="barHpGhost"></div>
-                  <div class="bar-fill-clip" id="barHpClip"><div class="bar-fill"></div></div>
+                  <div class="bar-fill" id="barHpFill"></div>
                 </div>
               </div>
               <div class="vital-row">
@@ -145,10 +144,9 @@
                   <span class="vital-label vital-stamina"><img class="vital-glyph" data-sprite="IconVitalStamina" alt="" aria-hidden="true" /><span data-i18n="stamina">体力 Stamina</span></span>
                   <span id="valStamina" class="vital-num mono">0 / 0</span>
                 </div>
-                <div class="painterly-bar bar-stamina" id="barStaminaWrap">
-                  <div class="bar-back"></div>
+                <div class="vital-bar bar-stamina" id="barStaminaWrap">
                   <div class="bar-ghost" id="barStaminaGhost"></div>
-                  <div class="bar-fill-clip" id="barStaminaClip"><div class="bar-fill"></div></div>
+                  <div class="bar-fill" id="barStaminaFill"></div>
                 </div>
               </div>
               <div class="vital-row">
@@ -156,10 +154,9 @@
                   <span class="vital-label vital-focus"><img class="vital-glyph" data-sprite="IconVitalFocus" alt="" aria-hidden="true" /><span data-i18n="focus">专注 Focus</span></span>
                   <span id="valFocus" class="vital-num mono">0 / 0</span>
                 </div>
-                <div class="painterly-bar bar-focus" id="barFocusWrap">
-                  <div class="bar-back"></div>
+                <div class="vital-bar bar-focus" id="barFocusWrap">
                   <div class="bar-ghost" id="barFocusGhost"></div>
-                  <div class="bar-fill-clip" id="barFocusClip"><div class="bar-fill"></div></div>
+                  <div class="bar-fill" id="barFocusFill"></div>
                 </div>
               </div>
             </div>
@@ -285,36 +282,79 @@
                 <input id="rangeSpeedMult" type="range" min="1.0" max="2.5" step="0.1" value="1.3" class="range-input flex-1" aria-label="Speed multiplier" />
                 <strong id="valSpeedMult" class="mono speed-readout">1.3×</strong>
               </div>
+              <div class="qol-parry-row" id="qolParryRow">
+                <span class="toggle-text" data-i18n="qolParry">弹反窗口倍率 (1.0–3.0×)</span>
+                <input id="rangeParryMult" type="range" min="1.0" max="3.0" step="0.05" value="1.00" class="range-input flex-1" aria-label="Parry window multiplier" />
+                <div class="parry-input-wrap">
+                  <input id="inputParryMult" type="number" min="1.0" max="3.0" step="0.05" value="1.00" class="input input-num input-parry mono" aria-label="Parry window multiplier input" />
+                  <span class="mono speed-readout-unit">×</span>
+                </div>
+              </div>
             </section>
 
             <section class="card">
               <div class="card-header">
-                <h2 class="card-title" data-i18n="secProgression">角色等级与塞利姆核心</h2>
+                <h2 class="card-title" data-i18n="secProgression">等级与塞利姆核心</h2>
                 <span id="valExp" class="hint mono">EXP: 0</span>
               </div>
-              <div class="prog-row">
-                <label class="field-label" for="inputLevel" data-i18n="lblLevel">等级 (1–60)</label>
-                <div class="inline-controls">
-                  <input id="inputLevel" type="number" min="1" max="60" value="1" class="input input-num mono" />
-                  <button id="btnLevelApply" type="button" class="btn btn-primary" data-i18n="apply">应用</button>
-                  <button type="button" class="btn" data-level-delta="-1">-1</button>
-                  <button type="button" class="btn" data-level-delta="1">+1</button>
-                  <button type="button" class="btn" data-level-delta="5">+5</button>
-                  <button id="btnLevelMax" type="button" class="btn btn-tonal-gold" data-i18n="max60">满级 60</button>
+              <div class="prog-split-grid">
+                <div class="prog-row">
+                  <label class="field-label" for="inputLevel" data-i18n="lblLevel">等级 (1–60)</label>
+                  <div class="inline-controls">
+                    <input id="inputLevel" type="number" min="1" max="60" value="1" class="input input-num mono" />
+                    <button id="btnLevelApply" type="button" class="btn btn-primary" data-i18n="apply">应用</button>
+                    <button type="button" class="btn" data-level-delta="-1">-1</button>
+                    <button type="button" class="btn" data-level-delta="1">+1</button>
+                    <button type="button" class="btn" data-level-delta="5">+5</button>
+                    <button id="btnLevelMax" type="button" class="btn btn-tonal-gold" data-i18n="max60">满级 60</button>
+                  </div>
                 </div>
-              </div>
-              <div class="prog-row">
-                <label class="field-label" for="inputCerim" data-i18n="lblCerim">塞利姆核心 (0–99,999)</label>
-                <div class="inline-controls">
-                  <input id="inputCerim" type="number" min="0" max="99999" value="0" class="input input-num mono" />
-                  <button id="btnCerimApply" type="button" class="btn btn-tonal-gold" data-i18n="apply">应用</button>
-                  <button type="button" class="btn" data-cerim-delta="-1">-1</button>
-                  <button type="button" class="btn" data-cerim-delta="1">+1</button>
-                  <button type="button" class="btn" data-cerim-delta="5">+5</button>
-                  <button type="button" class="btn" data-cerim-delta="10">+10</button>
+                <div class="prog-row">
+                  <label class="field-label" for="inputCerim" data-i18n="lblCerim">塞利姆核心 (0–99,999)</label>
+                  <div class="inline-controls">
+                    <input id="inputCerim" type="number" min="0" max="99999" value="0" class="input input-num mono" />
+                    <button id="btnCerimApply" type="button" class="btn btn-tonal-gold" data-i18n="apply">应用</button>
+                    <button type="button" class="btn" data-cerim-delta="-1">-1</button>
+                    <button type="button" class="btn" data-cerim-delta="1">+1</button>
+                    <button type="button" class="btn" data-cerim-delta="5">+5</button>
+                    <button type="button" class="btn" data-cerim-delta="10">+10</button>
+                    <button id="btnCerimUnlockAll" type="button" class="btn btn-primary" data-i18n="unlockAllCores">全部解锁</button>
+                  </div>
                 </div>
               </div>
             </section>
+
+            <article class="card loadout-card" id="loadoutsCard">
+              <div class="card-header">
+                <div class="card-title-with-icon">
+                  <img class="sec-icon" data-sprite="NavTabInventory" alt="" aria-hidden="true" />
+                  <h2 class="card-title" data-i18n="secLoadouts">配装方案 (Loadouts)</h2>
+                </div>
+                <div class="header-btn-group">
+                  <span id="loadoutStatusBadge" class="badge badge-muted">—</span>
+                  <button id="btnLoadoutRefresh" type="button" class="btn btn-xs" data-i18n="refresh">刷新</button>
+                </div>
+              </div>
+
+              <div class="loadout-live-strip" id="loadoutLiveStrip" aria-label="Current hero build summary">
+                <span class="loadout-stat-chip"><span data-i18n="loLiveHandLbl">主手</span> <strong id="loLiveHand" class="mono">—</strong></span>
+                <span class="loadout-stat-chip"><span data-i18n="loLiveCoresLbl">核心</span> <strong id="loLiveCores" class="mono">0/6</strong></span>
+                <span class="loadout-stat-chip"><span data-i18n="loLiveRunesLbl">符文</span> <strong id="loLiveRunes" class="mono">0/8</strong></span>
+                <span class="loadout-stat-chip"><span data-i18n="loLiveTraitsLbl">特质</span> <strong id="loLiveTraits" class="mono">0/6</strong></span>
+                <span id="loCombatPill" class="badge badge-red" data-i18n="loInCombat" hidden>战斗中</span>
+              </div>
+
+              <div id="loadoutNotice" class="loadout-notice" role="status" hidden></div>
+
+              <form id="loadoutSaveForm" class="loadout-save-row" novalidate>
+                <label class="visually-hidden" for="inputLoadoutName" data-i18n="loadoutNameLbl">配装名称</label>
+                <input id="inputLoadoutName" name="loadoutName" type="text" maxlength="48" autocomplete="off" enterkeyhint="done" class="input flex-1" data-i18n-placeholder="loadoutNamePh" placeholder="输入配装名称（如：暗影镰刀）..." />
+                <button id="btnLoadoutSave" type="submit" class="btn btn-tonal-gold" data-i18n="loadoutSave">保存当前</button>
+                <button id="btnLoadoutOverwrite" type="button" class="btn" data-i18n="loadoutOverwrite" hidden>覆盖所选</button>
+              </form>
+
+              <div id="loadoutsList" class="loadouts-list" role="listbox" aria-label="Saved loadouts"></div>
+            </article>
           </div>
 
           <!-- Right Column: Active Class & 24 Classes Crest Gallery -->
@@ -441,6 +481,13 @@
                   <button type="button" class="pill-btn" data-layer="trail" aria-pressed="true" data-i18n="layerTrail">轨迹</button>
                 </div>
                 <div class="map-zoom-btns">
+                  <button id="btnMapFollow" type="button" class="btn btn-xs btn-map-follow is-active" aria-pressed="true" title="Follow Hero" aria-label="Follow Hero">
+                    <svg class="map-ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
+                      <circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="2" />
+                      <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+                      <path d="M12 2.5v3.2M12 18.3v3.2M2.5 12h3.2M18.3 12h3.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                    </svg>
+                  </button>
                   <button id="btnMapZoomIn" type="button" class="btn btn-xs" title="Zoom In">+</button>
                   <button id="btnMapZoomOut" type="button" class="btn btn-xs" title="Zoom Out">−</button>
                   <button id="btnMapReset" type="button" class="btn btn-xs" title="Reset View">⟲</button>
@@ -840,89 +887,171 @@
         </div>
       </section>
 
-      <!-- ==================== TAB 5: UPDATES & COMPANION ==================== -->
+      <!-- ==================== TAB 5: UPDATES & COMPANION (SCHEME B) ==================== -->
       <section id="panelUpdates" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnUpdates" hidden="until-found">
-        <div class="updates-grid">
-          <section class="card">
-            <div class="card-header">
-              <h2 class="card-title" data-i18n="secTrainerUpdate">修改器版本与更新</h2>
-              <span id="trainerVerBadge" class="badge badge-gold mono">v0.3.9</span>
+        <div class="updates-b-topbar">
+          <div class="updates-b-titleblock">
+            <h2 class="updates-b-heading" data-i18n="secUpdatesMain">软件与汉化更新</h2>
+            <span id="updRouteSubtitle" class="updates-b-sub">自动检测更新通道</span>
+          </div>
+          <div class="updates-b-controls">
+            <div class="upd-seg-control" role="group" aria-label="下载渠道偏好">
+              <button type="button" class="upd-seg-btn" id="btnUpdSrcAuto" data-upd-source="auto" aria-pressed="true">自动</button>
+              <button type="button" class="upd-seg-btn" id="btnUpdSrcGithub" data-upd-source="github" aria-pressed="false">海外直连 (GitHub)</button>
+              <button type="button" class="upd-seg-btn" id="btnUpdSrcQuark" data-upd-source="quark" aria-pressed="false">国内网盘 (夸克)</button>
             </div>
-            <div class="kv-list">
-              <div class="kv-row"><span data-i18n="localVer">本地版本</span><strong id="updTrainerLocal" class="mono">—</strong></div>
-              <div class="kv-row"><span data-i18n="remoteVer">最新版本</span><strong id="updTrainerRemote" class="mono">—</strong></div>
-              <div class="kv-row"><span data-i18n="updateState">状态</span><span id="updTrainerStatus">—</span></div>
-            </div>
-            <div class="btn-row">
-              <button id="btnCheckUpdates" type="button" class="btn btn-primary" data-i18n="checkUpdates">立即检测更新</button>
-              <a id="linkGithub" class="btn btn-link" target="_blank" rel="noopener noreferrer">GitHub</a>
-              <a id="linkQuarkTrainer" class="btn btn-link" target="_blank" rel="noopener noreferrer" data-i18n="quarkTrainer">夸克网盘下载</a>
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="card-header">
-              <h2 class="card-title" data-i18n="secZhPatch">nrfw_zh 汉化包状态</h2>
-              <span id="zhPatchBadge" class="badge badge-muted">—</span>
-            </div>
-            <div class="kv-list">
-              <div class="kv-row"><span data-i18n="localVer">本地版本</span><strong id="updZhLocal" class="mono">—</strong></div>
-              <div class="kv-row"><span data-i18n="remoteVer">最新版本</span><strong id="updZhRemote" class="mono">—</strong></div>
-              <div class="kv-row"><span data-i18n="gameDir">游戏目录</span><span id="updGameDir" class="mono truncate">—</span></div>
-              <div class="kv-row"><span data-i18n="updateState">状态</span><span id="updZhStatus">—</span></div>
-            </div>
-            <div class="btn-row">
-              <button id="btnHotReload" type="button" class="btn btn-primary" data-i18n="hotReload">F9 热重载汉化</button>
-              <a id="linkQuarkZh" class="btn btn-link" target="_blank" rel="noopener noreferrer" data-i18n="quarkZh">汉化夸克网盘</a>
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="card-header">
-              <h2 class="card-title" data-i18n="secLanInfo">LAN 连接与安全</h2>
-              <span id="lanTransportBadge" class="badge badge-muted">—</span>
-            </div>
-            <div class="kv-list">
-              <div class="kv-row"><span data-i18n="hostName">主机名</span><strong id="infoHost" class="mono">—</strong></div>
-              <div class="kv-row"><span data-i18n="port">动态端口</span><strong id="infoPort" class="mono">—</strong></div>
-              <div class="kv-row"><span data-i18n="mdnsService">mDNS 服务</span><span id="infoMdns" class="mono truncate">—</span></div>
-              <div class="kv-row"><span data-i18n="pinAuth">PIN 验证</span><span id="infoPinState">—</span></div>
-              <div id="updAttachDiagRow" class="kv-row kv-row-diag" hidden><span data-i18n="attachDiag">进程附加诊断</span><span id="infoAttachDiag" class="mono">—</span></div>
-            </div>
-            <div class="endpoint-section">
-              <div class="field-label-sm" data-i18n="lanEndpoints">局域网 / VPN 地址</div>
-              <div id="infoEndpoints" class="endpoint-list"></div>
-            </div>
-            <div class="btn-row">
-              <button id="btnOpenPinFromUpdates" type="button" class="btn btn-sm" data-i18n="configPin">设置 / 清除 PIN</button>
-              <button id="btnReconnect" type="button" class="btn btn-sm" data-i18n="reconnect">重新连接</button>
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="card-header">
-              <h2 class="card-title" data-i18n="secCaps">引擎能力与音效设置</h2>
-              <span id="spriteCountBadge" class="badge badge-gold mono">124 sprites</span>
-            </div>
-            <div id="capsMatrix" class="caps-matrix"></div>
-            <div class="sfx-settings-row">
-              <span class="hint" data-i18n="sfxHint">界面音效使用《恶意不息》官方采样与暗黑中世纪合成回退</span>
-              <button id="btnSfxUpdates" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="sfxToggleBtn">切换音效</button>
-            </div>
-          </section>
-
-          <section class="card card-copyright card-span-2">
-            <div class="card-header">
-              <h2 class="card-title" data-i18n="secCopyright">版权声明与原作者署名</h2>
-            </div>
-            <p id="copyrightText" class="copyright-body"></p>
-            <p id="freewareText2" class="copyright-highlight"></p>
-            <div class="btn-row">
-              <a id="linkGithub2" class="btn btn-sm btn-link" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
-              <a id="linkQuark2" class="btn btn-sm btn-link" target="_blank" rel="noopener noreferrer" data-i18n="quarkTrainer">官方夸克网盘</a>
-            </div>
-          </section>
+            <button id="btnCheckUpdates" type="button" class="btn btn-sm" data-i18n="checkUpdates">重新检测</button>
+          </div>
         </div>
+
+        <div class="updates-b-split">
+          <!-- Left Primary Stage: Updates -->
+          <div class="updates-b-stage">
+            <section class="upd-surface" aria-label="修改器本体更新">
+              <div class="upd-surface-head">
+                <div class="upd-surface-titles">
+                  <div class="upd-title-line">
+                    <h3 class="upd-item-title" data-i18n="secTrainerUpdate">修改器本体</h3>
+                    <span id="updTrainerVerDelta" class="upd-ver-delta tabular">v0.4.0-dev</span>
+                  </div>
+                  <div id="updTrainerPkgMeta" class="upd-pkg-meta tabular">NRFW_OpenBeta_Trainer.exe</div>
+                </div>
+                <div class="upd-surface-actions">
+                  <button id="btnApplyTrainer" type="button" class="btn btn-primary">更新并重启</button>
+                  <a id="linkQuarkTrainer" class="btn btn-primary" target="_blank" rel="noopener noreferrer" hidden>前往夸克网盘下载</a>
+                </div>
+              </div>
+              <p id="updTrainerDesc" class="upd-item-desc">检查 GitHub Release 官方安装包，校验 SHA-256 后自动关闭并重启为新版。</p>
+              <div id="updTrainerProgWrap" class="upd-prog-wrap" hidden>
+                <div class="upd-prog-head">
+                  <span id="updTrainerProgStage">正在准备...</span>
+                  <span id="updTrainerProgPct" class="tabular">0%</span>
+                </div>
+                <div class="upd-prog-track"><div id="updTrainerProgFill" class="upd-prog-fill"></div></div>
+              </div>
+              <div class="upd-surface-foot">
+                <span id="updTrainerSha" class="upd-sha-text tabular">SHA-256: 自动校验</span>
+                <a id="linkGithub" class="upd-foot-link" target="_blank" rel="noopener noreferrer">查看 GitHub Release 页面</a>
+              </div>
+              <span id="trainerVerBadge" class="sr-only">v0.4.0-dev</span>
+              <span id="updTrainerLocal" class="sr-only">—</span>
+              <span id="updTrainerRemote" class="sr-only">—</span>
+              <span id="updTrainerStatus" class="sr-only">—</span>
+            </section>
+
+            <section class="upd-surface" aria-label="nrfw_zh 汉化包更新">
+              <div class="upd-surface-head">
+                <div class="upd-surface-titles">
+                  <div class="upd-title-line">
+                    <h3 class="upd-item-title" data-i18n="secZhPatch">nrfw_zh 汉化包</h3>
+                    <span id="updZhVerDelta" class="upd-ver-delta tabular">—</span>
+                  </div>
+                  <div id="updZhPkgMeta" class="upd-pkg-meta tabular">runtime_patch_delta.json</div>
+                </div>
+                <div class="upd-surface-actions">
+                  <button id="btnApplyZh" type="button" class="btn btn-primary">立即热更新</button>
+                  <a id="linkQuarkZh" class="btn btn-primary" target="_blank" rel="noopener noreferrer" hidden>前往夸克网盘下载</a>
+                  <button id="btnHotReload" type="button" class="btn btn-link upd-sub-action" data-i18n="hotReload">F9 热重载</button>
+                </div>
+              </div>
+              <p id="updZhDesc" class="upd-item-desc">仅词库 JSON 更新支持游戏中直接热重载；含核心 version.dll 更新会提示先关闭游戏。</p>
+              <div id="updZhProgWrap" class="upd-prog-wrap" hidden>
+                <div class="upd-prog-head">
+                  <span id="updZhProgStage">正在准备...</span>
+                  <span id="updZhProgPct" class="tabular">0%</span>
+                </div>
+                <div class="upd-prog-track"><div id="updZhProgFill" class="upd-prog-fill"></div></div>
+              </div>
+              <div class="upd-surface-foot">
+                <span id="updZhSha" class="upd-sha-text tabular">汉化包状态检测中</span>
+                <a id="linkGithubZh" class="upd-foot-link" href="https://github.com/Venompool888/nrfw-zh/releases/latest" target="_blank" rel="noopener noreferrer">汉化发布说明</a>
+              </div>
+              <span id="zhPatchBadge" class="sr-only">—</span>
+              <span id="updZhLocal" class="sr-only">—</span>
+              <span id="updZhRemote" class="sr-only">—</span>
+              <span id="updZhStatus" class="sr-only">—</span>
+            </section>
+          </div>
+
+          <!-- Right Quiet Utility Rail -->
+          <aside class="updates-b-rail" aria-label="游戏目录与辅助工具">
+            <div class="upd-rail-sec">
+              <h3 class="upd-rail-title" data-i18n="gameDir">游戏根目录</h3>
+              <input id="inputGameDir" type="text" class="upd-dir-input tabular" placeholder="自动检测 Steam 游戏目录" aria-label="游戏根目录路径" />
+              <div class="btn-row">
+                <button id="btnSaveGameDir" type="button" class="btn btn-sm">保存目录</button>
+                <button id="btnAutoGameDir" type="button" class="btn btn-sm">自动检测</button>
+              </div>
+              <span id="updGameDir" class="sr-only">—</span>
+            </div>
+
+            <div class="upd-rail-sec">
+              <div class="upd-rail-head">
+                <h3 class="upd-rail-title" data-i18n="secLanInfo">LAN 连接与安全</h3>
+                <span id="lanTransportBadge" class="badge badge-muted">—</span>
+              </div>
+              <div class="kv-list">
+                <div class="kv-row"><span data-i18n="hostName">主机名</span><strong id="infoHost" class="mono">—</strong></div>
+                <div class="kv-row"><span data-i18n="port">动态端口</span><strong id="infoPort" class="mono">—</strong></div>
+                <div class="kv-row"><span data-i18n="mdnsService">mDNS 服务</span><span id="infoMdns" class="mono truncate">—</span></div>
+                <div class="kv-row"><span data-i18n="pinAuth">PIN 验证</span><span id="infoPinState">—</span></div>
+                <div id="updAttachDiagRow" class="kv-row kv-row-diag" hidden><span data-i18n="attachDiag">进程附加诊断</span><span id="infoAttachDiag" class="mono">—</span></div>
+              </div>
+              <div class="endpoint-section">
+                <div class="field-label-sm" data-i18n="lanEndpoints">局域网 / VPN 地址</div>
+                <div id="infoEndpoints" class="endpoint-list"></div>
+              </div>
+              <div class="btn-row">
+                <button id="btnOpenPinFromUpdates" type="button" class="btn btn-sm" data-i18n="configPin">设置 / 清除 PIN</button>
+                <button id="btnReconnect" type="button" class="btn btn-sm" data-i18n="reconnect">重新连接</button>
+                <button id="btnExportDiagLog" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="exportLog">导出诊断日志</button>
+              </div>
+            </div>
+
+            <div class="upd-rail-sec">
+              <div class="upd-rail-head">
+                <h3 class="upd-rail-title" data-i18n="secCaps">引擎能力与音效</h3>
+                <span id="spriteCountBadge" class="badge badge-gold mono">124 sprites</span>
+              </div>
+              <div id="capsMatrix" class="caps-matrix"></div>
+              <div class="sfx-settings-row">
+                <span class="hint" data-i18n="sfxHint">官方采样音效与合成回退</span>
+                <button id="btnSfxUpdates" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="sfxToggleBtn">切换音效</button>
+              </div>
+            </div>
+
+            <div class="upd-rail-sec">
+              <p id="copyrightText" class="copyright-body"></p>
+              <p id="freewareText2" class="copyright-highlight"></p>
+              <div class="btn-row">
+                <a id="linkGithub2" class="btn btn-sm btn-link" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+                <a id="linkQuark2" class="btn btn-sm btn-link" target="_blank" rel="noopener noreferrer" data-i18n="quarkTrainer">官方夸克网盘</a>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <dialog id="dllUpdateDialog" closedby="any" aria-labelledby="dllDlgTitle">
+          <div class="dll-dlg-inner">
+            <h2 id="dllDlgTitle" class="dll-dlg-title">更新核心文件 version.dll</h2>
+            <p id="dllDlgDesc" class="dll-dlg-desc">本次汉化更新包含核心注入模块 version.dll。请先关闭《恶意不息》，再点击「继续更新」完成替换。</p>
+            <div id="dllDlgStatusRow" class="dll-dlg-status">
+              <span id="dllDlgDot" class="dll-dlg-dot"></span>
+              <span id="dllDlgStatusText">检测到游戏正在运行 (NoRestForTheWicked.exe)</span>
+            </div>
+            <div id="dllDlgProgWrap" class="upd-prog-wrap" hidden>
+              <div class="upd-prog-head">
+                <span id="dllDlgProgStage">正在更新...</span>
+                <span id="dllDlgProgPct" class="tabular">0%</span>
+              </div>
+              <div class="upd-prog-track"><div id="dllDlgProgFill" class="upd-prog-fill"></div></div>
+            </div>
+            <div class="dll-dlg-actions">
+              <button id="btnDllDlgCancel" type="button" class="btn btn-sm" autofocus>取消</button>
+              <button id="btnDllDlgContinue" type="button" class="btn btn-primary" disabled>请先关闭游戏</button>
+            </div>
+          </div>
+        </dialog>
       </section>
     </main>
 

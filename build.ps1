@@ -11,6 +11,8 @@
 # ============================================================================
 param(
     [switch]$Debug,
+    [switch]$Dev,
+    [switch]$Release,
     [switch]$CoopDiagnostics,
     [switch]$CoopSyncProto,
     [switch]$RebuildAssets,
@@ -39,13 +41,49 @@ if (Test-Path $UpdaterApiPath) {
         $TrainerVersion = $Matches[1]
     }
 }
-$ExeName    = "NRFW_OpenBeta_Trainer_v$TrainerVersion.exe"
-if ($CoopSyncProto) {
-    $ExeName = "NRFW_OpenBeta_Trainer_v${TrainerVersion}_coop_proto.exe"
-} elseif ($CoopDiagnostics) {
-    $ExeName = "NRFW_OpenBeta_Trainer_v${TrainerVersion}_coop_trace.exe"
+
+if ($Release -and ($TrainerVersion -match '-dev')) {
+    throw "Cannot run -Release build on dev version '$TrainerVersion'. Run 'node scripts/bump_version.mjs X.Y.Z' first."
 }
-$OutExe     = if ($OutputPath -ne "") { $OutputPath } else { Join-Path $DistDir $ExeName }
+$IsDevBuild = $Dev -or ((-not $Release) -and ($TrainerVersion -match '-dev'))
+
+function Resolve-GitShortSha {
+    $candidates = @()
+    $cmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += $cmd.Source }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Git\cmd\git.exe") }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles "Git\cmd\git.exe") }
+    $gitExe = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $gitExe) { return "" }
+    try {
+        $sha = (& $gitExe rev-parse --short HEAD 2>$null | Out-String).Trim()
+        if (-not $sha -or $LASTEXITCODE -ne 0) { return "" }
+        $dirty = (& $gitExe status --porcelain 2>$null | Out-String).Trim()
+        if ($dirty) { $sha = "$sha+dirty" }
+        return $sha
+    } catch {
+        return ""
+    }
+}
+$GitSha = Resolve-GitShortSha
+
+if ($IsDevBuild) {
+    $ExeName = "NRFW_OpenBeta_Trainer_DEV.exe"
+    if ($CoopSyncProto) {
+        $ExeName = "NRFW_OpenBeta_Trainer_DEV_coop_proto.exe"
+    } elseif ($CoopDiagnostics) {
+        $ExeName = "NRFW_OpenBeta_Trainer_DEV_coop_trace.exe"
+    }
+    $OutExe = if ($OutputPath -ne "") { $OutputPath } else { Join-Path (Join-Path $DistDir "dev") $ExeName }
+} else {
+    $ExeName = "NRFW_OpenBeta_Trainer_v$TrainerVersion.exe"
+    if ($CoopSyncProto) {
+        $ExeName = "NRFW_OpenBeta_Trainer_v${TrainerVersion}_coop_proto.exe"
+    } elseif ($CoopDiagnostics) {
+        $ExeName = "NRFW_OpenBeta_Trainer_v${TrainerVersion}_coop_trace.exe"
+    }
+    $OutExe = if ($OutputPath -ne "") { $OutputPath } else { Join-Path $DistDir $ExeName }
+}
 $StageExe   = Join-Path $ObjDir "NRFW_OpenBeta_Trainer.stage.exe"
 
 function Resolve-ZigCompiler {
@@ -247,6 +285,10 @@ foreach ($optional in @(
 }
 
 $OptFlags = if ($Debug) { @("-O0", "-g") } else { @("-O2", "-s") }
+$OptFlags += "-DNRFW_BUILD_IS_DEV=$(if ($IsDevBuild) { 1 } else { 0 })"
+if ($GitSha -ne "") {
+    $OptFlags += "-DNRFW_BUILD_GIT_SHA=\`"$GitSha\`""
+}
 if ($CoopSyncProto) {
     $Sources += (Join-Path $SrcDir "coop_sync_proto.S")
     $OptFlags += @("-DNRFW_COOP_SYNC_PROTO", "-DNRFW_COOP_DIAGNOSTICS")

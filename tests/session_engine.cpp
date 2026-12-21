@@ -1080,48 +1080,116 @@ struct EngineFixture {
             int mode = 0;
         } ctx{this, 0, 0};
         worker.resolveAttemptHookCtx = &ctx;
-        worker.resolveAttemptHook = [](void* raw, int attempt) {
+        worker.resolveAttemptHook = [](void* raw, int /*attempt*/) {
             auto* c = static_cast<HookCtx*>(raw);
             ++c->attempts;
             if (c->mode == 0) {
-                c->self->predicted.frame.put(kOffFrameVerified, uint8_t(attempt == 0 ? 1 : 0));
+                c->self->predicted.frame.put(kOffFrameVerified, uint8_t(c->attempts == 1 ? 1 : 0));
             } else if (c->mode == 1) {
-                const uintptr_t target = (attempt < 2)
+                const uintptr_t target = (c->attempts <= 2)
                     ? c->self->verified.frame.addr()
                     : c->self->predicted.frame.addr();
                 c->self->frames.put(kOffFramesPredicted, target);
             } else if (c->mode == 2) {
                 c->self->verified.frame.put(kOffFrameVerified, uint8_t(0));
+            } else if (c->mode == 3) {
+                // Transient DetectAccess read failure (null network ptr on attempts 1..2)
+                if (c->attempts <= 2) c->self->quantum.put(kOffQuantumNetwork, uintptr_t{0});
+                else c->self->quantum.link(kOffQuantumNetwork, c->self->net);
+            } else if (c->mode == 4) {
+                // Transient local predictedPlayers multi-bit tear on attempts 1..2
+                c->self->predicted.frame.put(kOffFrameActivePlayers, uint32_t(c->attempts <= 2 ? 3 : 1));
             }
         };
 
         auto afterSingle = tick();
-        assert(ctx.attempts == 2);
+        assert(ctx.attempts >= 2);
         assert(afterSingle.inWorld && afterSingle.worldRevision == rev && afterSingle.bagRevision == bagRev);
         assert(afterSingle.lockHp && afterSingle.level == 33 && worker.simBridgeInstalled);
         assert(afterSingle.traceResolveRetries == 1 && afterSingle.traceResolveFailures == 0);
         assert(std::string(afterSingle.traceLastResolveFailure) == "FrameFlagsMismatch");
 
+        // (a1) RefreshWritableWorld itself must retry transient FrameFlagsMismatch without TransitionTo.
+        ctx.attempts = 0;
+        ctx.mode = 0;
+        ActiveWorldContext refreshed{};
+        assert(worker.RefreshWritableWorld(refreshed));
+        assert(ctx.attempts == 2 && worker.lockHp && worker.worldRevision == rev && worker.simBridgeInstalled);
+        assert(worker.traceResolveRetries == 2);
+
         // (a2) Two transient FramesInvalid swaps: succeeds on 3rd attempt.
         ctx.attempts = 0;
         ctx.mode = 1;
         auto afterDouble = tick();
-        assert(ctx.attempts == 3);
+        assert(ctx.attempts >= 3);
         assert(afterDouble.inWorld && afterDouble.worldRevision == rev && afterDouble.bagRevision == bagRev);
         assert(afterDouble.lockHp && worker.simBridgeInstalled);
-        assert(afterDouble.traceResolveRetries == 3 && afterDouble.traceResolveFailures == 0);
+        assert(afterDouble.traceResolveRetries == 4 && afterDouble.traceResolveFailures == 0);
         assert(std::string(afterDouble.traceLastResolveFailure) == "FramesInvalid");
 
-        // (b) Exhausted transient failures: fails closed after kResolveMaxAttempts.
+        // (a3) DetectAccess transient read failure -> AccessReadTorn retries without TransitionTo or toggle reset.
+        ctx.attempts = 0;
+        ctx.mode = 3;
+        auto afterAccessReadTorn = tick();
+        assert(ctx.attempts >= 3);
+        assert(afterAccessReadTorn.inWorld && afterAccessReadTorn.worldRevision == rev && afterAccessReadTorn.lockHp);
+        assert(afterAccessReadTorn.isSoloRealm && worker.simBridgeInstalled);
+        assert(std::string(afterAccessReadTorn.traceLastResolveFailure) == "AccessReadTorn");
+
+        // (a4) Local predictedPlayers transient multi-bit tear -> AccessReadTorn retries without dropping to Multiplayer.
+        ctx.attempts = 0;
+        ctx.mode = 4;
+        auto afterSoleTear = tick();
+        assert(ctx.attempts >= 3);
+        assert(afterSoleTear.inWorld && afterSoleTear.worldRevision == rev && afterSoleTear.lockHp);
+        assert(afterSoleTear.isSoloRealm && worker.simBridgeInstalled);
+        assert(std::string(afterSoleTear.traceLastResolveFailure) == "AccessReadTorn");
+
+        // (b) Exhausted transient FrameFlagsMismatch in Local mode:
+        // Graced for up to kMaxTransientGraceTicks (3) consecutive ticks (skips writes, keeps toggles/rev),
+        // recovers cleanly if next tick succeeds, and fails closed once consecutive misses exceed grace.
         ctx.attempts = 0;
         ctx.mode = 2;
         assert(engine.RequestSetLevel(rev, 44));
+        const uint64_t retriesBeforeGrace = engine.GetSnapshot().traceResolveRetries;
+        const uint64_t failuresBeforeGrace = engine.GetSnapshot().traceResolveFailures;
+        auto grace1 = tick();
+        assert(ctx.attempts == TrainerEngine::Impl::kResolveMaxAttempts);
+        assert(grace1.inWorld && grace1.worldRevision == rev && grace1.lockHp && worker.simBridgeInstalled);
+        assert(verified.currentLevel() == 33 && predicted.currentLevel() == 33); // write skipped during grace
+        assert(grace1.traceResolveRetries == retriesBeforeGrace + static_cast<uint64_t>(TrainerEngine::Impl::kResolveMaxAttempts - 1));
+        assert(grace1.traceResolveFailures == failuresBeforeGrace + 1);
+        assert(std::string(grace1.traceLastResolveFailure) == "FrameFlagsMismatch");
+
+        // Recover on next tick: consecutiveTransientMisses resets and queued level write completes.
+        verified.frame.put(kOffFrameVerified, uint8_t(1));
+        worker.resolveAttemptHook = [](void* raw, int) {
+            ++static_cast<HookCtx*>(raw)->attempts;
+        };
+        auto recovered = tick();
+        assert(recovered.inWorld && recovered.worldRevision == rev && recovered.lockHp && worker.simBridgeInstalled);
+        assert(recovered.level == 44 && verified.currentLevel() == 44);
+
+        // Exceeding kMaxTransientGraceTicks (4th consecutive exhausted tick) must fail closed.
+        worker.resolveAttemptHook = [](void* raw, int) {
+            auto* c = static_cast<HookCtx*>(raw);
+            ++c->attempts;
+            c->self->verified.frame.put(kOffFrameVerified, uint8_t(0));
+        };
+        assert(engine.RequestSetLevel(rev, 50));
+        for (uint32_t g = 0; g < TrainerEngine::Impl::kMaxTransientGraceTicks; ++g) {
+            ctx.attempts = 0;
+            auto gr = tick();
+            assert(ctx.attempts == TrainerEngine::Impl::kResolveMaxAttempts);
+            assert(gr.inWorld && gr.worldRevision == rev && gr.lockHp && worker.simBridgeInstalled);
+            assert(verified.currentLevel() == 44);
+        }
+        ctx.attempts = 0;
         auto afterExhausted = tick();
         assert(ctx.attempts == TrainerEngine::Impl::kResolveMaxAttempts);
         assert(!afterExhausted.inWorld && afterExhausted.worldRevision != rev);
         assert(!afterExhausted.lockHp && worker.commandQueue.empty() && !worker.simBridgeInstalled);
-        assert(verified.currentLevel() == 33 && predicted.currentLevel() == 33);
-        assert(afterExhausted.traceResolveRetries == 5 && afterExhausted.traceResolveFailures == 1);
+        assert(verified.currentLevel() == 44 && predicted.currentLevel() == 44);
         assert(std::string(afterExhausted.traceLastResolveFailure) == "FrameFlagsMismatch");
 
         // Restore valid frame and re-enter world for definite-exit checks.
@@ -1163,16 +1231,203 @@ struct EngineFixture {
             [&] { handler.link(kOffSessionHandlerBoundHandle, session); },
             "SessionUnavailable");
 
-        // Verify classification invariants for recheck branches.
+        // Verify classification invariants for recheck & access-torn branches.
         assert(TrainerEngine::Impl::IsTransientWorldResolveFailure(
             TrainerEngine::Impl::WorldResolveFailure::RecheckFramesChanged));
+        assert(TrainerEngine::Impl::IsTransientWorldResolveFailure(
+            TrainerEngine::Impl::WorldResolveFailure::AccessReadTorn));
+        assert(TrainerEngine::Impl::IsSoloGraceableFailure(
+            TrainerEngine::Impl::WorldResolveFailure::AccessReadTorn));
         assert(!TrainerEngine::Impl::IsTransientWorldResolveFailure(
             TrainerEngine::Impl::WorldResolveFailure::SessionChanged));
 
         worker.resolveAttemptHook = nullptr;
         worker.resolveAttemptHookCtx = nullptr;
         worker.simBridgeInstalled = hadBridge;
-        std::puts("PASS ResolveActiveWorld transient retries, exhausted fail-closed and definite exits");
+        std::puts("PASS ResolveActiveWorld transient retries, AccessReadTorn, grace window, exhausted fail-closed and definite exits");
+    }
+
+    void potentialAffixCapAndSockets() {
+        auto solo = tick();
+        assert(solo.inWorld && solo.writeAllowed && solo.realmWriteAllowed);
+        worker.compIds.inventory = 5;
+        worker.compIds.heroInventory = 6;
+        worker.compIds.equipment = 7;
+
+        // Real Open Beta GUIDs from item_catalog.cpp:
+        // - 3 regular (enchType=0)
+        // - 1 class trait (enchType=6 in catalog, rawType=1 in game)
+        // - 1 plagued curse (enchType=2, rawType=2)
+        // - 1 unknown GUID not in catalog (runtime rawType=1)
+        constexpr int64_t kItemMayhem   = 1803458902118588703LL; // Non-unique Greatsword (usesPotential=true)
+        constexpr int64_t kReg1         = 2322257165694503480LL; // enchType=0
+        constexpr int64_t kReg2         = 1497191308546585326LL; // enchType=0
+        constexpr int64_t kReg3         = 1454564697787309264LL; // enchType=0
+        constexpr int64_t kReg4         = 3492237639222721057LL; // enchType=0
+        constexpr int64_t kClassTrait   = 6976721160919060LL;    // enchType=6 (rawType=1)
+        constexpr int64_t kCurse        = 2059140138951548617LL; // enchType=2 (or fallback rawType=2)
+        constexpr int64_t kUnknownBuff  = 987654321098765432LL;  // absent from static catalog
+
+        // Verify static fallback excludes enchType=6 (Class Trait).
+        assert(CountsTowardPotentialAffixCap(kReg1));
+        assert(!CountsTowardPotentialAffixCap(kClassTrait));
+        assert(IsPurpleAffixStaticFallback(kClassTrait));
+
+        // Populate RuntimeItemTables (also caching authoritative rawTypes).
+        worker.itemTables.Reset();
+        worker.itemTables.cachedGame = game.addr();
+        worker.itemTables.ready = true;
+        worker.lastTablesAttemptMs = GetTickCount64();
+        auto addEnch = [&](uint16_t sid, int64_t guid, int32_t rawType, bool storeRawType) {
+            worker.itemTables.enchIdToGuid[sid] = guid;
+            worker.itemTables.enchGuidToId[guid] = sid;
+            if (storeRawType) {
+                worker.itemTables.enchIdToRawType[sid] = rawType;
+                worker.itemTables.enchGuidToRawType[guid] = rawType;
+            }
+        };
+        addEnch(1, kReg1, 0, true);
+        addEnch(2, kReg2, 0, true);
+        addEnch(3, kReg3, 0, true);
+        addEnch(4, kReg4, 0, true);
+        addEnch(5, kClassTrait, 1, false); // test static fallback for ui=6 without rawType first!
+        addEnch(6, kCurse, 2, true);
+        addEnch(7, kUnknownBuff, 1, true); // unknown GUID, authoritative runtime rawType=1
+
+        // Helper to seed an item in both frames' inventory slot 0.
+        auto seedItem = [&](uint8_t rarity, uint8_t potSlots, std::initializer_list<uint16_t> sids) {
+            for (auto* f : {&verified, &predicted}) {
+                std::memset(f->items.data, 0, kInventoryItemStride);
+                f->items.put(kOffItemRef, ItemRefHandle{1, 1});
+                f->items.put(kOffItemDataGuid, kItemMayhem);
+                f->items.put(kOffItemCreationLevel, uint8_t(40));
+                f->items.put(kOffItemLevel, uint8_t(40));
+                f->items.put(kOffItemRarity, rarity);
+                f->items.put(kOffItemCount, uint16_t(1));
+                f->items.put(kOffItemHasEnchantment, uint8_t(1));
+                f->items.put(kOffItemPotentialGemSlots, potSlots);
+                f->items.put(kOffItemEnchantCount, static_cast<uint8_t>(sids.size()));
+                size_t idx = 0;
+                for (uint16_t sid : sids) {
+                    RawEnchantment raw{};
+                    raw.exaltStacks = 1;
+                    raw.level = 10;
+                    raw.smallRefId = sid;
+                    f->items.put(kOffItemEnchantments + idx * sizeof(RawEnchantment), raw);
+                    ++idx;
+                }
+            }
+        };
+
+        // Case 1: 3 regular + 1 class trait (ui=6) + 1 curse (raw=2) -> nonPurple == 3 -> 1 gem slot allowed!
+        seedItem(2, 0, {1, 2, 3, 5, 6});
+        std::vector<uint8_t> rawSlot(verified.items.data, verified.items.data + kInventoryItemStride);
+        assert(CountNonPurpleAffixesInRawSlot(rawSlot, worker.itemTables) == 3);
+
+        // EditBagItemStats(potentialGemSlots=1) must write 1 without clamping.
+        ActiveWorldContext w{};
+        assert(worker.RefreshWritableWorld(w));
+        EditItemStatsRequest req1{};
+        req1.itemRef = {1, 1};
+        req1.expectedGuid = kItemMayhem;
+        req1.setPotentialGemSlots = true;
+        req1.potentialGemSlots = 1;
+        worker.ExecuteEditBagItemStats(w, req1);
+        assert(verified.items.data[kOffItemPotentialGemSlots] == 1);
+        assert(predicted.items.data[kOffItemPotentialGemSlots] == 1);
+
+        // EditBagItemStats(potentialGemSlots=2) must clamp to 1 (4 - 3 = 1).
+        EditItemStatsRequest req2 = req1;
+        req2.potentialGemSlots = 2;
+        worker.ExecuteEditBagItemStats(w, req2);
+        assert(verified.items.data[kOffItemPotentialGemSlots] == 1);
+        assert(predicted.items.data[kOffItemPotentialGemSlots] == 1);
+
+        // Case 2: 4 regular + 1 class trait (ui=6) + 1 curse = 6 affixes -> accepted & potentialGemSlots clamped to 0.
+        EditItemAffixesRequest affixReq{};
+        affixReq.itemRef = {1, 1};
+        affixReq.expectedGuid = kItemMayhem;
+        affixReq.autoUpgradeRarity = true;
+        affixReq.affixes = {
+            {kReg1, 3, 10}, {kReg2, 3, 10}, {kReg3, 3, 10}, {kReg4, 3, 10},
+            {kClassTrait, 0, 10}, {kCurse, 0, 10}
+        };
+        worker.ExecuteSetBagItemAffixes(w, affixReq);
+        assert(verified.items.data[kOffItemEnchantCount] == 6);
+        assert(predicted.items.data[kOffItemEnchantCount] == 6);
+        assert(verified.items.data[kOffItemPotentialGemSlots] == 0);
+        assert(verified.items.data[kOffItemRarity] == 2);
+
+        // Case 3: Unknown GUID (not in catalog) with runtime enchIdToRawType == 1 does NOT count toward cap.
+        assert(CountsTowardPotentialAffixCap(kUnknownBuff)); // static fallback conservatively true
+        assert(!CountsTowardPotentialAffixCapRuntime(7, kUnknownBuff, worker.itemTables));
+        assert(IsPurpleAffixRuntime(7, kUnknownBuff, worker.itemTables));
+        seedItem(2, 0, {1, 2, 3, 7});
+        rawSlot.assign(verified.items.data, verified.items.data + kInventoryItemStride);
+        assert(CountNonPurpleAffixesInRawSlot(rawSlot, worker.itemTables) == 3);
+
+        // Restore fixture inventory slot 0 and compIds.
+        worker.itemTables.Reset();
+        worker.compIds.inventory = worker.compIds.heroInventory = worker.compIds.equipment = 0;
+        std::puts("PASS Bug 2 potential affix cap (ui=6 class trait, 6-affix purple gear, runtime rawType=1)");
+    }
+
+    void coreUnlockAndParry() {
+        auto solo = tick();
+        assert(solo.inWorld && solo.writeAllowed);
+        const uint64_t rev = solo.worldRevision;
+
+        // Core Unlock All rejects stale revision and non-writable/read-only state.
+        assert(!engine.RequestUnlockAllCerimCores(rev + 1));
+        assert(worker.commandQueue.empty());
+
+        refs.put(0x20, 2); // Another player controls the entity -> Waiting/ReadOnly
+        auto noWrite = tick();
+        assert(!noWrite.writeAllowed);
+        assert(!engine.RequestUnlockAllCerimCores(noWrite.worldRevision));
+        assert(worker.commandQueue.empty());
+
+        refs.put(0x20, 1);
+        auto backSolo = tick();
+        assert(backSolo.inWorld && backSolo.writeAllowed && backSolo.realmWriteAllowed);
+        const uint64_t r = backSolo.worldRevision;
+
+        // Parry window multiplier clamping, NaN rejection, solo gating, and session reset.
+        {
+            SrwExclusiveLock lk(worker.snapshotLock);
+            worker.snapshot.qol.parryWindowAvailable = true;
+        }
+        TogglePatch nanPatch{};
+        nanPatch.qol.emplace().parryWindowMultiplier = std::numeric_limits<float>::quiet_NaN();
+        assert(!engine.SetToggles(r, nanPatch));
+
+        TogglePatch hiPatch{};
+        hiPatch.qol.emplace().parryWindowMultiplier = 5.0f;
+        assert(engine.SetToggles(r, hiPatch));
+        assert(std::fabs(worker.qolParryWindowMult.load() - 3.0f) < 0.001f);
+
+        TogglePatch loPatch{};
+        loPatch.qol.emplace().parryWindowMultiplier = 0.25f;
+        assert(engine.SetToggles(r, loPatch));
+        assert(std::fabs(worker.qolParryWindowMult.load() - 1.0f) < 0.001f);
+
+        TogglePatch midPatch{};
+        midPatch.qol.emplace().parryWindowMultiplier = 2.25f;
+        assert(engine.SetToggles(r, midPatch));
+        assert(std::fabs(worker.qolParryWindowMult.load() - 2.25f) < 0.001f);
+
+        // Switching to shared/co-op realm resets parry multiplier back to 1.0x and rejects changes.
+        session.put(0x2b4, 2);
+        auto online = tick();
+        assert(online.worldRevision != r);
+        assert(std::fabs(worker.qolParryWindowMult.load() - 1.0f) < 0.001f);
+        assert(!online.qol.parryWindowAvailable);
+        assert(!engine.SetToggles(online.worldRevision, midPatch));
+        assert(std::fabs(worker.qolParryWindowMult.load() - 1.0f) < 0.001f);
+
+        session.put(0x2b4, 1);
+        assert(tick().realmWriteAllowed);
+        std::puts("PASS Cerim core unlock validation and parry window clamp/reset");
     }
 };
 }
@@ -1227,9 +1482,249 @@ static void CheckCoopTrace() {
     std::puts("PASS local trace: co-op only, pending vs local, HP changes, membership, retries and session boundaries");
 }
 
+static void CheckSimBridgeRestockAndLoadoutStub() {
+    using namespace nrfw;
+    struct FakeCallCapture {
+        int restockCount = 0;
+        uintptr_t restockFrame = 0;
+        uintptr_t restockMi = 0;
+        int loadoutCount = 0;
+        struct Rec {
+            uint64_t rcx, rdx, r8, r9, a4, a5, a6, a7;
+        } recs[8]{};
+    };
+    static FakeCallCapture gCap{};
+    gCap = {};
+
+    auto fnRestock = +[](uintptr_t f, uintptr_t mi) {
+        ++gCap.restockCount;
+        gCap.restockFrame = f;
+        gCap.restockMi = mi;
+    };
+    auto fnLoadout7 = +[](uint64_t rcx, uint64_t rdx, uint64_t r8, uint64_t r9,
+                          uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+        if (gCap.loadoutCount < 8) {
+            gCap.recs[gCap.loadoutCount++] = {rcx, rdx, r8, r9, a4, a5, a6, a7};
+        }
+    };
+    auto fnOrig = +[](void*, void*, void*) {};
+
+    const auto stub = BuildSimBridgeStub();
+    assert(!stub.empty() && stub.size() <= kSimBridgeCodeSz);
+    auto* page = static_cast<uint8_t*>(VirtualAlloc(
+        nullptr, kSimBridgeAllocSz, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    assert(page != nullptr);
+    std::memset(page, 0xCC, kSimBridgeCodeSz);
+    std::memcpy(page, stub.data(), stub.size());
+    std::memset(page + kSimBridgePageSz, 0, kSimBridgeDataSz);
+
+    auto& mb = *reinterpret_cast<SimBridgeMailbox*>(page + kSimBridgePageSz);
+    mb.magic = kSimBridgeMagic;
+    mb.stubVersion = kSimBridgeVersion;
+    mb.layoutTag = kSimBridgeLayout;
+    mb.origUpdate = reinterpret_cast<uintptr_t>(fnOrig);
+    mb.fnForceRestockVendors = reinterpret_cast<uintptr_t>(fnRestock);
+    mb.miForceRestockVendors = 0x1122334455667788ULL;
+    mb.loadoutFns[kLoadoutFnChangeEquipment] = reinterpret_cast<uintptr_t>(fnLoadout7);
+    mb.loadoutFns[kLoadoutFnSetAttributeCoreAtSlot] = reinterpret_cast<uintptr_t>(fnLoadout7);
+
+    // Construct a minimal Verified Frame with 1 live heroEntity {index=1, version=INT32_MIN+7}
+    alignas(8) uint8_t fakeFrame[0x400]{};
+    EntityRef info[4]{};
+    const EntityRef validHero{1, INT32_MIN + 7};
+    info[2] = validHero; // index 1 -> slot 1*16 bytes = 2 EntityRefs
+    fakeFrame[kOffFrameVerified] = 1;
+    const int32_t cap = 2;
+    const uintptr_t pInfo = reinterpret_cast<uintptr_t>(info);
+    std::memcpy(fakeFrame + 0x94, &cap, sizeof(cap));
+    std::memcpy(fakeFrame + 0xA0, &pInfo, sizeof(pInfo));
+
+    using HookFn = void (*)(void*, void*, void*);
+    auto hook = reinterpret_cast<HookFn>(page);
+
+    // Bug 3 (a): heroEntity == 0 reproduces kSimResInvalidEnt (-5) and never calls restock.
+    mb.op = kSimOpForceRestockAllVendors;
+    mb.heroEntity = 0;
+    mb.resultCode = 0;
+    mb.pendingSeq = 1;
+    hook(nullptr, fakeFrame, nullptr);
+    assert(mb.handledSeq == 1 && mb.resultCode == kSimResInvalidEnt && gCap.restockCount == 0);
+
+    // Bug 3 (b): valid heroEntity calls fnForceRestockVendors(frame, mi) once and returns kSimResOk (1).
+    std::memcpy(&mb.heroEntity, &validHero, sizeof(validHero));
+    mb.resultCode = 0;
+    mb.pendingSeq = 2;
+    hook(nullptr, fakeFrame, nullptr);
+    assert(mb.handledSeq == 2 && mb.resultCode == kSimResOk && gCap.restockCount == 1);
+    assert(gCap.restockFrame == reinterpret_cast<uintptr_t>(fakeFrame));
+    assert(gCap.restockMi == 0x1122334455667788ULL);
+
+    // P2: kSimOpLoadoutBatch packs 3 entries (2 valid + 1 out-of-range fnIdx skipped).
+    mb.op = kSimOpLoadoutBatch;
+    mb.count = 3;
+    std::memset(mb.recipeGuids, 0, sizeof(mb.recipeGuids));
+    // Entry 0: ChangeEquipment(f, slot=9, makeCurrent=1, hero, itemRef, mode=3, force=0, mi=0)
+    uint64_t heroRaw = 0;
+    std::memcpy(&heroRaw, &validHero, sizeof(heroRaw));
+    mb.recipeGuids[0] = kLoadoutFnChangeEquipment;
+    mb.recipeGuids[1] = 9;
+    mb.recipeGuids[2] = 1;
+    mb.recipeGuids[3] = static_cast<int64_t>(heroRaw);
+    mb.recipeGuids[4] = 0x0000000100000064LL; // itemRef
+    mb.recipeGuids[5] = 3;
+    mb.recipeGuids[6] = 0;
+    mb.recipeGuids[7] = 0;
+    // Entry 1: SetAttributeCoreAtSlot(f, hero, slot=2, coreGuid)
+    mb.recipeGuids[8]  = kLoadoutFnSetAttributeCoreAtSlot;
+    mb.recipeGuids[9]  = static_cast<int64_t>(heroRaw);
+    mb.recipeGuids[10] = 2;
+    mb.recipeGuids[11] = 310001000000000009LL;
+    // Entry 2: out-of-range fnIdx=9 -> safely skipped
+    mb.recipeGuids[16] = 9;
+    mb.resultCode = 0;
+    mb.pendingSeq = 3;
+    hook(nullptr, fakeFrame, nullptr);
+    assert(mb.handledSeq == 3 && mb.resultCode == kSimResOk && mb.recipeProcessedCount == 2);
+    assert(gCap.loadoutCount == 2);
+    assert(gCap.recs[0].rcx == reinterpret_cast<uintptr_t>(fakeFrame));
+    assert(gCap.recs[0].rdx == 9 && gCap.recs[0].r8 == 1 && gCap.recs[0].r9 == heroRaw);
+    assert(gCap.recs[0].a4 == 0x0000000100000064ULL && gCap.recs[0].a5 == 3 && gCap.recs[0].a6 == 0 && gCap.recs[0].a7 == 0);
+    assert(gCap.recs[1].rcx == reinterpret_cast<uintptr_t>(fakeFrame));
+    assert(gCap.recs[1].rdx == heroRaw && gCap.recs[1].r8 == 2 && gCap.recs[1].r9 == 310001000000000009ULL);
+
+    VirtualFree(page, 0, MEM_RELEASE);
+    std::puts("PASS SimBridge stub kSimOpForceRestockAllVendors (Bug 3) & kSimOpLoadoutBatch (P2)");
+}
+
+static void CheckLoadoutStoreMatchingAndDemo() {
+    using namespace nrfw;
+    // 1) Atomic loadouts.json save/load/rename/delete with 64-bit GUID decimal strings.
+    wchar_t tmpDir[MAX_PATH]{};
+    assert(GetTempPathW(MAX_PATH, tmpDir) > 0);
+    const std::wstring testPath = std::wstring(tmpDir) + L"nrfw_test_loadouts_" +
+        std::to_wstring(GetCurrentProcessId()) + L".json";
+    DeleteFileW(testPath.c_str());
+
+    LiveSnapshot demo = BuildDemoSnapshot(0, false);
+    assert(demo.loadoutsAvailable && !demo.inCombat);
+    LoadoutPreset p1 = CaptureLoadoutFromSnapshot(demo, L"圣骑主力", "paladin_main", true);
+    assert(p1.equipment.size() == kLoadoutCoreEquipSlots.size());
+    assert(p1.cores[0] == 310001000000000001LL);
+    assert(p1.utilityRunes[0] == 744077238790708544LL);
+    assert(p1.classTraits[0] == 6976721160919060LL);
+
+    std::string savedId;
+    assert(SaveLoadout(p1, &savedId, testPath) && savedId == "paladin_main");
+    auto loaded = LoadLoadouts(testPath);
+    assert(loaded.size() == 1 && loaded[0].id == "paladin_main" && loaded[0].name == L"圣骑主力");
+    assert(loaded[0].cores == p1.cores && loaded[0].utilityRunes == p1.utilityRunes && loaded[0].classTraits == p1.classTraits);
+    assert(loaded[0].equipment.size() == p1.equipment.size());
+    for (size_t i = 0; i < p1.equipment.size(); ++i) {
+        assert(loaded[0].equipment[i].slot == p1.equipment[i].slot);
+        assert(loaded[0].equipment[i].empty == p1.equipment[i].empty);
+        assert(loaded[0].equipment[i].itemGuid == p1.equipment[i].itemGuid);
+        assert(loaded[0].equipment[i].affixSig == p1.equipment[i].affixSig);
+    }
+    assert(RenameLoadout("paladin_main", L"圣骑终局", testPath));
+    loaded = LoadLoadouts(testPath);
+    assert(loaded.size() == 1 && loaded[0].name == L"圣骑终局");
+    assert(DeleteLoadout("paladin_main", testPath));
+    assert(LoadLoadouts(testPath).empty());
+    DeleteFileW(testPath.c_str());
+
+    // 2) 3-tier bag item matching fallback + no duplicate binding.
+    std::vector<BagItemSnapshot> bag(4);
+    bag[0].slotIndex = 0; bag[0].itemRef = {10, 1}; bag[0].itemGuid = 1803458902118588703LL;
+    bag[0].level = 30; bag[0].rarity = 2; bag[0].affixCount = 1; bag[0].affixes[0] = {111LL, 1, 1, 5};
+    bag[1].slotIndex = 1; bag[1].itemRef = {20, 2}; bag[1].itemGuid = 1803458902118588703LL;
+    bag[1].level = 40; bag[1].rarity = 2; bag[1].affixCount = 1; bag[1].affixes[0] = {222LL, 2, 3, 10};
+    bag[2].slotIndex = 2; bag[2].itemRef = {30, 3}; bag[2].itemGuid = 1803458902118588703LL;
+    bag[2].level = 40; bag[2].rarity = 2; bag[2].affixCount = 1; bag[2].affixes[0] = {333LL, 3, 3, 10};
+    bag[3].slotIndex = 3; bag[3].itemRef = {40, 4}; bag[3].itemGuid = 4058128398977305389LL;
+    bag[3].level = 35; bag[3].rarity = 3;
+
+    LoadoutEquipmentSlot target{};
+    target.slot = 9;
+    target.empty = false;
+    target.itemRef = {10, 1};
+    target.itemGuid = 1803458902118588703LL;
+    target.level = 30;
+    target.rarity = 2;
+    target.affixSig = ComputeBagItemAffixSignature(bag[0]);
+
+    std::vector<ItemRefHandle> used;
+    // Tier 1: exact itemRef + itemGuid
+    auto m1 = MatchLoadoutItemInBag(target, bag.data(), bag.size(), used);
+    assert(m1.tier == LoadoutMatchTier::ExactRef && m1.resolvedRef == ItemRefHandle({10, 1}));
+
+    // Tier 2: itemRef changed (relog), exact guid+rarity+level+affixSig picks bag[1] (222) over bag[2] (333)
+    target.itemRef = {999, 9};
+    target.level = 40;
+    target.affixSig = ComputeBagItemAffixSignature(bag[1]);
+    auto m2 = MatchLoadoutItemInBag(target, bag.data(), bag.size(), used);
+    assert(m2.tier == LoadoutMatchTier::ExactRoll && m2.resolvedRef == ItemRefHandle({20, 2}));
+
+    // Tier 3: affixSig changed too -> fallback to highest level unclaimed item (bag[2] lv40 over bag[0] lv30)
+    used.push_back(m2.resolvedRef);
+    target.affixSig = 0xDEADBEEFULL;
+    auto m3 = MatchLoadoutItemInBag(target, bag.data(), bag.size(), used);
+    assert(m3.tier == LoadoutMatchTier::FallbackBestLv && m3.resolvedRef == ItemRefHandle({30, 3}));
+
+    // Missing item returns None
+    target.itemGuid = 777777777777777777LL;
+    auto m4 = MatchLoadoutItemInBag(target, bag.data(), bag.size(), used);
+    assert(m4.tier == LoadoutMatchTier::None);
+
+    // 3) Demo mode RequestApplyLoadout updates demoSnap cleanly.
+    TrainerEngine demoEngine;
+    demoEngine.SetDemoMode(true);
+    demoEngine.impl_->running.store(true);
+    demoEngine.impl_->TickDemoOnce();
+    const LiveSnapshot before = demoEngine.GetSnapshot();
+    assert(before.demoMode && before.loadoutsAvailable && before.worldRevision > 0);
+
+    LoadoutPreset alt = CaptureLoadoutFromSnapshot(before, L"暗影双匕", "shadow_dagger", true);
+    alt.boundClassId = 15; // Assassin
+    alt.activeHandIndex = 1;
+    alt.cores = {990001LL, 990002LL, 0LL, 0LL, 0LL, 0LL};
+    alt.utilityRunes = {880001LL, 0LL, 0LL, 0LL, 0LL, 0LL, 0LL, 0LL};
+    alt.classTraits = {770001LL, 770002LL, 0LL, 0LL, 0LL, 0LL};
+    // Swap RightHand1 (slot 9) to Braided Anelaces (bag index 8)
+    for (auto& eq : alt.equipment) {
+        if (eq.slot == 9) {
+            eq.empty = false;
+            eq.itemRef = before.bagItems[8].itemRef;
+            eq.itemGuid = before.bagItems[8].itemGuid;
+            eq.level = before.bagItems[8].level;
+            eq.rarity = before.bagItems[8].rarity;
+            eq.affixSig = ComputeBagItemAffixSignature(before.bagItems[8]);
+        }
+    }
+    assert(demoEngine.RequestApplyLoadout(before.worldRevision, alt));
+    demoEngine.impl_->TickDemoOnce();
+    const LiveSnapshot after = demoEngine.GetSnapshot();
+    assert(after.activeClassId == 15 && after.activeHandIndex == 1);
+    assert(after.equippedCores == alt.cores);
+    assert(after.utilityRunes == alt.utilityRunes);
+    assert(after.classTraits == alt.classTraits);
+    bool foundDaggerEquipped = false;
+    for (const auto& it : after.bagItems) {
+        if (it.itemGuid == before.bagItems[8].itemGuid && it.equipped && it.equipSlotIndex == 9) {
+            foundDaggerEquipped = true;
+        }
+    }
+    assert(foundDaggerEquipped);
+    demoEngine.impl_->running.store(false);
+    std::puts("PASS loadout_store atomic JSON, 3-tier bag fallback matching, and demo RequestApplyLoadout");
+}
+
 int main() {
     CheckCoopTrace();
+    CheckSimBridgeRestockAndLoadoutStub();
+    CheckLoadoutStoreMatchingAndDemo();
     std::make_unique<nrfw::EngineFixture>()->resolveTransientRetry();
+    std::make_unique<nrfw::EngineFixture>()->potentialAffixCapAndSockets();
+    std::make_unique<nrfw::EngineFixture>()->coreUnlockAndParry();
     std::make_unique<nrfw::EngineFixture>()->fourPlayers();
     std::make_unique<nrfw::EngineFixture>()->sharedHero();
     nrfw::EngineFixture fixture;

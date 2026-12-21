@@ -364,29 +364,29 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
         bag->push_back(std::move(it));
     };
 
-    addItem(0,  1803458902118588703LL, 40, 2, 1, true,  0, true, {
+    addItem(0,  1803458902118588703LL, 40, 2, 1, true,  9, true, {
         {2322257165694503480LL, 1, 3, 10}, {1497191308546585326LL, 2, 2, 9},
         {1454564697787309264LL, 3, 3, 10}, {3492237639222721057LL, 4, 1, 8}
-    }); // Mayhem (Greatsword)
-    addItem(1,  2115566134291842841LL, 38, 1, 1, true,  1, true, {
+    }); // Mayhem (Greatsword -> RightHand1)
+    addItem(1,  2115566134291842841LL, 38, 1, 1, true,  5, true, {
         {972873567230501813LL, 5, 2, 9}, {2234997734381874343LL, 6, 1, 8}
-    }); // Arcane Sentinel Shield
-    addItem(2,  3981274507471537368LL, 40, 2, 1, true,  2, true, {
+    }); // Arcane Sentinel Shield (-> LeftHand1)
+    addItem(2,  3981274507471537368LL, 40, 2, 1, true,  0, true, {
         {3702441068638687988LL, 7, 2, 9}, {703214062522711711LL, 8, 3, 10}
-    }); // Bolein Knight Helmet
-    addItem(3,  2066066066216851746LL, 40, 2, 1, true,  3, true, {
+    }); // Bolein Knight Helmet (-> Helm)
+    addItem(3,  2066066066216851746LL, 40, 2, 1, true,  1, true, {
         {703214062522711711LL, 9, 3, 10}, {1289996960710132261LL, 10, 2, 9}
-    }); // Bolein Cloak
-    addItem(4,  3540398148196568207LL, 39, 1, 1, true,  4, true, {
+    }); // Bolein Cloak (-> Body)
+    addItem(4,  3540398148196568207LL, 39, 1, 1, true,  3, true, {
         {106301669951071304LL, 11, 1, 8}
-    }); // Bolein Rebel's Fists
-    addItem(5,  4515753179627809944LL, 40, 2, 1, true,  5, true, {
+    }); // Bolein Rebel's Fists (-> Gloves)
+    addItem(5,  4515753179627809944LL, 40, 2, 1, true,  2, true, {
         {3702441068638687988LL, 12, 2, 9}, {451295366120013860LL, 13, 1, 8}
-    }); // Bolein Rebel's Stance
-    addItem(6,  4058128398977305389LL, 35, 3, 1, true,  6, true); // Scarlet Ring (Unique)
-    addItem(7,  1570082056291742367LL, 35, 1, 1, true,  7, true, {
+    }); // Bolein Rebel's Stance (-> Pants)
+    addItem(6,  4058128398977305389LL, 35, 3, 1, true,  12, true); // Scarlet Ring (Unique -> Ring1)
+    addItem(7,  1570082056291742367LL, 35, 1, 1, true,  13, true, {
         {3591911619662366882LL, 14, 1, 8}, {4577071161778875774LL, 15, 2, 9}
-    }); // Rune Ring
+    }); // Rune Ring (-> Ring2)
     addItem(8,  2501040380264599726LL, 40, 2, 1, false, -1, true, {
         {2322257165694503480LL, 16, 3, 10}, {4425643603318192696LL, 17, 2, 9}
     }); // Braided Anelaces
@@ -421,7 +421,35 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
     s.qol.speedMultAvailable = true;
     s.qol.speedMultiplier = 1.0f;
     s.qol.noFallDamageAvailable = true;
+    s.qol.parryWindowAvailable = true;
+    s.qol.parryWindowMultiplier = 1.0f;
     s.freeUpgradesAvailable = true;
+
+    // P2: Loadout MVP demo snapshot state
+    s.loadoutsAvailable = true;
+    s.inCombat = false;
+    s.activeHandIndex = 0;
+    s.equippedCores = {
+        310001000000000001LL,
+        310001000000000002LL,
+        310001000000000003LL,
+        310001000000000004LL,
+        0LL,
+        0LL
+    };
+    s.utilityRunes = {
+        744077238790708544LL,
+        2780074053918989949LL,
+        0LL, 0LL, 0LL, 0LL, 0LL, 0LL
+    };
+    s.classTraits = {
+        6976721160919060LL,
+        2322257165694503480LL,
+        1497191308546585326LL,
+        703214062522711711LL,
+        0LL,
+        0LL
+    };
 
     return s;
 }

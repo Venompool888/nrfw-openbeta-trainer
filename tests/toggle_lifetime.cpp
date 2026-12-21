@@ -1127,6 +1127,251 @@ void SceneTransitionExit() {
     }
     std::puts("PASS: scene-transition exit releases same frames or retires replacement frames cleanly");
 }
+
+void WeightlessLifecycle() {
+    Fixture game;
+    constexpr int kStatsId = 42;
+    auto initStats = [&](Frame& f) {
+        f.masks[4 + kStatsId / 64] |= 1ULL << (kStatsId % 64);
+        auto& ss = f.sets[kStatsId];
+        auto& blk = f.blocks[7];
+        ss.componentId = kStatsId;
+        ss.componentStride = sizeof(blk.bytes);
+        ss.denseBlockCapacity = 1;
+        ss.denseBlockOffset = 8;
+        ss.denseBlockSize = ss.denseBlockOffset + ss.componentStride;
+        ss.lookupPtr = uintptr_t(blk.lookup);
+        ss.denseBlockArray = uintptr_t(&blk.ptr);
+        ss.denseBlockArrayCount = 1;
+        ss.count = 1;
+        ss.trackChanges = 1;
+        ss.denseBlockChanged = uintptr_t(&blk.dirty);
+    };
+    initStats(game.verified);
+    initStats(game.predicted);
+
+    auto seedHeavy = [&](Frame& f) {
+        const uint64_t heavyWeight = 0x123456789ABCDEF0ULL;
+        const int64_t heavyRatio = 52428LL;  // ~0.80
+        const int64_t slowMove = 58982LL;    // ~0.90x
+        const int32_t heavyCls = 2;          // Heavy
+        const int64_t slowRegen = 45875LL;   // ~0.70x
+        std::memcpy(f.blocks[7].bytes + kOffStatsEquippedWeight, &heavyWeight, sizeof(heavyWeight));
+        f.blocks[7].bytes[kOffStatsUpdateRequested] = 0;
+        std::memcpy(f.blocks[9].bytes + kOffHeroLoadRatio, &heavyRatio, sizeof(heavyRatio));
+        std::memcpy(f.blocks[9].bytes + kOffHeroMoveSpeedMult, &slowMove, sizeof(slowMove));
+        std::memcpy(f.blocks[9].bytes + kOffHeroWeightClass, &heavyCls, sizeof(heavyCls));
+        std::memcpy(f.blocks[2].bytes + kOffStaminaWeightClassRegen, &slowRegen, sizeof(slowRegen));
+        f.blocks[7].dirty = f.blocks[9].dirty = f.blocks[2].dirty = 0;
+    };
+    seedHeavy(game.verified);
+    seedHeavy(game.predicted);
+
+    TrainerEngine::Impl engine;
+    HANDLE self = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+        PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId());
+    CHECK(self != nullptr);
+    auto world = Setup(engine, self, &game);
+    engine.compIds.stats = kStatsId;
+    engine.compIds.hero = ids[9];
+    engine.compIds.stamina = ids[2];
+    engine.qolWeightless.store(true);
+
+    // 1) Enable: overrides all 5 fields on Verified + Predicted and marks dirty.
+    CHECK(engine.PublishWeightless(world, true));
+    game.tick();
+    auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(game.slot) + kSimBridgePageSz);
+    CHECK(mb.weightless.requested == 1u && mb.weightless.owned[0] == 1 && mb.weightless.owned[1] == 1);
+    for (const auto* f : {&game.verified, &game.predicted}) {
+        uint64_t ew = 1;
+        int64_t lr = 1, mv = 0, sr = 0;
+        int32_t wc = 9;
+        std::memcpy(&ew, f->blocks[7].bytes + kOffStatsEquippedWeight, 8);
+        std::memcpy(&lr, f->blocks[9].bytes + kOffHeroLoadRatio, 8);
+        std::memcpy(&mv, f->blocks[9].bytes + kOffHeroMoveSpeedMult, 8);
+        std::memcpy(&wc, f->blocks[9].bytes + kOffHeroWeightClass, 4);
+        std::memcpy(&sr, f->blocks[2].bytes + kOffStaminaWeightClassRegen, 8);
+        CHECK(ew == 0ULL && lr == 0LL && mv == kWeightlessMoveSpeedMult &&
+              wc == 0 && sr == kWeightlessStaminaRegen);
+        CHECK(f->blocks[7].dirty == 1 && f->blocks[9].dirty == 1 && f->blocks[2].dirty == 1);
+    }
+
+    // 2) Steady tick with values already at Featherweight does not re-dirty blocks.
+    game.verified.blocks[7].dirty = game.verified.blocks[9].dirty = game.verified.blocks[2].dirty = 0;
+    game.predicted.blocks[7].dirty = game.predicted.blocks[9].dirty = game.predicted.blocks[2].dirty = 0;
+    game.tick();
+    CHECK(game.verified.blocks[7].dirty == 0 && game.verified.blocks[9].dirty == 0 && game.verified.blocks[2].dirty == 0);
+    CHECK(game.predicted.blocks[7].dirty == 0 && game.predicted.blocks[9].dirty == 0 && game.predicted.blocks[2].dirty == 0);
+
+    // 3) Manual disable: clears owned and triggers native StatsComponent.m_updateRequested = 1.
+    CHECK(engine.ReleaseWeightlessRequest());
+    game.tick();
+    CHECK(mb.weightless.requested == 0u && mb.weightless.owned[0] == 0 && mb.weightless.owned[1] == 0);
+    CHECK(game.verified.blocks[7].bytes[kOffStatsUpdateRequested] == 1 && game.verified.blocks[7].dirty == 1);
+    CHECK(game.predicted.blocks[7].bytes[kOffStatsUpdateRequested] == 1 && game.predicted.blocks[7].dirty == 1);
+
+    // 4) Out-of-bounds stride guard: shrink Stats stride below EquippedWeight+8 -> must skip Stats safely.
+    seedHeavy(game.verified);
+    seedHeavy(game.predicted);
+    game.verified.sets[kStatsId].componentStride = static_cast<int32_t>(kOffStatsEquippedWeight + 4);
+    game.verified.sets[kStatsId].denseBlockSize = 8 + game.verified.sets[kStatsId].componentStride;
+    CHECK(engine.PublishWeightless(world, true));
+    game.tick();
+    uint64_t untouchedEw = 0;
+    std::memcpy(&untouchedEw, game.verified.blocks[7].bytes + kOffStatsEquippedWeight, 8);
+    CHECK(untouchedEw == 0x123456789ABCDEF0ULL && game.verified.blocks[7].dirty == 0);
+    // Restore Stats stride and re-tick so both frames own weightless cleanly.
+    game.verified.sets[kStatsId].componentStride = sizeof(game.verified.blocks[7].bytes);
+    game.verified.sets[kStatsId].denseBlockSize = 8 + game.verified.sets[kStatsId].componentStride;
+    game.tick();
+    std::memcpy(&untouchedEw, game.verified.blocks[7].bytes + kOffStatsEquippedWeight, 8);
+    CHECK(untouchedEw == 0ULL);
+
+    // 5) Component table upper-bound (>4096) guard: bails safely without modifying payload.
+    game.verified.field(0xD0, 4097);
+    const uint64_t sentinelEw = 0x55AA55AA55AA55AAULL;
+    std::memcpy(game.verified.blocks[7].bytes + kOffStatsEquippedWeight, &sentinelEw, 8);
+    game.tick();
+    std::memcpy(&untouchedEw, game.verified.blocks[7].bytes + kOffStatsEquippedWeight, 8);
+    CHECK(untouchedEw == sentinelEw);
+    game.verified.field(0xD0, 176);
+    game.tick();
+
+    // 6) Process / window death self-heal: destroying owner HWND auto-clears requested & sets m_updateRequested = 1.
+    game.verified.blocks[7].bytes[kOffStatsUpdateRequested] = 0;
+    game.predicted.blocks[7].bytes[kOffStatsUpdateRequested] = 0;
+    game.verified.blocks[7].dirty = game.predicted.blocks[7].dirty = 0;
+    CHECK(DestroyWindow(HWND(engine.ownerWindow)));
+    engine.ownerWindow = 0;
+    game.tick();
+    CHECK(mb.weightless.requested == 0u && mb.weightless.owned[0] == 0 && mb.weightless.owned[1] == 0);
+    CHECK(game.verified.blocks[7].bytes[kOffStatsUpdateRequested] == 1 && game.verified.blocks[7].dirty == 1);
+    CHECK(game.predicted.blocks[7].bytes[kOffStatsUpdateRequested] == 1 && game.predicted.blocks[7].dirty == 1);
+
+    engine.UninstallSimBridge();
+    CHECK(game.slot == &OriginalUpdate);
+    std::puts("PASS: NrfwWeightlessUpdate enable, disable self-heal, crash auto-restore, and bounds guards");
+}
+
+void SoloNoPredictedUpdateDeadlock() {
+    Fixture game;
+    TrainerEngine::Impl engine;
+    engine.ownerWindow = uintptr_t(CreateWindowW(L"STATIC", L"Solo pendingCopy test", WS_POPUP,
+        0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+    CHECK(engine.ownerWindow);
+    engine.proc.moonknightVenompoolProcessHandle_ = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+        PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId());
+    engine.proc.pid_ = GetCurrentProcessId();
+    engine.simTargets.targetsResolved = true;
+    engine.simTargets.assetOptClass = uintptr_t(game.assetClass);
+    engine.simTargets.vtableSlotAddr = uintptr_t(&game.slot);
+    CHECK(engine.proc.Read(uintptr_t(&game.original), engine.simTargets.origUpdate));
+    engine.compIds.health = ids[1];
+    engine.compIds.stamina = ids[2];
+    engine.compIds.focus = ids[3];
+    engine.compIds.specialState = ids[4];
+    engine.compIds.aiTargetable = ids[5];
+    engine.compIds.inventory = ids[6];
+    engine.compIds.heroInventory = 7;
+    engine.compIds.equipment = 8;
+    engine.compIds.hero = 9;
+    engine.compIds.playerController = 10;
+    engine.runtimeResolved = true;
+    engine.viewFrameClass = uintptr_t(&game.klass);
+    engine.localNetworkClass = uintptr_t(&game.localClass);
+
+    bool v = false, p = false;
+    ActiveWorldContext world{};
+    CHECK(engine.ResolveActiveWorld(world, v, p) && world.access == WorldAccess::Local);
+    engine.TransitionTo(world, world.access);
+    engine.lastKnownWorld = world;
+    CHECK(engine.EnsureSimBridgeInstalled(&world));
+
+    auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(game.slot) + kSimBridgePageSz);
+
+    // F1 on, Verified-only update (solo mode never calls Predicted Update).
+    engine.lockHp = true;
+    engine.ApplyRealTimeToggles(world);
+    game.slot(&game, game.verified.data, nullptr);
+    CHECK(game.verified.blocks[1].bytes[kOffHealthInfiniteEnabled] == 1);
+    CHECK((mb.toggles.owned[0] & kToggleHp) != 0);
+    CHECK((mb.toggles.pendingCopy & kToggleHp) != 0);
+
+    // Simulate dirty copy Verified -> Predicted before Predicted runs.
+    std::memcpy(game.predicted.blocks[1].bytes, game.verified.blocks[1].bytes,
+                sizeof(game.predicted.blocks[1].bytes));
+    CHECK(game.predicted.blocks[1].bytes[kOffHealthInfiniteEnabled] == 1);
+
+    // F1 off, Verified-only update clears owned[0] while leaving pendingCopy = kToggleHp.
+    engine.lockHp = false;
+    engine.ApplyRealTimeToggles(world);
+    game.slot(&game, game.verified.data, nullptr);
+    CHECK(mb.toggles.requested == 0 && mb.toggles.owned[0] == 0 && mb.toggles.owned[1] == 0);
+    CHECK(mb.toggles.pendingCopy == kToggleHp);
+    CHECK(game.verified.blocks[1].bytes[kOffHealthInfiniteEnabled] == 0);
+
+    // Sync clean Verified -> Predicted (game naturally cleared Predicted HP flag).
+    std::memcpy(game.predicted.blocks[1].bytes, game.verified.blocks[1].bytes,
+                sizeof(game.predicted.blocks[1].bytes));
+    CHECK(game.predicted.blocks[1].bytes[kOffHealthInfiniteEnabled] == 0);
+
+    // Force rebind (clears cached toggleBinding): BindToggles must prune clean pendingCopy and bind immediately.
+    engine.toggleBinding = {};
+    engine.lockHp = true;
+    engine.ApplyRealTimeToggles(world);
+    CHECK(mb.toggles.pendingCopy == 0);
+    CHECK(engine.toggleBinding.hero == world.hero);
+    CHECK((mb.toggles.requested & kToggleHp) != 0);
+    game.slot(&game, game.verified.data, nullptr);
+    CHECK(game.verified.blocks[1].bytes[kOffHealthInfiniteEnabled] == 1);
+
+    // Toggle off again with clean Predicted leaving pendingCopy = kToggleHp.
+    engine.lockHp = false;
+    engine.ApplyRealTimeToggles(world);
+    game.slot(&game, game.verified.data, nullptr);
+    std::memcpy(game.predicted.blocks[1].bytes, game.verified.blocks[1].bytes,
+                sizeof(game.predicted.blocks[1].bytes));
+    CHECK(mb.toggles.pendingCopy == kToggleHp);
+
+    // UninstallSimBridge must prune clean pendingCopy and restore &OriginalUpdate cleanly.
+    const ULONGLONG t0 = GetTickCount64();
+    engine.UninstallSimBridge();
+    const ULONGLONG elapsed = GetTickCount64() - t0;
+    CHECK(game.slot == &OriginalUpdate);
+    CHECK(mb.toggles.pendingCopy == 0);
+    CHECK(elapsed < 250);
+    CHECK(DestroyWindow(HWND(engine.ownerWindow)));
+    std::puts("PASS: solo Verified-only pendingCopy prunes cleanly on rebind and uninstall");
+}
+
+void RebuildSameVersionBridgeReplacement() {
+    LocalTest t;
+    t.game.tick();
+    t.engine.RestoreAllToggledFlags();
+    t.game.tick();
+    auto& mb = t.mailbox();
+    CHECK(!mb.toggles.requested && !mb.toggles.NeedsRelease());
+    CHECK(mb.stubVersion == kSimBridgeVersion && mb.layoutTag == kSimBridgeLayout);
+
+    // Simulate previous rebuilt EXE exiting while leaving its bridge installed.
+    t.loseWindow();
+    const auto before = t.game.slot;
+    DWORD oldProt = 0;
+    CHECK(VirtualProtect(reinterpret_cast<void*>(before), kSimBridgePageSz, PAGE_EXECUTE_READWRITE, &oldProt));
+    auto* stubBytes = reinterpret_cast<uint8_t*>(before);
+    stubBytes[0] ^= 0xFF;
+    DWORD dummy = 0;
+    CHECK(VirtualProtect(reinterpret_cast<void*>(before), kSimBridgePageSz, oldProt, &dummy));
+
+    TrainerEngine::Impl next;
+    t.prepareReplacement(next);
+    CHECK(RecoverFixture(next));
+    CHECK(t.game.slot != before);
+
+    next.UninstallSimBridge();
+    CHECK(t.game.slot == &OriginalUpdate);
+    std::puts("PASS: same-version modified stub triggers drain-and-replace");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1147,7 +1392,8 @@ int main(int argc, char** argv) {
         CASE(UpgradeRetiredHero), CASE(LateForeignOwner), CASE(InvalidStorage), CASE(InvalidMask),
         CASE(StoppedWriter), CASE(StopDuringWork), CASE(NoRestartAfterCrash), CASE(VanishedWindow),
         CASE(RollbackDuringRelease), CASE(PartialCopy), CASE(SustainedUpdates), CASE(WorkerExit),
-        CASE(SceneTransitionExit)
+        CASE(SceneTransitionExit), CASE(WeightlessLifecycle),
+        CASE(SoloNoPredictedUpdateDeadlock), CASE(RebuildSameVersionBridgeReplacement)
     };
 #undef CASE
     int ran = 0;

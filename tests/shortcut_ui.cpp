@@ -428,8 +428,8 @@ int main() {
     fixtureForeground = w.hwnd_;
     w.OnHotKey(HK_QOL_FIRST);
     CHECK(!engine.qolInfinitePoise.load()); // unavailable
-    q.infinitePoiseAvailable = q.ignoreItemReqsAvailable = q.ignoreTraitReqsAvailable =
-        q.keepItemsOnDeathAvailable = q.forceTornDropsAvailable = q.losslessFishingAvailable =
+    q.infinitePoiseAvailable = q.ignoreItemReqsAvailable =
+        q.forceTornDropsAvailable = q.losslessFishingAvailable =
         q.rareOnlyFishingAvailable = q.instagibAvailable = true;
     // Stale capability flags must not intercept numpad input or arm a toggle in co-op.
     CHECK(!w.WantsNumpad());
@@ -467,16 +467,16 @@ int main() {
     w.snapshot_.pid = GetCurrentProcessId();
     CHECK(w.WantsNumpad());
     std::atomic<bool>* flags[] = {
-        &engine.qolInfinitePoise, &engine.qolIgnoreItemReqs, &engine.qolIgnoreTraitReqs,
-        &engine.qolKeepItemsOnDeath, &engine.qolForceTornDrops, &engine.qolLosslessFishing,
+        &engine.qolInfinitePoise, &engine.qolIgnoreItemReqs,
+        &engine.qolForceTornDrops, &engine.qolLosslessFishing,
         &engine.qolRareOnlyFishing, &engine.qolInstagib
     };
-    bool* states[] = {&q.infinitePoise, &q.ignoreItemReqs, &q.ignoreTraitReqs,
-                      &q.keepItemsOnDeath, &q.forceTornDrops, &q.losslessFishing,
+    bool* states[] = {&q.infinitePoise, &q.ignoreItemReqs,
+                      &q.forceTornDrops, &q.losslessFishing,
                       &q.rareOnlyFishing, &q.instagib};
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 6; ++i) {
         w.OnHotKey(HK_QOL_FIRST + i);
-        for (int j = 0; j < 8; ++j) CHECK(flags[j]->load() == (i == j));
+        for (int j = 0; j < 6; ++j) CHECK(flags[j]->load() == (i == j));
         *states[i] = true;
         w.OnCommand(MAKEWPARAM(ID_QOL_FIRST + i, BN_CLICKED));
         CHECK(!flags[i]->load());
@@ -486,7 +486,7 @@ int main() {
     CHECK(!w.WantsNumpad());
     w.hotkeysRegistered_ = false;
     fixtureForeground = nullptr;
-    std::puts("PASS: Win32 Num 1-8, matching tiles, text input, foreground and world guards");
+    std::puts("PASS: Win32 Num 1-6, matching tiles, text input, foreground and world guards");
     engine.running = false;
     DestroyWindow(w.hwnd_);
     w.hwnd_ = nullptr;

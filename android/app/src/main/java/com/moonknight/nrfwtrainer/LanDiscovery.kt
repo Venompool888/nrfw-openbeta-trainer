@@ -272,7 +272,7 @@ class LanDiscovery(context: Context) {
         val hostName = txt["host"]?.ifBlank { null }
             ?: info.serviceName?.ifBlank { null }
             ?: ips.first()
-        val version = txt["ver"].orEmpty().ifBlank { "0.3.6" }
+        val version = txt["ver"].orEmpty().trim()
         val pinReq = txt["pin"] == "1" || txt["pin"].equals("true", true)
         val game = txt["game"].orEmpty().lowercase()
         val connected = game == "online" || game == "waiting" || game == "inworld" || txt.containsKey("ver")
@@ -563,7 +563,7 @@ class LanDiscovery(context: Context) {
                 ip = primary,
                 port = port,
                 hostName = hostName.ifBlank { primary },
-                version = version.ifBlank { "0.3.6" },
+                version = version.trim(),
                 pinRequired = pinRequired,
                 connected = connected,
                 inWorld = inWorld,
@@ -757,7 +757,7 @@ class LanDiscovery(context: Context) {
                 ?: instanceName.substringBefore("._nrfw-trainer").ifBlank { null }
                 ?: srvTarget.removeSuffix(".local").ifBlank { null }
                 ?: ips.first()
-            val ver = txtMap["ver"].orEmpty().ifBlank { "0.3.6" }
+            val ver = txtMap["ver"].orEmpty().trim()
             val pinReq = txtMap["pin"] == "1" || txtMap["pin"].equals("true", true)
             val game = txtMap["game"].orEmpty().lowercase()
             val connected = game == "online" || game == "inworld"

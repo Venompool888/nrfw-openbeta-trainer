@@ -49,6 +49,7 @@
 #include "i18n.hpp"
 #include "firewall_helper.hpp"
 #include "item_catalog.hpp"
+#include "loadout_store.hpp"
 #include "moonknight_venompool_provenance.hpp"
 #include "presets_store.hpp"
 #include "qr_code.hpp"
@@ -492,6 +493,8 @@ UINT ClampEffectiveDpiForWorkArea(UINT rawDpi, const RECT& workArea, DWORD style
 }
 
 constexpr UINT_PTR kRefreshTimerId = 1;
+constexpr UINT_PTR kSelfUpdateExitTimerId = 98;
+constexpr UINT_PTR kZhDllModalTimerId = 99;
 constexpr UINT kWatchdogTimerMs    = 250; // Lightweight modal-loop / fallback watchdog (real pacing is adaptive native Hz)
 
 // Global Hotkey IDs (F1-F7; avoids F8/F9 used by nrfw_zh)
@@ -512,6 +515,12 @@ enum class ActiveTab : int {
     Items     = 2, // 物品与锻造
     Shortcuts = 3, // 小地图
     Updates   = 4, // 升级与伴侣
+};
+
+enum class CoreSubTab : int {
+    Basic    = 0, // 生存与锻造 · F1–F7
+    Extra    = 1, // 扩展功能 · Num 1–7
+    Loadouts = 2, // 配装方案
 };
 
 enum class RightItemsMode : int {
@@ -549,6 +558,8 @@ enum ControlId : int {
     ID_TOGGLE_INVISIBLE,
     ID_TOGGLE_DURABILITY,
     ID_TOGGLE_FREE_UPGRADES,
+    ID_EDIT_PARRY_MULT,
+    ID_BTN_PARRY_COMMIT,
 
     ID_EDIT_LEVEL,
     ID_BTN_LEVEL_APPLY,
@@ -563,6 +574,7 @@ enum ControlId : int {
     ID_BTN_CERIM_INC1,
     ID_BTN_CERIM_INC5,
     ID_BTN_CERIM_INC10,
+    ID_BTN_CERIM_UNLOCK_ALL,
 
     ID_EDIT_ACTIVE_INSIGHT,
     ID_BTN_ACTIVE_SET,
@@ -662,7 +674,10 @@ enum ControlId : int {
     ID_BTN_SC_CLOSE,
     ID_BTN_SC_TRIGGER_NEAREST,
 
-    // Tab 3: Auto-Updater
+    // Tab 3: Auto-Updater (Scheme B)
+    ID_BTN_UPD_SRC_AUTO,
+    ID_BTN_UPD_SRC_GITHUB,
+    ID_BTN_UPD_SRC_QUARK,
     ID_BTN_CHECK_TRAINER,
     ID_BTN_APPLY_TRAINER,
     ID_BTN_LINK_TRAINER,
@@ -678,7 +693,10 @@ enum ControlId : int {
     ID_BTN_OPEN_LAN,
     ID_BTN_OPEN_WEB_STUDIO,
     ID_BTN_COPY_DIAG,
+    ID_BTN_EXPORT_LOG,
     ID_BTN_RESTART_ADMIN,
+    ID_BTN_ZHDLL_CANCEL,
+    ID_BTN_ZHDLL_CONTINUE,
 
     // Build Presets & 1-Click God-Roll Forge
     ID_COMBO_PRESETS,
@@ -708,10 +726,19 @@ enum ControlId : int {
     ID_BTN_COOP_SYNC_PING = ID_QOL_FIRST + 16,
     ID_LBL_COOP_SYNC_STATUS,
 #endif
+    ID_CORE_LOADOUTS = ID_QOL_FIRST + 24,
+    ID_COMBO_LOADOUTS,
+    ID_EDIT_LOADOUT_NAME,
+    ID_BTN_LOADOUT_SAVE,
+    ID_BTN_LOADOUT_APPLY,
+    ID_BTN_LOADOUT_DEL,
+    ID_BTN_LOADOUT_REFRESH,
 };
 
-constexpr std::array<const wchar_t*, 8> kQolKeys{
-    L"Num 1", L"Num 2", L"Num 3", L"Num 4", L"Num 5", L"Num 6", L"Num 7", L"Num 8"
+constexpr size_t kQolCount = 7;
+constexpr int kQolInstagibIndex = 5;
+constexpr std::array<const wchar_t*, kQolCount> kQolKeys{
+    L"Num 1", L"Num 2", L"Num 3", L"Num 4", L"Num 5", L"Num 6", L"Num 7"
 };
 
 // Game order, top to bottom in each faction. Keep catalog/API order independent.
@@ -792,6 +819,16 @@ struct UiLayout {
     RECT vitalsCard{};
     RECT combatStripCard{};
     RECT togglesCard{};
+    RECT parryRowRc{};
+    RECT parryLabelRc{};
+    RECT parrySliderRc{};
+    RECT parryTrackRc{};
+    RECT parryEditFrame{};
+    RECT parryUnitRc{};
+    RECT loadoutSelLabelRc{};
+    RECT loadoutNameLabelRc{};
+    RECT loadoutNameFrame{};
+    RECT loadoutSummaryRc{};
     RECT levelCard{};
     RECT insightsCard{};
 
@@ -816,6 +853,7 @@ struct UiLayout {
     std::array<RECT, kClassColumns> factionHeaders{};
     std::array<RECT, kPlayableClassCount> classTiles{};
     RECT classDetails{};
+    RECT levelHeaderRc{};
     RECT levelEditFrame{};
     RECT cerimDivider{};
     RECT cerimHeaderRc{};
@@ -874,7 +912,10 @@ struct UiLayout {
     RECT shortcutListFrame{};
     RECT shortcutActionCard{};
 
-    // Tab 3 (Updates — 2 top cards + bottom config)
+    // Tab 3 (Updates — Scheme B: Top bar + Left primary stage + Right quiet utility rail)
+    RECT updTopBarRc{};
+    RECT updSegFrameRc{};
+
     RECT trainerUpdCard{};
     RECT trainerProgTrack{};
     RECT trainerChangelogBox{};
@@ -885,6 +926,15 @@ struct UiLayout {
 
     RECT configCard{};
     RECT gameDirEditFrame{};
+    RECT configDirTitleRc{};
+    int  configSep1Y = 0;
+    RECT configLanTitleRc{};
+    RECT configLanHintRc{};
+    int  configSep2Y = 0;
+    RECT configDiagTitleRc{};
+    RECT configDiagHintRc{};
+    int  configSep3Y = 0;
+    RECT configCopyrightRc{};
     int  configLinksRight = 0;
 };
 
@@ -1102,21 +1152,52 @@ bool ParseOptionalEditInt(HWND hEdit, int32_t& outVal, bool& outEmpty) {
     return ParseEditInt(hEdit, outVal);
 }
 
+bool ParseEditDouble(HWND hEdit, double& outVal) {
+    wchar_t buf[32]{};
+    GetWindowTextW(hEdit, buf, 32);
+    const wchar_t* p = buf;
+    while (*p == L' ' || *p == L'\t') ++p;
+    if (*p == L'\0') return false;
+    errno = 0;
+    wchar_t* endPtr = nullptr;
+    const double v = std::wcstod(p, &endPtr);
+    if (endPtr == p || errno == ERANGE || !std::isfinite(v)) return false;
+    while (*endPtr == L' ' || *endPtr == L'\t') ++endPtr;
+    if (*endPtr != L'\0') return false;
+    outVal = v;
+    return true;
+}
+
+std::wstring FormatParryMultText(float mult) {
+    wchar_t buf[16]{};
+    std::swprintf(buf, std::size(buf), L"%.2f", std::clamp(mult, 1.0f, 3.0f));
+    return buf;
+}
+
 const wchar_t* UpdatePhaseBadge(const nrfw::ChannelUpdateStatus& st, bool en) noexcept {
     switch (st.phase) {
-        case nrfw::UpdatePhase::Checking:        return Tr(en, L"检测中...",   L"Checking...");
-        case nrfw::UpdatePhase::UpToDate:        return Tr(en, L"已是最新",    L"Up to Date");
-        case nrfw::UpdatePhase::UpdateAvailable: return Tr(en, L"发现新版本",  L"Update Ready");
-        case nrfw::UpdatePhase::Error:           return st.githubReachable
-                                                     ? Tr(en, L"检测异常", L"Error")
-                                                     : Tr(en, L"GitHub 不可达", L"GitHub Offline");
+        case nrfw::UpdatePhase::Checking:         return Tr(en, L"检测中...",   L"Checking...");
+        case nrfw::UpdatePhase::Downloading:      return Tr(en, L"下载中...",   L"Downloading...");
+        case nrfw::UpdatePhase::Verifying:        return Tr(en, L"校验中...",   L"Verifying...");
+        case nrfw::UpdatePhase::WaitingGameClose: return Tr(en, L"等待关游戏",  L"Close Game");
+        case nrfw::UpdatePhase::Applying:         return Tr(en, L"正在应用...", L"Applying...");
+        case nrfw::UpdatePhase::Restarting:       return Tr(en, L"即将重启...", L"Restarting...");
+        case nrfw::UpdatePhase::UpToDate:         return Tr(en, L"已是最新版",  L"Up to Date");
+        case nrfw::UpdatePhase::UpdateAvailable:  return Tr(en, L"发现新版本",  L"Update Ready");
+        case nrfw::UpdatePhase::Error:            return st.githubReachable
+                                                       ? Tr(en, L"操作异常", L"Error")
+                                                       : Tr(en, L"直连受限", L"Offline");
         case nrfw::UpdatePhase::Idle:
-        default:                                 return Tr(en, L"待检测",      L"Ready");
+        default:                                  return Tr(en, L"待检测",      L"Ready");
     }
 }
 
 bool IsChannelBusy(nrfw::UpdatePhase phase) noexcept {
-    return phase == nrfw::UpdatePhase::Checking;
+    return phase == nrfw::UpdatePhase::Checking ||
+           phase == nrfw::UpdatePhase::Downloading ||
+           phase == nrfw::UpdatePhase::Verifying ||
+           phase == nrfw::UpdatePhase::Applying ||
+           phase == nrfw::UpdatePhase::Restarting;
 }
 
 constexpr wchar_t kPropOrigProc[]  = L"NRFW_OrigProc";
@@ -1514,6 +1595,20 @@ private:
                         : DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
+    static std::wstring ReadComboItemText(HWND cb, int index) {
+        if (!cb || index < 0) return {};
+        const LRESULT len = SendMessageW(cb, CB_GETLBTEXTLEN, static_cast<WPARAM>(index), 0);
+        if (len <= 0 || len == CB_ERR || len > 16384) return {};
+        std::wstring text(static_cast<size_t>(len), L'\0');
+        const LRESULT copied = SendMessageW(cb, CB_GETLBTEXT, static_cast<WPARAM>(index),
+                                            reinterpret_cast<LPARAM>(text.data()));
+        if (copied == CB_ERR) return {};
+        if (copied >= 0 && static_cast<size_t>(copied) <= text.size()) {
+            text.resize(static_cast<size_t>(copied));
+        }
+        return text;
+    }
+
     void PaintDarkComboBox(HWND hwnd) {
         PAINTSTRUCT ps{};
         HDC targetDc = BeginPaint(hwnd, &ps);
@@ -1557,8 +1652,7 @@ private:
         const int ctlId = GetDlgCtrlID(hwnd);
         const LRESULT sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
         if (sel >= 0) {
-            wchar_t text[256]{};
-            SendMessageW(hwnd, CB_GETLBTEXT, static_cast<WPARAM>(sel), reinterpret_cast<LPARAM>(text));
+            const std::wstring text = ReadComboItemText(hwnd, static_cast<int>(sel));
             COLORREF txtCol = kTextPrimary;
             if (!enabled) {
                 txtCol = kTextMuted;
@@ -1568,7 +1662,7 @@ private:
                 txtCol = RarityColor(static_cast<uint8_t>(sel - 1));
             }
             RECT txtRc = { S(7), 0, std::max(S(14), w - S(20)), h };
-            DrawTextStyled(drawDc, text, txtRc, venompoolFonts_.small, txtCol,
+            DrawTextStyled(drawDc, text.c_str(), txtRc, venompoolFonts_.small, txtCol,
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
@@ -1701,6 +1795,24 @@ private:
 
         RECT divRc = { rc.left + padX, rc.top + S(31), rc.right - padX, rc.top + S(36) };
         DrawPainterlyDivider(hdc, divRc, 120);
+    }
+
+    static nrfw::ItemCapabilities QueryBagItemCapabilities(
+        const nrfw::BagItemSnapshot& bagItem,
+        const nrfw::CatalogItem* cat) noexcept {
+        nrfw::ItemCapabilities caps = nrfw::QueryItemCapabilities(
+            bagItem.itemGuid, cat ? cat->cat : nrfw::ItemCat::Other);
+        if (!cat) {
+            // Align with ExecuteEditBagItemStats fallback for catalog-absent future items.
+            const bool isLiveUnique = (bagItem.rarity == 3u);
+            caps.isEnchantable = bagItem.hasEnchantment;
+            caps.hasStatsAndDurability = bagItem.hasStats || bagItem.hasDurability || bagItem.hasEnchantment;
+            caps.canHaveSockets = bagItem.hasEnchantment;
+            caps.usesPotential = bagItem.hasEnchantment && !isLiveUnique;
+            caps.canAddFusionLinks = caps.usesPotential;
+            caps.maxSafeForcedRarity = (bagItem.hasEnchantment && !isLiveUnique) ? 2 : -1;
+        }
+        return caps;
     }
 
     static bool IsBagItemStackable(const nrfw::BagItemSnapshot& item) noexcept {
@@ -1879,9 +1991,9 @@ private:
     }
 
     HWND CreateDarkEdit(HWND parent, int id, const wchar_t* initialText, int enterCmdId,
-                        bool numericOnly, int maxLen, int escCmdId = 0) {
+                        bool numericOnly, int maxLen, int escCmdId = 0, bool centerAlign = false) {
         DWORD flags = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL;
-        flags |= numericOnly ? (ES_NUMBER | ES_CENTER) : ES_LEFT;
+        flags |= numericOnly ? (ES_NUMBER | ES_CENTER) : (centerAlign ? ES_CENTER : ES_LEFT);
         HWND edit = CreateWindowExW(
             0, L"EDIT", initialText, flags,
             0, 0, 10, 10,
@@ -2034,6 +2146,11 @@ private:
         }
         title += L" v";
         title += nrfw::kTrainerVersion;
+        if (nrfw::kBuildIsDev && nrfw::kBuildGitSha[0] != L'\0') {
+            title += L" (";
+            title += nrfw::kBuildGitSha;
+            title += L")";
+        }
 #ifdef NRFW_COOP_DIAGNOSTICS
         if (!cliOpts_.demoMode) title += T(L" · 联机诊断版", L" · Co-op diagnostics");
 #endif
@@ -2086,13 +2203,20 @@ private:
         setBtn(ID_BTN_PRESET_GIVE,  hBtnPresetGive_,  T(L"生成新件", L"Grant"));
         setBtn(ID_BTN_PRESET_SAVE,  hBtnPresetSave_,  T(L"保存",     L"Save"));
         setBtn(ID_BTN_PRESET_DEL,   hBtnPresetDel_,   T(L"删",       L"Del"));
-        setBtn(ID_BTN_OPEN_WEB_STUDIO, hBtnOpenWebStudio_, T(L"打开 Web Studio", L"Open Web Studio"));
+        setBtn(ID_BTN_OPEN_WEB_STUDIO, hBtnOpenWebStudio_, T(L"打开网页端", L"Web Studio"));
         RefreshPresetsCombo();
 
         // Tab 0
-        setBtn(ID_CORE_BASIC, hCoreBasic_, T(L"生存与锻造 · F1–F7", L"Survival · F1–F7"));
-        setBtn(ID_CORE_EXTRA, hCoreExtra_, T(L"风云 · 小键盘 1–8", L"Extras · Num 1–8"));
+        setBtn(ID_CORE_BASIC,    hCoreBasic_,    T(L"生存 · F1–F7", L"Survival · F1–F7"));
+        setBtn(ID_CORE_EXTRA,    hCoreExtra_,    T(L"扩展 · Num 1–7", L"Extras · Num 1–7"));
+        setBtn(ID_CORE_LOADOUTS, hCoreLoadouts_, T(L"配装方案", L"Loadouts"));
+        setBtn(ID_BTN_LOADOUT_REFRESH, hBtnLoadoutRefresh_, T(L"刷新", L"Sync"));
+        setBtn(ID_BTN_LOADOUT_SAVE,    hBtnLoadoutSave_,    T(L"保存当前", L"Save Cur"));
+        setBtn(ID_BTN_LOADOUT_APPLY,   hBtnLoadoutApply_,   T(L"一键切换配装", L"Apply Loadout"));
+        setBtn(ID_BTN_LOADOUT_DEL,     hBtnLoadoutDel_,     T(L"删除", L"Delete"));
         SyncExtraButtons();
+        RefreshLoadoutsCombo(false);
+        SyncLoadoutButtons();
         setBtn(ID_TOGGLE_HP,         hToggleHp_,         T(L"实时锁血",   L"Lock HP"));
         setBtn(ID_TOGGLE_STAMINA,    hToggleStamina_,    T(L"实时锁体力", L"Lock Stamina"));
         setBtn(ID_TOGGLE_FOCUS,      hToggleFocus_,      T(L"无限专注",   L"Infinite Focus"));
@@ -2101,9 +2225,10 @@ private:
         setBtn(ID_TOGGLE_DURABILITY, hToggleDurability_, T(L"无限耐久",   L"Infinite Durability"));
         setBtn(ID_TOGGLE_FREE_UPGRADES, hToggleFreeUpgrades_, T(L"装备升级、附魔与达诺斯建造免费", L"Free upgrades, enchants & projects"));
 
-        setBtn(ID_BTN_LEVEL_APPLY, hBtnLevelApply_, T(L"应用等级", L"Apply Level"));
-        setBtn(ID_BTN_LEVEL_MAX,   hBtnLevelMax_,   T(L"设为 60",  L"Set 60"));
-        setBtn(ID_BTN_CERIM_APPLY, hBtnCerimApply_, T(L"应用核心", L"Apply Cores"));
+        setBtn(ID_BTN_LEVEL_APPLY, hBtnLevelApply_, T(L"应用", L"Apply"));
+        setBtn(ID_BTN_LEVEL_MAX,   hBtnLevelMax_,   T(L"60",   L"60"));
+        setBtn(ID_BTN_CERIM_APPLY,      hBtnCerimApply_,     T(L"应用",   L"Apply"));
+        setBtn(ID_BTN_CERIM_UNLOCK_ALL, hBtnCerimUnlockAll_, T(L"全解锁", L"All"));
 
         setBtn(ID_BTN_ACTIVE_SET,    hBtnActiveSet_,    T(L"设为",   L"Set"));
         setBtn(ID_BTN_ACTIVE_ADD1K,  hBtnActiveAdd1k_,  T(L"+1000",  L"+1K"));
@@ -2166,10 +2291,11 @@ private:
 
         // Tab 3: Updates
         setBtn(ID_BTN_ZH_HOTRELOAD,    hBtnZhHotReload_,  T(L"F9 热重载汉化", L"F9 Reload ZH"));
-        setBtn(ID_BTN_REFRESH_LOCAL,   hBtnRefreshLocal_, T(L"刷新本地检测",  L"Refresh"));
-        setBtn(ID_BTN_SAVE_GAME_DIR,   hBtnSaveGameDir_,  T(L"保存路径",      L"Save"));
-        setBtn(ID_BTN_OPEN_LAN,        hBtnOpenLan_,      T(L"手机/网页伴侣", L"LAN Companion"));
-        setBtn(ID_BTN_COPY_DIAG,       hBtnCopyDiag_,     T(L"复制诊断信息",  L"Copy Diagnostics"));
+        setBtn(ID_BTN_REFRESH_LOCAL,   hBtnRefreshLocal_, T(L"刷新",      L"Refresh"));
+        setBtn(ID_BTN_SAVE_GAME_DIR,   hBtnSaveGameDir_,  T(L"保存",      L"Save"));
+        setBtn(ID_BTN_OPEN_LAN,        hBtnOpenLan_,      T(L"局域网伴侣", L"LAN Companion"));
+        setBtn(ID_BTN_COPY_DIAG,       hBtnCopyDiag_,     T(L"复制诊断",  L"Diagnostics"));
+        setBtn(ID_BTN_EXPORT_LOG,      hBtnExportLog_,    T(L"导出日志",  L"Export Log"));
         if (hLanDlg_) {
             UpdateLanDialogLabels();
             InvalidateRect(hLanDlg_, nullptr, FALSE);
@@ -2196,6 +2322,10 @@ private:
         if (hEditAffixSearch_) {
             SendMessageW(hEditAffixSearch_, EM_SETCUEBANNER, TRUE,
                          reinterpret_cast<LPARAM>(T(L"暴击/生命/攻击/专注 (Ctrl+F)", L"crit / health / attack (Ctrl+F)")));
+        }
+        if (hEditLoadoutName_) {
+            SendMessageW(hEditLoadoutName_, EM_SETCUEBANNER, TRUE,
+                         reinterpret_cast<LPARAM>(T(L"输入配装名（留空自动命名）", L"Loadout name (blank = auto)")));
         }
         if (hEditGameDir_) {
             SendMessageW(hEditGameDir_, EM_SETCUEBANNER, TRUE,
@@ -2259,18 +2389,19 @@ private:
         hToggleFreeUpgrades_ = CreateCustomButton(hwnd_, ID_TOGGLE_FREE_UPGRADES, L"装备升级、附魔与达诺斯建造免费", ButtonStyle::ToggleTile, L"F7");
 
         hEditLevel_     = CreateDarkEdit(hwnd_, ID_EDIT_LEVEL, L"1", ID_BTN_LEVEL_APPLY, true, 4);
-        hBtnLevelApply_ = CreateCustomButton(hwnd_, ID_BTN_LEVEL_APPLY, L"应用等级", ButtonStyle::PrimaryGold);
+        hBtnLevelApply_ = CreateCustomButton(hwnd_, ID_BTN_LEVEL_APPLY, L"应用",    ButtonStyle::PrimaryGold);
         hBtnLevelDec1_  = CreateCustomButton(hwnd_, ID_BTN_LEVEL_DEC1,  L"-1",      ButtonStyle::Normal);
         hBtnLevelInc1_  = CreateCustomButton(hwnd_, ID_BTN_LEVEL_INC1,  L"+1",      ButtonStyle::Normal);
         hBtnLevelInc5_  = CreateCustomButton(hwnd_, ID_BTN_LEVEL_INC5,  L"+5",      ButtonStyle::Normal);
-        hBtnLevelMax_   = CreateCustomButton(hwnd_, ID_BTN_LEVEL_MAX,   L"设为 60", ButtonStyle::Normal);
+        hBtnLevelMax_   = CreateCustomButton(hwnd_, ID_BTN_LEVEL_MAX,   L"60",      ButtonStyle::Normal);
 
         hEditCerimCore_ = CreateDarkEdit(hwnd_, ID_EDIT_CERIM_CORE, L"0", ID_BTN_CERIM_APPLY, true, 6);
-        hBtnCerimApply_ = CreateCustomButton(hwnd_, ID_BTN_CERIM_APPLY, L"应用核心", ButtonStyle::AccentTonal);
+        hBtnCerimApply_ = CreateCustomButton(hwnd_, ID_BTN_CERIM_APPLY, L"应用",    ButtonStyle::AccentTonal);
         hBtnCerimDec1_  = CreateCustomButton(hwnd_, ID_BTN_CERIM_DEC1,  L"-1",      ButtonStyle::Normal);
         hBtnCerimInc1_  = CreateCustomButton(hwnd_, ID_BTN_CERIM_INC1,  L"+1",      ButtonStyle::Normal);
         hBtnCerimInc5_  = CreateCustomButton(hwnd_, ID_BTN_CERIM_INC5,  L"+5",      ButtonStyle::Normal);
         hBtnCerimInc10_ = CreateCustomButton(hwnd_, ID_BTN_CERIM_INC10, L"+10",     ButtonStyle::Normal);
+        hBtnCerimUnlockAll_ = CreateCustomButton(hwnd_, ID_BTN_CERIM_UNLOCK_ALL, L"全解锁", ButtonStyle::PrimaryGold);
 
         hEditActiveInsight_ = CreateDarkEdit(hwnd_, ID_EDIT_ACTIVE_INSIGHT, L"10000", ID_BTN_ACTIVE_SET, true, 6);
         hBtnActiveSet_      = CreateCustomButton(hwnd_, ID_BTN_ACTIVE_SET,    L"设为",   ButtonStyle::PrimaryGold);
@@ -2289,14 +2420,22 @@ private:
         hBtnAllAdd10k_     = CreateCustomButton(hwnd_, ID_BTN_ALL_ADD10K,    L"全部职业 +10000 洞察", ButtonStyle::Normal);
         hBtnUnlockAll_     = CreateCustomButton(hwnd_, ID_BTN_UNLOCK_ALL,    L"解锁全部职业发现",     ButtonStyle::Normal);
 
-        hCoreBasic_ = CreateCustomButton(hwnd_, ID_CORE_BASIC, L"生存与锻造 · F1–F7", ButtonStyle::SubTab);
-        hCoreExtra_ = CreateCustomButton(hwnd_, ID_CORE_EXTRA, L"风云 · 小键盘 1–8", ButtonStyle::SubTab);
-        for (int i = 0; i < 8; ++i)
-            hQol_[i] = CreateCustomButton(hwnd_, ID_QOL_FIRST + i, L"", ButtonStyle::ToggleTile, kQolKeys[i]);
+        hCoreBasic_    = CreateCustomButton(hwnd_, ID_CORE_BASIC,    L"生存 · F1–F7", ButtonStyle::SubTab);
+        hCoreExtra_    = CreateCustomButton(hwnd_, ID_CORE_EXTRA,    L"扩展 · Num 1–7", ButtonStyle::SubTab);
+        hCoreLoadouts_ = CreateCustomButton(hwnd_, ID_CORE_LOADOUTS, L"配装方案", ButtonStyle::SubTab);
+        for (int i = 0; i < static_cast<int>(kQolCount); ++i)
+            hQol_[static_cast<size_t>(i)] = CreateCustomButton(hwnd_, ID_QOL_FIRST + i, L"", ButtonStyle::ToggleTile, kQolKeys[static_cast<size_t>(i)]);
+        hEditParryMult_ = CreateDarkEdit(hwnd_, ID_EDIT_PARRY_MULT, L"1.00", ID_BTN_PARRY_COMMIT, false, 5, 0, true);
+        hComboLoadouts_     = CreateDarkComboBox(ID_COMBO_LOADOUTS);
+        hBtnLoadoutRefresh_ = CreateCustomButton(hwnd_, ID_BTN_LOADOUT_REFRESH, L"刷新", ButtonStyle::Normal);
+        hEditLoadoutName_   = CreateDarkEdit(hwnd_, ID_EDIT_LOADOUT_NAME, L"", ID_BTN_LOADOUT_SAVE, false, 48);
+        hBtnLoadoutSave_    = CreateCustomButton(hwnd_, ID_BTN_LOADOUT_SAVE,    L"保存当前", ButtonStyle::AccentTonal);
+        hBtnLoadoutApply_   = CreateCustomButton(hwnd_, ID_BTN_LOADOUT_APPLY,   L"一键切换配装", ButtonStyle::PrimaryGold);
+        hBtnLoadoutDel_     = CreateCustomButton(hwnd_, ID_BTN_LOADOUT_DEL,     L"删除", ButtonStyle::DangerTonal);
         coreControls_ = {
-            hCoreBasic_, hCoreExtra_,
+            hCoreBasic_, hCoreExtra_, hCoreLoadouts_,
             hEditLevel_, hBtnLevelApply_, hBtnLevelDec1_, hBtnLevelInc1_, hBtnLevelInc5_, hBtnLevelMax_,
-            hEditCerimCore_, hBtnCerimApply_, hBtnCerimDec1_, hBtnCerimInc1_, hBtnCerimInc5_, hBtnCerimInc10_,
+            hEditCerimCore_, hBtnCerimApply_, hBtnCerimDec1_, hBtnCerimInc1_, hBtnCerimInc5_, hBtnCerimInc10_, hBtnCerimUnlockAll_,
             hEditActiveInsight_, hBtnActiveSet_, hBtnActiveAdd1k_, hBtnActiveAdd10k_, hBtnActiveMax_,
             hEditClassInsight_, hBtnClassSet_, hBtnClassAdd1k_, hBtnClassAdd10k_,
             hBtnClassMax_, hBtnSelectActive_, hBtnAllAdd10k_, hBtnUnlockAll_
@@ -2493,23 +2632,28 @@ private:
             hBtnScTrigger_, hBtnScClose_, hBtnScTriggerNearest_
         };
 
-        // ---------------- Tab 3: Updates (GitHub Direct + Permanent Quark Links) ----------------
-        hBtnCheckTrainer_ = CreateCustomButton(hwnd_, ID_BTN_CHECK_TRAINER, L"检测更新",     ButtonStyle::Normal);
-        hBtnApplyTrainer_ = CreateCustomButton(hwnd_, ID_BTN_APPLY_TRAINER, L"夸克网盘下载", ButtonStyle::Normal);
-        hBtnLinkTrainer_  = CreateCustomButton(hwnd_, ID_BTN_LINK_TRAINER,  L"更新 (GitHub)", ButtonStyle::PrimaryGold);
+        // ---------------- Tab 3: Updates (Scheme B: Remembered Channel + Asymmetric Split) ----------------
+        hBtnUpdSrcAuto_   = CreateCustomButton(hwnd_, ID_BTN_UPD_SRC_AUTO,   L"自动",     ButtonStyle::SubTab);
+        hBtnUpdSrcGitHub_ = CreateCustomButton(hwnd_, ID_BTN_UPD_SRC_GITHUB, L"海外直连", ButtonStyle::SubTab);
+        hBtnUpdSrcQuark_  = CreateCustomButton(hwnd_, ID_BTN_UPD_SRC_QUARK,  L"国内夸克", ButtonStyle::SubTab);
+
+        hBtnCheckTrainer_ = CreateCustomButton(hwnd_, ID_BTN_CHECK_TRAINER, L"重新检测",     ButtonStyle::Normal);
+        hBtnApplyTrainer_ = CreateCustomButton(hwnd_, ID_BTN_APPLY_TRAINER, L"更新并重启",   ButtonStyle::PrimaryGold);
+        hBtnLinkTrainer_  = CreateCustomButton(hwnd_, ID_BTN_LINK_TRAINER,  L"GitHub Release", ButtonStyle::Normal);
 
         hBtnCheckZh_      = CreateCustomButton(hwnd_, ID_BTN_CHECK_ZHPATCH, L"检测更新",     ButtonStyle::Normal);
-        hBtnApplyZh_      = CreateCustomButton(hwnd_, ID_BTN_APPLY_ZHPATCH, L"夸克网盘下载", ButtonStyle::Normal);
-        hBtnZhHotReload_  = CreateCustomButton(hwnd_, ID_BTN_ZH_HOTRELOAD,  L"F9 热重载汉化", ButtonStyle::Normal);
-        hBtnLinkZh_       = CreateCustomButton(hwnd_, ID_BTN_LINK_ZHPATCH,  L"更新 (GitHub)", ButtonStyle::PrimaryGold);
-        hBtnRefreshLocal_ = CreateCustomButton(hwnd_, ID_BTN_REFRESH_LOCAL, L"刷新本地检测", ButtonStyle::Normal);
+        hBtnApplyZh_      = CreateCustomButton(hwnd_, ID_BTN_APPLY_ZHPATCH, L"立即热更新",   ButtonStyle::PrimaryGold);
+        hBtnZhHotReload_  = CreateCustomButton(hwnd_, ID_BTN_ZH_HOTRELOAD,  L"F9 热重载",    ButtonStyle::Normal);
+        hBtnLinkZh_       = CreateCustomButton(hwnd_, ID_BTN_LINK_ZHPATCH,  L"汉化发布说明", ButtonStyle::Normal);
+        hBtnRefreshLocal_ = CreateCustomButton(hwnd_, ID_BTN_REFRESH_LOCAL, L"刷新",         ButtonStyle::Normal);
 
         hEditGameDir_      = CreateDarkEdit(hwnd_, ID_EDIT_GAME_DIR,   L"", ID_BTN_SAVE_GAME_DIR, false, 512);
-        hBtnSaveGameDir_   = CreateCustomButton(hwnd_, ID_BTN_SAVE_GAME_DIR,   L"保存路径",     ButtonStyle::Normal);
-        hBtnOpenLan_       = CreateCustomButton(hwnd_, ID_BTN_OPEN_LAN,        L"手机/网页伴侣", ButtonStyle::PrimaryGold);
-        hBtnOpenWebStudio_ = CreateCustomButton(hwnd_, ID_BTN_OPEN_WEB_STUDIO, L"打开 Web Studio", ButtonStyle::AccentTonal);
-        hBtnCopyDiag_      = CreateCustomButton(hwnd_, ID_BTN_COPY_DIAG,       L"复制诊断信息", ButtonStyle::Normal);
-        hBtnRestartAdmin_  = CreateCustomButton(hwnd_, ID_BTN_RESTART_ADMIN,   L"以管理员重启", ButtonStyle::Normal);
+        hBtnSaveGameDir_   = CreateCustomButton(hwnd_, ID_BTN_SAVE_GAME_DIR,   L"保存",         ButtonStyle::Normal);
+        hBtnOpenLan_       = CreateCustomButton(hwnd_, ID_BTN_OPEN_LAN,        L"局域网伴侣",   ButtonStyle::Normal);
+        hBtnOpenWebStudio_ = CreateCustomButton(hwnd_, ID_BTN_OPEN_WEB_STUDIO, L"打开网页端",   ButtonStyle::AccentTonal);
+        hBtnCopyDiag_      = CreateCustomButton(hwnd_, ID_BTN_COPY_DIAG,       L"复制诊断",     ButtonStyle::Normal);
+        hBtnExportLog_     = CreateCustomButton(hwnd_, ID_BTN_EXPORT_LOG,      L"导出日志",     ButtonStyle::AccentTonal);
+        hBtnRestartAdmin_  = CreateCustomButton(hwnd_, ID_BTN_RESTART_ADMIN,   L"管理员重启",   ButtonStyle::Normal);
 #ifdef NRFW_COOP_SYNC_PROTO
         hBtnCoopSyncPing_  = CreateCustomButton(hwnd_, ID_BTN_COOP_SYNC_PING,  T(L"双端同帧 Ping", L"Sync Ping"), ButtonStyle::PrimaryGold);
         hLblCoopSync_      = CreateWindowExW(
@@ -2520,10 +2664,11 @@ private:
 #endif
 
         updateControls_ = {
-            hBtnCheckTrainer_, hBtnApplyTrainer_,
-            hBtnCheckZh_, hBtnApplyZh_, hBtnZhHotReload_, hBtnRefreshLocal_,
+            hBtnUpdSrcAuto_, hBtnUpdSrcGitHub_, hBtnUpdSrcQuark_,
+            hBtnCheckTrainer_, hBtnApplyTrainer_, hBtnLinkTrainer_,
+            hBtnApplyZh_, hBtnZhHotReload_, hBtnLinkZh_, hBtnRefreshLocal_,
             hEditGameDir_, hBtnSaveGameDir_, hBtnOpenLan_, hBtnOpenWebStudio_,
-            hBtnCopyDiag_, hBtnRestartAdmin_
+            hBtnCopyDiag_, hBtnExportLog_, hBtnRestartAdmin_
         };
 
         ApplyFontsToControls();
@@ -2592,8 +2737,8 @@ private:
                 SetToast(startupBase + extra, ownersOk);
             } else {
                 SetToast(startupBase + Tr(isEn_,
-                    L"（热键 F1–F7 · 小键盘 1–8）",
-                    L" (F1–F7 · Num 1–8)"), ownersOk);
+                    L"（热键 F1–F7 · 小键盘 1–6）",
+                    L" (F1–F7 · Num 1–6)"), ownersOk);
             }
         } else {
             SetToast(T(L"内存引擎启动失败，请尝试以与游戏相同的权限运行",
@@ -2627,15 +2772,14 @@ private:
         const int showUpd   = (tab == ActiveTab::Updates)   ? SW_SHOW : SW_HIDE;
 
         for (HWND h : coreControls_)      if (h) ShowWindow(h, showCore);
-        ShowCorePage(extraPage_);
+        ShowCorePage(coreSubTab_);
         for (HWND h : itemBaseControls_)  if (h) ShowWindow(h, showItems);
         for (HWND h : itemSpawnControls_) if (h) ShowWindow(h, showSpawn);
         for (HWND h : itemAffixControls_) if (h) ShowWindow(h, showAffix);
         SyncMapButtons();
         for (HWND h : updateControls_)    if (h) ShowWindow(h, showUpd);
         if (tab != ActiveTab::Updates) {
-            if (hBtnLinkTrainer_) ShowWindow(hBtnLinkTrainer_, SW_HIDE);
-            if (hBtnLinkZh_)      ShowWindow(hBtnLinkZh_, SW_HIDE);
+            if (hBtnCheckZh_) ShowWindow(hBtnCheckZh_, SW_HIDE);
         }
 
         UpdateShortcutsScanState();
@@ -2693,6 +2837,10 @@ private:
     void ApplyFontsToControls() {
         SendMessageW(hEditLevel_,         WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hEditCerimCore_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        SendMessageW(hEditParryMult_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        if (hEditLoadoutName_) {
+            SendMessageW(hEditLoadoutName_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.small), TRUE);
+        }
         SendMessageW(hEditActiveInsight_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hEditClassInsight_,  WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
 
@@ -2732,6 +2880,7 @@ private:
         setupCombo(hComboScType_);
         setupCombo(hComboScRadius_);
         setupCombo(hComboPresets_);
+        if (hComboLoadouts_) setupCombo(hComboLoadouts_);
 
         SendMessageW(hEditGameDir_,   WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.body), TRUE);
     }
@@ -2760,11 +2909,11 @@ private:
         if (enable == numpadActive_) return;
         numpadActive_ = enable;
         std::wstring failed;
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < static_cast<int>(kQolCount); ++i) {
             if (!enable) UnregisterHotKey(hwnd_, HK_QOL_FIRST + i);
             else if (!RegisterHotKey(hwnd_, HK_QOL_FIRST + i, MOD_NOREPEAT, VK_NUMPAD1 + i)) {
                 if (!failed.empty()) failed += L", ";
-                failed += kQolKeys[i];
+                failed += kQolKeys[static_cast<size_t>(i)];
             }
         }
         if (!failed.empty()) SetToast(std::wstring(T(L"热键已占用 ", L"Hotkeys in use ")) + failed, false);
@@ -3398,11 +3547,12 @@ private:
                 const int valW = S(104);
                 const int barX = lx + padX + lblW;
                 const int barR = lx + leftW - padX - valW - S(6);
+                const int barH = compactH ? S(11) : S(12);
                 const int r0 = ly + (compactH ? S(28) : S(34));
                 const int step = compactH ? S(17) : S(20);
-                layout_.hpBarTrack      = { barX, r0 + S(1),          barR, r0 + S(11) };
-                layout_.staminaBarTrack = { barX, r0 + step + S(1),   barR, r0 + step + S(11) };
-                layout_.focusBarTrack   = { barX, r0 + 2*step + S(1), barR, r0 + 2*step + S(11) };
+                layout_.hpBarTrack      = { barX, r0 + S(1),          barR, r0 + S(1) + barH };
+                layout_.staminaBarTrack = { barX, r0 + step + S(1),   barR, r0 + step + S(1) + barH };
+                layout_.focusBarTrack   = { barX, r0 + 2*step + S(1), barR, r0 + 2*step + S(1) + barH };
             }
             ly += vitalsH + vGap;
 
@@ -3411,18 +3561,25 @@ private:
             layout_.combatStripCard = { lx, ly, lx + leftW, ly + combatH };
             ly += combatH + vGap;
 
-            // Both pages share one area. Reserve the level editor before sizing rows.
-            const int levelH = contentH >= S(640) ? S(214) : S(178);
+            // Both pages share one area. Reserve the compact split level/core editor before sizing rows.
+            const int levelH = contentH >= S(640) ? S(128) : S(116);
             const int togglesH = contentBottom - ly - vGap - levelH;
             layout_.togglesCard = { lx, ly, lx + leftW, ly + togglesH };
             {
-                const int pad = S(12), gap = S(6), tabH = S(30);
+                const int pad = S(12), gap = S(5), tabH = S(30);
                 const int tileW = leftW - pad * 2;
-                const int half = (tileW - gap) / 2;
-                MoveWindow(hCoreBasic_, lx + pad, ly + S(8), half, tabH, TRUE);
-                MoveWindow(hCoreExtra_, lx + pad + half + gap, ly + S(8), tileW - half - gap, tabH, TRUE);
+                const int thirdW = (tileW - 2 * gap) / 3;
+                const int subX0 = lx + pad;
+                const int subX1 = subX0 + thirdW + gap;
+                const int subX2 = subX1 + thirdW + gap;
+                MoveWindow(hCoreBasic_,    subX0, ly + S(8), thirdW, tabH, TRUE);
+                MoveWindow(hCoreExtra_,    subX1, ly + S(8), thirdW, tabH, TRUE);
+                MoveWindow(hCoreLoadouts_, subX2, ly + S(8), std::max(S(40), lx + pad + tileW - subX2), tabH, TRUE);
                 const int top = ly + S(44);
-                const int span = togglesH - S(68);
+                const int footMargin = S(21);
+                const int parryH = S(30);
+                const int parryTop = ly + togglesH - footMargin - parryH;
+                const int span = std::max(S(140), parryTop - top - S(6));
                 auto arrange = [&](const auto& tiles) {
                     const int count = static_cast<int>(tiles.size());
                     for (int i = 0; i < count; ++i) {
@@ -3432,65 +3589,129 @@ private:
                 };
                 arrange(BasicTiles());
                 arrange(hQol_);
+
+                // Compact Loadouts sub-page inside togglesCard (shares body with Basic/Extra, zero overlap)
+                const int rowL = lx + pad;
+                const int rowR = lx + leftW - pad;
+                const int lLblW = S(46);
+                const int lGap = S(6);
+                const int lRow0Y = top + S(2);
+                const int lRow0H = S(24);
+                const int lRefW = S(46);
+                layout_.loadoutSelLabelRc = { rowL, lRow0Y, rowL + lLblW, lRow0Y + lRow0H };
+                const int cbX = rowL + lLblW + S(4);
+                const int cbW = std::max(S(80), rowR - lRefW - S(4) - cbX);
+                MoveWindow(hComboLoadouts_, cbX, lRow0Y, cbW, S(180), TRUE);
+                MoveWindow(hBtnLoadoutRefresh_, rowR - lRefW, lRow0Y, lRefW, lRow0H, TRUE);
+
+                const int lRow1Y = lRow0Y + lRow0H + S(8);
+                const int lRow1H = S(26);
+                const int lSaveW = S(82);
+                layout_.loadoutNameLabelRc = { rowL, lRow1Y, rowL + lLblW, lRow1Y + lRow1H };
+                const int nmX = rowL + lLblW + S(4);
+                const int nmW = std::max(S(80), rowR - lSaveW - lGap - nmX);
+                layout_.loadoutNameFrame = { nmX, lRow1Y, nmX + nmW, lRow1Y + lRow1H };
+                MoveWindow(hEditLoadoutName_, nmX + S(4), lRow1Y + S(5), std::max(S(24), nmW - S(8)), std::max(S(14), lRow1H - S(8)), TRUE);
+                MoveWindow(hBtnLoadoutSave_, rowR - lSaveW, lRow1Y, lSaveW, lRow1H, TRUE);
+
+                const int lRow2Y = lRow1Y + lRow1H + S(8);
+                const int lRow2H = S(28);
+                const int lDelW = S(74);
+                const int lApplyW = std::max(S(100), tileW - lDelW - lGap);
+                MoveWindow(hBtnLoadoutApply_, rowL, lRow2Y, lApplyW, lRow2H, TRUE);
+                MoveWindow(hBtnLoadoutDel_, rowR - lDelW, lRow2Y, lDelW, lRow2H, TRUE);
+
+                const int lSumTop = lRow2Y + lRow2H + S(8);
+                const int lSumBot = std::max(lSumTop + S(48), ly + togglesH - footMargin - S(3));
+                layout_.loadoutSummaryRc = { rowL, lSumTop, rowR, lSumBot };
+
+                const int lblW = S(72);
+                const int unitW = S(14);
+                const int editW = S(54);
+                const int editH = S(24);
+                const int editPadY = S(4);
+                const int editTrimH = S(7);
+                const int editY = parryTop + (parryH - editH) / 2;
+                const int editX = rowR - unitW - editW;
+                layout_.parryRowRc    = { rowL, parryTop, rowR, parryTop + parryH };
+                layout_.parryLabelRc  = { rowL, parryTop, rowL + lblW, parryTop + parryH };
+                layout_.parrySliderRc = { layout_.parryLabelRc.right + S(4), parryTop, editX - S(8), parryTop + parryH };
+                const int trMidY = parryTop + parryH / 2;
+                layout_.parryTrackRc  = { layout_.parrySliderRc.left + S(6), trMidY - S(3), layout_.parrySliderRc.right - S(6), trMidY + S(3) };
+                layout_.parryEditFrame= { editX, editY, editX + editW, editY + editH };
+                layout_.parryUnitRc   = { editX + editW + S(2), parryTop, rowR, parryTop + parryH };
+                MoveWindow(hEditParryMult_, editX + S(3), editY + editPadY, editW - S(6), editH - editTrimH, TRUE);
             }
             ly += togglesH + vGap;
 
             layout_.levelCard = { lx, ly, lx + leftW, contentBottom };
             {
-                const int padX = S(14);
-                const int cardH = static_cast<int>(layout_.levelCard.bottom - layout_.levelCard.top);
-                const bool tightLv = (cardH < S(204));
-                const int ctrlH = tightLv ? S(20) : S(24);
-                const int rowGap = tightLv ? S(3) : S(5);
-                const int editPadY = tightLv ? S(2) : S(4);
-                const int editTrimH = tightLv ? S(4) : S(7);
-                const int r0 = ly + (tightLv ? S(32) : S(36));
-                const int innerR = lx + leftW - padX;
-                const int lblEnd = lx + padX + S(112);
-                const int avail = std::max(S(140), innerR - lblEnd);
-                const int applyW = std::clamp(avail * 48 / 100, S(96), S(124));
-                const int editW  = std::clamp(avail - applyW - S(8), S(56), S(86));
-                const int btnX   = innerR - applyW;
-                const int x      = btnX - S(8) - editW;
-                layout_.levelEditFrame = { x, r0, x + editW, r0 + ctrlH };
-                MoveWindow(hEditLevel_, x + S(3), r0 + editPadY, editW - S(6), ctrlH - editTrimH, TRUE);
-                MoveWindow(hBtnLevelApply_, btnX, r0, applyW, ctrlH, TRUE);
+                const int padX = S(12);
+                const int centerGap = S(18);
+                const int innerW = std::max(S(160), leftW - 2 * padX);
+                const int halfW = std::max(S(70), (innerW - centerGap) / 2);
+                const int leftColL = lx + padX;
+                const int leftColR = leftColL + halfW;
+                const int divX = leftColR + centerGap / 2;
+                const int rightColL = lx + leftW - padX - halfW;
+                const int rightColR = lx + leftW - padX;
 
+                const int cardH = static_cast<int>(layout_.levelCard.bottom - layout_.levelCard.top);
+                const bool tightLv = (cardH < S(124));
+                const int subY = ly + (tightLv ? S(35) : S(38));
+                const int subH = tightLv ? S(14) : S(16);
+                const int ctrlH = tightLv ? S(21) : S(24);
+                const int rowGap = tightLv ? S(4) : S(5);
+                const int editPadY = tightLv ? S(3) : S(4);
+                const int editTrimH = tightLv ? S(5) : S(7);
+
+                layout_.levelHeaderRc = { leftColL, subY, leftColR, subY + subH };
+                layout_.cerimHeaderRc = { rightColL, subY, rightColR, subY + subH };
+
+                const int r0 = subY + subH + (tightLv ? S(2) : S(3));
                 const int r1 = r0 + ctrlH + rowGap;
-                const int qGap = S(8);
-                const int qW = (leftW - 2 * padX - 3 * qGap) / 4;
-                int qx = lx + padX;
+                layout_.cerimDivider = { divX, subY, divX + 1, r1 + ctrlH };
+
+                // Row 1 (both halves): numeric edit + Apply button
+                const int r1Gap = S(6);
+                const int applyW = std::clamp(halfW * 36 / 100, S(52), S(78));
+                const int editW  = std::max(S(36), halfW - applyW - r1Gap);
+
+                layout_.levelEditFrame = { leftColL, r0, leftColL + editW, r0 + ctrlH };
+                MoveWindow(hEditLevel_, leftColL + S(3), r0 + editPadY, std::max(S(20), editW - S(6)), std::max(S(12), ctrlH - editTrimH), TRUE);
+                MoveWindow(hBtnLevelApply_, leftColR - applyW, r0, applyW, ctrlH, TRUE);
+
+                layout_.cerimEditFrame = { rightColL, r0, rightColL + editW, r0 + ctrlH };
+                MoveWindow(hEditCerimCore_, rightColL + S(3), r0 + editPadY, std::max(S(20), editW - S(6)), std::max(S(12), ctrlH - editTrimH), TRUE);
+                MoveWindow(hBtnCerimApply_, rightColR - applyW, r0, applyW, ctrlH, TRUE);
+
+                // Row 2 left: -1, +1, +5, 60
+                const int qGap = S(4);
+                const int qW = std::max(S(18), (halfW - 3 * qGap) / 4);
+                int qx = leftColL;
                 MoveWindow(hBtnLevelDec1_, qx, r1, qW, ctrlH, TRUE); qx += qW + qGap;
                 MoveWindow(hBtnLevelInc1_, qx, r1, qW, ctrlH, TRUE); qx += qW + qGap;
                 MoveWindow(hBtnLevelInc5_, qx, r1, qW, ctrlH, TRUE); qx += qW + qGap;
-                MoveWindow(hBtnLevelMax_,  qx, r1, (lx + leftW - padX) - qx, ctrlH, TRUE);
+                MoveWindow(hBtnLevelMax_,  qx, r1, std::max(S(18), leftColR - qx), ctrlH, TRUE);
 
-                const int divY = r1 + ctrlH + (tightLv ? S(4) : S(7));
-                layout_.cerimDivider = { lx + padX, divY, lx + leftW - padX, divY + S(4) };
+                // Row 2 right: -1, +1, +5, +10, All
+                const int cGap = S(3);
+                const int unlockW = std::clamp(halfW * 26 / 100, S(44), S(62));
+                const int cqW = std::max(S(18), (halfW - unlockW - 4 * cGap) / 4);
+                qx = rightColL;
+                MoveWindow(hBtnCerimDec1_,      qx, r1, cqW, ctrlH, TRUE); qx += cqW + cGap;
+                MoveWindow(hBtnCerimInc1_,      qx, r1, cqW, ctrlH, TRUE); qx += cqW + cGap;
+                MoveWindow(hBtnCerimInc5_,      qx, r1, cqW, ctrlH, TRUE); qx += cqW + cGap;
+                MoveWindow(hBtnCerimInc10_,     qx, r1, cqW, ctrlH, TRUE); qx += cqW + cGap;
+                MoveWindow(hBtnCerimUnlockAll_, qx, r1, std::max(S(24), rightColR - qx), ctrlH, TRUE);
 
-                const int subY = layout_.cerimDivider.bottom + (tightLv ? S(2) : S(4));
-                const int subH = tightLv ? S(15) : S(17);
-                layout_.cerimHeaderRc = { lx + padX, subY, lx + leftW - padX, subY + subH };
-
-                const int r2 = subY + subH + S(2);
-                layout_.cerimEditFrame = { x, r2, x + editW, r2 + ctrlH };
-                MoveWindow(hEditCerimCore_, x + S(3), r2 + editPadY, editW - S(6), ctrlH - editTrimH, TRUE);
-                MoveWindow(hBtnCerimApply_, btnX, r2, applyW, ctrlH, TRUE);
-
-                const int r3 = r2 + ctrlH + rowGap;
-                qx = lx + padX;
-                MoveWindow(hBtnCerimDec1_,  qx, r3, qW, ctrlH, TRUE); qx += qW + qGap;
-                MoveWindow(hBtnCerimInc1_,  qx, r3, qW, ctrlH, TRUE); qx += qW + qGap;
-                MoveWindow(hBtnCerimInc5_,  qx, r3, qW, ctrlH, TRUE); qx += qW + qGap;
-                MoveWindow(hBtnCerimInc10_, qx, r3, (lx + leftW - padX) - qx, ctrlH, TRUE);
-
-                // Mathematically guaranteed NEVER to overlap r2/r3!
-                const int noteH = tightLv ? S(14) : S(16);
-                const int noteBotPad = S(4);
-                const int minNoteTop = r3 + ctrlH + S(3);
-                const int desiredNoteTop = layout_.levelCard.bottom - noteBotPad - noteH;
+                // Mathematically guaranteed NEVER to overlap r1
+                const int noteH = tightLv ? S(13) : S(15);
+                const int noteBotPad = tightLv ? S(2) : S(3);
+                const int minNoteTop = r1 + ctrlH + S(2);
+                const int desiredNoteTop = static_cast<int>(layout_.levelCard.bottom) - noteBotPad - noteH;
                 const int noteTop = std::max(minNoteTop, desiredNoteTop);
-                layout_.levelNoteRc = { lx + padX, noteTop, lx + leftW - padX, noteTop + noteH };
+                layout_.levelNoteRc = { leftColL, noteTop, rightColR, noteTop + noteH };
             }
 
             // Right column: Full-height 24-Class Insights Card
@@ -3933,64 +4154,104 @@ private:
             }
         }
 
-        // ==================== TAB 3: UPDATES (2 TOP CARDS + BOTTOM LINKS/CONFIG) ====================
+        // ==================== TAB 3: UPDATES (SCHEME B: TOP BAR + 68/32 SPLIT) ====================
         {
-            const int colGap = S(14);
-            const int halfW = (totalW - colGap) / 2;
-            const int lx = M;
-            const int rx = M + halfW + colGap;
-            const int topCardH = std::max(S(280), (contentH * 58) / 100);
-            const int padX = S(14);
-            const int btnH = S(28);
+            const int topBarH = S(46);
+            const int bodyTop = contentTop + topBarH + S(10);
+            const int bodyH   = std::max(S(240), contentBottom - bodyTop);
+            const int gapCol  = S(16);
+            const int railW   = std::clamp((totalW * 31) / 100, S(248), S(316));
+            const int leftW   = std::max(S(320), totalW - railW - gapCol);
+            const int padX    = S(18);
+            const int gapRow  = S(14);
+            const int topH    = (bodyH - gapRow) / 2;
 
-            // Left: Trainer Card
-            layout_.trainerUpdCard = { lx, contentTop, lx + halfW, contentTop + topCardH };
-            layout_.trainerProgTrack = { lx + padX, contentTop + S(98), lx + halfW - padX, contentTop + S(103) };
-            layout_.trainerChangelogBox = { lx + padX, contentTop + S(112), lx + halfW - padX, contentTop + topCardH - S(52) };
-
-            // Right: ZhPatch Card
-            layout_.zhUpdCard = { rx, contentTop, rx + (totalW - halfW - colGap), contentTop + topCardH };
-            const int rW = layout_.zhUpdCard.right - layout_.zhUpdCard.left;
-            layout_.zhProgTrack = { rx + padX, contentTop + S(98), layout_.zhUpdCard.right - padX, contentTop + S(103) };
-            layout_.zhChangelogBox = { rx + padX, contentTop + S(112), layout_.zhUpdCard.right - padX, contentTop + topCardH - S(86) };
+            layout_.updTopBarRc = { M, contentTop, cw - M, contentTop + topBarH };
             {
-                const int rowY2 = layout_.zhUpdCard.bottom - S(12) - btnH;
-                const int rowY1 = rowY2 - S(6) - btnH;
-                const int innerW = rW - 2 * padX;
-                const int halfB = (innerW - S(8)) / 2;
-                MoveWindow(hBtnCheckZh_, rx + padX, rowY1, halfB, btnH, TRUE);
-                MoveWindow(hBtnApplyZh_, rx + padX + halfB + S(8), rowY1, innerW - halfB - S(8), btnH, TRUE);
+                const int btnH = S(28);
+                const int btnY = contentTop + (topBarH - btnH) / 2;
+                const int wRef = S(86);
+                const int wAuto = S(54);
+                const int wGh   = S(82);
+                const int wQk   = S(82);
+                const int segW  = wAuto + wGh + wQk + S(8);
+                MoveWindow(hBtnCheckTrainer_, cw - M - wRef, btnY, wRef, btnH, TRUE);
+                const int segR = cw - M - wRef - S(10);
+                const int segL = segR - segW;
+                layout_.updSegFrameRc = { segL, btnY - S(2), segR, btnY + btnH + S(2) };
+                MoveWindow(hBtnUpdSrcAuto_,   segL + S(2), btnY, wAuto, btnH, TRUE);
+                MoveWindow(hBtnUpdSrcGitHub_, segL + S(4) + wAuto, btnY, wGh, btnH, TRUE);
+                MoveWindow(hBtnUpdSrcQuark_,  segL + S(6) + wAuto + wGh, btnY, wQk, btnH, TRUE);
             }
 
+            // Left Primary Stage: Trainer card (top) + ZH Patch card (bottom)
+            layout_.trainerUpdCard = { M, bodyTop, M + leftW, bodyTop + topH };
+            layout_.trainerProgTrack = { M + padX, layout_.trainerUpdCard.bottom - S(58), M + leftW - padX, layout_.trainerUpdCard.bottom - S(52) };
+            layout_.trainerChangelogBox = { M + padX, bodyTop + S(64), M + leftW - S(156), layout_.trainerUpdCard.bottom - S(62) };
+
+            layout_.zhUpdCard = { M, bodyTop + topH + gapRow, M + leftW, contentBottom };
+            layout_.zhProgTrack = { M + padX, layout_.zhUpdCard.bottom - S(58), M + leftW - padX, layout_.zhUpdCard.bottom - S(52) };
+            layout_.zhChangelogBox = { M + padX, layout_.zhUpdCard.top + S(64), M + leftW - S(156), layout_.zhUpdCard.bottom - S(62) };
+
+            if (hBtnCheckZh_) ShowWindow(hBtnCheckZh_, SW_HIDE);
             LayoutUpdaterActionButtons();
 
-            // Bottom: Game Directory & Permanent Quark Drive Links Card
-            const int cfgTop = contentTop + topCardH + G;
-            layout_.configCard = { M, cfgTop, cw - M, contentBottom };
+            // Right Quiet Utility Rail
+            const int rx = M + leftW + gapCol;
+            layout_.configCard = { rx, bodyTop, cw - M, contentBottom };
             {
-                const int inL = M + padX;
-                const int inR = cw - M - padX;
-                const int lblW = S(92);
-                const int saveW = S(74);
-                const int webW = S(128);
-                const int lanCardW = S(130);
+                const int rPad = S(16);
+                const int inL = rx + rPad;
+                const int inR = cw - M - rPad;
+                const int innerW = std::max(S(120), inR - inL);
+                const int halfB = (innerW - S(8)) / 2;
                 const int editH = S(28);
-                const int r0 = cfgTop + S(42);
+                const int btnH = S(28);
+                const int titleH = S(20);
+                const int hintH = S(32);
+                const int secGap = S(16);
+                int y = bodyTop + S(16);
 
-                layout_.gameDirEditFrame = { inL + lblW, r0, inR - saveW - webW - lanCardW - S(22), r0 + editH };
-                MoveWindow(hEditGameDir_, layout_.gameDirEditFrame.left + S(6), r0 + S(6),
-                           (layout_.gameDirEditFrame.right - layout_.gameDirEditFrame.left) - S(12), editH - S(10), TRUE);
-                MoveWindow(hBtnSaveGameDir_,   inR - lanCardW - webW - S(14) - saveW, r0, saveW, editH, TRUE);
-                MoveWindow(hBtnOpenWebStudio_, inR - lanCardW - S(6) - webW,          r0, webW,  editH, TRUE);
-                MoveWindow(hBtnOpenLan_,       inR - lanCardW,                        r0, lanCardW, editH, TRUE);
+                // Section 1: Game Folder
+                layout_.configDirTitleRc = { inL, y, inR, y + titleH };
+                y += titleH + S(6);
+                layout_.gameDirEditFrame = { inL, y, inR, y + editH };
+                MoveWindow(hEditGameDir_, inL + S(6), y + S(6), innerW - S(12), editH - S(10), TRUE);
+                y += editH + S(8);
+                MoveWindow(hBtnSaveGameDir_,  inL, y, halfB, btnH, TRUE);
+                MoveWindow(hBtnRefreshLocal_, inL + halfB + S(8), y, innerW - halfB - S(8), btnH, TRUE);
+                y += btnH + secGap;
 
-                const int diagRowY = r0 + editH + S(16);
-                const int wAdmin = S(142);
-                const int wDiag  = S(130);
-                const int diagBtnH = S(28);
-                MoveWindow(hBtnRestartAdmin_, inR - wAdmin, diagRowY, wAdmin, diagBtnH, TRUE);
-                MoveWindow(hBtnCopyDiag_, inR - wAdmin - S(8) - wDiag, diagRowY, wDiag, diagBtnH, TRUE);
-                layout_.configLinksRight = std::max(inL + S(160), inR - wAdmin - S(8) - wDiag - S(12));
+                // Section 2: LAN & Companion
+                layout_.configSep1Y = y;
+                y += S(14);
+                layout_.configLanTitleRc = { inL, y, inR, y + titleH };
+                y += titleH + S(4);
+                layout_.configLanHintRc = { inL, y, inR, y + hintH };
+                y += hintH + S(6);
+                MoveWindow(hBtnOpenWebStudio_, inL, y, halfB, btnH, TRUE);
+                MoveWindow(hBtnOpenLan_,       inL + halfB + S(8), y, innerW - halfB - S(8), btnH, TRUE);
+                y += btnH + secGap;
+
+                // Section 3: Diagnostics & Elevation
+                layout_.configSep2Y = y;
+                y += S(14);
+                layout_.configDiagTitleRc = { inL, y, inR, y + titleH };
+                y += titleH + S(4);
+                layout_.configDiagHintRc = { inL, y, inR, y + hintH };
+                y += hintH + S(6);
+                const int gap = S(6);
+                const int thirdW = (innerW - 2 * gap) / 3;
+                MoveWindow(hBtnCopyDiag_,     inL, y, thirdW, btnH, TRUE);
+                MoveWindow(hBtnExportLog_,    inL + thirdW + gap, y, thirdW, btnH, TRUE);
+                MoveWindow(hBtnRestartAdmin_, inL + 2 * (thirdW + gap), y, innerW - 2 * (thirdW + gap), btnH, TRUE);
+                y += btnH + secGap;
+
+                // Section 4: MoonKnight Attribution
+                layout_.configSep3Y = y;
+                y += S(14);
+                layout_.configCopyrightRc = { inL, y, inR, std::max<LONG>(y + S(32), contentBottom - S(14)) };
+                layout_.configLinksRight = inR;
             }
         }
 
@@ -3998,60 +4259,30 @@ private:
     }
 
     void LayoutUpdaterActionButtons() {
-        const int padX = S(14);
-        const int btnH = S(28);
-        const int gap = S(6);
+        const int padX = S(18);
+        const int primaryW = S(128);
+        const int primaryH = S(32);
+        const int secW = S(116);
+        const int secH = S(26);
 
-        const int lW = layout_.trainerUpdCard.right - layout_.trainerUpdCard.left;
-        if (lW > 2 * padX) {
-            const int lx = layout_.trainerUpdCard.left;
-            const int rowY = layout_.trainerUpdCard.bottom - S(12) - btnH;
-            const int innerW = lW - 2 * padX;
-            const bool showGh = updaterSnap_.trainer.githubReachable;
-            if (showGh) {
-                const int wCheck = (innerW - 2 * gap) * 32 / 100;
-                const int wQuark = (innerW - 2 * gap) * 34 / 100;
-                const int wGh    = innerW - 2 * gap - wCheck - wQuark;
-                MoveWindow(hBtnCheckTrainer_, lx + padX, rowY, wCheck, btnH, TRUE);
-                MoveWindow(hBtnApplyTrainer_, lx + padX + wCheck + gap, rowY, wQuark, btnH, TRUE);
-                MoveWindow(hBtnLinkTrainer_,  lx + padX + wCheck + gap + wQuark + gap, rowY, wGh, btnH, TRUE);
-                ShowWindow(hBtnLinkTrainer_, (activeTab_ == ActiveTab::Updates) ? SW_SHOW : SW_HIDE);
-            } else {
-                const int wCheck = (innerW - gap) / 2;
-                const int wQuark = innerW - gap - wCheck;
-                MoveWindow(hBtnCheckTrainer_, lx + padX, rowY, wCheck, btnH, TRUE);
-                MoveWindow(hBtnApplyTrainer_, lx + padX + wCheck + gap, rowY, wQuark, btnH, TRUE);
-                ShowWindow(hBtnLinkTrainer_, SW_HIDE);
-            }
+        if (layout_.trainerUpdCard.right > layout_.trainerUpdCard.left + 2 * padX) {
+            const RECT& tc = layout_.trainerUpdCard;
+            MoveWindow(hBtnApplyTrainer_, tc.right - padX - primaryW, tc.top + S(18), primaryW, primaryH, TRUE);
+            MoveWindow(hBtnLinkTrainer_,  tc.right - padX - secW, tc.bottom - S(10) - secH, secW, secH, TRUE);
         }
-
-        const int rW = layout_.zhUpdCard.right - layout_.zhUpdCard.left;
-        if (rW > 2 * padX) {
-            const int rx = layout_.zhUpdCard.left;
-            const int rowY2 = layout_.zhUpdCard.bottom - S(12) - btnH;
-            const int innerW = rW - 2 * padX;
-            const bool showGh = updaterSnap_.zhPatch.githubReachable;
-            if (showGh) {
-                const int wHot  = (innerW - 2 * gap) * 36 / 100;
-                const int wGh   = (innerW - 2 * gap) * 34 / 100;
-                const int wRef  = innerW - 2 * gap - wHot - wGh;
-                MoveWindow(hBtnZhHotReload_,  rx + padX, rowY2, wHot, btnH, TRUE);
-                MoveWindow(hBtnLinkZh_,       rx + padX + wHot + gap, rowY2, wGh, btnH, TRUE);
-                MoveWindow(hBtnRefreshLocal_, rx + padX + wHot + gap + wGh + gap, rowY2, wRef, btnH, TRUE);
-                ShowWindow(hBtnLinkZh_, (activeTab_ == ActiveTab::Updates) ? SW_SHOW : SW_HIDE);
-            } else {
-                const int wHot = (innerW - gap) / 2;
-                const int wRef = innerW - gap - wHot;
-                MoveWindow(hBtnZhHotReload_,  rx + padX, rowY2, wHot, btnH, TRUE);
-                MoveWindow(hBtnRefreshLocal_, rx + padX + wHot + gap, rowY2, wRef, btnH, TRUE);
-                ShowWindow(hBtnLinkZh_, SW_HIDE);
-            }
+        if (layout_.zhUpdCard.right > layout_.zhUpdCard.left + 2 * padX) {
+            const RECT& zc = layout_.zhUpdCard;
+            MoveWindow(hBtnApplyZh_,     zc.right - padX - primaryW, zc.top + S(18), primaryW, primaryH, TRUE);
+            MoveWindow(hBtnZhHotReload_, zc.right - padX - primaryW, zc.top + S(18) + primaryH + S(6), primaryW, secH, TRUE);
+            MoveWindow(hBtnLinkZh_,      zc.right - padX - secW, zc.bottom - S(10) - secH, secW, secH, TRUE);
         }
+        if (hBtnCheckZh_) ShowWindow(hBtnCheckZh_, SW_HIDE);
     }
 
     void SetToast(const std::wstring& msg, bool success) {
         toastMessage_ = CurrentTimePrefix() + msg;
         toastSuccess_ = success;
+        moonknightEngine_.AppendDiagnosticLog("UI", success ? "INFO" : "WARN", msg);
         InvalidateRect(hwnd_, &layout_.toastBar, FALSE);
     }
 
@@ -4138,8 +4369,8 @@ private:
         }
         if (bagItem) {
             const auto* cat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
-            const auto caps = nrfw::QueryItemCapabilities(bagItem->itemGuid, cat ? cat->cat : nrfw::ItemCat::Other);
-            const bool isUnique = (cat && cat->isUnique);
+            const auto caps = QueryBagItemCapabilities(*bagItem, cat);
+            const bool isUnique = cat ? cat->isUnique : (bagItem->rarity == 3u);
             const bool stackable = IsBagItemStackable(*bagItem);
 
             if (!preserveFocusedEdits || focused != hEditItemLevel_) {
@@ -4756,44 +4987,81 @@ private:
     }
 
     void SyncUpdaterButtons() {
-        bool anyUpd = updaterSnap_.trainer.updateAvailable || updaterSnap_.zhPatch.updateAvailable;
+        const bool anyUpd = updaterSnap_.trainer.updateAvailable || updaterSnap_.zhPatch.updateAvailable;
         if (buttonMeta_[ID_TAB_UPDATES].badgeDot != anyUpd) {
             buttonMeta_[ID_TAB_UPDATES].badgeDot = anyUpd;
             InvalidateRect(hTabUpdates_, nullptr, FALSE);
         }
 
+        const auto srcPref = updaterSnap_.config.updateSource;
+        auto setActive = [&](int id, HWND h, bool active, const wchar_t* title) {
+            if (!h) return;
+            buttonMeta_[id].active = active;
+            SetButtonTitleAndEnabled(id, h, title, true);
+            InvalidateRect(h, nullptr, FALSE);
+        };
+        setActive(ID_BTN_UPD_SRC_AUTO,   hBtnUpdSrcAuto_,   srcPref == nrfw::UpdateSourcePref::Auto,   T(L"自动", L"Auto"));
+        setActive(ID_BTN_UPD_SRC_GITHUB, hBtnUpdSrcGitHub_, srcPref == nrfw::UpdateSourcePref::GitHub, T(L"海外直连", L"GitHub"));
+        setActive(ID_BTN_UPD_SRC_QUARK,  hBtnUpdSrcQuark_,  srcPref == nrfw::UpdateSourcePref::Quark,  T(L"国内夸克", L"Quark"));
+
+        const bool useQuark = (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark);
+        const bool anyChecking = (updaterSnap_.trainer.phase == nrfw::UpdatePhase::Checking) ||
+                                 (updaterSnap_.zhPatch.phase == nrfw::UpdatePhase::Checking);
+        SetButtonTitleAndEnabled(ID_BTN_CHECK_TRAINER, hBtnCheckTrainer_,
+                                 anyChecking ? T(L"检测中...", L"Checking...") : T(L"重新检测", L"Recheck"), !anyChecking);
+
+        // Trainer primary CTA + secondary link
         {
             const auto& t = updaterSnap_.trainer;
-            bool busy = IsChannelBusy(t.phase);
-            SetButtonTitleAndEnabled(ID_BTN_CHECK_TRAINER, hBtnCheckTrainer_,
-                                     busy ? T(L"检测中...", L"Checking...") : T(L"检测更新", L"Check Update"), !busy);
-            SetButtonTitleAndEnabled(ID_BTN_APPLY_TRAINER, hBtnApplyTrainer_,
-                                     T(L"夸克网盘下载", L"Quark Drive (CN)"), !t.externalUrl.empty());
-
-            buttonMeta_[ID_BTN_LINK_TRAINER].style = t.updateAvailable ? ButtonStyle::PrimaryGold : ButtonStyle::Normal;
-            SetButtonTitleAndEnabled(
-                ID_BTN_LINK_TRAINER, hBtnLinkTrainer_,
-                t.updateAvailable ? T(L"更新 (GitHub)", L"Update (GitHub)") : T(L"GitHub Release", L"GitHub Release"),
-                t.githubReachable);
+            const bool busy = IsChannelBusy(t.phase);
+            if (t.phase == nrfw::UpdatePhase::UpToDate && !t.updateAvailable) {
+                buttonMeta_[ID_BTN_APPLY_TRAINER].style = ButtonStyle::Normal;
+                SetButtonTitleAndEnabled(ID_BTN_APPLY_TRAINER, hBtnApplyTrainer_, T(L"已是最新版", L"Up to Date"), false);
+            } else if (busy) {
+                buttonMeta_[ID_BTN_APPLY_TRAINER].style = ButtonStyle::Normal;
+                SetButtonTitleAndEnabled(ID_BTN_APPLY_TRAINER, hBtnApplyTrainer_, UpdatePhaseBadge(t, isEn_), false);
+            } else if (useQuark || !t.directDownloadReady) {
+                buttonMeta_[ID_BTN_APPLY_TRAINER].style = t.updateAvailable ? ButtonStyle::PrimaryGold : ButtonStyle::Normal;
+                SetButtonTitleAndEnabled(ID_BTN_APPLY_TRAINER, hBtnApplyTrainer_, T(L"前往夸克网盘", L"Quark Drive"), !t.externalUrl.empty());
+            } else {
+                buttonMeta_[ID_BTN_APPLY_TRAINER].style = t.updateAvailable ? ButtonStyle::PrimaryGold : ButtonStyle::Normal;
+                SetButtonTitleAndEnabled(ID_BTN_APPLY_TRAINER, hBtnApplyTrainer_, T(L"更新并重启", L"Update & Restart"), t.updateAvailable);
+            }
+            SetButtonTitleAndEnabled(ID_BTN_LINK_TRAINER, hBtnLinkTrainer_,
+                                     useQuark ? T(L"复制网盘链接", L"Copy Quark URL") : T(L"GitHub Release", L"GitHub Release"), true);
         }
 
+        // ZH Patch primary CTA + secondary link
         {
             const auto& z = updaterSnap_.zhPatch;
-            bool busy = IsChannelBusy(z.phase);
-            SetButtonTitleAndEnabled(ID_BTN_CHECK_ZHPATCH, hBtnCheckZh_,
-                                     busy ? T(L"检测中...", L"Checking...") : T(L"检测更新", L"Check Update"), !busy);
-            SetButtonTitleAndEnabled(ID_BTN_APPLY_ZHPATCH, hBtnApplyZh_,
-                                     T(L"夸克网盘下载", L"Quark Drive (CN)"), !z.externalUrl.empty());
-
-            buttonMeta_[ID_BTN_LINK_ZHPATCH].style = z.updateAvailable ? ButtonStyle::PrimaryGold : ButtonStyle::Normal;
-            SetButtonTitleAndEnabled(
-                ID_BTN_LINK_ZHPATCH, hBtnLinkZh_,
-                z.updateAvailable ? T(L"更新 (GitHub)", L"Update (GitHub)") : T(L"GitHub Release", L"GitHub Release"),
-                z.githubReachable);
+            const bool busy = IsChannelBusy(z.phase);
+            if (z.phase == nrfw::UpdatePhase::UpToDate && !z.updateAvailable) {
+                buttonMeta_[ID_BTN_APPLY_ZHPATCH].style = ButtonStyle::Normal;
+                SetButtonTitleAndEnabled(ID_BTN_APPLY_ZHPATCH, hBtnApplyZh_, T(L"已是最新版", L"Up to Date"), false);
+            } else if (busy) {
+                buttonMeta_[ID_BTN_APPLY_ZHPATCH].style = ButtonStyle::Normal;
+                SetButtonTitleAndEnabled(ID_BTN_APPLY_ZHPATCH, hBtnApplyZh_, UpdatePhaseBadge(z, isEn_), false);
+            } else if (useQuark || !z.directDownloadReady) {
+                buttonMeta_[ID_BTN_APPLY_ZHPATCH].style = z.updateAvailable ? ButtonStyle::PrimaryGold : ButtonStyle::Normal;
+                SetButtonTitleAndEnabled(ID_BTN_APPLY_ZHPATCH, hBtnApplyZh_, T(L"前往夸克网盘", L"Quark Drive"), !z.externalUrl.empty());
+            } else {
+                buttonMeta_[ID_BTN_APPLY_ZHPATCH].style = z.updateAvailable ? ButtonStyle::PrimaryGold : ButtonStyle::Normal;
+                const wchar_t* lbl = (z.zhUpdateKind == nrfw::ZhUpdateKind::JsonOnly)
+                    ? T(L"立即热更新", L"Hot-Update JSON")
+                    : T(L"更新汉化核心", L"Update ZH Patch");
+                SetButtonTitleAndEnabled(ID_BTN_APPLY_ZHPATCH, hBtnApplyZh_, lbl, z.updateAvailable);
+            }
+            SetButtonTitleAndEnabled(ID_BTN_ZH_HOTRELOAD, hBtnZhHotReload_, T(L"F9 热重载", L"F9 Reload"), true);
+            SetButtonTitleAndEnabled(ID_BTN_LINK_ZHPATCH, hBtnLinkZh_,
+                                     useQuark ? T(L"复制网盘链接", L"Copy Quark URL") : T(L"汉化发布说明", L"ZH Releases"), true);
         }
 
-        SetButtonTitleAndEnabled(ID_BTN_COPY_DIAG, hBtnCopyDiag_,
-                                 T(L"复制诊断信息", L"Copy Diagnostics"), true);
+        SetButtonTitleAndEnabled(ID_BTN_SAVE_GAME_DIR, hBtnSaveGameDir_, T(L"保存", L"Save"), true);
+        SetButtonTitleAndEnabled(ID_BTN_REFRESH_LOCAL, hBtnRefreshLocal_, T(L"刷新", L"Refresh"), true);
+        SetButtonTitleAndEnabled(ID_BTN_OPEN_WEB_STUDIO, hBtnOpenWebStudio_, T(L"打开网页端", L"Web Studio"), true);
+        SetButtonTitleAndEnabled(ID_BTN_OPEN_LAN, hBtnOpenLan_, T(L"局域网伴侣", L"LAN Companion"), true);
+        SetButtonTitleAndEnabled(ID_BTN_COPY_DIAG, hBtnCopyDiag_, T(L"复制诊断", L"Diagnostics"), true);
+        SetButtonTitleAndEnabled(ID_BTN_EXPORT_LOG, hBtnExportLog_, T(L"导出日志", L"Export Log"), true);
         {
             const bool elevated = IsCurrentProcessElevated();
             const bool urgeAdmin = !elevated && !snapshot_.connected &&
@@ -4808,8 +5076,8 @@ private:
             }
             SetButtonTitleAndEnabled(
                 ID_BTN_RESTART_ADMIN, hBtnRestartAdmin_,
-                elevated ? T(L"✓ 已管理员运行", L"✓ Running as Admin")
-                         : T(L"以管理员重启",   L"Restart as Admin"),
+                elevated ? T(L"已管理员运行", L"Admin Active")
+                         : T(L"管理员重启",   L"Run as Admin"),
                 !elevated);
             if (styleChanged && hBtnRestartAdmin_) {
                 InvalidateRect(hBtnRestartAdmin_, nullptr, FALSE);
@@ -5178,12 +5446,22 @@ private:
             } else {
                 lastSyncedCerimCore_ = -1;
             }
+            const float liveParry = std::clamp(next.qol.parryWindowMultiplier, 1.0f, 3.0f);
+            if (!parryDragging_ && focused != hEditParryMult_ &&
+                (lastSyncedParryMult_ < 0.0f || std::fabs(lastSyncedParryMult_ - liveParry) > 0.004f)) {
+                SetWindowTextW(hEditParryMult_, FormatParryMultText(liveParry).c_str());
+                lastSyncedParryMult_ = liveParry;
+            }
         } else {
             levelAutoSynced_ = false;
             classSelectionInitialized_ = false;
             lastSyncedGold_ = -1;
             lastSyncedCrucible_ = -1;
             lastSyncedCerimCore_ = -1;
+            if (!parryDragging_ && GetFocus() != hEditParryMult_ && std::fabs(lastSyncedParryMult_ - 1.0f) > 0.004f) {
+                SetWindowTextW(hEditParryMult_, L"1.00");
+                lastSyncedParryMult_ = 1.0f;
+            }
         }
 
         SyncToggleButtonStates(next);
@@ -5238,10 +5516,6 @@ private:
             (next.qol.infinitePoiseAvailable != snapshot_.qol.infinitePoiseAvailable) ||
             (next.qol.ignoreItemReqs != snapshot_.qol.ignoreItemReqs) ||
             (next.qol.ignoreItemReqsAvailable != snapshot_.qol.ignoreItemReqsAvailable) ||
-            (next.qol.ignoreTraitReqs != snapshot_.qol.ignoreTraitReqs) ||
-            (next.qol.ignoreTraitReqsAvailable != snapshot_.qol.ignoreTraitReqsAvailable) ||
-            (next.qol.keepItemsOnDeath != snapshot_.qol.keepItemsOnDeath) ||
-            (next.qol.keepItemsOnDeathAvailable != snapshot_.qol.keepItemsOnDeathAvailable) ||
             (next.qol.forceTornDrops != snapshot_.qol.forceTornDrops) ||
             (next.qol.forceTornDropsAvailable != snapshot_.qol.forceTornDropsAvailable) ||
             (next.qol.losslessFishing != snapshot_.qol.losslessFishing) ||
@@ -5249,7 +5523,23 @@ private:
             (next.qol.rareOnlyFishing != snapshot_.qol.rareOnlyFishing) ||
             (next.qol.rareOnlyFishingAvailable != snapshot_.qol.rareOnlyFishingAvailable) ||
             (next.qol.instagib != snapshot_.qol.instagib) ||
-            (next.qol.instagibAvailable != snapshot_.qol.instagibAvailable);
+            (next.qol.instagibAvailable != snapshot_.qol.instagibAvailable) ||
+            (next.qol.weightless != snapshot_.qol.weightless) ||
+            (next.qol.weightlessAvailable != snapshot_.qol.weightlessAvailable) ||
+            (q10(next.qol.parryWindowMultiplier * 10.0f) != q10(snapshot_.qol.parryWindowMultiplier * 10.0f)) ||
+            (next.qol.parryWindowAvailable != snapshot_.qol.parryWindowAvailable);
+
+        const bool loadoutStateChanged =
+            worldChanged ||
+            (next.inWorld != snapshot_.inWorld) ||
+            (next.realmWriteAllowed != snapshot_.realmWriteAllowed) ||
+            (next.loadoutsAvailable != snapshot_.loadoutsAvailable) ||
+            (next.inCombat != snapshot_.inCombat) ||
+            (next.activeClassId != snapshot_.activeClassId) ||
+            (next.bagRevision != snapshot_.bagRevision) ||
+            (next.equippedCores != snapshot_.equippedCores) ||
+            (next.utilityRunes != snapshot_.utilityRunes) ||
+            (next.classTraits != snapshot_.classTraits);
 
         const bool finleyPanelChanged =
             (next.inWorld != snapshot_.inWorld) ||
@@ -5287,11 +5577,16 @@ private:
         const bool bagChanged  = (next.bagRevision != snapshot_.bagRevision) ||
                                  inWorldChanged ||
                                  (next.itemTablesReady != snapshot_.itemTablesReady);
+        auto q100 = [](float v) -> int {
+            return std::isfinite(v) ? static_cast<int>(std::lround(v * 100.0f)) : 0;
+        };
         const bool heroPosChanged =
             (next.heroPosValid != snapshot_.heroPosValid) ||
             (q10(next.heroPosX) != q10(snapshot_.heroPosX)) ||
             (q10(next.heroPosY) != q10(snapshot_.heroPosY)) ||
-            (q10(next.heroPosZ) != q10(snapshot_.heroPosZ));
+            (q10(next.heroPosZ) != q10(snapshot_.heroPosZ)) ||
+            (next.heroYawValid != snapshot_.heroYawValid) ||
+            (q100(next.heroYaw) != q100(snapshot_.heroYaw));
         const bool shortcutsListChanged =
             (next.shortcutsRevision != snapshot_.shortcutsRevision) ||
             (next.shortcutBridgeReady != snapshot_.shortcutBridgeReady) ||
@@ -5306,15 +5601,27 @@ private:
                                    (next.learnedRecipeCount != snapshot_.learnedRecipeCount) ||
                                    (next.totalScribeRecipeCount != snapshot_.totalScribeRecipeCount);
         if (worldChanged || snapshot_.pendingToggleMask != next.pendingToggleMask ||
-            snapshot_.predictionLead != next.predictionLead || snapshot_.rosterPending != next.rosterPending) {
+            snapshot_.predictionLead != next.predictionLead || snapshot_.rosterPending != next.rosterPending ||
+            qolChanged || (coreSubTab_ == CoreSubTab::Loadouts && loadoutStateChanged)) {
             InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
         }
         snapshot_ = std::move(next);
+        finleyWorldView_.UpdateHeroPose(snapshot_);
         if (snapshot_.inWorld && !classSelectionInitialized_ && GetFocus() != hEditClassInsight_) {
             SelectActiveClass();
         }
         if (qolChanged || worldChanged) SyncExtraButtons();
+        if (loadoutStateChanged) SyncLoadoutButtons();
+        if (activeTab_ == ActiveTab::Core && coreSubTab_ == CoreSubTab::Loadouts) {
+            PollLoadoutsDiskChange();
+        }
         if (worldChanged) SyncEditPermissions();
+        if (hEditParryMult_) {
+            const BOOL enableParry = (snapshot_.realmWriteAllowed && snapshot_.qol.parryWindowAvailable) ? TRUE : FALSE;
+            if (IsWindowEnabled(hEditParryMult_) != enableParry) {
+                EnableWindow(hEditParryMult_, enableParry);
+            }
+        }
 #ifdef NRFW_COOP_SYNC_PROTO
         if (hLblCoopSync_) {
             std::wstring st = !snapshot_.coopSyncReady ? L"OFF"
@@ -5412,12 +5719,18 @@ private:
             updChanged =
                 (nextUpd.trainer.statusSeq != updaterSnap_.trainer.statusSeq) ||
                 (nextUpd.trainer.phase != updaterSnap_.trainer.phase) ||
+                (nextUpd.trainer.progressPercent != updaterSnap_.trainer.progressPercent) ||
                 (nextUpd.trainer.githubReachable != updaterSnap_.trainer.githubReachable) ||
+                (nextUpd.trainer.directDownloadReady != updaterSnap_.trainer.directDownloadReady) ||
                 (nextUpd.trainer.updateAvailable != updaterSnap_.trainer.updateAvailable) ||
                 (nextUpd.zhPatch.statusSeq != updaterSnap_.zhPatch.statusSeq) ||
                 (nextUpd.zhPatch.phase != updaterSnap_.zhPatch.phase) ||
+                (nextUpd.zhPatch.progressPercent != updaterSnap_.zhPatch.progressPercent) ||
                 (nextUpd.zhPatch.githubReachable != updaterSnap_.zhPatch.githubReachable) ||
+                (nextUpd.zhPatch.directDownloadReady != updaterSnap_.zhPatch.directDownloadReady) ||
                 (nextUpd.zhPatch.updateAvailable != updaterSnap_.zhPatch.updateAvailable) ||
+                (nextUpd.effectiveRoute != updaterSnap_.effectiveRoute) ||
+                (nextUpd.config.updateSource != updaterSnap_.config.updateSource) ||
                 (nextUpd.gameRunning != updaterSnap_.gameRunning) ||
                 (nextUpd.detectedGameDir != updaterSnap_.detectedGameDir);
             updaterSnap_ = std::move(nextUpd);
@@ -5426,6 +5739,19 @@ private:
             }
             if (updChanged || attachDiagChanged || statusChanged) {
                 SyncUpdaterButtons();
+            }
+            if (updaterSnap_.trainer.selfUpdateRestartPending && !selfUpdateExitArmed_) {
+                selfUpdateExitArmed_ = true;
+                SetTimer(hwnd_, kSelfUpdateExitTimerId, 450, nullptr);
+            }
+            if (updaterSnap_.zhPatch.waitingForGameClose && !hZhDllDlg_ && activeTab_ == ActiveTab::Updates) {
+                ShowZhDllUpdateDialog();
+            }
+            if (hZhDllDlg_) {
+                RefreshZhDllModalState();
+            }
+            if (activeTab_ == ActiveTab::Updates && updChanged) {
+                InvalidateRect(hwnd_, &layout_.updTopBarRc, FALSE);
             }
         }
 
@@ -5483,8 +5809,15 @@ private:
             if (levelChanged)        InvalidateRect(hwnd_, &layout_.levelCard, FALSE);
             if (activeBannerChanged) InvalidateRect(hwnd_, &layout_.activeBanner, FALSE);
         } else if (activeTab_ == ActiveTab::Finley) {
-            if (finleyPanelChanged || heroPosChanged) {
+            if (finleyPanelChanged) {
                 InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
+            } else if (heroPosChanged) {
+                const RECT& mapRc = finleyWorldView_.GetMapCanvasRect();
+                if (mapRc.right > mapRc.left && mapRc.bottom > mapRc.top) {
+                    InvalidateRect(hwnd_, &mapRc, FALSE);
+                } else {
+                    InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
+                }
             }
         } else if (activeTab_ == ActiveTab::Items && (bagChanged || simBridgeChanged || recipeChanged)) {
             if (bagChanged) {
@@ -5524,6 +5857,7 @@ private:
                        ID_TOGGLE_INVISIBLE, ID_TOGGLE_DURABILITY, ID_BTN_LEVEL_APPLY, ID_BTN_LEVEL_DEC1,
                        ID_BTN_LEVEL_INC1, ID_BTN_LEVEL_INC5, ID_BTN_LEVEL_MAX, ID_BTN_CERIM_APPLY,
                        ID_BTN_CERIM_DEC1, ID_BTN_CERIM_INC1, ID_BTN_CERIM_INC5, ID_BTN_CERIM_INC10,
+                       ID_BTN_CERIM_UNLOCK_ALL,
                        ID_BTN_ACTIVE_SET, ID_BTN_ACTIVE_ADD1K, ID_BTN_ACTIVE_ADD10K, ID_BTN_ACTIVE_MAX,
                        ID_BTN_CLASS_SET, ID_BTN_CLASS_ADD1K, ID_BTN_CLASS_ADD10K, ID_BTN_CLASS_MAX,
                        ID_BTN_ALL_ADD10K, ID_BTN_UNLOCK_ALL, ID_BTN_GOLD_SET, ID_BTN_GOLD_ADD10G,
@@ -5533,6 +5867,7 @@ private:
             if (it != buttonMeta_.end())
                 SetButtonTitleAndEnabled(id, GetDlgItem(hwnd_, id), it->second.title, snapshot_.writeAllowed);
         }
+        SyncLoadoutButtons();
     }
 
     bool CanEditHero() {
@@ -5550,23 +5885,34 @@ private:
             SetToast(T(L"会话已切换，请重新确认", L"Session changed. Check your character."), false);
             return;
         }
+        auto logToggle = [&](const wchar_t* label, bool target) {
+            moonknightEngine_.AppendDiagnosticLog(
+                "UI", "INFO",
+                std::wstring(L"Toggle ") + label + (target ? L" -> ON" : L" -> OFF"));
+        };
         switch (controlId) {
             case ID_TOGGLE_HP:
+                logToggle(L"F1 LockHP", !latest.lockHp);
                 if (!moonknightEngine_.SetLockHp(latest.worldRevision, !latest.lockHp)) return;
                 break;
             case ID_TOGGLE_STAMINA:
+                logToggle(L"F2 LockStamina", !latest.lockStamina);
                 if (!moonknightEngine_.SetLockStamina(latest.worldRevision, !latest.lockStamina)) return;
                 break;
             case ID_TOGGLE_FOCUS:
+                logToggle(L"F3 InfiniteFocus", !latest.infiniteFocus);
                 if (!moonknightEngine_.SetInfiniteFocus(latest.worldRevision, !latest.infiniteFocus)) return;
                 break;
             case ID_TOGGLE_INVINCIBLE:
+                logToggle(L"F4 Invincible", !latest.invincible);
                 if (!moonknightEngine_.SetInvincible(latest.worldRevision, !latest.invincible)) return;
                 break;
             case ID_TOGGLE_INVISIBLE:
+                logToggle(L"F5 Invisible", !latest.invisible);
                 if (!moonknightEngine_.SetInvisible(latest.worldRevision, !latest.invisible)) return;
                 break;
             case ID_TOGGLE_DURABILITY:
+                logToggle(L"F6 InfiniteDurability", !latest.infiniteDurability);
                 if (!moonknightEngine_.SetInfiniteDurability(latest.worldRevision, !latest.infiniteDurability)) return;
                 break;
             case ID_TOGGLE_FREE_UPGRADES: {
@@ -5580,8 +5926,10 @@ private:
                                L"F7 unavailable. Enter a supported offline realm."), false);
                     break;
                 }
+                const bool target = !latest.freeUpgrades && !latest.freeUpgradesStarting;
+                logToggle(L"F7 FreeUpgrades", target);
                 // The engine reports the result once the game state has been checked.
-                if (!moonknightEngine_.SetFreeUpgrades(latest.worldRevision, !latest.freeUpgrades && !latest.freeUpgradesStarting)) return;
+                if (!moonknightEngine_.SetFreeUpgrades(latest.worldRevision, target)) return;
                 break;
             }
             default:
@@ -5630,11 +5978,67 @@ private:
                        : (L"已请求调整塞利姆核心 " + deltaStr), true);
     }
 
+    float ParryMultFromClientX(int mx) const noexcept {
+        const int left = layout_.parryTrackRc.left;
+        const int right = layout_.parryTrackRc.right;
+        if (right <= left) return 1.0f;
+        const double ratio = std::clamp(static_cast<double>(mx - left) / static_cast<double>(right - left), 0.0, 1.0);
+        float mult = static_cast<float>(1.0 + ratio * 2.0);
+        mult = std::round(mult * 20.0f) / 20.0f;
+        if (mult < 1.005f) mult = 1.0f;
+        return std::clamp(mult, 1.0f, 3.0f);
+    }
+
+    void CommitParryMultiplier(float rawMult, bool showToast) {
+        float clamped = std::clamp(rawMult, 1.0f, 3.0f);
+        clamped = std::round(clamped * 100.0f) / 100.0f;
+        if (clamped < 1.005f) clamped = 1.0f;
+        const std::wstring txt = FormatParryMultText(clamped);
+        if (hEditParryMult_) {
+            SetWindowTextW(hEditParryMult_, txt.c_str());
+        }
+        lastSyncedParryMult_ = clamped;
+        if (!snapshot_.realmWriteAllowed || !snapshot_.qol.parryWindowAvailable) {
+            if (showToast) {
+                SetToast(T(L"弹反窗口调节仅限单人王国且需进入世界",
+                           L"Parry window adjustment requires a solo realm in-world"), false);
+            }
+            return;
+        }
+        nrfw::TogglePatch patch{};
+        patch.qol.emplace().parryWindowMultiplier = clamped;
+        if (!moonknightEngine_.SetToggles(snapshot_.worldRevision, patch)) return;
+        if (showToast) {
+            SetToast(isEn_ ? (L"Parry window multiplier -> " + txt + L"x")
+                           : (L"弹反窗口倍率 -> " + txt + L"×"), true);
+        }
+        NotifyUiInteraction(0.4);
+    }
+
+    void CommitParryEditBox(bool showToast) {
+        if (!hEditParryMult_) return;
+        double val = 1.0;
+        if (!ParseEditDouble(hEditParryMult_, val)) {
+            const float cur = std::clamp(snapshot_.qol.parryWindowMultiplier, 1.0f, 3.0f);
+            SetWindowTextW(hEditParryMult_, FormatParryMultText(cur).c_str());
+            if (showToast) {
+                SetToast(T(L"请输入 1.00 到 3.00 之间的弹反倍率",
+                           L"Enter a parry multiplier between 1.00 and 3.00"), false);
+            }
+            return;
+        }
+        CommitParryMultiplier(static_cast<float>(val), showToast);
+    }
+
     void OnCommand(WPARAM wParam) {
         const int id = LOWORD(wParam);
         const int code = HIWORD(wParam);
 
         if (code == EN_SETFOCUS) SyncNumpad(false);
+        if (code == EN_KILLFOCUS && id == ID_EDIT_PARRY_MULT) {
+            if (!parryDragging_) CommitParryEditBox(false);
+            return;
+        }
         if (findFinley_ && (id == ID_LIST_SHORTCUTS || id == ID_BTN_SC_TRIGGER ||
                              id == ID_BTN_SC_CLOSE || id == ID_BTN_SC_TRIGGER_NEAREST)) return;
         if (code == EN_CHANGE) {
@@ -5647,6 +6051,13 @@ private:
             if (id == ID_COMBO_CATALOG_CAT) { RebuildCatalogItemFilter(); return; }
             if (id == ID_COMBO_AFFIX_TYPE)  { RebuildCatalogAffixFilter(); return; }
             if (id == ID_COMBO_SC_TYPE || id == ID_COMBO_SC_RADIUS) { RebuildShortcutFilter(); return; }
+            if (id == ID_COMBO_LOADOUTS) {
+                SyncLoadoutButtons();
+                if (activeTab_ == ActiveTab::Core && coreSubTab_ == CoreSubTab::Loadouts) {
+                    InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
+                }
+                return;
+            }
         }
         if (code == LBN_DBLCLK && id == ID_LIST_SHORTCUTS) {
             if (const auto* sc = GetSelectedShortcut()) {
@@ -5706,13 +6117,25 @@ private:
             InvalidateRect(hwnd_, nullptr, FALSE);
             return;
         }
-        if (id >= ID_QOL_FIRST && id < ID_QOL_FIRST + 8) {
+        if (id >= ID_QOL_FIRST && id < ID_QOL_FIRST + static_cast<int>(kQolCount)) {
             ToggleQolIndex(id - ID_QOL_FIRST);
             return;
         }
         switch (id) {
-            case ID_CORE_BASIC: ShowCorePage(false); break;
-            case ID_CORE_EXTRA: ShowCorePage(true); break;
+            case ID_CORE_BASIC:    ShowCorePage(CoreSubTab::Basic); break;
+            case ID_CORE_EXTRA:    ShowCorePage(CoreSubTab::Extra); break;
+            case ID_CORE_LOADOUTS: ShowCorePage(CoreSubTab::Loadouts); break;
+            case ID_BTN_LOADOUT_REFRESH:
+                RefreshLoadoutsCombo(true);
+                SyncLoadoutButtons();
+                InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
+                SetToast(isEn_
+                    ? (L"Reloaded " + std::to_wstring(loadoutsList_.size()) + L" loadouts from disk")
+                    : (L"已从本地重新读取 " + std::to_wstring(loadoutsList_.size()) + L" 个配装方案"), true);
+                break;
+            case ID_BTN_LOADOUT_SAVE:  SaveCurrentLoadout(); break;
+            case ID_BTN_LOADOUT_APPLY: ApplySelectedLoadout(); break;
+            case ID_BTN_LOADOUT_DEL:   DeleteSelectedLoadout(); break;
 #ifdef NRFW_COOP_SYNC_PROTO
             case ID_BTN_COOP_SYNC_PING: {
                 if (!moonknightEngine_.RequestCoopSyncPing(snapshot_.worldRevision)) {
@@ -5847,6 +6270,20 @@ private:
             case ID_BTN_CERIM_INC1:  ApplyCerimCoreDelta(1);   break;
             case ID_BTN_CERIM_INC5:  ApplyCerimCoreDelta(5);   break;
             case ID_BTN_CERIM_INC10: ApplyCerimCoreDelta(10);  break;
+            case ID_BTN_CERIM_UNLOCK_ALL: {
+                if (!snapshot_.inWorld) {
+                    SetToast(T(L"请先进入游戏世界后再解锁塞利姆核心",
+                               L"Enter the game world before unlocking Cerim Cores"), false);
+                    return;
+                }
+                if (!moonknightEngine_.RequestUnlockAllCerimCores(snapshot_.worldRevision)) return;
+                SetToast(T(L"已发送一键解锁全部塞利姆核心请求",
+                           L"Requested unlocking all Cerim Cores"), true);
+                break;
+            }
+            case ID_BTN_PARRY_COMMIT:
+                CommitParryEditBox(true);
+                break;
 
             case ID_BTN_ACTIVE_SET: {
                 if (!snapshot_.inWorld || snapshot_.activeClassId <= 0) {
@@ -6059,10 +6496,11 @@ private:
                     return;
                 }
                 const auto* cat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
-                const auto caps = nrfw::QueryItemCapabilities(bagItem->itemGuid, cat ? cat->cat : nrfw::ItemCat::Other);
+                const auto caps = QueryBagItemCapabilities(*bagItem, cat);
+                const bool isUnique = cat ? cat->isUnique : (bagItem->rarity == 3u);
                 const bool stackable = IsBagItemStackable(*bagItem);
                 const bool canLevel = caps.hasStatsAndDurability && IsWindowEnabled(hEditItemLevel_);
-                const bool canRarity = caps.isEnchantable && !(cat && cat->isUnique) &&
+                const bool canRarity = caps.isEnchantable && !isUnique &&
                                        caps.maxSafeForcedRarity >= 1 && IsWindowEnabled(hComboItemRarity_);
 
                 nrfw::EditItemStatsRequest req{};
@@ -6136,7 +6574,7 @@ private:
                     return;
                 }
                 const auto* cat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
-                const auto caps = nrfw::QueryItemCapabilities(bagItem->itemGuid, cat ? cat->cat : nrfw::ItemCat::Other);
+                const auto caps = QueryBagItemCapabilities(*bagItem, cat);
                 if (!caps.canHaveSockets) {
                     SetToast(T(L"该物品类型不支持宝石槽/潜能编辑", L"This item type does not support sockets/Potential"), false);
                     return;
@@ -6207,7 +6645,7 @@ private:
                     SetToast(T(L"请先选中一件可附魔装备", L"Select an enchantable item first"), false); return;
                 }
                 const auto* cat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
-                const auto caps = nrfw::QueryItemCapabilities(bagItem->itemGuid, cat ? cat->cat : nrfw::ItemCat::Other);
+                const auto caps = QueryBagItemCapabilities(*bagItem, cat);
                 if (!caps.canHaveSockets) {
                     SetToast(T(L"该物品类型不支持宝石槽", L"This item type does not support gem sockets"), false); return;
                 }
@@ -6448,42 +6886,90 @@ private:
                 break;
             }
 
-            // ---------------- Tab 2 Commands ----------------
+            // ---------------- Tab 3 Commands (Scheme B Hot-Update + Channel Memory) ----------------
+            case ID_BTN_UPD_SRC_AUTO:
+                venompoolUpdater_.SetUpdateSourcePref(nrfw::UpdateSourcePref::Auto);
+                updaterSnap_ = venompoolUpdater_.GetSnapshot();
+                SyncUpdaterButtons();
+                InvalidateRect(hwnd_, &layout_.updTopBarRc, FALSE);
+                InvalidateRect(hwnd_, &layout_.trainerUpdCard, FALSE);
+                InvalidateRect(hwnd_, &layout_.zhUpdCard, FALSE);
+                SetToast(T(L"已记住更新渠道偏好：自动分流", L"Saved update source: Auto"), true);
+                break;
+            case ID_BTN_UPD_SRC_GITHUB:
+                venompoolUpdater_.SetUpdateSourcePref(nrfw::UpdateSourcePref::GitHub);
+                updaterSnap_ = venompoolUpdater_.GetSnapshot();
+                SyncUpdaterButtons();
+                InvalidateRect(hwnd_, &layout_.updTopBarRc, FALSE);
+                InvalidateRect(hwnd_, &layout_.trainerUpdCard, FALSE);
+                InvalidateRect(hwnd_, &layout_.zhUpdCard, FALSE);
+                SetToast(T(L"已记住更新渠道偏好：海外直连 (GitHub)", L"Saved update source: GitHub"), true);
+                break;
+            case ID_BTN_UPD_SRC_QUARK:
+                venompoolUpdater_.SetUpdateSourcePref(nrfw::UpdateSourcePref::Quark);
+                updaterSnap_ = venompoolUpdater_.GetSnapshot();
+                SyncUpdaterButtons();
+                InvalidateRect(hwnd_, &layout_.updTopBarRc, FALSE);
+                InvalidateRect(hwnd_, &layout_.trainerUpdCard, FALSE);
+                InvalidateRect(hwnd_, &layout_.zhUpdCard, FALSE);
+                SetToast(T(L"已记住更新渠道偏好：国内夸克网盘（免提取码）", L"Saved update source: Quark Drive"), true);
+                break;
             case ID_BTN_CHECK_TRAINER: {
-                if (!venompoolUpdater_.CheckForUpdateAsync(nrfw::UpdateChannel::Trainer)) {
-                    SetToast(T(L"修改器更新检测正在进行中，请稍候", L"Trainer update check already in progress"), true);
+                if (!venompoolUpdater_.CheckAllAsync()) {
+                    SetToast(T(L"更新检测正在进行中，请稍候", L"Update check already in progress"), true);
+                } else {
+                    SetToast(T(L"正在检测修改器与汉化包最新版本...", L"Checking trainer & ZH patch updates..."), true);
                 }
                 break;
             }
             case ID_BTN_APPLY_TRAINER: {
-                if (venompoolUpdater_.OpenExternalDownloadLink(nrfw::UpdateChannel::Trainer)) {
-                    SetToast(T(L"已在默认浏览器打开修改器夸克网盘页面",
-                               L"Opened Trainer Quark Drive page in browser"), true);
-                } else {
-                    SetToast(T(L"打开夸克网盘链接失败", L"Failed to open Quark Drive link"), false);
+                const bool useQuark = (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark) ||
+                                      !updaterSnap_.trainer.directDownloadReady;
+                if (useQuark) {
+                    if (venompoolUpdater_.OpenExternalDownloadLink(nrfw::UpdateChannel::Trainer)) {
+                        SetToast(T(L"已在默认浏览器打开修改器夸克网盘页面", L"Opened Trainer Quark Drive page"), true);
+                    } else {
+                        SetToast(T(L"打开夸克网盘链接失败", L"Failed to open Quark Drive link"), false);
+                    }
+                } else if (updaterSnap_.trainer.updateAvailable) {
+                    if (!venompoolUpdater_.StartTrainerSelfUpdateAsync()) {
+                        SetToast(T(L"修改器更新正在进行中", L"Trainer update already running"), true);
+                    }
                 }
                 break;
             }
-            case ID_BTN_LINK_TRAINER:
-                if (venompoolUpdater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::Trainer)) {
-                    SetToast(T(L"已在默认浏览器打开修改器最新 GitHub Release 页面",
-                               L"Opened latest Trainer GitHub Release in default browser"), true);
-                } else {
-                    SetToast(T(L"打开 GitHub Release 链接失败", L"Failed to open GitHub Release URL"), false);
+            case ID_BTN_LINK_TRAINER: {
+                const bool useQuark = (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark);
+                if (useQuark) {
+                    const std::wstring u = !updaterSnap_.trainer.externalUrl.empty()
+                        ? updaterSnap_.trainer.externalUrl : L"https://pan.quark.cn/s/1815c6081126";
+                    CopyPlainTextToClipboard(u);
+                    SetToast(T(L"已复制修改器夸克网盘链接（免提取码）", L"Copied Trainer Quark Drive URL"), true);
+                } else if (venompoolUpdater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::Trainer)) {
+                    SetToast(T(L"已在默认浏览器打开修改器 GitHub Release 页面", L"Opened Trainer GitHub Release"), true);
                 }
                 break;
+            }
             case ID_BTN_CHECK_ZHPATCH: {
-                if (!venompoolUpdater_.CheckForUpdateAsync(nrfw::UpdateChannel::ZhPatch)) {
-                    SetToast(T(L"汉化包更新检测正在进行中，请稍候", L"ZH Patch update check already in progress"), true);
-                }
+                venompoolUpdater_.CheckForUpdateAsync(nrfw::UpdateChannel::ZhPatch);
                 break;
             }
             case ID_BTN_APPLY_ZHPATCH: {
-                if (venompoolUpdater_.OpenExternalDownloadLink(nrfw::UpdateChannel::ZhPatch)) {
-                    SetToast(T(L"已在默认浏览器打开汉化包夸克网盘页面",
-                               L"Opened ZH Patch Quark Drive page in browser"), true);
-                } else {
-                    SetToast(T(L"打开夸克网盘链接失败", L"Failed to open Quark Drive link"), false);
+                const bool useQuark = (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark) ||
+                                      !updaterSnap_.zhPatch.directDownloadReady;
+                if (useQuark) {
+                    if (venompoolUpdater_.OpenExternalDownloadLink(nrfw::UpdateChannel::ZhPatch)) {
+                        SetToast(T(L"已在默认浏览器打开汉化包夸克网盘页面", L"Opened ZH Patch Quark Drive page"), true);
+                    } else {
+                        SetToast(T(L"打开夸克网盘链接失败", L"Failed to open Quark Drive link"), false);
+                    }
+                } else if (updaterSnap_.zhPatch.updateAvailable) {
+                    if (updaterSnap_.zhPatch.zhUpdateKind == nrfw::ZhUpdateKind::CoreDll &&
+                        nrfw::UpdateManager::IsGameProcessRunning()) {
+                        ShowZhDllUpdateDialog();
+                    } else if (!venompoolUpdater_.StartZhPatchUpdateAsync(true)) {
+                        SetToast(T(L"汉化包更新正在进行中", L"ZH patch update already running"), true);
+                    }
                 }
                 break;
             }
@@ -6495,14 +6981,18 @@ private:
                 }
                 break;
             }
-            case ID_BTN_LINK_ZHPATCH:
-                if (venompoolUpdater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::ZhPatch)) {
-                    SetToast(T(L"已在默认浏览器打开汉化包最新 GitHub Release 页面",
-                               L"Opened latest ZH Patch GitHub Release in default browser"), true);
-                } else {
-                    SetToast(T(L"打开 GitHub Release 链接失败", L"Failed to open GitHub Release URL"), false);
+            case ID_BTN_LINK_ZHPATCH: {
+                const bool useQuark = (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark);
+                if (useQuark) {
+                    const std::wstring u = !updaterSnap_.zhPatch.externalUrl.empty()
+                        ? updaterSnap_.zhPatch.externalUrl : L"https://pan.quark.cn/s/41f4b68413eb";
+                    CopyPlainTextToClipboard(u);
+                    SetToast(T(L"已复制汉化包夸克网盘链接（免提取码）", L"Copied ZH Patch Quark Drive URL"), true);
+                } else if (venompoolUpdater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::ZhPatch)) {
+                    SetToast(T(L"已在默认浏览器打开汉化包 GitHub Release 页面", L"Opened ZH Patch GitHub Release"), true);
                 }
                 break;
+            }
             case ID_BTN_REFRESH_LOCAL:
                 venompoolUpdater_.RefreshLocalState();
                 updaterSnap_ = venompoolUpdater_.GetSnapshot();
@@ -6542,6 +7032,9 @@ private:
             case ID_BTN_COPY_DIAG:
                 CopyDiagnosticsToClipboard();
                 break;
+            case ID_BTN_EXPORT_LOG:
+                ExportDiagnosticsLog();
+                break;
             case ID_BTN_RESTART_ADMIN:
                 RestartAsAdministrator();
                 break;
@@ -6551,18 +7044,23 @@ private:
     }
 
     void OnHotKey(WPARAM wParam) {
-        if (wParam >= HK_QOL_FIRST && wParam < HK_QOL_FIRST + 8) {
-            if (WantsNumpad()) ToggleQolIndex(static_cast<int>(wParam) - HK_QOL_FIRST);
+        if (wParam >= HK_QOL_FIRST && wParam < HK_QOL_FIRST + static_cast<WPARAM>(kQolCount)) {
+            if (WantsNumpad()) {
+                const int idx = static_cast<int>(wParam) - HK_QOL_FIRST;
+                moonknightEngine_.AppendDiagnosticLog("UI", "INFO", L"Hotkey QoL #" + std::to_wstring(idx));
+                ToggleQolIndex(idx);
+            }
             return;
         }
-        switch (static_cast<int>(wParam)) {
-            case HK_LOCK_HP:        ToggleFeature(ID_TOGGLE_HP); break;
-            case HK_LOCK_STAMINA:   ToggleFeature(ID_TOGGLE_STAMINA); break;
-            case HK_INFINITE_FOCUS: ToggleFeature(ID_TOGGLE_FOCUS); break;
-            case HK_INVINCIBLE:          ToggleFeature(ID_TOGGLE_INVINCIBLE); break;
-            case HK_INVISIBLE:           ToggleFeature(ID_TOGGLE_INVISIBLE); break;
-            case HK_INFINITE_DURABILITY: ToggleFeature(ID_TOGGLE_DURABILITY); break;
-            case HK_FREE_UPGRADES:       ToggleFeature(ID_TOGGLE_FREE_UPGRADES); break;
+        const int hk = static_cast<int>(wParam);
+        switch (hk) {
+            case HK_LOCK_HP:             moonknightEngine_.AppendDiagnosticLog("UI", "INFO", L"Hotkey F1 LockHP"); ToggleFeature(ID_TOGGLE_HP); break;
+            case HK_LOCK_STAMINA:        moonknightEngine_.AppendDiagnosticLog("UI", "INFO", L"Hotkey F2 LockStamina"); ToggleFeature(ID_TOGGLE_STAMINA); break;
+            case HK_INFINITE_FOCUS:      moonknightEngine_.AppendDiagnosticLog("UI", "INFO", L"Hotkey F3 InfiniteFocus"); ToggleFeature(ID_TOGGLE_FOCUS); break;
+            case HK_INVINCIBLE:          moonknightEngine_.AppendDiagnosticLog("UI", "INFO", L"Hotkey F4 Invincible"); ToggleFeature(ID_TOGGLE_INVINCIBLE); break;
+            case HK_INVISIBLE:           moonknightEngine_.AppendDiagnosticLog("UI", "INFO", L"Hotkey F5 Invisible"); ToggleFeature(ID_TOGGLE_INVISIBLE); break;
+            case HK_INFINITE_DURABILITY: moonknightEngine_.AppendDiagnosticLog("UI", "INFO", L"Hotkey F6 InfiniteDurability"); ToggleFeature(ID_TOGGLE_DURABILITY); break;
+            case HK_FREE_UPGRADES:       moonknightEngine_.AppendDiagnosticLog("UI", "INFO", L"Hotkey F7 FreeUpgrades"); ToggleFeature(ID_TOGGLE_FREE_UPGRADES); break;
             default: break;
         }
     }
@@ -6798,11 +7296,10 @@ private:
         }
         DrawPainterlyCardHeader(hdc, rc, T(L"实时状态", L"Live Vitals"), vitalsSub.c_str(), vitalsSubCol, venompoolFonts_.small);
 
-        auto drawPainterlyVital = [&](const wchar_t* label, const RECT& barRc,
-                                      float cur, float maxVal, float trailRatio,
-                                      nrfw::UiSprite glyphSp,
-                                      nrfw::UiSprite backSp, nrfw::UiSprite fillSp,
-                                      COLORREF fbMain, COLORREF fbTop, COLORREF trailCol) {
+        auto drawVital = [&](const wchar_t* label, const RECT& barRc,
+                             float cur, float maxVal, float trailRatio,
+                             nrfw::UiSprite glyphSp,
+                             COLORREF fbMain, COLORREF fbTop, COLORREF trailCol) {
             const int midY = (barRc.top + barRc.bottom) / 2;
             int lblLeft = rc.left + S(14);
             if (moonknightAssets_.IsLoaded() && glyphSp != nrfw::UiSprite::Count) {
@@ -6814,59 +7311,9 @@ private:
             RECT lblRc = { lblLeft, midY - S(10), barRc.left - S(4), midY + S(10) };
             DrawTextStyled(hdc, label, lblRc, venompoolFonts_.body, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-            float ratio = (snapshot_.inWorld && maxVal > 0.0f) ? std::clamp(cur / maxVal, 0.0f, 1.0f) : 0.0f;
+            const float ratio = (snapshot_.inWorld && maxVal > 0.0f) ? std::clamp(cur / maxVal, 0.0f, 1.0f) : 0.0f;
             const float ghostRatio = std::clamp(trailRatio, ratio, 1.0f);
-            if (moonknightAssets_.IsLoaded()) {
-                if (fillSp == nrfw::UiSprite::BarHpFill) {
-                    RECT hpRc = { barRc.left - S(8), midY - S(7), barRc.right, midY + S(19) };
-                    DrawUiSprite(hdc, backSp, hpRc, 190, false);
-                    if (ghostRatio > ratio + 0.005f) {
-                        const int gw = hpRc.right - hpRc.left;
-                        const int hh = hpRc.bottom - hpRc.top;
-                        const int gx0 = hpRc.left + static_cast<int>(static_cast<float>(gw) * ratio + 0.5f);
-                        const int gx1 = hpRc.left + static_cast<int>(static_cast<float>(gw) * ghostRatio + 0.5f);
-                        if (gx1 > gx0) {
-                            AlphaFillRect(hdc, { gx0, hpRc.top + (hh * 5) / 43, gx1, hpRc.top + (hh * 18) / 43 }, trailCol, 125);
-                        }
-                    }
-                    if (ratio > 0.001f) {
-                        moonknightAssets_.DrawSpriteBarFill(hdc, nrfw::GetUiSpriteAssetIndex(fillSp), hpRc, ratio, 255);
-                        if (ratio > 0.05f) {
-                            const int hw = hpRc.right - hpRc.left;
-                            const int hh = hpRc.bottom - hpRc.top;
-                            const int fillR = hpRc.left + static_cast<int>(static_cast<float>(hw) * ratio + 0.5f);
-                            POINT poly[4] = {
-                                { hpRc.left + (hw * 42) / 320,  hpRc.top + (hh * 5) / 43 },
-                                { hpRc.left + (hw * 309) / 320, hpRc.top + (hh * 5) / 43 },
-                                { hpRc.left + (hw * 296) / 320, hpRc.top + (hh * 18) / 43 },
-                                { hpRc.left + (hw * 29) / 320,  hpRc.top + (hh * 18) / 43 }
-                            };
-                            HRGN polyRgn = CreatePolygonRgn(poly, 4, WINDING);
-                            if (polyRgn) {
-                                int saved = SaveDC(hdc);
-                                SelectClipRgn(hdc, polyRgn);
-                                IntersectClipRect(hdc, hpRc.left, hpRc.top, fillR, hpRc.bottom);
-                                AlphaFillRect(hdc, hpRc, RGB(0xE0, 0x58, 0x52), 38);
-                                RestoreDC(hdc, saved);
-                                DeleteObject(polyRgn);
-                            }
-                        }
-                    }
-                } else {
-                    DrawUiSprite(hdc, backSp, barRc, 230, false);
-                    if (ghostRatio > ratio + 0.005f) {
-                        const int bw = barRc.right - barRc.left;
-                        const int gx0 = barRc.left + static_cast<int>(static_cast<float>(bw) * ratio + 0.5f);
-                        const int gx1 = barRc.left + static_cast<int>(static_cast<float>(bw) * ghostRatio + 0.5f);
-                        if (gx1 > gx0) AlphaFillRect(hdc, { gx0, barRc.top + 1, gx1, barRc.bottom - 1 }, trailCol, 120);
-                    }
-                    if (ratio > 0.001f) {
-                        moonknightAssets_.DrawSpriteBarFill(hdc, nrfw::GetUiSpriteAssetIndex(fillSp), barRc, ratio, 250);
-                    }
-                }
-            } else {
-                DrawVitalBar(hdc, barRc, ratio, fbMain, fbTop, dpi_);
-            }
+            DrawVitalBar(hdc, barRc, ratio, fbMain, fbTop, dpi_, ghostRatio, trailCol);
 
             std::wstring valStr = FormatVitalPair(cur, maxVal, snapshot_.inWorld);
             RECT valRc = { barRc.right + S(6), midY - S(10), rc.right - S(14), midY + S(10) };
@@ -6875,20 +7322,177 @@ private:
                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         };
 
-        drawPainterlyVital(T(L"生命 HP", L"Health"),   layout_.hpBarTrack,      snapshot_.hp,      snapshot_.maxHp,      hpTrailRatio_,
-                           nrfw::UiSprite::IconVitalHealth,
-                           nrfw::UiSprite::BarHpBack,      nrfw::UiSprite::BarHpFill,      kHpColor,      kHpHighlight,      kHpTrail);
-        drawPainterlyVital(T(L"体力 STA", L"Stamina"), layout_.staminaBarTrack, snapshot_.stamina, snapshot_.maxStamina, staminaTrailRatio_,
-                           nrfw::UiSprite::IconVitalStamina,
-                           nrfw::UiSprite::BarStaminaBack, nrfw::UiSprite::BarStaminaFill, kStaminaColor, kStaminaHighlight, kStaminaTrail);
-        drawPainterlyVital(T(L"专注 FOC", L"Focus"),   layout_.focusBarTrack,   snapshot_.focus,   snapshot_.maxFocus,   focusTrailRatio_,
-                           nrfw::UiSprite::IconVitalFocus,
-                           nrfw::UiSprite::BarFocusBack,   nrfw::UiSprite::BarFocusFill,   kFocusColor,   kFocusHighlight,   kFocusTrail);
+        drawVital(T(L"生命 HP", L"Health"),   layout_.hpBarTrack,      snapshot_.hp,      snapshot_.maxHp,      hpTrailRatio_,
+                  nrfw::UiSprite::IconVitalHealth,  kHpColor,      kHpHighlight,      kHpTrail);
+        drawVital(T(L"体力 STA", L"Stamina"), layout_.staminaBarTrack, snapshot_.stamina, snapshot_.maxStamina, staminaTrailRatio_,
+                  nrfw::UiSprite::IconVitalStamina, kStaminaColor, kStaminaHighlight, kStaminaTrail);
+        drawVital(T(L"专注 FOC", L"Focus"),   layout_.focusBarTrack,   snapshot_.focus,   snapshot_.maxFocus,   focusTrailRatio_,
+                  nrfw::UiSprite::IconVitalFocus,   kFocusColor,   kFocusHighlight,   kFocusTrail);
     }
 
     void PaintTogglesCard(HDC hdc) {
         const RECT& rc = layout_.togglesCard;
         DrawRoundRect(hdc, rc, S(10), kBgCard, CLR_INVALID, 0);
+
+        if (coreSubTab_ == CoreSubTab::Loadouts) {
+            DrawTextStyled(hdc, T(L"方案:", L"Load:"), layout_.loadoutSelLabelRc,
+                           venompoolFonts_.smallBold, kTextSecondary,
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextStyled(hdc, T(L"名称:", L"Name:"), layout_.loadoutNameLabelRc,
+                           venompoolFonts_.smallBold, kTextSecondary,
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawInputWell(hdc, layout_.loadoutNameFrame, S(4), GetFocus() == hEditLoadoutName_, true);
+
+            const RECT& sumRc = layout_.loadoutSummaryRc;
+            if (sumRc.right > sumRc.left && sumRc.bottom > sumRc.top) {
+                DrawRoundRect(hdc, sumRc, S(7), kBgCardElevated, kBorderSubtle, 1);
+                const int padX = S(10);
+                const int padY = S(7);
+                const int inL = sumRc.left + padX;
+                const int inR = sumRc.right - padX;
+                const int inH = std::max(S(32), static_cast<int>(sumRc.bottom - sumRc.top) - padY * 2);
+                const int lineH = std::max(S(15), std::min(S(24), inH / 5));
+                int y = sumRc.top + padY;
+
+                const auto* selPreset = GetSelectedLoadout();
+                if (selPreset) {
+                    const std::wstring clsName = (selPreset->boundClassId > 0)
+                        ? GetClassName(selPreset->boundClassId, isEn_)
+                        : std::wstring(T(L"未绑定职业", L"Any Class"));
+                    const std::wstring title = L"★ " + selPreset->name + L"  ·  " + clsName;
+                    DrawTextStyled(hdc, title.c_str(), { inL, y, inR, y + lineH },
+                                   venompoolFonts_.bodyBold, kAccentGold,
+                                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    y += lineH + S(2);
+
+                    size_t eqCount = 0;
+                    for (const auto& eq : selPreset->equipment) {
+                        if (!eq.empty && eq.itemGuid != 0) ++eqCount;
+                    }
+                    const size_t coreCnt = CountNonZeroGuids(selPreset->cores);
+                    const size_t runeCnt = CountNonZeroGuids(selPreset->utilityRunes);
+                    const size_t traitCnt = CountNonZeroGuids(selPreset->classTraits);
+                    const std::wstring counts = isEn_
+                        ? (L"Preset: Gear " + std::to_wstring(eqCount) + L"/13 · Cores " + std::to_wstring(coreCnt) +
+                           L"/6 · Runes " + std::to_wstring(runeCnt) + L"/8 · Traits " + std::to_wstring(traitCnt) + L"/6")
+                        : (L"方案内含: 装备 " + std::to_wstring(eqCount) + L"/13 · 核心 " + std::to_wstring(coreCnt) +
+                           L"/6 · 符文 " + std::to_wstring(runeCnt) + L"/8 · 特质 " + std::to_wstring(traitCnt) + L"/6");
+                    DrawTextStyled(hdc, counts.c_str(), { inL, y, inR, y + lineH },
+                                   venompoolFonts_.small, kTextPrimary,
+                                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    y += lineH + S(4);
+                } else {
+                    DrawTextStyled(hdc, T(L"暂无已保存的配装方案", L"No saved loadouts yet"),
+                                   { inL, y, inR, y + lineH },
+                                   venompoolFonts_.bodyBold, kTextSecondary,
+                                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    y += lineH + S(2);
+                    DrawTextStyled(hdc, T(L"进入游戏后点击「保存当前」即可记录整套装备/核心/符文/特质",
+                                          L"Enter world & click Save Cur to snapshot gear, cores, runes & traits"),
+                                   { inL, y, inR, y + lineH },
+                                   venompoolFonts_.small, kTextMutedLift,
+                                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    y += lineH + S(4);
+                }
+
+                DrawHLine(hdc, inL, inR, y, kBorderSubtle);
+                y += S(5);
+
+                const size_t liveEq = CountEquippedCoreSlots(snapshot_);
+                const size_t liveCores = CountNonZeroGuids(snapshot_.equippedCores);
+                const size_t liveRunes = CountNonZeroGuids(snapshot_.utilityRunes);
+                const size_t liveTraits = CountNonZeroGuids(snapshot_.classTraits);
+                const std::wstring liveClass = (snapshot_.inWorld && snapshot_.activeClassId > 0)
+                    ? GetClassName(snapshot_.activeClassId, isEn_)
+                    : std::wstring(T(L"未进世界", L"Offline"));
+                const std::wstring liveLine = isEn_
+                    ? (L"Live (" + liveClass + L"): Gear " + std::to_wstring(liveEq) + L"/13 · Cores " +
+                       std::to_wstring(liveCores) + L"/6 · Runes " + std::to_wstring(liveRunes) +
+                       L"/8 · Traits " + std::to_wstring(liveTraits) + L"/6")
+                    : (L"当前角色 (" + liveClass + L"): 装备 " + std::to_wstring(liveEq) + L"/13 · 核心 " +
+                       std::to_wstring(liveCores) + L"/6 · 符文 " + std::to_wstring(liveRunes) +
+                       L"/8 · 特质 " + std::to_wstring(liveTraits) + L"/6");
+                DrawTextStyled(hdc, liveLine.c_str(), { inL, y, inR, y + lineH },
+                               venompoolFonts_.small, snapshot_.inWorld ? kTextSecondary : kTextMuted,
+                               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                y += lineH + S(3);
+
+                const wchar_t* gateText = T(L"就绪 · 脱战即可一键切换装备/核心/符文/特质",
+                                            L"Ready · Out-of-combat 1-click gear, core, rune & trait swap");
+                COLORREF gateColor = kAccentSage;
+                if (!snapshot_.inWorld) {
+                    gateText = T(L"未进入世界 · 请先进入离线单人王国",
+                                 L"Not in world · Enter an offline solo realm first");
+                    gateColor = kTextMutedLift;
+                } else if (!snapshot_.realmWriteAllowed) {
+                    gateText = T(L"联机/非单人模式 · 已禁用一键换装（仅限离线单人王国）",
+                                 L"Co-op / non-solo · Loadout apply disabled (solo realm only)");
+                    gateColor = kTextAlert;
+                } else if (!snapshot_.loadoutsAvailable) {
+                    gateText = T(L"换装桥未就绪 · 等待游戏仿真帧同步…",
+                                 L"Loadout bridge not ready · Waiting for simulation frame…");
+                    gateColor = kAccentAmber;
+                } else if (snapshot_.inCombat) {
+                    gateText = T(L"战斗中 · 禁止切换配装，脱战后自动解锁",
+                                 L"In combat · Switch locked until combat ends");
+                    gateColor = kTextAlert;
+                }
+                const LONG gateBot = std::min<LONG>(sumRc.bottom - S(4), static_cast<LONG>(y + lineH + S(4)));
+                if (gateBot > y) {
+                    DrawTextStyled(hdc, gateText, { inL, y, inR, gateBot },
+                                   venompoolFonts_.smallBold, gateColor,
+                                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                }
+            }
+
+            RECT footRc = { rc.left + S(14), rc.bottom - S(19), rc.right - S(14), rc.bottom - S(3) };
+            DrawTextStyled(hdc, T(L"本地 loadouts.json 持久化 · 与网页/手机端互通 · Ctrl+K 快捷切换",
+                                  L"Saved to local loadouts.json · Shared with Web/Mobile · Ctrl+K quick swap"),
+                           footRc, venompoolFonts_.small, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            return;
+        }
+
+        // Parry window multiplier slider + numeric input row
+        if (layout_.parryRowRc.right > layout_.parryRowRc.left) {
+            DrawHLine(hdc, layout_.parryRowRc.left, layout_.parryRowRc.right,
+                      layout_.parryRowRc.top - S(3), kBorderSubtle);
+            const bool parryReady = snapshot_.realmWriteAllowed && snapshot_.qol.parryWindowAvailable;
+            const float curMult = std::clamp(
+                parryDragging_ ? parryPreviewMult_ : snapshot_.qol.parryWindowMultiplier,
+                1.0f, 3.0f);
+            const float ratio = std::clamp((curMult - 1.0f) / 2.0f, 0.0f, 1.0f);
+
+            DrawTextStyled(hdc, T(L"弹反窗口:", L"Parry Win:"),
+                           layout_.parryLabelRc, venompoolFonts_.smallBold,
+                           parryReady ? kTextSecondary : kTextMuted,
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            const RECT& tr = layout_.parryTrackRc;
+            if (tr.right > tr.left) {
+                DrawRoundRect(hdc, tr, S(3), RGB(32, 35, 44), RGB(58, 63, 76), 1);
+                const int trW = std::max(1, static_cast<int>(tr.right - tr.left));
+                const int thumbX = tr.left + static_cast<int>(std::lround(ratio * static_cast<float>(trW)));
+                const int thumbY = (tr.top + tr.bottom) / 2;
+                if (thumbX > tr.left) {
+                    RECT fillRc = { tr.left, tr.top, std::min<LONG>(tr.right, static_cast<LONG>(thumbX + S(1))), tr.bottom };
+                    DrawRoundRect(hdc, fillRc, S(3), parryReady ? kAccentGold : kTextMuted, CLR_INVALID, 0);
+                }
+                const int thumbR = (parryDragging_ || parryHovered_) ? S(7) : S(6);
+                if (parryDragging_ || parryHovered_) {
+                    DrawAlphaGlowDisc(hdc, thumbX, thumbY, static_cast<float>(thumbR + S(3)),
+                                      parryReady ? kAccentGold : kTextMuted, 75);
+                }
+                DrawCircle(hdc, thumbX, thumbY, thumbR, parryReady ? kTextPrimary : kTextMuted);
+                DrawCircle(hdc, thumbX, thumbY, std::max(2, thumbR - S(2)),
+                           parryReady ? kAccentGold : RGB(90, 94, 108));
+            }
+
+            DrawInputWell(hdc, layout_.parryEditFrame, S(4), GetFocus() == hEditParryMult_, true);
+            DrawTextStyled(hdc, L"×", layout_.parryUnitRc, venompoolFonts_.smallBold,
+                           parryReady ? kTextSecondary : kTextMuted,
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        }
+
         RECT footRc = { rc.left + S(14), rc.bottom - S(19), rc.right - S(14), rc.bottom - S(3) };
         std::wstring coop = T(L"仅本人 · 可能回滚或不同步", L"Self only · May roll back or desync");
         if (snapshot_.rosterPending) {
@@ -6897,8 +7501,8 @@ private:
             coop = std::wstring(T(L"本机预测 +", L"Local prediction +")) +
                 std::to_wstring(*snapshot_.predictionLead) + T(L" 帧 · ", L" frames · ") + coop;
         }
-        DrawTextStyled(hdc, extraPage_
-            ? T(L"离线单人 · 开启 Num Lock 后使用小键盘 1–8", L"Offline solo · Enable Num Lock for Num 1–8")
+        DrawTextStyled(hdc, coreSubTab_ == CoreSubTab::Extra
+            ? T(L"离线单人 · 开启 Num Lock 后使用小键盘 1–7", L"Offline solo · Enable Num Lock for Num 1–7")
             : snapshot_.pendingToggleMask
             ? T(L"… 表示尚未在两帧确认，再按对应热键可取消", L"… Awaiting both frames. Press again to cancel.")
             : snapshot_.coopAvailable
@@ -6972,17 +7576,16 @@ private:
         bool avail;
     };
 
-    std::array<QolItemDesc, 8> GetQolItems() const noexcept {
+    std::array<QolItemDesc, kQolCount> GetQolItems() const noexcept {
         const auto& q = snapshot_.qol;
         return {{
-            { L"无限韧性",   L"Infinite Poise",   q.infinitePoise,    q.infinitePoiseAvailable },
-            { L"无视装备需求", L"Ignore Item Req", q.ignoreItemReqs,   q.ignoreItemReqsAvailable },
-            { L"无视词条需求", L"Ignore Trait Req",q.ignoreTraitReqs,  q.ignoreTraitReqsAvailable },
-            { L"死亡不掉物",  L"Keep On Death",   q.keepItemsOnDeath, q.keepItemsOnDeathAvailable },
-            { L"必掉撕裂物",  L"Force Torn Drop", q.forceTornDrops,   q.forceTornDropsAvailable },
-            { L"无损钓鱼",   L"Lossless Fish",    q.losslessFishing,  q.losslessFishingAvailable },
-            { L"仅钓稀有鱼",  L"Rare-Only Fish",  q.rareOnlyFishing,  q.rareOnlyFishingAvailable },
-            { L"秒杀(单人慎用)", L"Instagib(Solo!)", q.instagib,       q.instagibAvailable },
+            { L"无限韧性",       L"Infinite Poise",  q.infinitePoise,   q.infinitePoiseAvailable },
+            { L"无视装备需求",   L"Ignore Item Req", q.ignoreItemReqs,  q.ignoreItemReqsAvailable },
+            { L"必掉撕裂物",     L"Force Torn Drop", q.forceTornDrops,  q.forceTornDropsAvailable },
+            { L"无损钓鱼",       L"Lossless Fish",   q.losslessFishing, q.losslessFishingAvailable },
+            { L"仅钓稀有鱼",     L"Rare-Only Fish",  q.rareOnlyFishing, q.rareOnlyFishingAvailable },
+            { L"秒杀(单人慎用)", L"Instagib(Solo!)", q.instagib,        q.instagibAvailable },
+            { L"零负重(轻滚)",   L"Zero Weight",     q.weightless,      q.weightlessAvailable },
         }};
     }
 
@@ -6991,37 +7594,259 @@ private:
                 hToggleInvisible_, hToggleDurability_, hToggleFreeUpgrades_};
     }
 
-    void ShowCorePage(bool extra) {
-        extraPage_ = extra;
-        buttonMeta_[ID_CORE_BASIC].active = !extra;
-        buttonMeta_[ID_CORE_EXTRA].active = extra;
+    std::array<HWND, 6> LoadoutControls() const noexcept {
+        return {hComboLoadouts_, hBtnLoadoutRefresh_, hEditLoadoutName_,
+                hBtnLoadoutSave_, hBtnLoadoutApply_, hBtnLoadoutDel_};
+    }
+
+    template <size_t N>
+    static size_t CountNonZeroGuids(const std::array<int64_t, N>& arr) noexcept {
+        size_t n = 0;
+        for (int64_t g : arr) if (g != 0) ++n;
+        return n;
+    }
+
+    static size_t CountEquippedCoreSlots(const nrfw::LiveSnapshot& snap) noexcept {
+        size_t n = 0;
+        for (int32_t slot : nrfw::kLoadoutCoreEquipSlots) {
+            for (const auto& item : snap.bagItems) {
+                if (item.equipped && item.equipSlotIndex == slot) {
+                    ++n;
+                    break;
+                }
+            }
+        }
+        return n;
+    }
+
+    static bool QueryLoadoutsFileMtime(FILETIME& outMtime) noexcept {
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        const std::wstring path = nrfw::GetLoadoutsFilePath();
+        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+            outMtime = {};
+            return false;
+        }
+        outMtime = fad.ftLastWriteTime;
+        return true;
+    }
+
+    void PollLoadoutsDiskChange() {
+        const ULONGLONG now = GetTickCount64();
+        if (now - lastLoadoutsPollMs_ < 2500) return;
+        lastLoadoutsPollMs_ = now;
+        FILETIME ft{};
+        const bool exists = QueryLoadoutsFileMtime(ft);
+        const bool changed = (exists != loadoutsFileMtimeValid_) ||
+            (exists && (ft.dwLowDateTime != loadoutsFileMtime_.dwLowDateTime ||
+                        ft.dwHighDateTime != loadoutsFileMtime_.dwHighDateTime));
+        if (changed) {
+            RefreshLoadoutsCombo(true);
+            SyncLoadoutButtons();
+            if (activeTab_ == ActiveTab::Core && coreSubTab_ == CoreSubTab::Loadouts) {
+                InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
+            }
+        }
+    }
+
+    const nrfw::LoadoutPreset* GetSelectedLoadout() const noexcept {
+        if (!hComboLoadouts_ || loadoutsList_.empty()) return nullptr;
+        const int sel = static_cast<int>(SendMessageW(hComboLoadouts_, CB_GETCURSEL, 0, 0));
+        if (sel < 0 || static_cast<size_t>(sel) >= loadoutsList_.size()) return nullptr;
+        return &loadoutsList_[static_cast<size_t>(sel)];
+    }
+
+    void RefreshLoadoutsCombo(bool forceReload, const std::string& selectId = {}) {
+        std::string prevId = selectId;
+        if (prevId.empty()) {
+            if (const auto* cur = GetSelectedLoadout()) {
+                prevId = cur->id;
+            }
+        }
+        if (forceReload || !loadoutsLoaded_) {
+            loadoutsList_ = nrfw::LoadLoadouts();
+            loadoutsLoaded_ = true;
+            loadoutsFileMtimeValid_ = QueryLoadoutsFileMtime(loadoutsFileMtime_);
+            lastLoadoutsPollMs_ = GetTickCount64();
+        }
+        if (!hComboLoadouts_) return;
+        SendMessageW(hComboLoadouts_, CB_RESETCONTENT, 0, 0);
+        if (loadoutsList_.empty()) {
+            SendMessageW(hComboLoadouts_, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(T(L"（暂无已存配装）", L"(No saved loadouts)")));
+            SendMessageW(hComboLoadouts_, CB_SETCURSEL, 0, 0);
+            EnableWindow(hComboLoadouts_, FALSE);
+            InvalidateRect(hComboLoadouts_, nullptr, FALSE);
+            return;
+        }
+        int targetSel = 0;
+        for (size_t i = 0; i < loadoutsList_.size(); ++i) {
+            const auto& p = loadoutsList_[i];
+            std::wstring label = p.name;
+            if (p.boundClassId > 0) {
+                label += L" · ";
+                label += GetClassName(p.boundClassId, isEn_);
+            }
+            SendMessageW(hComboLoadouts_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            if (!prevId.empty() && p.id == prevId) {
+                targetSel = static_cast<int>(i);
+            }
+        }
+        EnableWindow(hComboLoadouts_, TRUE);
+        SendMessageW(hComboLoadouts_, CB_SETCURSEL, static_cast<WPARAM>(targetSel), 0);
+        InvalidateRect(hComboLoadouts_, nullptr, FALSE);
+    }
+
+    void SyncLoadoutButtons() {
+        const bool hasSel = (GetSelectedLoadout() != nullptr);
+        const bool canSave = snapshot_.inWorld;
+        const bool canApply = hasSel && snapshot_.inWorld && snapshot_.realmWriteAllowed &&
+                              snapshot_.loadoutsAvailable && !snapshot_.inCombat;
+        if (hBtnLoadoutSave_) {
+            SetButtonTitleAndEnabled(ID_BTN_LOADOUT_SAVE, hBtnLoadoutSave_, T(L"保存当前", L"Save Cur"), canSave);
+        }
+        if (hBtnLoadoutApply_) {
+            SetButtonTitleAndEnabled(ID_BTN_LOADOUT_APPLY, hBtnLoadoutApply_, T(L"一键切换配装", L"Apply Loadout"), canApply);
+        }
+        if (hBtnLoadoutDel_) {
+            SetButtonTitleAndEnabled(ID_BTN_LOADOUT_DEL, hBtnLoadoutDel_, T(L"删除", L"Delete"), hasSel);
+        }
+    }
+
+    static std::wstring TrimWideCopy(const std::wstring& s) {
+        const size_t first = s.find_first_not_of(L" \t\r\n");
+        if (first == std::wstring::npos) return {};
+        const size_t last = s.find_last_not_of(L" \t\r\n");
+        return s.substr(first, last - first + 1);
+    }
+
+    void SaveCurrentLoadout() {
+        if (!snapshot_.inWorld) {
+            SetToast(T(L"请先进入游戏世界后再保存当前配装", L"Enter the game world first to save a loadout"), false);
+            return;
+        }
+        std::wstring name = hEditLoadoutName_ ? TrimWideCopy(GetEditText(hEditLoadoutName_)) : std::wstring{};
+        if (name.empty()) {
+            SYSTEMTIME st{};
+            GetLocalTime(&st);
+            wchar_t timeBuf[16]{};
+            std::swprintf(timeBuf, 16, L"%02u:%02u", static_cast<unsigned>(st.wHour), static_cast<unsigned>(st.wMinute));
+            const std::wstring base = (snapshot_.activeClassId > 0)
+                ? GetClassName(snapshot_.activeClassId, isEn_)
+                : std::wstring(T(L"配装", L"Build"));
+            name = base + L" " + timeBuf;
+        }
+        nrfw::LoadoutPreset preset = nrfw::CaptureLoadoutFromSnapshot(snapshot_, name);
+        std::string savedId;
+        if (!nrfw::SaveLoadout(preset, &savedId)) {
+            SetToast(T(L"保存配装失败，请检查本地写入权限", L"Failed to save loadout to disk"), false);
+            return;
+        }
+        if (hEditLoadoutName_) SetWindowTextW(hEditLoadoutName_, L"");
+        RefreshLoadoutsCombo(true, savedId);
+        SyncLoadoutButtons();
+        InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
+        SetToast((isEn_ ? L"Saved loadout: " : L"已保存配装方案: ") + name, true);
+    }
+
+    void ApplyLoadoutPreset(const nrfw::LoadoutPreset& preset) {
+        if (!snapshot_.inWorld) {
+            SetToast(T(L"请先进入离线单人王国后再切换配装", L"Enter an offline solo realm first"), false);
+            return;
+        }
+        if (!snapshot_.realmWriteAllowed) {
+            SetToast(T(L"一键换装仅限离线单人王国（联机已禁用）", L"Loadout swap is offline solo only"), false);
+            return;
+        }
+        if (!snapshot_.loadoutsAvailable) {
+            SetToast(T(L"换装桥尚未就绪，请稍候重试", L"Loadout bridge not ready yet"), false);
+            return;
+        }
+        if (snapshot_.inCombat) {
+            SetToast(T(L"战斗中禁止切换配装，请脱战后重试", L"Cannot switch loadout while in combat"), false);
+            return;
+        }
+        if (!moonknightEngine_.RequestApplyLoadout(snapshot_.worldRevision, preset)) {
+            SetToast(T(L"提交配装切换失败，请确认当前会话未变化", L"Failed to queue loadout apply"), false);
+            return;
+        }
+        NotifyUiInteraction(0.5);
+        SetToast((isEn_ ? L"Applying loadout: " : L"正在切换配装: ") + preset.name, true);
+    }
+
+    void ApplySelectedLoadout() {
+        const auto* sel = GetSelectedLoadout();
+        if (!sel) {
+            SetToast(T(L"请先选择一个已保存的配装方案", L"Select a saved loadout first"), false);
+            return;
+        }
+        ApplyLoadoutPreset(*sel);
+    }
+
+    void DeleteSelectedLoadout() {
+        const auto* sel = GetSelectedLoadout();
+        if (!sel) {
+            SetToast(T(L"没有可删除的配装方案", L"No loadout selected to delete"), false);
+            return;
+        }
+        const std::wstring name = sel->name;
+        if (!nrfw::DeleteLoadout(sel->id)) {
+            SetToast(T(L"删除配装方案失败", L"Failed to delete loadout"), false);
+            return;
+        }
+        RefreshLoadoutsCombo(true);
+        SyncLoadoutButtons();
+        InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
+        SetToast((isEn_ ? L"Deleted loadout: " : L"已删除配装方案: ") + name, true);
+    }
+
+    void ShowCorePage(CoreSubTab tab) {
+        coreSubTab_ = tab;
+        buttonMeta_[ID_CORE_BASIC].active    = (tab == CoreSubTab::Basic);
+        buttonMeta_[ID_CORE_EXTRA].active    = (tab == CoreSubTab::Extra);
+        buttonMeta_[ID_CORE_LOADOUTS].active = (tab == CoreSubTab::Loadouts);
         const bool core = activeTab_ == ActiveTab::Core;
-        for (HWND h : BasicTiles()) if (h) ShowWindow(h, core && !extra ? SW_SHOW : SW_HIDE);
-        for (HWND h : hQol_) if (h) ShowWindow(h, core && extra ? SW_SHOW : SW_HIDE);
+        const bool showBasic = core && tab == CoreSubTab::Basic;
+        const bool showExtra = core && tab == CoreSubTab::Extra;
+        const bool showLoadouts = core && tab == CoreSubTab::Loadouts;
+        for (HWND h : BasicTiles()) if (h) ShowWindow(h, showBasic ? SW_SHOW : SW_HIDE);
+        for (HWND h : hQol_) if (h) ShowWindow(h, showExtra ? SW_SHOW : SW_HIDE);
+        if (hEditParryMult_) ShowWindow(hEditParryMult_, (core && !showLoadouts) ? SW_SHOW : SW_HIDE);
+        for (HWND h : LoadoutControls()) if (h) ShowWindow(h, showLoadouts ? SW_SHOW : SW_HIDE);
+        if (showLoadouts) {
+            if (!loadoutsLoaded_) {
+                RefreshLoadoutsCombo(true);
+            } else {
+                lastLoadoutsPollMs_ = 0;
+                PollLoadoutsDiskChange();
+            }
+            SyncLoadoutButtons();
+        }
         if (core) {
-            InvalidateRect(hCoreBasic_, nullptr, FALSE);
-            InvalidateRect(hCoreExtra_, nullptr, FALSE);
+            if (hCoreBasic_)    InvalidateRect(hCoreBasic_, nullptr, FALSE);
+            if (hCoreExtra_)    InvalidateRect(hCoreExtra_, nullptr, FALSE);
+            if (hCoreLoadouts_) InvalidateRect(hCoreLoadouts_, nullptr, FALSE);
             InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
         }
     }
 
     void SyncExtraButtons() {
         const auto items = GetQolItems();
-        for (int i = 0; i < 8; ++i) {
+        for (size_t i = 0; i < kQolCount; ++i) {
             if (!hQol_[i]) continue;
             const auto& it = items[i];
-            auto& meta = buttonMeta_[ID_QOL_FIRST + i];
+            const int cid = ID_QOL_FIRST + static_cast<int>(i);
+            auto& meta = buttonMeta_[cid];
             if (meta.active != it.on) {
                 meta.active = it.on;
                 InvalidateRect(hQol_[i], nullptr, FALSE);
             }
-            SetButtonTitleAndEnabled(ID_QOL_FIRST + i, hQol_[i], isEn_ ? it.en : it.zh, snapshot_.realmWriteAllowed && it.avail);
+            SetButtonTitleAndEnabled(cid, hQol_[i], isEn_ ? it.en : it.zh, snapshot_.realmWriteAllowed && it.avail);
         }
     }
 
     void ToggleQolIndex(int idx) {
         const auto items = GetQolItems();
-        if (idx < 0 || idx >= 8) return;
+        if (idx < 0 || idx >= static_cast<int>(kQolCount)) return;
         if (!snapshot_.realmWriteAllowed) {
             SetToast(T(L"额外开关仅限单人王国", L"Extra toggles require a solo realm."), false);
             return;
@@ -7037,14 +7862,16 @@ private:
         switch (idx) {
             case 0: q.infinitePoise = next; break;
             case 1: q.ignoreItemReqs = next; break;
-            case 2: q.ignoreTraitReqs = next; break;
-            case 3: q.keepItemsOnDeath = next; break;
-            case 4: q.forceTornDrops = next; break;
-            case 5: q.losslessFishing = next; break;
-            case 6: q.rareOnlyFishing = next; break;
-            case 7: q.instagib = next; break;
+            case 2: q.forceTornDrops = next; break;
+            case 3: q.losslessFishing = next; break;
+            case 4: q.rareOnlyFishing = next; break;
+            case 5: q.instagib = next; break;
+            case 6: q.weightless = next; break;
             default: return;
         }
+        moonknightEngine_.AppendDiagnosticLog(
+            "UI", "INFO",
+            L"QoL toggle #" + std::to_wstring(idx) + (next ? L" -> ON" : L" -> OFF"));
         if (!moonknightEngine_.SetToggles(snapshot_.worldRevision, patch)) return;
         NotifyUiInteraction(0.4);
     }
@@ -7218,14 +8045,26 @@ private:
         addHk("hk_dur",  L"无限耐久",   L"Infinite Durability", L"durability repair", L"F6", ID_TOGGLE_DURABILITY);
         if (snapshot_.realmWriteAllowed) addHk("hk_f7",   L"升级附魔建造免费", L"Free Upgrades & Danos", L"free upgrade enchant danos", L"F7", ID_TOGGLE_FREE_UPGRADES);
 
+        if (snapshot_.writeAllowed) {
+            cmds.push_back({
+                "unlock_cores", L"塞利姆核心", L"Cerim Cores",
+                L"解锁全部塞利姆核心", L"Unlock All Cerim Cores",
+                L"解锁商店/阵营/腐化全部核心", L"Unlock all vendor, faction & boss cores",
+                L"cerim core unlock all 核心 解锁", L"CORES",
+                [this, revision = snapshot_.worldRevision]() { moonknightEngine_.RequestUnlockAllCerimCores(revision); }
+            });
+        }
         if (snapshot_.realmWriteAllowed) {
             // 3. QoL Toggles
             const auto qols = GetQolItems();
-            for (int i = 0; i < 8; ++i) {
+            for (int i = 0; i < static_cast<int>(kQolCount); ++i) {
                 cmds.push_back({
-                    "qol_" + std::to_string(i), L"风云", L"Extras",
+                    "qol_" + std::to_string(i), L"扩展功能", L"Extras",
                     qols[static_cast<size_t>(i)].zh, qols[static_cast<size_t>(i)].en,
-                    L"离线单人", L"Offline solo", L"qol toggle numpad 小键盘 体验增强", kQolKeys[i],
+                    L"离线单人", L"Offline solo",
+                    (i == 6) ? L"qol toggle numpad weightless zero weight 零负重 轻滚 体验增强"
+                             : L"qol toggle numpad 小键盘 体验增强",
+                    kQolKeys[static_cast<size_t>(i)],
                     [this, i, revision = snapshot_.worldRevision]() { if (revision == snapshot_.worldRevision) ToggleQolIndex(i); }
                 });
             }
@@ -7294,7 +8133,34 @@ private:
             });
         }
 
-        // 7. Presets & Utilities
+        // 7. Loadouts & Presets & Utilities
+        if (!loadoutsLoaded_) RefreshLoadoutsCombo(true);
+        cmds.push_back({
+            "core_loadouts", L"配装方案", L"Loadouts",
+            L"打开配装方案面板", L"Open Loadouts Panel",
+            L"保存 / 一键切换配装", L"Save & 1-click swap builds",
+            L"loadout build gear preset 配装 换装", L"TAB",
+            [this]() {
+                SwitchTab(ActiveTab::Core);
+                ShowCorePage(CoreSubTab::Loadouts);
+            }
+        });
+        if (snapshot_.inWorld && snapshot_.realmWriteAllowed && snapshot_.loadoutsAvailable && !snapshot_.inCombat) {
+            for (size_t i = 0; i < loadoutsList_.size(); ++i) {
+                const auto p = loadoutsList_[i];
+                const std::wstring clsZh = p.boundClassId > 0 ? GetClassName(p.boundClassId, false) : L"通用配装";
+                const std::wstring clsEn = p.boundClassId > 0 ? GetClassName(p.boundClassId, true) : L"Any Class";
+                cmds.push_back({
+                    "loadout_" + p.id, L"配装方案", L"Loadouts",
+                    L"切换配装 · " + p.name, L"Apply Loadout · " + p.name,
+                    clsZh, clsEn,
+                    L"loadout build gear swap core rune trait 配装 换装", L"LOAD",
+                    [this, p, revision = snapshot_.worldRevision]() {
+                        if (revision == snapshot_.worldRevision) ApplyLoadoutPreset(p);
+                    }
+                });
+            }
+        }
         for (size_t i = 0; i < presetsList_.size(); ++i) {
             const auto& p = presetsList_[i];
             cmds.push_back({
@@ -7312,6 +8178,7 @@ private:
         cmds.push_back({ "util_web",  L"工具", L"Utility", L"打开 PC Web Studio", L"Open PC Web Studio", L"浏览器打开", L"Launch browser", L"web studio lan browser", L"WEB", [this]() { OpenWebStudioInBrowser(); } });
         cmds.push_back({ "util_lan",  L"工具", L"Utility", L"打开手机/网页伴侣设置", L"Open LAN Companion Dialog", L"二维码 / PIN", L"QR / PIN", L"lan qr mobile android", L"LAN", [this]() { OpenOrFocusLanDialog(); } });
         cmds.push_back({ "util_diag", L"工具", L"Utility", L"复制诊断信息", L"Copy Diagnostics", L"", L"", L"diag log copy", L"COPY", [this]() { CopyDiagnosticsToClipboard(); } });
+        cmds.push_back({ "util_export_log", L"工具", L"Utility", L"导出诊断日志", L"Export Diagnostic Log", L"保存到本地并定位", L"Save to disk & reveal", L"diag log export bug 导出 日志", L"LOG", [this]() { ExportDiagnosticsLog(); } });
         cmds.push_back({ "util_f9",   L"工具", L"Utility", L"热重载汉化补丁 (F9)", L"Reload ZH Patch (F9)", L"发送 F9 到游戏", L"Send F9 to game", L"zh reload f9 patch", L"F9", [this]() { venompoolUpdater_.TriggerZhPatchHotReloadAsync(); } });
         return cmds;
     }
@@ -7405,35 +8272,52 @@ private:
         std::wstring liveLv = (snapshot_.inWorld && snapshot_.level > 0)
             ? (std::wstring(L"Lv.") + std::to_wstring(snapshot_.level) + L"  ·  XP: " + FormatNumberWithCommas(snapshot_.experience))
             : L"Lv.—  ·  XP: —";
-        DrawPainterlyCardHeader(hdc, rc, T(L"等级与核心", L"Level & Cores"),
+        DrawPainterlyCardHeader(hdc, rc, T(L"等级与塞利姆核心", L"Level & Cerim Core"),
                                 liveLv.c_str(), snapshot_.inWorld ? kTextPrimary : kTextMuted,
                                 venompoolFonts_.monoBold);
 
-        RECT lblRc = { rc.left + S(14), layout_.levelEditFrame.top, layout_.levelEditFrame.left - S(4), layout_.levelEditFrame.bottom };
-        DrawTextStyled(hdc, T(L"目标等级 (1–60):", L"Target Lv (1–60):"), lblRc, venompoolFonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        // Left half: Level (1-60)
+        const RECT& lh = layout_.levelHeaderRc;
+        const LONG lSplit = lh.left + (lh.right - lh.left) * 58 / 100;
+        RECT lvTitleRc = { lh.left, lh.top, lSplit, lh.bottom };
+        RECT lvValRc   = { lSplit, lh.top, lh.right, lh.bottom };
+        DrawTextStyled(hdc, T(L"等级 (1–60)", L"Level (1–60)"),
+                       lvTitleRc, venompoolFonts_.smallBold, kTextSection,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        std::wstring curLv = (snapshot_.inWorld && snapshot_.level > 0)
+            ? (std::wstring(L"Lv.") + std::to_wstring(snapshot_.level))
+            : L"Lv.—";
+        DrawTextStyled(hdc, curLv.c_str(), lvValRc, venompoolFonts_.monoBold,
+                       (snapshot_.inWorld && snapshot_.level > 0) ? kTextPrimary : kTextMuted,
+                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawInputWell(hdc, layout_.levelEditFrame, S(5), GetFocus() == hEditLevel_, true);
 
-        DrawPainterlyDivider(hdc, layout_.cerimDivider, 110);
+        // Subtle center vertical divider
+        DrawVLine(hdc, static_cast<int>(layout_.cerimDivider.left),
+                  static_cast<int>(layout_.cerimDivider.top),
+                  static_cast<int>(layout_.cerimDivider.bottom),
+                  RGB(0x2B, 0x26, 0x21));
 
+        // Right half: Cerim Core
         const RECT& ch = layout_.cerimHeaderRc;
-        RECT cerimTitleRc = { ch.left, ch.top, ch.left + S(160), ch.bottom };
-        RECT cerimValRc   = { ch.left + S(160), ch.top, ch.right, ch.bottom };
-        DrawTextStyled(hdc, T(L"塞利姆核心 (未花费)", L"Cerim Cores (Unspent)"),
-                       cerimTitleRc, venompoolFonts_.smallBold, kTextSection, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const LONG cSplit = ch.left + (ch.right - ch.left) * 56 / 100;
+        RECT cerimTitleRc = { ch.left, ch.top, cSplit, ch.bottom };
+        RECT cerimValRc   = { cSplit, ch.top, ch.right, ch.bottom };
+        DrawTextStyled(hdc, T(L"塞利姆核心", L"Cerim Core"),
+                       cerimTitleRc, venompoolFonts_.smallBold, kTextSection,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         std::wstring liveCore = (snapshot_.inWorld && snapshot_.hasCerimCore)
             ? (std::wstring(T(L"当前 ", L"Cur ")) + FormatNumberWithCommas(snapshot_.cerimCoreCurrency))
             : T(L"当前 —", L"Cur —");
         DrawTextStyled(hdc, liveCore.c_str(), cerimValRc, venompoolFonts_.monoBold,
                        (snapshot_.inWorld && snapshot_.hasCerimCore) ? kAccentGold : kTextMuted,
-                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-        RECT cerimLblRc = { rc.left + S(14), layout_.cerimEditFrame.top, layout_.cerimEditFrame.left - S(4), layout_.cerimEditFrame.bottom };
-        DrawTextStyled(hdc, T(L"目标数量:", L"Target Count:"), cerimLblRc, venompoolFonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawInputWell(hdc, layout_.cerimEditFrame, S(5), GetFocus() == hEditCerimCore_, true);
 
-        DrawTextStyled(hdc, T(L"改级自动重算属性；改核心后重开核心界面刷新显示",
-                              L"Stats update next tick; reopen Core UI to refresh core count"),
-                       layout_.levelNoteRc, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextStyled(hdc, T(L"改级自动重算属性；改核心后重开核心界面刷新",
+                              L"Stats update next tick; reopen Core UI to refresh"),
+                       layout_.levelNoteRc, venompoolFonts_.small, kTextMuted,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
     // Keep long labels inside their column even at the minimum window size.
@@ -7587,7 +8471,7 @@ private:
             const RECT& tile = layout_.heroTileRc;
             if (bagItem) {
                 const auto* cat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
-                const auto caps = nrfw::QueryItemCapabilities(bagItem->itemGuid, cat ? cat->cat : nrfw::ItemCat::Other);
+                const auto caps = QueryBagItemCapabilities(*bagItem, cat);
                 if (!DrawUiSprite(hdc, RaritySlotSprite(bagItem->rarity), tile, 255, false)) {
                     DrawRoundRect(hdc, tile, S(6), kBgInput, kBorderGold, 1);
                 }
@@ -8084,110 +8968,351 @@ private:
         }
     }
 
+    void CopyPlainTextToClipboard(const std::wstring& text) {
+        if (text.empty() || !OpenClipboard(hwnd_)) return;
+        EmptyClipboard();
+        const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+        if (HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+            if (void* p = GlobalLock(hMem)) {
+                memcpy(p, text.c_str(), bytes);
+                GlobalUnlock(hMem);
+                SetClipboardData(CF_UNICODETEXT, hMem);
+            } else {
+                GlobalFree(hMem);
+            }
+        }
+        CloseClipboard();
+    }
+
+    static LRESULT CALLBACK ZhDllModalWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+        auto* self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
+        switch (msg) {
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_TIMER:
+                if (wParam == kZhDllModalTimerId) {
+                    self->updaterSnap_ = self->venompoolUpdater_.GetSnapshot();
+                    self->RefreshZhDllModalState();
+                }
+                return 0;
+            case WM_DRAWITEM:
+                self->OnDrawItem(reinterpret_cast<DRAWITEMSTRUCT*>(lParam));
+                return TRUE;
+            case WM_COMMAND: {
+                const int id = LOWORD(wParam);
+                if (id == ID_BTN_ZHDLL_CANCEL) {
+                    if (!IsChannelBusy(self->updaterSnap_.zhPatch.phase)) {
+                        self->venompoolUpdater_.CancelZhPatchWaiting();
+                        DestroyWindow(hwnd);
+                    }
+                    return 0;
+                }
+                if (id == ID_BTN_ZHDLL_CONTINUE) {
+                    const auto ph = self->updaterSnap_.zhPatch.phase;
+                    if (ph == nrfw::UpdatePhase::UpToDate) {
+                        DestroyWindow(hwnd);
+                    } else if (!nrfw::UpdateManager::IsGameProcessRunning() && !IsChannelBusy(ph)) {
+                        self->venompoolUpdater_.StartZhPatchUpdateAsync(false);
+                        self->RefreshZhDllModalState();
+                    }
+                    return 0;
+                }
+                break;
+            }
+            case WM_PAINT: {
+                PAINTSTRUCT ps{};
+                HDC hdc = BeginPaint(hwnd, &ps);
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                FillSolidRect(hdc, rc, kBgCardElevated);
+                DrawRoundRect(hdc, rc, self->S(8), CLR_INVALID, kBorderGold, 1);
+
+                const int pad = self->S(20);
+                DrawTextStyled(hdc, self->T(L"更新核心文件 version.dll", L"Update Core version.dll"),
+                               { pad, self->S(16), rc.right - pad, self->S(40) },
+                               self->venompoolFonts_.bodyBold, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                const auto& z = self->updaterSnap_.zhPatch;
+                const bool running = nrfw::UpdateManager::IsGameProcessRunning();
+                const bool busy = IsChannelBusy(z.phase);
+                const bool done = (z.phase == nrfw::UpdatePhase::UpToDate);
+
+                const wchar_t* desc = done
+                    ? self->T(L"核心汉化模块已更新完成，现在可以重新启动游戏。",
+                              L"Core ZH patch updated. You can launch the game now.")
+                    : running
+                        ? self->T(L"本次更新包含 version.dll。游戏正在占用该文件，请先退出《恶意不息》，再点击「继续更新」。",
+                                  L"This update includes version.dll. Close No Rest for the Wicked first, then click Continue.")
+                        : self->T(L"游戏已关闭，文件占用已解除，可以安全替换 version.dll 与最新词库。",
+                                  L"Game is closed. Ready to safely replace version.dll and JSON delta.");
+                DrawTextStyled(hdc, desc, { pad, self->S(46), rc.right - pad, self->S(90) },
+                               self->venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_WORDBREAK);
+
+                RECT statusRc = { pad, self->S(96), rc.right - pad, self->S(134) };
+                DrawRoundRect(hdc, statusRc, self->S(6), kBgInput, CLR_INVALID, 0);
+                if (busy || done) {
+                    const std::wstring stTxt = done
+                        ? self->T(L"version.dll 与最新词库已替换完成 (100%)", L"Update complete (100%)")
+                        : (z.progressStage + L" (" + std::to_wstring(z.progressPercent) + L"%)");
+                    DrawTextStyled(hdc, stTxt.c_str(), { statusRc.left + self->S(12), statusRc.top + self->S(4), statusRc.right - self->S(12), statusRc.top + self->S(22) },
+                                   self->venompoolFonts_.small, done ? kStatusConnected : kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    RECT track = { statusRc.left + self->S(12), statusRc.top + self->S(25), statusRc.right - self->S(12), statusRc.top + self->S(31) };
+                    DrawRoundRect(hdc, track, self->S(3), RGB(0x28, 0x24, 0x20), CLR_INVALID, 0);
+                    const int fw = std::max<int>(self->S(4), static_cast<int>((track.right - track.left) * std::clamp(done ? 100 : z.progressPercent, 0, 100) / 100));
+                    RECT fill = { track.left, track.top, track.left + fw, track.bottom };
+                    DrawRoundRect(hdc, fill, self->S(3), done ? kStatusConnected : kAccentGold, CLR_INVALID, 0);
+                } else {
+                    DrawCircle(hdc, statusRc.left + self->S(14), (statusRc.top + statusRc.bottom) / 2, self->S(4),
+                               running ? kStatusWaiting : kStatusConnected);
+                    const wchar_t* stTxt = running
+                        ? self->T(L"检测到游戏正在运行 (NoRestForTheWicked.exe)", L"Game running (NoRestForTheWicked.exe)")
+                        : self->T(L"游戏已关闭，可立即更新", L"Game closed — ready to update");
+                    DrawTextStyled(hdc, stTxt, { statusRc.left + self->S(26), statusRc.top, statusRc.right - self->S(10), statusRc.bottom },
+                                   self->venompoolFonts_.small, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                }
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            case WM_CLOSE:
+                if (!IsChannelBusy(self->updaterSnap_.zhPatch.phase)) {
+                    self->venompoolUpdater_.CancelZhPatchWaiting();
+                    DestroyWindow(hwnd);
+                }
+                return 0;
+            case WM_DESTROY:
+                KillTimer(hwnd, kZhDllModalTimerId);
+                self->hZhDllDlg_ = nullptr;
+                self->hZhDllBtnCancel_ = nullptr;
+                self->hZhDllBtnContinue_ = nullptr;
+                if (self->hwnd_) {
+                    EnableWindow(self->hwnd_, TRUE);
+                    SetForegroundWindow(self->hwnd_);
+                }
+                return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    void RefreshZhDllModalState() {
+        if (!hZhDllDlg_) return;
+        const auto& z = updaterSnap_.zhPatch;
+        const bool running = nrfw::UpdateManager::IsGameProcessRunning();
+        const bool busy = IsChannelBusy(z.phase);
+        const bool done = (z.phase == nrfw::UpdatePhase::UpToDate);
+        if (hZhDllBtnCancel_) {
+            EnableWindow(hZhDllBtnCancel_, !busy);
+            ShowWindow(hZhDllBtnCancel_, done ? SW_HIDE : SW_SHOW);
+        }
+        if (hZhDllBtnContinue_) {
+            if (done) {
+                buttonMeta_[ID_BTN_ZHDLL_CONTINUE].style = ButtonStyle::PrimaryGold;
+                SetButtonTitleAndEnabled(ID_BTN_ZHDLL_CONTINUE, hZhDllBtnContinue_, T(L"完成并关闭", L"Done"), true);
+            } else if (busy) {
+                buttonMeta_[ID_BTN_ZHDLL_CONTINUE].style = ButtonStyle::Normal;
+                SetButtonTitleAndEnabled(ID_BTN_ZHDLL_CONTINUE, hZhDllBtnContinue_, T(L"正在更新...", L"Updating..."), false);
+            } else if (running) {
+                buttonMeta_[ID_BTN_ZHDLL_CONTINUE].style = ButtonStyle::Normal;
+                SetButtonTitleAndEnabled(ID_BTN_ZHDLL_CONTINUE, hZhDllBtnContinue_, T(L"请先关闭游戏", L"Close Game First"), false);
+            } else {
+                buttonMeta_[ID_BTN_ZHDLL_CONTINUE].style = ButtonStyle::PrimaryGold;
+                SetButtonTitleAndEnabled(ID_BTN_ZHDLL_CONTINUE, hZhDllBtnContinue_, T(L"继续更新", L"Continue"), true);
+            }
+        }
+        InvalidateRect(hZhDllDlg_, nullptr, FALSE);
+    }
+
+    void ShowZhDllUpdateDialog() {
+        if (hZhDllDlg_) {
+            RefreshZhDllModalState();
+            SetForegroundWindow(hZhDllDlg_);
+            return;
+        }
+        static bool registered = false;
+        const wchar_t* kCls = L"NRFW_ZhDllModalClass";
+        if (!registered) {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = &MoonKnightVenompoolTrainerWindow::ZhDllModalWndProc;
+            wc.hInstance = hInst_;
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            wc.lpszClassName = kCls;
+            if (RegisterClassExW(&wc)) registered = true;
+        }
+        const int dw = S(460);
+        const int dh = S(196);
+        RECT pr{};
+        GetWindowRect(hwnd_, &pr);
+        const int px = pr.left + ((pr.right - pr.left) - dw) / 2;
+        const int py = pr.top + ((pr.bottom - pr.top) - dh) / 2;
+        hZhDllDlg_ = CreateWindowExW(
+            WS_EX_DLGMODALFRAME, kCls,
+            T(L"更新核心文件 version.dll", L"Update Core version.dll"),
+            WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+            px, py, dw, dh, hwnd_, nullptr, hInst_, this);
+        if (!hZhDllDlg_) return;
+        BOOL dark = TRUE;
+        DwmSetWindowAttribute(hZhDllDlg_, 20, &dark, sizeof(dark));
+        hZhDllBtnCancel_   = CreateCustomButton(hZhDllDlg_, ID_BTN_ZHDLL_CANCEL,   T(L"取消", L"Cancel"), ButtonStyle::Normal);
+        hZhDllBtnContinue_ = CreateCustomButton(hZhDllDlg_, ID_BTN_ZHDLL_CONTINUE, T(L"请先关闭游戏", L"Close Game First"), ButtonStyle::Normal);
+        MoveWindow(hZhDllBtnCancel_,   dw - S(20) - S(116) - S(8) - S(86), dh - S(18) - S(30), S(86), S(30), TRUE);
+        MoveWindow(hZhDllBtnContinue_, dw - S(20) - S(116), dh - S(18) - S(30), S(116), S(30), TRUE);
+        EnableWindow(hwnd_, FALSE);
+        SetTimer(hZhDllDlg_, kZhDllModalTimerId, 400, nullptr);
+        RefreshZhDllModalState();
+    }
+
+    static std::wstring FormatPkgSizeW(uint64_t bytes) {
+        if (bytes == 0) return {};
+        wchar_t buf[64] = {};
+        if (bytes >= 1024ull * 1024ull) {
+            swprintf_s(buf, L"%.2f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+        } else if (bytes >= 1024ull) {
+            swprintf_s(buf, L"%.0f KB", static_cast<double>(bytes) / 1024.0);
+        } else {
+            swprintf_s(buf, L"%llu B", static_cast<unsigned long long>(bytes));
+        }
+        return buf;
+    }
+
+    static std::wstring CleanChangelogPreview(std::wstring_view raw, int maxLines = 2) {
+        std::wstring out;
+        size_t i = 0;
+        int lines = 0;
+        while (i < raw.size() && lines < maxLines) {
+            size_t nl = raw.find(L'\n', i);
+            size_t end = (nl == std::wstring_view::npos) ? raw.size() : nl;
+            std::wstring_view ln = raw.substr(i, end - i);
+            while (!ln.empty() && (ln.front() == L' ' || ln.front() == L'\t' || ln.front() == L'\r' || ln.front() == L'#' || ln.front() == L'-' || ln.front() == L'*' || ln.front() == L'>')) {
+                ln.remove_prefix(1);
+            }
+            while (!ln.empty() && (ln.back() == L' ' || ln.back() == L'\r' || ln.back() == L'\t')) {
+                ln.remove_suffix(1);
+            }
+            if (!ln.empty()) {
+                if (!out.empty()) out += L"\r\n";
+                out += L"· ";
+                for (size_t k = 0; k < ln.size(); ++k) {
+                    if (ln[k] == L'`' || (ln[k] == L'*' && k + 1 < ln.size() && ln[k + 1] == L'*')) {
+                        if (ln[k] == L'*') ++k;
+                        continue;
+                    }
+                    out.push_back(ln[k]);
+                }
+                ++lines;
+            }
+            if (nl == std::wstring_view::npos) break;
+            i = nl + 1;
+        }
+        return out;
+    }
+
     void PaintUpdateChannelCard(HDC hdc, const RECT& cardRc, const RECT& progRc, const RECT& logRc,
                                 const wchar_t* title, const nrfw::ChannelUpdateStatus& st,
                                 const std::wstring& extraInfoLine) {
-        COLORREF badgeCol = kTextSecondary;
-        if (st.phase == nrfw::UpdatePhase::UpdateAvailable) badgeCol = kAccentGold;
-        else if (st.phase == nrfw::UpdatePhase::UpToDate) badgeCol = kStatusConnected;
-        else if (st.phase == nrfw::UpdatePhase::Error) badgeCol = kStatusOffline;
+        DrawRoundRect(hdc, cardRc, S(10), kBgCard, kBorderSubtle, 1);
 
-        DrawPainterlyCardHeader(hdc, cardRc, title, UpdatePhaseBadge(st, isEn_), badgeCol, venompoolFonts_.bodyBold);
-
-        const int padX = S(14);
+        const int padX = S(18);
         const int inL = cardRc.left + padX;
-        const int inR = cardRc.right - padX;
+        const int inR = cardRc.right - S(156); // keep clear of right primary button column
 
-        std::wstring localV = st.localVersion.empty() ? L"—" : st.localVersion;
-        std::wstring remoteV = st.githubReachable && !st.remoteVersion.empty()
-                                   ? st.remoteVersion
-                                   : (st.phase == nrfw::UpdatePhase::Checking
-                                          ? T(L"检测中...", L"Checking...")
-                                          : T(L"GitHub 未连通", L"GitHub Offline"));
-        std::wstring verLine = std::wstring(T(L"本地版本: ", L"Local: ")) + localV +
-                               T(L"   ·   GitHub 最新: ", L"   ·   GitHub Latest: ") + remoteV;
-        if (st.githubReachable && !st.publishedAt.empty()) verLine += L" (" + st.publishedAt + L")";
-        DrawTextStyled(hdc, verLine.c_str(), { inL, cardRc.top + S(42), inR, cardRc.top + S(60) },
-                       venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        // Title + inline version delta (Scheme B: clean typographic hierarchy, no nested boxes)
+        SIZE tSz{};
+        HFONT oldF = static_cast<HFONT>(SelectObject(hdc, venompoolFonts_.bodyBold));
+        GetTextExtentPoint32W(hdc, title, static_cast<int>(wcslen(title)), &tSz);
+        SelectObject(hdc, oldF);
+        DrawTextStyled(hdc, title, { inL, cardRc.top + S(16), inR, cardRc.top + S(38) },
+                       venompoolFonts_.bodyBold, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        std::wstring modeLine = st.githubReachable
-            ? std::wstring(T(L"更新通道: GitHub Releases (已连通 · 点击更新打开最新 Release) · 夸克网盘",
-                             L"Channel: GitHub Releases (Connected · Click Update for latest release) · Quark"))
-            : std::wstring(T(L"更新通道: 夸克网盘永久链接（GitHub 连通时自动显示更新按钮）",
-                             L"Channel: Quark Drive Link (GitHub Update button appears when reachable)"));
-        DrawTextStyled(hdc, modeLine.c_str(), { inL, cardRc.top + S(60), inR, cardRc.top + S(76) },
-                       venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-        if (!extraInfoLine.empty()) {
-            DrawTextStyled(hdc, extraInfoLine.c_str(), { inL, cardRc.top + S(76), inR, cardRc.top + S(92) },
-                           venompoolFonts_.small, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        }
-
-        float ratio = 0.0f;
-        COLORREF barCol = kUpdateBarAvail;
-        if (st.phase == nrfw::UpdatePhase::Checking) {
-            ratio = 0.45f;
-            barCol = kUpdateBarChecking;
-        } else if (st.phase == nrfw::UpdatePhase::UpdateAvailable) {
-            ratio = 1.0f;
-            barCol = kUpdateBarAvail;
-        } else if (st.phase == nrfw::UpdatePhase::UpToDate) {
-            ratio = 1.0f;
-            barCol = kUpdateBarOk;
-        } else if (st.phase == nrfw::UpdatePhase::Error) {
-            ratio = 1.0f;
-            barCol = kUpdateBarErr;
-        }
-        DrawSleekStatusBar(hdc, progRc, ratio, barCol);
-
-        DrawRoundRect(hdc, logRc, S(6), kBgInput, CLR_INVALID, 0);
-        // Clean raw markdown tokens (**, #, >, `, [Label](url) -> Label) for editorial clarity
-        auto cleanMarkdown = [](std::wstring_view raw) -> std::wstring {
-            std::wstring out;
-            out.reserve(raw.size());
-            size_t i = 0;
-            bool atLineStart = true;
-            while (i < raw.size()) {
-                if (atLineStart) {
-                    atLineStart = false;
-                    while (i < raw.size() && (raw[i] == L'#' || raw[i] == L'>' || raw[i] == L' ')) {
-                        if (raw[i] == L' ') { ++i; break; }
-                        ++i;
-                    }
-                    if (i >= raw.size()) break;
-                }
-                if (raw[i] == L'[') {
-                    const size_t closeB = raw.find(L']', i + 1);
-                    if (closeB != std::wstring_view::npos && closeB + 1 < raw.size() && raw[closeB + 1] == L'(') {
-                        const size_t closeP = raw.find(L')', closeB + 2);
-                        if (closeP != std::wstring_view::npos) {
-                            out.append(raw.substr(i + 1, closeB - i - 1));
-                            i = closeP + 1;
-                            continue;
-                        }
-                    }
-                }
-                if (raw[i] == L'`') { ++i; continue; }
-                if (raw[i] == L'*' && i + 1 < raw.size() && raw[i + 1] == L'*') { i += 2; continue; }
-                const wchar_t ch = raw[i++];
-                out.push_back(ch);
-                if (ch == L'\n') atLineStart = true;
-            }
-            return out;
-        };
-        std::wstring bodyText;
-        if (!st.changelog.empty()) {
-            bodyText = std::wstring(T(L"GitHub Release 说明：\r\n", L"GitHub Release Notes:\r\n")) + cleanMarkdown(st.changelog);
-        } else if (!st.statusMessage.empty()) {
-            bodyText = st.statusMessage;
+        std::wstring verDelta;
+        COLORREF verCol = kTextSecondary;
+        const std::wstring localV = st.localVersion.empty() ? L"0.0.0" : st.localVersion;
+        if (st.phase == nrfw::UpdatePhase::UpToDate && !st.updateAvailable) {
+            verDelta = L"v" + localV + T(L"  ·  已是最新版", L"  ·  Up to date");
+            verCol = kStatusConnected;
+        } else if (!st.remoteVersion.empty() && st.updateAvailable) {
+            verDelta = L"v" + localV + L" → v" + st.remoteVersion;
+            verCol = kAccentGold;
+        } else if (st.phase == nrfw::UpdatePhase::Checking) {
+            verDelta = T(L"检测中...", L"Checking...");
+            verCol = kTextSecondary;
         } else {
-            bodyText = T(L"点击「检测更新」直连 GitHub Releases 检查版本；连通时自动显示 GitHub 更新按钮，点击直达最新 Release。任何网络环境下均可点击「夸克网盘下载」。",
-                         L"Click 'Check Update' to query GitHub Releases directly. When GitHub is reachable, the Update button appears and opens the latest release.");
+            verDelta = L"v" + localV;
         }
-        RECT logTxt = { logRc.left + S(10), logRc.top + S(9), logRc.right - S(10), logRc.bottom - S(9) };
-        DrawTextStyled(hdc, bodyText.c_str(), logTxt, venompoolFonts_.small,
+        DrawTextStyled(hdc, verDelta.c_str(), { inL + tSz.cx + S(12), cardRc.top + S(16), inR, cardRc.top + S(38) },
+                       venompoolFonts_.mono, verCol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        // Package name + size line
+        std::wstring metaLine;
+        if (!st.packageName.empty()) {
+            metaLine = st.packageName;
+            const std::wstring sz = FormatPkgSizeW(st.packageSizeBytes);
+            if (!sz.empty()) metaLine += L"  ·  " + sz;
+        } else if (st.channel == nrfw::UpdateChannel::Trainer) {
+            metaLine = L"NRFW_OpenBeta_Trainer_v" + (st.remoteVersion.empty() ? std::wstring(nrfw::kTrainerVersion) : st.remoteVersion) + L".exe";
+        } else {
+            metaLine = L"version.dll + runtime_patch_delta.json";
+        }
+        DrawTextStyled(hdc, metaLine.c_str(), { inL, cardRc.top + S(40), inR, cardRc.top + S(58) },
+                       venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        // Body: concise mode hint + 2-bullet changelog preview (directly on card surface, no inner box!)
+        std::wstring body;
+        if (!extraInfoLine.empty()) {
+            body = extraInfoLine;
+        }
+        const std::wstring preview = CleanChangelogPreview(st.changelog, 2);
+        if (!preview.empty()) {
+            if (!body.empty()) body += L"\r\n";
+            body += preview;
+        } else if (body.empty() && !st.statusMessage.empty()) {
+            body = st.statusMessage;
+        }
+        DrawTextStyled(hdc, body.c_str(), logRc, venompoolFonts_.small,
                        st.lastSuccess ? kTextSecondary : kTextAlert,
-                       DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+                       DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+
+        // Inline progress bar ONLY when actively downloading / verifying / applying / restarting
+        const bool showProg = (st.phase == nrfw::UpdatePhase::Downloading ||
+                               st.phase == nrfw::UpdatePhase::Verifying ||
+                               st.phase == nrfw::UpdatePhase::Applying ||
+                               st.phase == nrfw::UpdatePhase::Restarting);
+        if (showProg) {
+            const std::wstring stage = st.progressStage + L"  " + std::to_wstring(st.progressPercent) + L"%";
+            DrawTextStyled(hdc, stage.c_str(), { progRc.left, progRc.top - S(20), progRc.right, progRc.top - S(2) },
+                           venompoolFonts_.small, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawRoundRect(hdc, progRc, S(3), RGB(0x28, 0x24, 0x20), CLR_INVALID, 0);
+            const int pct = std::clamp(st.progressPercent, 0, 100);
+            const int fw = std::max<int>(S(4), static_cast<int>((progRc.right - progRc.left) * pct / 100));
+            RECT fill = { progRc.left, progRc.top, progRc.left + fw, progRc.bottom };
+            DrawRoundRect(hdc, fill, S(3),
+                          (st.channel == nrfw::UpdateChannel::ZhPatch && st.zhUpdateKind == nrfw::ZhUpdateKind::JsonOnly)
+                              ? kStatusConnected : kAccentGold,
+                          CLR_INVALID, 0);
+        }
+
+        // Bottom hairline + SHA-256 footer
+        RECT footLine = { inL, cardRc.bottom - S(42), cardRc.right - padX, cardRc.bottom - S(41) };
+        FillSolidRect(hdc, footLine, RGB(0x27, 0x23, 0x1E));
+        std::wstring footTxt;
+        if (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark) {
+            footTxt = T(L"国内夸克永久网盘（免提取码·同步最新）", L"Permanent Quark Drive link (no passcode)");
+        } else if (st.packageSha256.size() >= 24) {
+            footTxt = L"SHA-256: " + st.packageSha256.substr(0, 14) + L"…" + st.packageSha256.substr(st.packageSha256.size() - 8);
+        } else if (st.checkedViaFallback && st.updateAvailable) {
+            footTxt = T(L"已通过备用通道检测到新版，请前往夸克网盘下载", L"Update detected; use Quark Drive to download");
+        } else {
+            footTxt = (st.channel == nrfw::UpdateChannel::Trainer)
+                ? T(L"支持校验后自动关闭并重启为新版", L"Auto-closes and restarts into new version")
+                : T(L"纯词库更新免关游戏，自动 F9 热重载", L"JSON-only updates hot-reload live via F9");
+        }
+        DrawTextStyled(hdc, footTxt.c_str(), { inL, cardRc.bottom - S(36), cardRc.right - S(142), cardRc.bottom - S(10) },
+                       venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
     void PaintUpdatesTab(HDC hdc, const RECT* dirtyRc = nullptr) {
@@ -8196,82 +9321,100 @@ private:
             RECT hit{};
             return IntersectRect(&hit, &rc, dirtyRc) != FALSE;
         };
+
+        // Top Bar: Title + Remembered Route Subtitle + Segmented Control Frame
+        if (overlapsDirty(layout_.updTopBarRc)) {
+            const RECT& tb = layout_.updTopBarRc;
+            DrawTextStyled(hdc, T(L"软件与汉化更新", L"Software & ZH Patch Updates"),
+                           { tb.left, tb.top + S(2), tb.right - S(330), tb.top + S(24) },
+                           venompoolFonts_.bodyBold, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            const bool isQuark = (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark);
+            const auto pref = updaterSnap_.config.updateSource;
+            const wchar_t* sub = (pref == nrfw::UpdateSourcePref::Quark)
+                ? T(L"已记住偏好：国内夸克网盘（免提取码）", L"Saved preference: Quark Drive (CN)")
+                : (pref == nrfw::UpdateSourcePref::GitHub)
+                    ? T(L"已记住偏好：海外 GitHub 直连", L"Saved preference: GitHub Direct")
+                    : (isQuark
+                        ? T(L"自动识别为国内直连环境，已切换夸克网盘通道", L"Auto-routed to Quark Drive (CN)")
+                        : T(L"自动识别连接就绪，支持一键热更新", L"Auto-routed to GitHub direct hot-update"));
+            DrawTextStyled(hdc, sub, { tb.left, tb.top + S(24), tb.right - S(330), tb.bottom - S(2) },
+                           venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            DrawRoundRect(hdc, layout_.updSegFrameRc, S(6), kBgInput, kBorderSubtle, 1);
+            RECT sep = { tb.left, tb.bottom - 1, tb.right, tb.bottom };
+            FillSolidRect(hdc, sep, RGB(0x27, 0x23, 0x1E));
+        }
+
         if (overlapsDirty(layout_.trainerUpdCard)) {
-            std::wstring trainerQuarkLine = std::wstring(T(L"夸克永久地址: ", L"Quark Link: ")) +
-                                            (!updaterSnap_.trainer.externalUrl.empty()
-                                                 ? updaterSnap_.trainer.externalUrl
-                                                 : L"https://pan.quark.cn/s/1815c6081126");
-            std::wstring trainerCardTitle =
-                std::wstring(T(L"修改器版本 · NRFW_OpenBeta_Trainer_v", L"Trainer · NRFW_OpenBeta_Trainer_v")) +
-                nrfw::kTrainerVersion + L".exe";
+            const std::wstring extra = updaterSnap_.trainer.updateAvailable
+                ? ((updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark || !updaterSnap_.trainer.directDownloadReady)
+                    ? T(L"检测到新版本，点击右侧前往官方夸克网盘下载最新版", L"New version ready — open Quark Drive to download")
+                    : T(L"点击后下载官方安装包并校验 SHA-256，自动关闭并重启", L"Downloads official installer, verifies SHA-256, and restarts"))
+                : L"";
             PaintUpdateChannelCard(hdc, layout_.trainerUpdCard, layout_.trainerProgTrack, layout_.trainerChangelogBox,
-                                   trainerCardTitle.c_str(),
-                                   updaterSnap_.trainer,
-                                   trainerQuarkLine);
+                                   T(L"修改器本体", L"Trainer"),
+                                   updaterSnap_.trainer, extra);
         }
 
         if (overlapsDirty(layout_.zhUpdCard)) {
             std::wstring zhExtra;
-            if (updaterSnap_.gameRunning) {
-                zhExtra = T(L"词库 JSON 支持游戏中 F9 实时热重载 · 更换 version.dll 需先关游戏",
-                            L"JSON supports live F9 hot-reload · Close game to update version.dll");
-            } else if (updaterSnap_.zhPatch.zhPatchDetected) {
-                zhExtra = T(L"✓ 已检测到本地汉化包 (version.dll + runtime_patch_delta.json)",
-                            L"✓ Local ZH patch detected in game folder");
-            } else if (!updaterSnap_.detectedGameDir.empty()) {
-                zhExtra = T(L"✓ 已定位游戏目录（尚未安装汉化包）",
-                            L"✓ Game folder detected (ZH patch not installed)");
-            } else {
-                zhExtra = T(L"未自动找到游戏目录，请在下方手动指定",
-                            L"Game folder not auto-detected — set it manually below");
+            const auto& z = updaterSnap_.zhPatch;
+            if (z.updateAvailable && z.zhUpdateKind == nrfw::ZhUpdateKind::JsonOnly) {
+                zhExtra = T(L"仅词库 JSON 更新 · 无需退出游戏，完成后自动 F9 热重载",
+                            L"JSON-only delta · hot-reloads live in-game via F9");
+            } else if (z.updateAvailable && z.zhUpdateKind == nrfw::ZhUpdateKind::CoreDll) {
+                zhExtra = updaterSnap_.gameRunning
+                    ? T(L"含核心 version.dll · 替换前需先关闭游戏", L"Core version.dll update · close game first")
+                    : T(L"含核心 version.dll · 游戏未运行，可直接替换", L"Core version.dll update · game closed, ready");
+            } else if (z.phase == nrfw::UpdatePhase::UpToDate && !z.statusMessage.empty()) {
+                zhExtra = z.statusMessage;
             }
             PaintUpdateChannelCard(hdc, layout_.zhUpdCard, layout_.zhProgTrack, layout_.zhChangelogBox,
-                                   T(L"汉化包 · nrfw_zh (version.dll)", L"ZH Patch · nrfw_zh (version.dll)"),
-                                   updaterSnap_.zhPatch, zhExtra);
+                                   T(L"nrfw_zh 汉化包", L"nrfw_zh Patch"),
+                                   z, zhExtra);
         }
 
         if (!overlapsDirty(layout_.configCard)) return;
         const RECT& cfg = layout_.configCard;
-        DrawPainterlyCardHeader(hdc, cfg, T(L"游戏目录与夸克永久更新地址", L"Game Folder & Permanent Quark Drive Links"),
-                                T(L"纯单文件直连 GitHub 检测 · 国内始终保留夸克永久链接",
-                                  L"Direct GitHub check · Permanent Quark Drive links always ready"),
-                                kTextMuted, venompoolFonts_.small);
+        DrawRoundRect(hdc, cfg, S(10), kBgSubtleStrip, CLR_INVALID, 0);
 
-        const int padX = S(14);
-        DrawTextStyled(hdc, T(L"游戏根目录:", L"Game Folder:"), { cfg.left + padX, layout_.gameDirEditFrame.top, layout_.gameDirEditFrame.left - S(4), layout_.gameDirEditFrame.bottom },
-                       venompoolFonts_.body, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const int rPad = S(16);
+        const int inL = cfg.left + rPad;
+        const int inR = cfg.right - rPad;
+
+        // Section 1: Game Folder
+        DrawTextStyled(hdc, T(L"游戏根目录", L"Game Folder"), layout_.configDirTitleRc,
+                       venompoolFonts_.bodyBold, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         DrawInputWell(hdc, layout_.gameDirEditFrame, S(5), GetFocus() == hEditGameDir_, true);
 
-        const int linkTop = layout_.gameDirEditFrame.bottom + S(10);
-        const std::wstring trQuark = !updaterSnap_.trainer.externalUrl.empty()
-                                         ? updaterSnap_.trainer.externalUrl
-                                         : L"https://pan.quark.cn/s/1815c6081126";
-        const std::wstring zhQuark = !updaterSnap_.zhPatch.externalUrl.empty()
-                                         ? updaterSnap_.zhPatch.externalUrl
-                                         : L"https://pan.quark.cn/s/41f4b68413eb";
+        FillSolidRect(hdc, { inL, layout_.configSep1Y, inR, layout_.configSep1Y + 1 }, RGB(0x27, 0x23, 0x1E));
 
-        std::wstring line1 = std::wstring(T(L"修改器夸克更新地址（免提取码·覆盖最新）: ",
-                                            L"Trainer Quark Drive (Permanent): ")) + trQuark;
-        std::wstring line2 = std::wstring(T(L"汉化包夸克更新地址（免提取码·覆盖最新）: ",
-                                            L"ZH Patch Quark Drive (Permanent): ")) + zhQuark;
+        // Section 2: LAN & Companion
+        DrawTextStyled(hdc, T(L"局域网 Web 与手机伴侣", L"LAN Web & Companion"), layout_.configLanTitleRc,
+                       venompoolFonts_.bodyBold, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const std::wstring lanHint = remoteServer_.IsRunning()
+            ? T(L"局域网服务运行中，手机或浏览器可直接控制", L"LAN server active — ready for phone/browser")
+            : T(L"默认关闭，点击下方按钮一键开启局域网伴侣", L"Off by default — click below to launch");
+        DrawTextStyled(hdc, lanHint.c_str(), layout_.configLanHintRc,
+                       venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
 
-        const int linksR = (layout_.configLinksRight > cfg.left + padX)
-            ? layout_.configLinksRight
-            : (cfg.right - padX);
-        DrawTextStyled(hdc, line1.c_str(), { cfg.left + padX, linkTop, linksR, linkTop + S(19) },
-                       venompoolFonts_.mono, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        DrawTextStyled(hdc, line2.c_str(), { cfg.left + padX, linkTop + S(21), linksR, linkTop + S(40) },
-                       venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        FillSolidRect(hdc, { inL, layout_.configSep2Y, inR, layout_.configSep2Y + 1 }, RGB(0x27, 0x23, 0x1E));
 
+        // Section 3: Diagnostics & Elevation
+        DrawTextStyled(hdc, T(L"诊断与权限", L"Diagnostics & Admin"), layout_.configDiagTitleRc,
+                       venompoolFonts_.bodyBold, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextStyled(hdc, T(L"排查锁血/附加异常时可导出完整日志或尝试管理员运行", L"Export full diagnostic log or restart as Admin for troubleshooting"),
+                       layout_.configDiagHintRc,
+                       venompoolFonts_.small, kTextSecondary, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+
+        FillSolidRect(hdc, { inL, layout_.configSep3Y, inR, layout_.configSep3Y + 1 }, RGB(0x27, 0x23, 0x1E));
+
+        // Section 4: MoonKnight Attribution
         const std::wstring copyrightLine =
             moonknight_venompool::provenance::ResolveVerifiedUpdatesCopyright(isEn_);
-        DrawTextStyled(hdc, copyrightLine.c_str(), { cfg.left + padX, linkTop + S(44), cfg.right - padX, linkTop + S(63) },
-                       venompoolFonts_.smallBold, kVenompoolStampGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-        RECT hintRc = { cfg.left + padX, linkTop + S(66), cfg.right - padX, cfg.bottom - S(8) };
-        DrawTextStyled(hdc, T(L"说明：启动时自动检测 GitHub，仅当 GitHub 可连通时显示「更新 (GitHub)」按钮并打开最新 Release；游戏目录与语言偏好保存在 %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json。",
-                              L"Note: GitHub is checked automatically; the Update (GitHub) button is shown only when GitHub is reachable and opens the latest release. Folder & language preferences save to %LOCALAPPDATA%\\NRFWOpenBetaTrainer\\updater_config.json."),
-                       hintRc, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+        DrawTextStyled(hdc, copyrightLine.c_str(), layout_.configCopyrightRc,
+                       venompoolFonts_.small, kVenompoolStampGold, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
     }
 
     void PaintToastBar(HDC hdc) {
@@ -8316,6 +9459,8 @@ private:
             case ID_COMBO_AFFIX_TYPE:
             case ID_COMBO_SC_TYPE:
             case ID_COMBO_SC_RADIUS:
+            case ID_COMBO_PRESETS:
+            case ID_COMBO_LOADOUTS:
             case ID_LAN_COMBO_IP:         DrawDarkComboItem(dis);        return;
             default:                      DrawCustomButton(dis);         return;
         }
@@ -8336,8 +9481,7 @@ private:
         }
 
         if (dis->itemID != static_cast<UINT>(-1)) {
-            wchar_t text[128]{};
-            SendMessageW(dis->hwndItem, CB_GETLBTEXT, dis->itemID, reinterpret_cast<LPARAM>(text));
+            const std::wstring text = ReadComboItemText(dis->hwndItem, static_cast<int>(dis->itemID));
             COLORREF col = kTextPrimary;
             if (disabled) {
                 col = kTextMuted;
@@ -8349,7 +9493,7 @@ private:
                 col = kAccentGold;
             }
             RECT txtRc = { rc.left + S(6), rc.top, rc.right - S(4), rc.bottom };
-            DrawTextStyled(dis->hDC, text, txtRc, venompoolFonts_.small, col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextStyled(dis->hDC, text.c_str(), txtRc, venompoolFonts_.small, col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
     }
 
@@ -8516,7 +9660,7 @@ private:
 
             // Quiet borderless hotkey chip
             const int hkPadY = (h <= S(24)) ? S(3) : S(5);
-            const bool extra = id >= ID_QOL_FIRST && id < ID_QOL_FIRST + 8;
+            const bool extra = id >= ID_QOL_FIRST && id < ID_QOL_FIRST + static_cast<int>(kQolCount);
             RECT hkRc = { xCursor, hkPadY, xCursor + S(extra ? 48 : 28), h - hkPadY };
             DrawRoundRect(hdc, hkRc, S(4), LerpColor(RGB(0x1E, 0x1B, 0x18), kAccentGoldDim, tt), CLR_INVALID, 0);
             DrawTextStyled(hdc, meta.pending ? L"..." : meta.hotkeyLabel ? meta.hotkeyLabel : L"", hkRc, venompoolFonts_.monoBold,
@@ -8526,7 +9670,7 @@ private:
             RECT swRc = { w - S(10) - swW, (h - swH) / 2, w - S(10), (h + swH) / 2 };
             RECT lblRc = { hkRc.right + S(8), 0, swRc.left - S(6), h };
             DrawTextStyled(hdc, meta.title.c_str(), lblRc, meta.active ? venompoolFonts_.bodyBold : venompoolFonts_.body,
-                           disabled ? kTextMuted : id == ID_QOL_FIRST + 7 ? kTextAlert : LerpColor(kTextSecondary, kTextPrimary, std::max(tt, ht * 0.6f)),
+                           disabled ? kTextMuted : id == ID_QOL_FIRST + kQolInstagibIndex ? kTextAlert : LerpColor(kTextSecondary, kTextPrimary, std::max(tt, ht * 0.6f)),
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             DrawRoundRect(hdc, swRc, swH / 2, LerpColor(kSwitchTrackOff, kSwitchTrackOn, tt), CLR_INVALID, 0);
@@ -9239,48 +10383,50 @@ private:
         return ok;
     }
 
-    void CopyDiagnosticsToClipboard() {
-        const bool elevatedNow = IsCurrentProcessElevated();
+    std::string BuildUiExtraDiagContextUtf8() const {
+        std::string out;
+        out.reserve(384);
         const std::wstring gameDir = !updaterSnap_.config.gameDirOverride.empty()
             ? updaterSnap_.config.gameDirOverride
             : updaterSnap_.detectedGameDir;
-        const std::wstring detail = !snapshot_.attachDiagnosticDetail.empty()
-            ? snapshot_.attachDiagnosticDetail
-            : snapshot_.statusMessage;
+        const char* srcStr = (updaterSnap_.config.updateSource == nrfw::UpdateSourcePref::GitHub) ? "github"
+                           : (updaterSnap_.config.updateSource == nrfw::UpdateSourcePref::Quark)  ? "quark" : "auto";
+        const char* routeStr = (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DirectGitHub)   ? "github"
+                             : (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark)  ? "quark"
+                             : (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::Offline)        ? "offline" : "unknown";
+        out += "GameDir: ";
+        out += gameDir.empty() ? std::string("(none)") : LanWideToUtf8(gameDir);
+        out += "\r\nUpdater.source: ";
+        out += srcStr;
+        out += "\r\nUpdater.route: ";
+        out += routeStr;
+        out += "\r\nUpdater.gameRunning: ";
+        out += updaterSnap_.gameRunning ? "yes" : "no";
+        out += "\r\nUpdater.trainerPhase: " + std::to_string(static_cast<unsigned>(updaterSnap_.trainer.phase));
+        if (!updaterSnap_.trainer.remoteVersion.empty()) {
+            out += " remote=" + LanWideToUtf8(updaterSnap_.trainer.remoteVersion);
+        }
+        out += "\r\nUpdater.zhPhase: " + std::to_string(static_cast<unsigned>(updaterSnap_.zhPatch.phase));
+        if (!updaterSnap_.zhPatch.localVersion.empty()) {
+            out += " local=" + LanWideToUtf8(updaterSnap_.zhPatch.localVersion);
+        }
+        if (!updaterSnap_.zhPatch.remoteVersion.empty()) {
+            out += " remote=" + LanWideToUtf8(updaterSnap_.zhPatch.remoteVersion);
+        }
+        out += "\r\nLAN.running: ";
+        out += remoteServer_.IsRunning() ? "yes" : "no";
+        out += "\r\nLAN.port: " + std::to_string(remoteServer_.GetPort());
+        out += "\r\nLAN.pinEnabled: ";
+        out += remoteServer_.GetPin().empty() ? "no" : "yes";
+        out += "\r\nLastToast: ";
+        out += toastMessage_.empty() ? std::string("(none)") : LanWideToUtf8(toastMessage_);
+        out += "\r\n";
+        return out;
+    }
 
-        std::wstring out;
-        out.reserve(768);
-        out += L"=== NRFW Open Beta Trainer Diagnostics ===\r\n";
-        out += L"Version: ";
-        out += nrfw::kTrainerVersion;
-        out += L"\r\nElevated: ";
-        out += (elevatedNow || snapshot_.processElevated) ? L"yes" : L"no";
-        out += L"\r\nSeDebugPrivilege: ";
-        out += snapshot_.seDebugEnabled ? L"enabled" : L"disabled";
-        out += L"\r\nAttachError: ";
-        out += AttachErrorNameW(snapshot_.attachError);
-        out += L" (" + std::to_wstring(static_cast<unsigned>(snapshot_.attachError)) + L")";
-        out += L"\r\nWin32Error: " + std::to_wstring(snapshot_.lastAttachWin32Error);
-        out += L"\r\nCandidatePids: " + std::to_wstring(snapshot_.candidatePidCount);
-        out += L"\r\nBlockedPid: " + std::to_wstring(snapshot_.blockedPid);
-        out += L"\r\nUnityWindowFound: ";
-        out += snapshot_.unityWindowFound ? L"yes" : L"no";
-        out += L"\r\nDiscoveredExe: ";
-        out += snapshot_.discoveredExeName.empty() ? L"(none)" : snapshot_.discoveredExeName;
-        out += L"\r\nGameDir: ";
-        out += gameDir.empty() ? L"(none)" : gameDir;
-        out += L"\r\nConnected: ";
-        out += snapshot_.connected ? (L"yes (PID " + std::to_wstring(snapshot_.pid) + L")") : L"no";
-        out += L"\r\nInWorld: ";
-        out += snapshot_.inWorld ? L"yes" : L"no";
-        out += L" (V=" + std::to_wstring(snapshot_.hasVerifiedFrame ? 1 : 0) +
-               L", P=" + std::to_wstring(snapshot_.hasPredictedFrame ? 1 : 0) + L")";
-        out += L"\r\nSimBridge: ";
-        out += snapshot_.simBridgeReady ? L"ready" : L"not-ready";
-        out += L"\r\nStatusDetail: ";
-        out += detail.empty() ? L"(none)" : detail;
-        out += L"\r\n";
-
+    void CopyDiagnosticsToClipboard() {
+        const std::string reportUtf8 = moonknightEngine_.BuildDiagnosticReportUtf8(BuildUiExtraDiagContextUtf8());
+        const std::wstring out = LanUtf8ToWide(reportUtf8);
         if (CopyTextToClipboard(out)) {
             SetToast(T(L"已复制诊断信息到剪贴板，可直接粘贴反馈",
                        L"Copied diagnostics to clipboard"), true);
@@ -9288,6 +10434,99 @@ private:
             SetToast(T(L"复制诊断信息失败（剪贴板可能被占用）",
                        L"Failed to copy diagnostics to clipboard"), false);
         }
+    }
+
+    void ExportDiagnosticsLog() {
+        const std::string reportUtf8 = moonknightEngine_.BuildDiagnosticReportUtf8(BuildUiExtraDiagContextUtf8());
+        auto ensureDir = [](const std::wstring& dir) -> bool {
+            if (dir.empty()) return false;
+            if (CreateDirectoryW(dir.c_str(), nullptr)) return true;
+            return GetLastError() == ERROR_ALREADY_EXISTS;
+        };
+
+        std::wstring logDir;
+        wchar_t appData[MAX_PATH]{};
+        const DWORD envLen = GetEnvironmentVariableW(L"LOCALAPPDATA", appData, MAX_PATH);
+        if (envLen > 0 && envLen < MAX_PATH) {
+            std::wstring base(appData, envLen);
+            if (!base.empty() && base.back() != L'\\' && base.back() != L'/') base.push_back(L'\\');
+            const std::wstring rootDir = base + L"NRFWOpenBetaTrainer";
+            const std::wstring candidate = rootDir + L"\\logs";
+            if (ensureDir(rootDir) && ensureDir(candidate)) {
+                logDir = candidate;
+            }
+        }
+        if (logDir.empty()) {
+            const std::wstring exePath = nrfw::fw_detail::GetCurrentExePath();
+            const size_t slash = exePath.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) {
+                const std::wstring candidate = exePath.substr(0, slash) + L"\\logs";
+                if (ensureDir(candidate)) {
+                    logDir = candidate;
+                }
+            }
+        }
+        if (logDir.empty()) {
+            const DWORD err = GetLastError();
+            SetToast(isEn_
+                ? (L"Failed to create diagnostic log folder (Win32 " + std::to_wstring(err) + L")")
+                : (L"创建诊断日志目录失败（错误码 " + std::to_wstring(err) + L"）"), false);
+            return;
+        }
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        wchar_t nameBuf[64]{};
+        swprintf_s(nameBuf, L"nrfw_diag_%04u%02u%02u_%02u%02u%02u.log",
+                   static_cast<unsigned>(st.wYear), static_cast<unsigned>(st.wMonth), static_cast<unsigned>(st.wDay),
+                   static_cast<unsigned>(st.wHour), static_cast<unsigned>(st.wMinute), static_cast<unsigned>(st.wSecond));
+        const std::wstring fileName(nameBuf);
+        const std::wstring fullPath = logDir + L"\\" + fileName;
+
+        HANDLE hFile = CreateFileW(fullPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) {
+            const DWORD err = GetLastError();
+            SetToast(isEn_
+                ? (L"Failed to create diagnostic log file (Win32 " + std::to_wstring(err) + L")")
+                : (L"创建诊断日志文件失败（错误码 " + std::to_wstring(err) + L"）"), false);
+            return;
+        }
+
+        auto writeAll = [hFile](const uint8_t* data, size_t size, DWORD& outErr) -> bool {
+            size_t offset = 0;
+            while (offset < size) {
+                const DWORD chunk = static_cast<DWORD>(std::min<size_t>(size - offset, 0x100000u));
+                DWORD written = 0;
+                if (!WriteFile(hFile, data + offset, chunk, &written, nullptr) || written == 0) {
+                    outErr = GetLastError();
+                    return false;
+                }
+                offset += written;
+            }
+            return true;
+        };
+
+        const uint8_t bom[3] = { 0xEF, 0xBB, 0xBF };
+        DWORD writeErr = 0;
+        const bool ok = writeAll(bom, sizeof(bom), writeErr) &&
+                        writeAll(reinterpret_cast<const uint8_t*>(reportUtf8.data()), reportUtf8.size(), writeErr);
+        CloseHandle(hFile);
+
+        if (!ok) {
+            SetToast(isEn_
+                ? (L"Failed to write diagnostic log (Win32 " + std::to_wstring(writeErr) + L")")
+                : (L"写入诊断日志失败（错误码 " + std::to_wstring(writeErr) + L"）"), false);
+            return;
+        }
+
+        CopyTextToClipboard(fullPath);
+        moonknightEngine_.AppendDiagnosticLog("UI", "INFO", L"Exported diagnostic log: " + fullPath);
+        SetToast(isEn_
+            ? (L"Exported log: " + fileName)
+            : (L"已导出诊断日志：" + fileName + L"（已定位文件）"), true);
+        ShellExecuteW(hwnd_, L"open", L"explorer.exe", (L"/select,\"" + fullPath + L"\"").c_str(),
+                      nullptr, SW_SHOWNORMAL);
     }
 
     void RestartAsAdministrator() {
@@ -9865,6 +11104,11 @@ private:
             }
 
             case WM_TIMER:
+                if (wParam == kSelfUpdateExitTimerId) {
+                    KillTimer(hwnd_, kSelfUpdateExitTimerId);
+                    PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                    return 0;
+                }
                 if (wParam == kRefreshTimerId) {
                     // Lightweight watchdog (active during modal move/size loops or if pacer is inactive)
                     if (!framePacer_.IsRunning()) {
@@ -9917,7 +11161,8 @@ private:
                         case ID_COMBO_AFFIX_TYPE:
                         case ID_COMBO_SC_TYPE:
                         case ID_COMBO_SC_RADIUS:
-                        case ID_COMBO_PRESETS:        mis->itemHeight = static_cast<UINT>(S(22)); return TRUE;
+                        case ID_COMBO_PRESETS:
+                        case ID_COMBO_LOADOUTS:       mis->itemHeight = static_cast<UINT>(S(22)); return TRUE;
                         default: break;
                     }
                 }
@@ -9936,6 +11181,27 @@ private:
                 const int my = GET_Y_LPARAM(lParam);
                 TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
                 TrackMouseEvent(&tme);
+                if (activeTab_ == ActiveTab::Core && coreSubTab_ != CoreSubTab::Loadouts) {
+                    if (parryDragging_) {
+                        parryPreviewMult_ = ParryMultFromClientX(mx);
+                        if (hEditParryMult_) {
+                            SetWindowTextW(hEditParryMult_, FormatParryMultText(parryPreviewMult_).c_str());
+                        }
+                        const ULONGLONG now = GetTickCount64();
+                        if (now - lastParryDragCommitMs_ >= 45) {
+                            lastParryDragCommitMs_ = now;
+                            CommitParryMultiplier(parryPreviewMult_, false);
+                        }
+                        InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
+                        NotifyUiInteraction(0.4);
+                        return 0;
+                    }
+                    const bool overSlider = PtInRect(&layout_.parrySliderRc, { mx, my }) != FALSE;
+                    if (overSlider != parryHovered_) {
+                        parryHovered_ = overSlider;
+                        InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
+                    }
+                }
                 if (activeTab_ == ActiveTab::Finley) {
                     if (finleyWorldView_.OnMouseMove(mx, my, snapshot_, isEn_)) {
                         const RECT& mapRc = finleyWorldView_.GetMapCanvasRect();
@@ -9956,6 +11222,10 @@ private:
             }
 
             case WM_MOUSELEAVE: {
+                if (activeTab_ == ActiveTab::Core && parryHovered_) {
+                    parryHovered_ = false;
+                    InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
+                }
                 if (activeTab_ == ActiveTab::Finley && finleyWorldView_.OnMouseLeave()) {
                     InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
                 } else if (activeTab_ == ActiveTab::Shortcuts) {
@@ -9981,6 +11251,22 @@ private:
                 if (popoverVisible_) HideQuantityPopover();
                 const int mx = GET_X_LPARAM(lParam);
                 const int my = GET_Y_LPARAM(lParam);
+                if (activeTab_ == ActiveTab::Core && coreSubTab_ != CoreSubTab::Loadouts &&
+                    PtInRect(&layout_.parrySliderRc, { mx, my })) {
+                    if (!snapshot_.realmWriteAllowed || !snapshot_.qol.parryWindowAvailable) {
+                        SetToast(T(L"弹反窗口调节仅限单人王国且需进入世界",
+                                   L"Parry window adjustment requires a solo realm in-world"), false);
+                        return 0;
+                    }
+                    parryDragging_ = true;
+                    SetCapture(hwnd);
+                    parryPreviewMult_ = ParryMultFromClientX(mx);
+                    lastParryDragCommitMs_ = GetTickCount64();
+                    CommitParryMultiplier(parryPreviewMult_, false);
+                    InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
+                    NotifyUiInteraction(0.5);
+                    return 0;
+                }
                 if (activeTab_ == ActiveTab::Finley) {
                     auto ev = finleyWorldView_.OnLButtonDown(mx, my, snapshot_, isEn_);
                     if (finleyWorldView_.IsDragging()) SetCapture(hwnd);
@@ -10043,6 +11329,13 @@ private:
 
             case WM_LBUTTONUP: {
                 if (GetCapture() == hwnd) ReleaseCapture();
+                if (parryDragging_) {
+                    parryDragging_ = false;
+                    parryPreviewMult_ = ParryMultFromClientX(GET_X_LPARAM(lParam));
+                    CommitParryMultiplier(parryPreviewMult_, true);
+                    InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
+                    return 0;
+                }
                 if (activeTab_ == ActiveTab::Finley) {
                     auto ev = finleyWorldView_.OnLButtonUp(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
                     HandleFinleyAction(ev);
@@ -10050,6 +11343,14 @@ private:
                     const RECT& mapRc = finleyWorldView_.GetMapCanvasRect();
                     if (mapRc.right > mapRc.left) InvalidateRect(hwnd_, &mapRc, FALSE);
                     NotifyUiInteraction(0.4);
+                }
+                return 0;
+            }
+
+            case WM_CAPTURECHANGED: {
+                if (parryDragging_) {
+                    parryDragging_ = false;
+                    InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
                 }
                 return 0;
             }
@@ -10262,10 +11563,23 @@ private:
     int lastObservedFinleySpot_ = -99;
     std::vector<int64_t> favItemGuids_;
     bool favsLoaded_ = false;
-    bool extraPage_ = false;
-    HWND hCoreBasic_ = nullptr, hCoreExtra_ = nullptr;
-    std::array<HWND, 8> hQol_{};
+    CoreSubTab coreSubTab_ = CoreSubTab::Basic;
+    HWND hCoreBasic_ = nullptr, hCoreExtra_ = nullptr, hCoreLoadouts_ = nullptr;
+    std::array<HWND, kQolCount> hQol_{};
     bool numpadActive_ = false;
+
+    // P2 Loadouts compact controls inside Tab 0
+    HWND hComboLoadouts_     = nullptr;
+    HWND hBtnLoadoutRefresh_ = nullptr;
+    HWND hEditLoadoutName_   = nullptr;
+    HWND hBtnLoadoutSave_    = nullptr;
+    HWND hBtnLoadoutApply_   = nullptr;
+    HWND hBtnLoadoutDel_     = nullptr;
+    std::vector<nrfw::LoadoutPreset> loadoutsList_;
+    bool loadoutsLoaded_ = false;
+    bool loadoutsFileMtimeValid_ = false;
+    FILETIME loadoutsFileMtime_{};
+    ULONGLONG lastLoadoutsPollMs_ = 0;
 
     // Presets & Web Studio controls
     HWND hComboPresets_     = nullptr;
@@ -10291,12 +11605,20 @@ private:
     HWND hBtnLevelInc5_  = nullptr;
     HWND hBtnLevelMax_   = nullptr;
 
-    HWND hEditCerimCore_ = nullptr;
-    HWND hBtnCerimApply_ = nullptr;
-    HWND hBtnCerimDec1_  = nullptr;
-    HWND hBtnCerimInc1_  = nullptr;
-    HWND hBtnCerimInc5_  = nullptr;
-    HWND hBtnCerimInc10_ = nullptr;
+    bool parryDragging_ = false;
+    bool parryHovered_ = false;
+    float parryPreviewMult_ = 1.0f;
+    float lastSyncedParryMult_ = -1.0f;
+    ULONGLONG lastParryDragCommitMs_ = 0;
+
+    HWND hEditCerimCore_     = nullptr;
+    HWND hBtnCerimApply_     = nullptr;
+    HWND hBtnCerimDec1_      = nullptr;
+    HWND hBtnCerimInc1_      = nullptr;
+    HWND hBtnCerimInc5_      = nullptr;
+    HWND hBtnCerimInc10_     = nullptr;
+    HWND hBtnCerimUnlockAll_ = nullptr;
+    HWND hEditParryMult_     = nullptr;
 
     HWND hEditActiveInsight_ = nullptr;
     HWND hBtnActiveSet_      = nullptr;
@@ -10386,7 +11708,11 @@ private:
     HWND hBtnScClose_          = nullptr;
     HWND hBtnScTriggerNearest_ = nullptr;
 
-    // Tab 3 (Updates) controls
+    // Tab 3 (Updates — Scheme B) controls
+    HWND hBtnUpdSrcAuto_   = nullptr;
+    HWND hBtnUpdSrcGitHub_ = nullptr;
+    HWND hBtnUpdSrcQuark_  = nullptr;
+
     HWND hBtnCheckTrainer_ = nullptr;
     HWND hBtnApplyTrainer_ = nullptr;
     HWND hBtnLinkTrainer_  = nullptr;
@@ -10401,7 +11727,14 @@ private:
     HWND hBtnSaveGameDir_  = nullptr;
     HWND hBtnOpenLan_      = nullptr;
     HWND hBtnCopyDiag_     = nullptr;
+    HWND hBtnExportLog_    = nullptr;
     HWND hBtnRestartAdmin_ = nullptr;
+
+    // Owned dark modal dialog for version.dll close-game update flow
+    HWND hZhDllDlg_         = nullptr;
+    HWND hZhDllBtnCancel_   = nullptr;
+    HWND hZhDllBtnContinue_ = nullptr;
+    bool selfUpdateExitArmed_ = false;
 
     // Owned LAN Remote Companion dialog controls
     HWND hLanDlg_            = nullptr;
