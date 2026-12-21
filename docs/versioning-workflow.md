@@ -62,3 +62,35 @@ node scripts/bump_version.mjs 0.4.0        # 正式转正（自动计算单调�
 2. 稳定后运行 `node scripts/bump_version.mjs 0.4.0`，跑完 `./build.ps1 -Release`、`./build.ps1 -TestToggles`、`./build-android.ps1 -Release` 及相关测试。
 3. 合入 `main`、打 `v0.4.0` tag，同步发布 GitHub Latest + 夸克永久分享。
 4. 回到 `dev` 立即运行 `node scripts/bump_version.mjs 0.5.0-dev`（或 `0.4.1-dev`），继续下一轮开发。
+
+## 五、多对话并行开发规范（Worktree 隔离）
+
+- **主目录职责单一**：`Desktop/nrfw-openbeta-trainer` 固定只保留 `dev` 分支（用于集成与日常自玩构建），不要在主目录同时开多个对话改代码。
+- **1 对话 = 1 worktree = 1 分支**：统一用 `.\scripts\wt.ps1` 在 `..\nrfw-openbeta-trainer-wt\<任务名>` 下创建与清理独立工作区，合并完成后立刻移除，避免长期堆积僵尸 worktree。
+
+```powershell
+# 查看当前所有 worktree 与合并状态
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 list
+# 从 dev 新建并行工作区（默认分支 feat/<name>）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 new my-task
+# 从 main 新建紧急热修工作区（默认分支 fix/<name>）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 new hotfix-crash -Base main
+# 合入后安全清理工作区与分支
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 remove my-task -DeleteBranch
+# 清理无效记录并查看已合并可删的 worktree
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 prune
+```
+
+- **派生构建产物已移出 Git**：`src/web_assets.pak`、`android/app/src/main/assets/web/` 和 `android/app/src/main/assets/nrfw_assets.pak` 均已加入 `.gitignore`。`build.ps1` 与 `tests/test-session.ps1` 会通过 `scripts/pack_web.mjs --skip-icons --if-stale` 自动增量重打 `src/web_assets.pak`；`build-android.ps1` 会全量同步 APK 资源。多个分支同时修改 `web/` 时不再产生 `.pak` 二进制合并冲突。
+- **热区并行原则**：
+
+| 场景 | 建议 |
+| --- | --- |
+| 逆向调研/文档/数据表、纯 `web/` 或 Android、独立模块（雷达/预设/更新器/单测）、`main` 热修 vs `dev` 新功能 | 放心并行 |
+| 同时修改 `SimBridge` 协议布局 / `kSimOp*`、同时重构 `ui_main.cpp` 页签排版、同时大改 `QolToggles` | 尽量串行或拆成顺序合入 |
+
+- **推荐集成顺序**：先将小改动合入 `dev` → 其余分支 `rebase`/`merge dev` 后重新测试 → 再合入 `dev` → 最后只在主目录跑自玩 `-Dev` 构建。
+- **本机全局共享资源提醒**：worktree 隔离了代码和 `obj/`、`dist/`，但不会隔离以下 3 项本机唯一状态——实机联调时错开使用：
+  1. 同一个游戏进程 `NoRestForTheWicked.exe`（尤其不同分支的 SimBridge 版本不同时）；
+  2. 同一个 `%LOCALAPPDATA%\NRFWOpenBetaTrainer` 配置与日志目录；
+  3. 手机上唯一的 `.dev` 伴侣 APK 包名（后安装的会覆盖先安装的）。

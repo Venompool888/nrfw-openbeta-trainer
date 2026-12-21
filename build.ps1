@@ -230,16 +230,21 @@ if ((Test-Path $PackScript) -and ($RebuildAssets -or -not (Test-Path $AssetPak) 
     }
 }
 
-# 0b. Ensure embedded LAN Web companion asset pack exists when pack_web.mjs is present
+# 0b. Ensure embedded LAN Web companion asset pack exists and is up to date
 $PackWebScript = Join-Path $ScriptsDir "pack_web.mjs"
 $WebAssetPak   = Join-Path $SrcDir "web_assets.pak"
 $AppIcoFile    = Join-Path $SrcDir "app.ico"
-if ((Test-Path $PackWebScript) -and ($RebuildWeb -or $RebuildAssets -or -not (Test-Path $WebAssetPak) -or -not (Test-Path $AppIcoFile))) {
+if (Test-Path $PackWebScript) {
     if ($NodeExe -eq "") {
         throw "Node.js not found to run $PackWebScript"
     }
-    Write-Host "[0b/3] Packing LAN Web companion assets (web_assets.pak)..."
-    & $NodeExe $PackWebScript
+    if ($RebuildWeb -or $RebuildAssets -or -not (Test-Path $AppIcoFile)) {
+        Write-Host "[0b/3] Packing LAN Web companion assets (web_assets.pak)..."
+        & $NodeExe $PackWebScript
+    } else {
+        Write-Host "[0b/3] Checking LAN Web companion assets (web_assets.pak)..."
+        & $NodeExe $PackWebScript --skip-icons --if-stale
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Web asset packing failed with exit code $LASTEXITCODE"
     }

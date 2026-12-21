@@ -45,5 +45,5 @@
 ## 日常开发与 AI 速查
 
 - **开工先读**：[docs/ai-dev-guide.md](docs/ai-dev-guide.md)（0 秒分诊、巨型文件锚点、逆向/日志路径、命令速查）。禁止整读 5 个大文件，按锚点 grep + ≤100 行切片读取。
-- **双轨版本（节奏 B）**：详见 [docs/versioning-workflow.md](docs/versioning-workflow.md)。改版只用 `node scripts/bump_version.mjs <ver>`；日常自玩走 `-Dev`（`dist/dev/`），正式发布前转正版本号再走 `-Release`。
-- **三条底线**：禁抛 C++ 异常（Zig 静态构建会栈溢出闪退）；改 `web/` 必同步 `build.ps1 -RebuildWeb` + `build-android.ps1`；PS 5.1 用 `;` 不用 `&&`/`||`，`.ps1` 加 `-ExecutionPolicy Bypass`，保留 PE 无非系统 DLL 与 MoonKnight 署名。
+- **双轨版本与并行（节奏 B）**：详见 [docs/versioning-workflow.md](docs/versioning-workflow.md)。改版只用 `node scripts/bump_version.mjs <ver>`；日常自玩走 `-Dev`（`dist/dev/`），正式发布前转正版本号再走 `-Release`；多对话并行开发走 `scripts/wt.ps1` 独立 worktree（主目录只留 `dev` 集成与自玩）。
+- **三条底线**：禁抛 C++ 异常（Zig 静态构建会栈溢出闪退）；`src/web_assets.pak` 与 `android/app/src/main/assets/{web,nrfw_assets.pak}` 为 `.gitignore` 派生构建物（构建/测试自动增量生成，改图标加 `-RebuildWeb`，发 APK 必跑 `build-android.ps1`）；PS 5.1 用 `;` 不用 `&&`/`||`，`.ps1` 加 `-ExecutionPolicy Bypass`，保留 PE 无非系统 DLL 与 MoonKnight 署名。
