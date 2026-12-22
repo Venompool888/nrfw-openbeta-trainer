@@ -315,6 +315,7 @@ const I18N_DICT = {
   updateState: ['状态', 'Status'],
   checkUpdates: ['立即检测更新', 'Check Updates'],
   quarkTrainer: ['夸克网盘下载', 'Quark Drive'],
+  qqFile: ['QQ 闪传（汉化包 + 修改器）', 'QQ File (ZH + Trainer)'],
   quarkZh: ['汉化夸克网盘', 'Quark (ZH Patch)'],
   hotReload: ['F9 热重载汉化', 'F9 Hot-Reload'],
   hostName: ['主机名', 'Host'],

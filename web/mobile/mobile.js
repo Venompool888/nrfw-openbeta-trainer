@@ -4494,6 +4494,8 @@ function renderVersionMismatchModal() {
   const targetEl = $('ver-upgrade-target');
   const stepsEl = $('ver-upgrade-steps');
   const linkQuark = $('link-ver-quark');
+  const linkQQ = $('link-ver-qq');
+  if (linkQQ) linkQQ.textContent = t('QQ 闪传（汉化包 + 修改器）', 'QQ File (ZH + Trainer)');
   const linkGithub = $('link-ver-github');
   const btnRecheck = $('btn-ver-recheck');
   const btnReload = $('btn-ver-reload');

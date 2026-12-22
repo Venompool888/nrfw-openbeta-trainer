@@ -692,6 +692,7 @@ enum ControlId : int {
     ID_BTN_CHECK_TRAINER,
     ID_BTN_APPLY_TRAINER,
     ID_BTN_LINK_TRAINER,
+    ID_BTN_QQ_DOWNLOAD,
 
     ID_BTN_CHECK_ZHPATCH,
     ID_BTN_APPLY_ZHPATCH,
@@ -2892,6 +2893,7 @@ private:
         hBtnCheckTrainer_ = CreateCustomButton(hwnd_, ID_BTN_CHECK_TRAINER, L"重新检测",     ButtonStyle::Normal);
         hBtnApplyTrainer_ = CreateCustomButton(hwnd_, ID_BTN_APPLY_TRAINER, L"更新并重启",   ButtonStyle::PrimaryGold);
         hBtnLinkTrainer_  = CreateCustomButton(hwnd_, ID_BTN_LINK_TRAINER,  L"GitHub Release", ButtonStyle::Normal);
+        hBtnQQDownload_ = CreateCustomButton(hwnd_, ID_BTN_QQ_DOWNLOAD, L"QQ 闪传", ButtonStyle::Normal);
 
         hBtnCheckZh_      = CreateCustomButton(hwnd_, ID_BTN_CHECK_ZHPATCH, L"检测更新",     ButtonStyle::Normal);
         hBtnApplyZh_      = CreateCustomButton(hwnd_, ID_BTN_APPLY_ZHPATCH, L"立即热更新",   ButtonStyle::PrimaryGold);
@@ -2917,7 +2919,7 @@ private:
 
         updateControls_ = {
             hBtnUpdSrcAuto_, hBtnUpdSrcGitHub_, hBtnUpdSrcQuark_,
-            hBtnCheckTrainer_, hBtnApplyTrainer_, hBtnLinkTrainer_,
+            hBtnCheckTrainer_, hBtnApplyTrainer_, hBtnLinkTrainer_, hBtnQQDownload_,
             hBtnApplyZh_, hBtnZhHotReload_, hBtnLinkZh_, hBtnRefreshLocal_,
             hEditGameDir_, hBtnSaveGameDir_, hBtnOpenLan_, hBtnOpenWebStudio_,
             hBtnCopyDiag_, hBtnExportLog_, hBtnRestartAdmin_
@@ -4510,6 +4512,7 @@ private:
             const RECT& tc = layout_.trainerUpdCard;
             MoveWindow(hBtnApplyTrainer_, tc.right - padX - primaryW, tc.top + S(18), primaryW, primaryH, TRUE);
             MoveWindow(hBtnLinkTrainer_,  tc.right - padX - secW, tc.bottom - S(10) - secH, secW, secH, TRUE);
+            MoveWindow(hBtnQQDownload_, tc.right - padX - secW - S(102), tc.bottom - S(10) - secH, S(96), secH, TRUE);
         }
         if (layout_.zhUpdCard.right > layout_.zhUpdCard.left + 2 * padX) {
             const RECT& zc = layout_.zhUpdCard;
@@ -5387,6 +5390,7 @@ private:
                 buttonMeta_[ID_BTN_APPLY_TRAINER].style = t.updateAvailable ? ButtonStyle::PrimaryGold : ButtonStyle::Normal;
                 SetButtonTitleAndEnabled(ID_BTN_APPLY_TRAINER, hBtnApplyTrainer_, T(L"更新并重启", L"Update & Restart"), t.updateAvailable);
             }
+            SetButtonTitleAndEnabled(ID_BTN_QQ_DOWNLOAD, hBtnQQDownload_, T(L"QQ 闪传", L"QQ File"), true);
             SetButtonTitleAndEnabled(ID_BTN_LINK_TRAINER, hBtnLinkTrainer_,
                                      useQuark ? T(L"复制网盘链接", L"Copy Quark URL") : T(L"GitHub Release", L"GitHub Release"), true);
         }
@@ -7299,6 +7303,10 @@ private:
                 }
                 break;
             }
+            case ID_BTN_QQ_DOWNLOAD:
+                if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", L"https://qfile.qq.com/q/HEeMhTzJOW", nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+                    SetToast(T(L"无法打开 QQ 闪传链接", L"Could not open QQ File"), false);
+                break;
             case ID_BTN_LINK_TRAINER: {
                 const bool useQuark = (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark);
                 if (useQuark) {
@@ -9819,7 +9827,8 @@ private:
                 ? T(L"支持校验后自动关闭并重启为新版", L"Auto-closes and restarts into new version")
                 : T(L"纯词库更新免关游戏，自动 F9 热重载", L"JSON-only updates hot-reload live via F9");
         }
-        DrawTextStyled(hdc, footTxt.c_str(), { inL, cardRc.bottom - S(36), cardRc.right - S(142), cardRc.bottom - S(10) },
+        const int footerInset = st.channel == nrfw::UpdateChannel::Trainer ? 244 : 142;
+        DrawTextStyled(hdc, footTxt.c_str(), { inL, cardRc.bottom - S(36), cardRc.right - S(footerInset), cardRc.bottom - S(10) },
                        venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
@@ -12349,6 +12358,7 @@ private:
     HWND hBtnCheckTrainer_ = nullptr;
     HWND hBtnApplyTrainer_ = nullptr;
     HWND hBtnLinkTrainer_  = nullptr;
+    HWND hBtnQQDownload_ = nullptr;
 
     HWND hBtnCheckZh_      = nullptr;
     HWND hBtnApplyZh_      = nullptr;
