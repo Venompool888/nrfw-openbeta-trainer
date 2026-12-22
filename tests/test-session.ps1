@@ -12,6 +12,8 @@ try {
     if (!$node) { throw 'Set NODE_EXE or install Node.js.' }
     & $node --test tests/session_log.mjs tests/session_replay.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Stock log summary or offline replay tests failed.' }
+    & $node tests/test-forge-rules.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Forge rules tests failed.' }
     Write-Host 'Local fixtures only. Peer visibility, real rollback and shared saves remain unverified.'
     & $node scripts/pack_web.mjs --skip-icons --if-stale
     if ($LASTEXITCODE -ne 0) { throw 'Web asset packing failed.' }
@@ -41,6 +43,8 @@ try {
     & $node tests/session_companion.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Companion session tests failed.' }
     if (Test-Path -LiteralPath 'obj/dom/node_modules/jsdom/package.json') {
+        & $node tests/forge_sockets.mjs
+        if ($LASTEXITCODE -ne 0) { throw 'Forge socket tests failed.' }
         foreach ($view in 'pc', 'mobile') {
             & $node tests/session_views.mjs $view
             if ($LASTEXITCODE -ne 0) { throw "$view UI event tests failed." }

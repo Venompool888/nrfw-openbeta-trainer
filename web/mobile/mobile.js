@@ -405,7 +405,7 @@ const state = {
   scRefreshStartedAt: 0,
   scRefreshStartScanSeq: -1,
   scRefreshTimer: null,
-  radarRange: 60,
+  radarRange: 50,
   radarShowMap: (() => {
     try { return localStorage.getItem('nrfw_radar_map') !== '0'; } catch { return true; }
   })(),
@@ -421,7 +421,7 @@ const state = {
   finleyCatalog: null,
   whispersCatalog: null,
   mapProj: { ...DEFAULT_MAP_PROJ },
-  finleyOffersExpanded: true,
+  finleyOffersExpanded: false,
   finleyCountdownBaseSec: -1,
   finleyCountdownAtMs: 0,
   finleyTickTimer: null,
@@ -722,7 +722,7 @@ function applyTranslations() {
 
   // 5-Tab Bottom Nav
   $('nav-lbl-core').textContent = t('核心', 'Core');
-  $('nav-lbl-finley').textContent = t('芬利', 'Finley');
+  $('nav-lbl-finley').textContent = t('世界', 'World');
   $('nav-lbl-inventory').textContent = t('物品', 'Items');
   $('nav-lbl-shortcuts').textContent = t('小地图', 'Minimap');
   $('nav-lbl-updates').textContent = t('更多', 'More');
@@ -847,7 +847,7 @@ function applyTranslations() {
 
   // Tab 4: Shortcuts & Radar
   $('title-radar').textContent = t('小地图', 'Minimap');
-  $('btn-trigger-nearest').textContent = t('开启最近未开', 'Open Nearest');
+  $('btn-trigger-nearest').textContent = t('开启最近', 'Open Nearest');
   $('btn-sc-mode-list').textContent = t('捷径列表', 'List');
   $('btn-sc-mode-radar').textContent = t('捷径', 'Shortcuts');
   $('btn-sc-mode-finley').textContent = t('芬利查找', 'Find Finley');
@@ -856,7 +856,15 @@ function applyTranslations() {
   $('lbl-radar-range').textContent = t('量程', 'Range');
   const mapToggleLbl = $('lbl-radar-map-toggle');
   if (mapToggleLbl) mapToggleLbl.textContent = t('显示地图', 'Show Map');
-  $('radar-target-empty').textContent = t('点击罗盘上的亮点查看并触发机关', 'Tap a blip on radar to inspect & trigger');
+  if ($('lbl-world-sub-finley')) $('lbl-world-sub-finley').textContent = t('芬利与世界', 'Finley & World');
+  if ($('lbl-world-sub-finley-sc')) $('lbl-world-sub-finley-sc').textContent = t('芬利与世界', 'Finley & World');
+  if ($('lbl-world-sub-shortcuts')) $('lbl-world-sub-shortcuts').textContent = t('附近捷径', 'Shortcuts');
+  if ($('lbl-world-sub-shortcuts-sc')) $('lbl-world-sub-shortcuts-sc').textContent = t('附近捷径', 'Shortcuts');
+  if ($('lbl-lg-closed')) $('lbl-lg-closed').textContent = t('未开', 'Closed');
+  if ($('lbl-lg-open')) $('lbl-lg-open').textContent = t('已开', 'Open');
+  if ($('lbl-lg-reuse')) $('lbl-lg-reuse').textContent = t('可重复', 'Reuse');
+  if ($('lbl-lg-lock')) $('lbl-lg-lock').textContent = t('锁定', 'Lock');
+  $('radar-target-empty').textContent = t('轻点雷达亮点或下方卡片以选中并操控机关', 'Tap a radar blip or card below to inspect & trigger');
   $('input-sc-search').placeholder = t('搜索区域或机关…', 'Search zone or shortcut…');
   $('sc-empty').textContent = t('附近没有符合条件的捷径', 'No matching shortcuts nearby');
 
@@ -1330,7 +1338,7 @@ function setTab(tabName, opts = {}) {
   state.activeTab = next;
 
   for (const btn of document.querySelectorAll('.nav-dest')) {
-    const isAct = btn.dataset.tab === next;
+    const isAct = btn.dataset.tab === next || (next === 'shortcuts' && btn.dataset.tab === 'finley');
     btn.classList.toggle('is-active', isAct);
     if (isAct) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
@@ -1520,6 +1528,9 @@ function renderCombatTelemetry(snap) {
 
 function renderQolToggles(snap) {
   const qol = (snap && snap.qol) || {};
+  $('hint-qol').textContent = snap?.riskModeActive ? t('风险模式', 'Risk mode')
+    : snap?.coopAvailable ? t('F7 和扩展仅限单人', 'F7 and extras require solo')
+    : t('离线单人 · 自动还原', 'Offline solo · Auto-restore');
   for (const k of QOL_KEYS) {
     const input = $(`qol-${k}`);
     if (!input) continue;
@@ -1603,7 +1614,7 @@ function renderVitals(snap) {
   const tgl = snap.toggles || {};
   $('hint-toggles').textContent = snap.pendingToggleMask ? t('… 待确认，可再按取消', '… Pending. Tap to cancel.')
     : snap.coopAvailable && snap.rosterPending ? t('成员变化中 · 仅本人', 'Updating roster · Self only')
-    : snap.coopAvailable ? snap.playerCount + t(' 人 · 仅本人，可能回滚', ' active · Self only · May roll back') : 'F1–F7';
+    : snap.coopAvailable && snap.writeAllowed ? t('F1–F6 仅本人，可能回滚', 'F1–F6 self only · May roll back') : 'F1–F7';
   for (const [i, k] of TOGGLE_KEYS.entries()) {
     const input = $(`tgl-${k}`);
     if (!input) continue;
@@ -2072,6 +2083,11 @@ function renderFinleyWorld(snap, force = false) {
   const st = Number(f.state) || 0; // 0=Unknown, 1=Trapped, 2=ActiveAtSpot, 3=Absent
   const navDot = $('nav-dot-finley');
   if (navDot) navDot.hidden = st !== 2;
+  for (const id of ['dot-world-sub-finley', 'dot-world-sub-finley-sc']) {
+    const elDot = $(id);
+    if (elDot) elDot.hidden = st !== 2;
+  }
+  syncWorldSubBadges(snap);
   if (!force && state.activeTab !== 'finley') return;
 
   const catSpots = (state.finleyCatalog && Array.isArray(state.finleyCatalog.spots)) ? state.finleyCatalog.spots : [];
@@ -2240,6 +2256,13 @@ function renderFinleyOffersCarousel(liveOffers, catOffers) {
         return { ...co, ...lo, _isLive: true };
       })
     : catOffers.slice(0, 18).map((co) => ({ ...co, _isLive: false }));
+
+  const offersTitleEl = $('lbl-finley-offers');
+  if (offersTitleEl) {
+    offersTitleEl.textContent = list.length > 0
+      ? t(`易物库存 (${list.length})`, `Barter Stock (${list.length})`)
+      : t('易物与库存商品', 'Barter Offers & Stock');
+  }
 
   if (!list.length) {
     track.appendChild(el('p', 'empty-state', t('等待易物目录加载…', 'Waiting for barter offers…')));
@@ -2585,6 +2608,35 @@ function drawWorldMap() {
           ctx.fillStyle = '#CFA65B';
           ctx.fill();
         }
+        // High-contrast inline callout pill beside active Finley pin (Scheme A parity)
+        const fName = getLang() === 'en' ? (s.nameEn || s.nameZh) : (s.nameZh || s.nameEn);
+        const fDist = Number(f.distanceToHero);
+        const fDistTxt = Number.isFinite(fDist) && fDist > 0 ? ` · ${Math.round(fDist)}m` : '';
+        const callout = `${t('芬利', 'Finley')} #${Number(s.index) + 1} ${fName}${fDistTxt}`;
+        ctx.save();
+        ctx.font = '600 11px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        const tw = Math.ceil(ctx.measureText(callout).width);
+        const pw = tw + 14;
+        const ph = 22;
+        const viewW = canvas.clientWidth || 320;
+        const viewH = canvas.clientHeight || 320;
+        let lx = pt.x + 22;
+        if (lx + pw > viewW - 8) lx = pt.x - 22 - pw;
+        lx = Math.max(8, Math.min(viewW - pw - 8, lx));
+        const ly = Math.max(8, Math.min(viewH - ph - 8, pt.y - ph / 2));
+        ctx.fillStyle = 'rgba(18, 16, 14, 0.92)';
+        ctx.strokeStyle = 'rgba(207, 166, 91, 0.85)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(lx, ly, pw, ph, 11);
+        else ctx.rect(lx, ly, pw, ph);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#F3D796';
+        ctx.fillText(callout, lx + 7, ly + ph / 2 + 0.5);
+        ctx.restore();
       } else {
         ctx.save();
         ctx.globalAlpha = s.kind === 'trapped' ? 0.5 : 0.85;
@@ -3153,7 +3205,9 @@ function openItemInspector(bagItem) {
     const potNote = $('insp-pot-note');
     potNote.textContent = cap.potential
       ? t('潜能装备：白装1–4孔、蓝/紫装0–3孔；融合链需孔数 ≥ 链数×2', 'Potential gear: 1–4 white / 0–3 enchanted sockets; sockets ≥ links×2')
-      : t('独特/非潜能装备：使用额外宝石孔 (0–3)', 'Non-potential / Unique: uses Extra Gem Slots (0–3)');
+      : meta?.isUnique || rarity === 3
+      ? t('额外宝石孔填 1 即为 2 孔 + 1 融合。只有前两孔自动连接。', 'Set extra sockets to 1 for 2 sockets + 1 link. Only the first pair links automatically.')
+      : t('非潜能装备使用额外宝石孔 (0–3)', 'Non-potential gear uses extra gem slots (0–3).');
     potNote.hidden = false;
   }
 
@@ -3778,9 +3832,21 @@ function drawFinder(ctx, route, cx, cy, scale) {
   ctx.restore();
 }
 
+function syncWorldSubBadges(snap) {
+  const list = Array.isArray(snap?.shortcuts) ? snap.shortcuts : [];
+  const closedCount = list.filter((sc) => !sc.isOpen && !sc.isDisabled).length;
+  const txt = closedCount > 0 ? t(`${closedCount}未开`, `${closedCount}`) : '';
+  for (const id of ['cnt-world-sub-shortcuts', 'cnt-world-sub-shortcuts-sc']) {
+    const pill = $(id);
+    if (!pill) continue;
+    pill.hidden = !closedCount;
+    if (pill.textContent !== txt) pill.textContent = txt;
+  }
+}
+
 function drawRadarCompass() {
   const canvas = $('radar-compass-canvas');
-  if (!canvas || state.activeTab !== 'shortcuts' || state.scViewMode === 'list') return;
+  if (!canvas || state.activeTab !== 'shortcuts') return;
   const rect = canvas.getBoundingClientRect();
   if (rect.width < 10) return;
 
@@ -3801,8 +3867,8 @@ function drawRadarCompass() {
 
   const snap = api.lastSnapshot || {};
   const hero = getHeroPose(snap);
-  const finder = state.scViewMode === 'finley' ? findFinley(snap, hero) : null;
-  const range = finder ? finder.range : Math.max(10, state.radarRange);
+  // Pure shortcut radar: never draw Finley here
+  const range = Math.max(5, Number(state.radarRange) || 50);
   const pxPerMeter = R / range;
   const heroUv = hero.valid ? worldToMapUv(hero.x, hero.z) : null;
   const mapImg = state.mapImages.MapIsolaSacra;
@@ -3830,24 +3896,31 @@ function drawRadarCompass() {
     ctx.fillRect(0, 0, W, W);
     ctx.drawImage(mapImg, cx - srcCx * k, cy - srcCy * k, imgW * k, imgH * k);
 
-    // Subtle edge vignette only at the outer rim (never darkens the playable map)
+    // Light scrim & rim vignette so rings, units, and shortcut blips stay crisp
+    ctx.fillStyle = 'rgba(14, 12, 10, 0.24)';
+    ctx.fillRect(0, 0, W, W);
     const vig = ctx.createRadialGradient(cx, cy, R * 0.72, cx, cy, R);
     vig.addColorStop(0, 'rgba(12, 10, 8, 0)');
-    vig.addColorStop(1, 'rgba(12, 10, 8, 0.38)');
+    vig.addColorStop(1, 'rgba(12, 10, 8, 0.44)');
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, W, W);
 
-    // Subtle 50% range ring over terrain
-    ctx.strokeStyle = 'rgba(207, 166, 91, 0.24)';
+    // All 3 concentric range rings + subtle crosshair aligned with meter unit labels
+    ctx.strokeStyle = 'rgba(207, 166, 91, 0.36)';
     ctx.lineWidth = 1;
-    ctx.setLineDash([4, 4]);
+    for (const frac of [0.333, 0.666, 1.0]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, R * frac, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(232, 224, 210, 0.16)';
     ctx.beginPath();
-    ctx.arc(cx, cy, R * 0.5, 0, Math.PI * 2);
+    ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
+    ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
     ctx.stroke();
-    ctx.setLineDash([]);
 
-    // Avoid covering the target with distant pins when the finder zooms out.
-    if ((!finder || range <= 120) && Array.isArray(state.whispersCatalog?.whispers)) {
+    // Whispers on surface terrain (never Finley)
+    if (Array.isArray(state.whispersCatalog?.whispers)) {
       const wsLive = Array.isArray(snap.whispers) ? snap.whispers : [];
       const liveByIdx = new Map(wsLive.map((w) => [Number(w.catalogIndex), w]));
       const swirlImg = state.mapImages.IconWhisperSwirl;
@@ -3859,27 +3932,24 @@ function drawRadarCompass() {
         if (Math.hypot(wx - cx, wy - cy) > R + 12) continue;
         const live = liveByIdx.get(Number(w.catalogIndex));
         const unlocked = Boolean(live && live.unlocked);
-        const iconSz = unlocked ? 18 : 15;
+        const iconSz = unlocked ? 16 : 13;
         ctx.save();
         if (unlocked) {
           ctx.beginPath();
-          ctx.arc(wx, wy, 10, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(248, 216, 78, 0.28)';
+          ctx.arc(wx, wy, 9, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(248, 216, 78, 0.22)';
           ctx.fill();
         }
         if (swirlImg && swirlImg.complete && swirlImg.naturalWidth > 0) {
-          ctx.globalAlpha = unlocked ? 1.0 : 0.85;
-          ctx.shadowColor = unlocked ? 'rgba(248, 216, 78, 0.8)' : 'rgba(0, 0, 0, 0.9)';
-          ctx.shadowBlur = unlocked ? 6 : 3;
+          ctx.globalAlpha = unlocked ? 0.92 : 0.72;
+          ctx.shadowColor = unlocked ? 'rgba(248, 216, 78, 0.7)' : 'rgba(0, 0, 0, 0.85)';
+          ctx.shadowBlur = unlocked ? 5 : 2;
           ctx.drawImage(swirlImg, wx - iconSz / 2, wy - iconSz / 2, iconSz, iconSz);
         } else {
           ctx.beginPath();
-          ctx.arc(wx, wy, 5, 0, Math.PI * 2);
-          ctx.fillStyle = unlocked ? '#F8D84E' : '#F2EFEA';
+          ctx.arc(wx, wy, 4, 0, Math.PI * 2);
+          ctx.fillStyle = unlocked ? '#F8D84E' : '#EAE6DF';
           ctx.fill();
-          ctx.lineWidth = 1.5;
-          ctx.strokeStyle = '#12100E';
-          ctx.stroke();
         }
         ctx.restore();
       }
@@ -3903,9 +3973,9 @@ function drawRadarCompass() {
     }
 
     // Concentric range rings & crosshairs
-    ctx.strokeStyle = 'rgba(207, 166, 91, 0.18)';
+    ctx.strokeStyle = 'rgba(207, 166, 91, 0.2)';
     ctx.lineWidth = 1;
-    for (const frac of [0.33, 0.66, 1.0]) {
+    for (const frac of [0.333, 0.666, 1.0]) {
       ctx.beginPath();
       ctx.arc(cx, cy, R * frac, 0, Math.PI * 2);
       ctx.stroke();
@@ -3918,7 +3988,7 @@ function drawRadarCompass() {
 
     // Small hint if map toggle is ON but player is underground/interior
     if (state.radarShowMap && hero.valid && heroUv && !isSurfaceUv(heroUv.u, heroUv.v)) {
-      ctx.fillStyle = 'rgba(18, 16, 14, 0.78)';
+      ctx.fillStyle = 'rgba(18, 16, 14, 0.8)';
       ctx.fillRect(cx - 38, cy + R * 0.42, 76, 18);
       ctx.fillStyle = '#CFC6B6';
       ctx.font = '600 10px sans-serif';
@@ -3928,25 +3998,28 @@ function drawRadarCompass() {
     }
   }
 
-  if (finder?.confirmed && hero.valid && !Number.isFinite(finder.distance)) {
-    // Different scenes share no bearing. Label the live destination on the dial.
-    const width = Math.min(R * 1.5, 246);
-    const top = cy - R / 2;
-    ctx.save();
-    ctx.fillStyle = 'rgba(24, 21, 17, 0.92)';
-    ctx.fillRect(cx - width / 2, top, width, 24);
-    ctx.fillStyle = '#F8D84E';
-    ctx.font = '600 12px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(t(finder.spot.nameZh, finder.spot.nameEn), cx, top + 12, width - 8);
-    ctx.restore();
-  }
-  if (finder) drawFinder(ctx, finder, cx, cy, pxPerMeter);
+  // Always draw crisp meter labels on all 3 rings (5m / 20m / 50m / 100m)
+  ctx.save();
+  ctx.font = '700 10.5px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  [0.333, 0.666, 1.0].forEach((frac, idx) => {
+    const val = range * frac;
+    const rounded1 = Math.round(val * 10) / 10;
+    const lbl = val >= 10 ? `${Math.round(val)}m` : `${Number.isInteger(rounded1) ? Math.round(val) : rounded1.toFixed(1)}m`;
+    const ly = idx < 2 ? (cy - R * frac + 10) : (cy - R + 17);
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = 'rgba(14, 12, 10, 0.92)';
+    ctx.strokeText(lbl, cx + 5, ly);
+    ctx.fillStyle = '#E8CA8C';
+    ctx.fillText(lbl, cx + 5, ly);
+  });
+  ctx.restore();
 
-  // Interactive shortcut markers (1:1 co-registered inside range; clamped to rim outside range)
+  // Interactive shortcut markers with desktop-parity shapes (◆ closed/reuse, ● open/lock)
   const rimRadius = Math.max(12, R - 14);
-  const filtered = !finder && state.showMarkers ? getFilteredShortcuts(snap) : [];
+  const filtered = getFilteredShortcuts(snap);
+  let selectedDraw = null;
   for (const sc of filtered) {
     const rel = getShortcutRelative(sc, hero);
     const dist = Math.hypot(rel.dx, rel.dz);
@@ -3958,31 +4031,82 @@ function drawRadarCompass() {
       by = cy - (rel.dz / dist) * rimRadius;
     }
     const isSel = shortcutKey(sc) === state.radarSelectedKey;
-    const color = sc.isOpen ? '#63AD77' : (SHORTCUT_KIND_COLORS[sc.kind] || '#CFA65B');
-    const dotR = isSel ? 6 : (outOfRange ? 3.8 : 4.8);
+    let color = '#E8B04B';
+    if (sc.isDisabled) color = '#8A8072';
+    else if (sc.isReusable || sc.kind === 10) color = '#76E7CE';
+    else if (sc.isOpen) color = '#63AD77';
 
+    const useDiamond = !sc.isOpen && !sc.isDisabled;
     if (isSel) {
       ctx.beginPath();
-      ctx.arc(bx, by, 10.5, 0, Math.PI * 2);
+      ctx.arc(bx, by, 11.5, 0, Math.PI * 2);
       ctx.strokeStyle = '#F8D84E';
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2;
       ctx.stroke();
+      selectedDraw = { bx, by, sc, dist: Math.hypot(rel.dx, rel.dy, rel.dz) };
     }
     ctx.beginPath();
-    ctx.arc(bx, by, dotR, 0, Math.PI * 2);
+    if (useDiamond) {
+      const dr = isSel ? 7 : (outOfRange ? 5 : 6);
+      ctx.moveTo(bx, by - dr);
+      ctx.lineTo(bx + dr, by);
+      ctx.lineTo(bx, by + dr);
+      ctx.lineTo(bx - dr, by);
+      ctx.closePath();
+    } else {
+      const dotR = isSel ? 6 : (outOfRange ? 3.8 : 4.8);
+      ctx.arc(bx, by, dotR, 0, Math.PI * 2);
+    }
     ctx.fillStyle = color;
     ctx.fill();
-    ctx.lineWidth = outOfRange ? 1.2 : 1.7;
-    ctx.strokeStyle = outOfRange ? 'rgba(255, 255, 255, 0.7)' : '#0D0C0B';
+    ctx.lineWidth = outOfRange ? 1.2 : 1.6;
+    ctx.strokeStyle = outOfRange ? 'rgba(255, 255, 255, 0.72)' : '#0D0C0B';
     ctx.stroke();
   }
 
   // Official golden yellow player direction arrow centered at hero
   drawPlayerDirectionArrow(ctx, cx, cy, hero.yaw, 24);
+
+  // Selected blip inline callout pill clamped inside the radar disc
+  if (selectedDraw) {
+    const desc = (getLang() === 'en'
+      ? (selectedDraw.sc.descEn || selectedDraw.sc.descZh)
+      : (selectedDraw.sc.descZh || selectedDraw.sc.descEn)) || shortcutKindShort(selectedDraw.sc.kind);
+    const pillTxt = `${desc} · ${selectedDraw.dist.toFixed(1)}m`;
+    ctx.save();
+    ctx.font = '600 10.5px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const maxW = Math.min(W - 44, 180);
+    let drawTxt = pillTxt;
+    while (drawTxt.length > 4 && ctx.measureText(drawTxt).width + 14 > maxW) {
+      drawTxt = `${drawTxt.slice(0, -2)}…`;
+    }
+    const pw = Math.ceil(ctx.measureText(drawTxt).width) + 14;
+    const ph = 20;
+    let lx = selectedDraw.bx - pw / 2;
+    lx = Math.max(cx - R * 0.72, Math.min(cx + R * 0.72 - pw, lx));
+    let ly = selectedDraw.by - 28;
+    if (ly < cy - R + 24) ly = selectedDraw.by + 16;
+    ly = Math.max(cy - R + 18, Math.min(cy + R - ph - 18, ly));
+    ctx.fillStyle = 'rgba(18, 16, 14, 0.94)';
+    ctx.strokeStyle = 'rgba(248, 216, 78, 0.85)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(lx, ly, pw, ph, 10);
+    else ctx.rect(lx, ly, pw, ph);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#F8E3A3';
+    ctx.fillText(drawTxt, lx + 7, ly + ph / 2 + 0.5);
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 
 function renderRadarTargetCard(snap) {
+  const card = $('radar-target-card');
   const empty = $('radar-target-empty');
   const body = $('radar-target-body');
   if (!empty || !body) return;
@@ -3991,13 +4115,28 @@ function renderRadarTargetCard(snap) {
   if (!target) {
     empty.hidden = false;
     body.hidden = true;
+    if (card) card.classList.remove('has-target');
     return;
   }
   empty.hidden = true;
   body.hidden = false;
+  if (card) card.classList.add('has-target');
   const desc = (getLang() === 'en' ? (target.descEn || target.descZh) : (target.descZh || target.descEn)) || shortcutKindLong(target.kind);
   const zone = getLang() === 'en' ? (target.zoneEn || target.zoneZh || '') : (target.zoneZh || target.zoneEn || '');
   $('radar-target-title').textContent = zone ? `${desc} · ${zone}` : desc;
+  const stEl = $('radar-target-status');
+  if (stEl) {
+    if (target.isDisabled) {
+      stEl.textContent = t('已锁定', 'Locked');
+      stEl.className = 'sc-state-pill is-disabled';
+    } else if (target.isOpen) {
+      stEl.textContent = target.canOpen && target.kind !== 10 ? t('待修复', 'Repair') : t('已开启', 'Open');
+      stEl.className = 'sc-state-pill is-open';
+    } else {
+      stEl.textContent = target.isReusable || target.kind === 10 ? t('可重复', 'Reuse') : t('未开启', 'Closed');
+      stEl.className = 'sc-state-pill is-closed';
+    }
+  }
   const hero = getHeroPose(snap);
   const rel = getShortcutRelative(target, hero);
   const liveDist = Math.hypot(rel.dx, rel.dy, rel.dz);
@@ -4014,9 +4153,8 @@ function renderRadarTargetCard(snap) {
 function startRadarLoop() {
   if (state.radarRafId) return;
   state.radarLastTs = performance.now();
-  let lastFinderUpdate = 0;
   const tick = (now) => {
-    if (state.activeTab !== 'shortcuts' || state.scViewMode === 'list' || document.visibilityState !== 'visible') {
+    if (state.activeTab !== 'shortcuts' || document.visibilityState !== 'visible') {
       state.radarRafId = 0;
       return;
     }
@@ -4026,10 +4164,6 @@ function startRadarLoop() {
       state.radarSweepAngle += dt * (Math.PI * 2 / 6.0);
     }
     stepPoseSmooth(dt);
-    if (state.scViewMode === 'finley' && now - lastFinderUpdate >= 150) {
-      renderFinder(api.lastSnapshot);
-      lastFinderUpdate = now;
-    }
     drawRadarCompass();
     state.radarRafId = requestAnimationFrame(tick);
   };
@@ -4044,42 +4178,20 @@ function stopRadarLoop() {
 }
 
 function setShortcutsMode(mode) {
-  state.scViewMode = mode;
-  const finder = mode === 'finley';
-  if (finder && state.finderSpot !== -1) {
-    state.finderSpot = -1;
-    renderFinderSpots();
-  }
-  const list = mode === 'list';
-  for (const id of ['list', 'radar', 'finley']) {
-    const btn = $('btn-sc-mode-' + id);
-    btn.classList.toggle('is-active', mode === id);
-    btn.setAttribute('aria-pressed', String(mode === id));
-  }
-  $('radar-compass-card').hidden = list;
-  $('shortcut-list').hidden = !list;
-  $('finder').hidden = !finder;
-  $('btn-map-markers').hidden = finder;
-  $('radar-range-pills').hidden = finder;
-  $('lbl-radar-range').hidden = !finder;
-  $('btn-map-markers').classList.toggle('is-selected', state.showMarkers);
-  $('btn-map-markers').setAttribute('aria-pressed', String(state.showMarkers));
-  $('radar-target-card').hidden = finder || !state.showMarkers;
+  // Unified pure shortcut radar + always-visible list below
+  state.scViewMode = mode === 'list' ? 'radar' : (mode === 'finley' ? 'radar' : 'radar');
+  $('radar-compass-card').hidden = false;
+  $('shortcut-list').hidden = false;
+  $('finder').hidden = true;
+  $('radar-target-card').hidden = false;
   for (const id of ['sc-filters', 'sc-toolbar', 'btn-trigger-nearest', 'badge-shortcut-bridge']) {
-    $(id).hidden = finder;
+    if ($(id)) $(id).hidden = false;
   }
-  if (finder || !state.showMarkers) state.radarSelectedKey = '';
-  $('sc-empty').hidden = true;
   syncShortcutsScanLease();
-  if (list) stopRadarLoop();
-  else {
-    ensureWorldCatalogs();
-    preloadMapImages();
-    startRadarLoop();
-  }
+  ensureWorldCatalogs();
+  preloadMapImages();
+  startRadarLoop();
   renderShortcuts(api.lastSnapshot, true);
-  playSfx('tap');
-  haptic('click');
 }
 
 function setRefreshBtnBusy(btnId, busy) {
@@ -4265,6 +4377,7 @@ function updateShortcutCardEntry(entry, snap, sc, lang) {
 
 function renderShortcuts(snap, force = false) {
   syncShortcutRefreshButton(snap);
+  syncWorldSubBadges(snap);
   if (!force && state.activeTab !== 'shortcuts') {
     state.lastShortcutView = null;
     return;
@@ -4318,7 +4431,7 @@ function renderShortcuts(snap, force = false) {
       clearNode(list);
       state.scCardNodes.clear();
     }
-    empty.hidden = state.scViewMode !== 'list';
+    empty.hidden = false;
     return;
   }
   empty.hidden = true;
@@ -4336,6 +4449,7 @@ function renderShortcuts(snap, force = false) {
       entry = createShortcutCardEntry(key);
       state.scCardNodes.set(key, entry);
     }
+    entry.card.classList.toggle('is-selected', key === state.radarSelectedKey);
     updateShortcutCardEntry(entry, snap, sc, lang);
     orderedEntries.push(entry);
   }
@@ -5154,6 +5268,10 @@ function bindEvents() {
 
   // Shortcuts & 2D Radar Compass
   $('btn-sc-mode-list').addEventListener('click', () => setShortcutsMode('list'));
+  $('btn-world-sub-finley')?.addEventListener('click', () => setTab('finley'));
+  $('btn-world-sub-shortcuts')?.addEventListener('click', () => setTab('shortcuts'));
+  $('btn-world-sub-finley-sc')?.addEventListener('click', () => setTab('finley'));
+  $('btn-world-sub-shortcuts-sc')?.addEventListener('click', () => setTab('shortcuts'));
   $('btn-sc-mode-radar').addEventListener('click', () => setShortcutsMode('radar'));
   $('btn-sc-mode-finley').addEventListener('click', () => setShortcutsMode('finley'));
   $('btn-map-markers').addEventListener('click', () => {
@@ -5190,7 +5308,6 @@ function bindEvents() {
   const radarCanvas = $('radar-compass-canvas');
   if (radarCanvas) {
     radarCanvas.addEventListener('click', (e) => {
-      if (state.scViewMode !== 'radar' || !state.showMarkers) return;
       const rect = radarCanvas.getBoundingClientRect();
       const cx = rect.width / 2;
       const cy = rect.height / 2;
@@ -5198,12 +5315,12 @@ function bindEvents() {
       const tx = e.clientX - rect.left;
       const ty = e.clientY - rect.top;
       const snap = api.lastSnapshot || {};
-      const range = Math.max(10, state.radarRange);
+      const range = Math.max(5, Number(state.radarRange) || 50);
       const pxPerMeter = R / range;
       const hero = getHeroPose(snap);
       const rimRadius = Math.max(12, R - 14);
       let best = null;
-      let bestD = 26;
+      let bestD = 28;
       for (const sc of getFilteredShortcuts(snap)) {
         const rel = getShortcutRelative(sc, hero);
         const dist = Math.hypot(rel.dx, rel.dz);
@@ -5221,9 +5338,20 @@ function bindEvents() {
         haptic('click');
         renderRadarTargetCard(snap);
         drawRadarCompass();
+        for (const [k, entry] of state.scCardNodes) {
+          entry.card.classList.toggle('is-selected', k === state.radarSelectedKey);
+        }
       }
     });
   }
+  $('btn-radar-target-clear')?.addEventListener('click', () => {
+    state.radarSelectedKey = '';
+    playSfx('tap');
+    haptic('click');
+    renderRadarTargetCard(api.lastSnapshot || {});
+    drawRadarCompass();
+    for (const entry of state.scCardNodes.values()) entry.card.classList.remove('is-selected');
+  });
   $('btn-radar-target-open').addEventListener('click', () => {
     const snap = api.lastSnapshot || {};
     const target = getFilteredShortcuts(snap).find((sc) => shortcutKey(sc) === state.radarSelectedKey);
@@ -5241,12 +5369,24 @@ function bindEvents() {
     }
   });
 
-  // Delegated click handler for shortcut Open/Close buttons (zero per-card closures)
+  // Delegated click handler: buttons trigger Open/Close; card body selects on radar
   $('shortcut-list').addEventListener('click', (e) => {
+    const card = e.target && e.target.closest ? e.target.closest('.sc-card') : null;
+    if (!card || !card.dataset) return;
+    const key = card.dataset.scKey || '';
     const btn = e.target && e.target.closest ? e.target.closest('button.sc-trigger-btn') : null;
-    if (!btn || btn.disabled) return;
-    const card = btn.closest('.sc-card');
-    const key = card && card.dataset ? card.dataset.scKey : '';
+    if (!btn) {
+      state.radarSelectedKey = key;
+      playSfx('tap');
+      haptic('click');
+      renderRadarTargetCard(api.lastSnapshot || {});
+      drawRadarCompass();
+      for (const [k, entry] of state.scCardNodes) {
+        entry.card.classList.toggle('is-selected', k === key);
+      }
+      return;
+    }
+    if (btn.disabled) return;
     const action = btn.dataset.action === 'close' ? 'close' : 'open';
     const sc = key ? state.scByKey.get(key) : null;
     if (!sc || !canUseShortcut(api.lastSnapshot, sc, action)) return;

@@ -20,7 +20,7 @@
    - No overlapping `GemFamilyFlags` bitmask across socketed gems (`(existing.FamilyType & new.FamilyType) == 0`)
    - **YES — Gems DO obey `GroupType` mutual exclusion** against **both** other socketed gems **and** regular `m_enchantments[0..m_count-1]` (when `GroupType != 0`).
 4. **All 63 `EnchantGemItemDataAsset` entries** (`21` families × `3` tiers: `DropLevel 1 / 21 / 41`) currently map all 8 `GemEnchantSlot` indices (`0..7`) to the **same** enchantment GUID. Schema still uses `Enchants[0..7]`.
-5. **Gem Fusion on White gear**: `RarityConfigData.GemFusions.m_list` holds **`93` synergy recipes** (`77` unique bonus modifiers) keyed by `(GemFamilyFlags A, GemFamilyFlags B)` bitmasks. Valid **only** when `CanUsePotential && Rarity == 0 && !IsPotentialOffhand && FusionLinkCount < 2 && GemSlotCount >= FusionLinkCount * 2 + 2`.
+5. **Gem Fusion** uses the 93 recipes in `RarityConfigData.GemFusions.m_list` (77 unique bonus modifiers). White gear can add links manually. Socketable Unique gear automatically links the first two sockets once both are unlocked. See §4.3.
 6. **Pipe (`WeaponType = 39`) build delta verified**:
    - In live `GameAssembly.dll` (`27544212`), `WeaponType::Pipe (39)` maps to `0x4000` AND `EnchantableItemType::Pipe (0x800)` **also** maps to `0x4000` (fixing any mismatch).
    - However, in `beta-all.jsonl`, Pipe's weighted enchantment pool is **`T0 = 15, T1 = 0, T2 = 1`** (`T1 = 0` means **no weighted Plagued Buff!**). Keep Pipe conservatively clamped to **White (`0`)** in `SimBridge` / `MaxSafeForcedRarity` until verified on `27544212`, and **never** force Purple (`2`).
@@ -399,12 +399,12 @@ Verified against `RarityConfigDataAsset` (GUID `1343165056715770811`) and `GameA
 | **White (`0`)** | `0` | `0` | `1..4` (`m_potential.GemSlotCount`) | `0..2` if `CanUsePotential && !IsPotentialOffhand && GemSlotCount >= FusionLinkCount*2` | `0` |
 | **Blue (`1`)** | `1..3` (`+ GemSlotCount <= 4`) | **`0`** | `0..3` (`m_potential.GemSlotCount`) | **`0`** | `5` |
 | **Purple (`2`)** | `1..3` (`+ GemSlotCount <= 4`) | `1..2` (up to `4 regular + 2 purple = 6`) | `0..3` (`m_potential.GemSlotCount`) | **`0`** | `10` |
-| **Unique (`3`)** | Innate `Type=3` (keep as-is) | — | `usesPotential=false`; `min(4, UnlockedGemSlots(1) + m_extraGemSlots(0..3))` | **`0`** | `0` |
+| **Unique (`3`)** | Innate `Type=3` (keep as-is) | — | `min(4, 1 + m_extraGemSlots)` for socketable items | **`1`** when count ≥ 2, otherwise **`0`** | `0` |
 
 #### Per-Item Eligibility Functions (Disassembled)
 - **`CanUsePotential(itemData)` (`0x9C842C`)**: `!itemData.UniqueItemConfig.IsUnique && CanHaveGems(itemData.ItemType)`.
 - **`CanHaveGems(itemType)` (`0x9C8130`)**: `ShieldType != 0 || IsMainhandWeapon || IsGemEligibleOffhand (Tome=38, Pipe=39) || ArmourType != 0 || TrinketType == 1 (Ring)`. *(Wait: `GetGemSlotCount @ 0x9C7EFA` explicitly returns `(Rarity == 0) ? 1 : 0` for `TrinketType == 1 (Ring)`, so enchanted Blue/Purple/Unique Rings have **0** gem sockets!)*
-- **`IsPotentialOffhand(itemType)` (`0x94E318`)**: `ShieldType != 0 || QuiverType != 0 || WeaponType in {Orb(32), Light(33), Tome(38), Pipe(39), Trinket(41)}`. *(Excludes all offhands from Fusion Links!)*
+- **`IsPotentialOffhand(itemType)` (`0x94E318`)**: `ShieldType != 0 || QuiverType != 0 || WeaponType in {Orb(32), Light(33), Tome(38), Pipe(39), Trinket(41)}`. This excludes offhands from manual link addition.
 - **Non-Potential Offhands**: `lights (W=33)`, `orbs (W=32)`, `trinkets (W=41)`, `jawGutter/plagueWhip (W=0,S=0,Q=0)` -> `usesPotential = false`, `maxSafeForcedRarity = -1`.
 - **Rings (`TrinketType=1`) & Quivers (`QuiverType=1`)**: `T1 = 0, T2 = 0` weighted -> clamp forced rarity to **Magic max (`1`)**.
 - **Pipes (`WeaponType=39`)**: Clamp forced rarity to **White (`0`)** (`T1 = 0` weighted).
@@ -491,8 +491,11 @@ Across the `1,010` active enchantments:
 
 - **Mechanism (`GetGemFusion @ 0x3A992D4`)**: Reads `RarityConfigData.GemFusions.m_list`. Each entry is `{ FamilyTypeA (bitmask), FamilyTypeB (bitmask), BonusModifierDataRef (GUID) }`.
 - **Slot pairing**: On White gear with `FusionLinkCount >= 1`, sockets `(0, 1)` are fused (Link 0); when `FusionLinkCount == 2` (requires `GemSlotCount == 4`), sockets `(2, 3)` are fused (Link 1).
-- **Eligibility (`CanAddFusionLink @ 0x3A96638`)**:
+- **Manual addition (`CanAddFusionLink @ 0x3A96638`)**
   `CanUsePotential(itemData) && Rarity == 0 && !IsPotentialOffhand(itemType) && FusionLinkCount < 2 && GemSlotCount >= FusionLinkCount * 2 + 2`.
+- **Unique 2 + 1** means two ordinary sockets sharing a link. With the enchantment component present, set `extraGemSlots = 1` for two sockets. Leave both Potential bytes alone. Three or four sockets still give exactly one link. Unique rings and non-socketable trinkets have none.
+- **Runtime evidence** from the local Open Beta `GameAssembly.dll` (SHA-256 prefix `8cc741e834bc9886`, RVAs). `GetFusionLinkCount` at `0x1256B78` checks `CanUsePotential`. The false branch at `0x1A3E7B2` returns `GetGemSlotCount(item) >= 2 ? 1 : 0`. `GetGemSlotCount` at `0x9C7E6C` checks the item type and uses the Unique base plus extras. `ModifierSystem.ActivateModifiersForItem` calls `GetGemFusions` at `0x125673E`. `GetGemFusionInfo` at `0x1256AFC` checks the link index, reads a pair starting at twice that index and uses the integer mean of the two gem drop levels.
+- **Single-player check** on a spare Midnight Blade (`3220022798894100568`). Apply two sockets, refresh and check for `0/2` and `No Fusion`. Insert Clear Amethyst and Clear Ruby, confirm the first pair's damage modifier in game and compare equipped stats before and after. Reopen the inventory and reload the save to check persistence. Offline tests cover the request, both simulated inventory frames, the returned snapshot and recipe preview. Damage and persistence still need live verification.
 - **Key synergy patterns (93 entries -> 77 unique bonus modifiers)**:
   - **Elemental + Elemental** (`Amethyst/Quartz/Ruby/Sapphire/Spike` pairs) -> `damageIncreasedModifierA`
   - **Elemental + Tradeoff Gem** (`BlackPearl/Meteorite/Skull`) -> Elemental **Damage Infusion** (Plague / Lightning / Fire / Ice / Bleed)

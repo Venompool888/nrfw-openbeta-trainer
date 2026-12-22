@@ -26,8 +26,8 @@ android {
         applicationId = "com.moonknight.nrfwtrainer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5000
-        versionName = "0.5.0-dev"
+        versionCode = 4029
+        versionName = "0.4.2"
         manifestPlaceholders["appLabel"] = "@string/app_name"
 
         buildConfigField("String", "AUTHOR_DISPLAY", "\"MoonKnight (Venompool888)\"")

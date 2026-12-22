@@ -714,6 +714,32 @@ void CheckHttp(TrainerEngine& engine) {
                 assert(arr && arr->type == JsonValue::Type::Array && arr->arrVal.empty());
             }
 
+            // Web Forge grants a Unique pair through extraGemSlots alone. Poll
+            // the simulated inventory, then check what a client actually reads.
+            {
+                const auto initialCount = demoEngine.GetSnapshot().bagItems.size();
+                postOn(demoServer, "/api/inventory/customize-gear", "{\"worldRevision\":" + demoRev +
+                    R"(,"mode":"grant_and_forge","targetGuid":"3220022798894100568","rarity":3,"extraGemSlots":1,)"
+                    R"("gems":[{"gemGuid":"2248649211323206320","enchGuid":"1792526894503115817"},)"
+                    R"({"gemGuid":"4477757756196945340","enchGuid":"677874019925330239"}]})", 200);
+                for (int tries = 0; tries < 20; ++tries) {
+                    if (demoEngine.GetSnapshot().bagItems.size() > initialCount) break;
+                    seq = demoEngine.WaitForSnapshotSeq(seq, 100);
+                }
+                JsonValue snap{};
+                assert(ParseJson(getOn(demoServer, "/api/snapshot", 200), snap));
+                const auto* items = snap.Find("bagItems");
+                assert(items && items->arrVal.size() == initialCount + 1);
+                const auto& blade = items->arrVal.back();
+                int64_t guid = 0;
+                int32_t value = 0;
+                assert(TryGetInt64(blade, "itemGuid", guid) && guid == 3220022798894100568LL);
+                assert(TryGetInt32(blade, "extraGemSlots", value) && value == 1);
+                assert(TryGetInt32(blade, "fusionLinks", value) && value == 1);
+                assert(blade.Find("gems") && blade.Find("gems")->arrVal.size() == 2);
+                std::puts("PASS HTTP Unique gem pair grant and effective fusion snapshot");
+            }
+
             // 10b) POST /api/access-mode works even while read-only, enforces acknowledgeRisk for "risk",
             // and exposes accessMode / riskModeActive / readOnlyForced in GET /api/snapshot.
             {

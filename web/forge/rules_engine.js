@@ -297,7 +297,7 @@ export function createRulesEngine(rulesData) {
       maxAffixes = (item.innateAffixes || []).length;
       maxNonPurple = maxAffixes;
       maxGemSlots = canHaveSockets ? 4 : 0;
-      maxFusionLinks = 0;
+      maxFusionLinks = canHaveSockets ? 1 : 0;
     } else if (rarity === 0) {
       maxAffixes = 0;
       maxNonPurple = 0;
@@ -322,8 +322,14 @@ export function createRulesEngine(rulesData) {
     const gemSlots = !canHaveSockets
       ? 0
       : isUnique
-      ? clamp(1 + Math.floor(Number(draft?.extraGemSlots) || 0), 0, 4)
+      ? clamp(1 + Math.floor(Number(draft?.extraGemSlots) || 0), 1, 4)
       : clamp(rawGemSlots, 0, maxGemSlots);
+
+    // GetFusionLinkCount derives a single Unique link from the first two sockets.
+    // Even four sockets do not enable a second pair on a Unique.
+    const fusionLinks = isUnique
+      ? Number(gemSlots >= 2)
+      : Math.floor(clamp(draft?.fusionLinks ?? 0, 0, Math.min(maxFusionLinks, Math.floor(gemSlots / 2))));
 
     const usedBudget =
       rarity === 0
@@ -342,6 +348,7 @@ export function createRulesEngine(rulesData) {
       maxNonPurple,
       maxGemSlots,
       maxFusionLinks,
+      fusionLinks,
       gemSlots,
       usedGems,
       usedNonPurple,
@@ -755,13 +762,8 @@ export function createRulesEngine(rulesData) {
   }
 
   function getActiveFusionBonuses(draft) {
-    const item = getItemProfile(draft?.itemGuid);
-    const cap = item?.capabilities || defaultCapabilities();
-    const rarity = clamp(draft?.rarity ?? 0, 0, 3);
-    if (!item || rarity !== 0 || !cap.canAddFusionLinks) return [];
-
     const budget = getSlotBudget(draft);
-    const links = clamp(draft?.fusionLinks ?? 0, 0, 2);
+    const links = budget.fusionLinks;
     if (links === 0) return [];
 
     const gems = Array.isArray(draft?.gems) ? draft.gems : [];
@@ -784,7 +786,7 @@ export function createRulesEngine(rulesData) {
         const hitDirect = (fA & recipe.familyMaskA) !== 0 && (fB & recipe.familyMaskB) !== 0;
         const hitSwap = (fA & recipe.familyMaskB) !== 0 && (fB & recipe.familyMaskA) !== 0;
         if (hitDirect || hitSwap) {
-          const avgLv = Math.round((gA.dropLevel + gB.dropLevel) / 2) || level;
+          const avgLv = Math.trunc((gA.dropLevel + gB.dropLevel) / 2) || level;
           const fakeAffix = {
             templateZh: recipe.templateZh,
             templateEn: recipe.templateEn,
@@ -836,13 +838,13 @@ export function createRulesEngine(rulesData) {
       addIssue(true, rEntry?.reasonsZh[0] || '非法稀有度', rEntry?.reasonsEn[0] || 'Invalid rarity', 'rarity_cap');
     }
 
-    // Fusion Links invariants
+    // Only potential-based links are configurable. Unique links ignore this field.
     const effectiveLinks = rawFusionInput != null && Number.isFinite(rawFusionInput) ? rawFusionInput : d.fusionLinks;
-    if (effectiveLinks > 0) {
+    if (!cap.isUnique && effectiveLinks > 0) {
       if (d.rarity !== 0) {
-        addIssue(true, '仅普通(白装)可拥有融合链接', 'Only Common (White) items can have Fusion Links', 'fusion_non_white');
+        addIssue(true, '仅普通(白装)可手动添加融合链接', 'Only Common (White) items can add Fusion Links manually', 'fusion_non_white');
       } else if (!cap.canAddFusionLinks) {
-        addIssue(true, '该装备不支持融合链接（副手/独特不可融合）', 'Item cannot have Fusion Links', 'fusion_unsupported');
+        addIssue(true, '该装备不支持融合链接', 'Item cannot have Fusion Links', 'fusion_unsupported');
       } else if (effectiveLinks > 2) {
         addIssue(true, '融合链接上限为 2', 'Maximum Fusion Links is 2', 'fusion_max');
       } else if (budget.gemSlots < effectiveLinks * 2) {
@@ -1043,18 +1045,7 @@ export function createRulesEngine(rulesData) {
       d.rarity = cap.maxSafeForcedRarity;
     }
 
-    // 2. Non-White clears Fusion Links
-    if (d.rarity !== 0 && d.fusionLinks > 0) {
-      changesZh.push(`非白装已清空融合链接（${d.fusionLinks} → 0）`);
-      changesEn.push(`Cleared Fusion Links on non-White gear (${d.fusionLinks} -> 0)`);
-      d.fusionLinks = 0;
-    } else if (!cap.canAddFusionLinks && d.fusionLinks > 0) {
-      changesZh.push(`该装备不支持融合链接，已重置为 0`);
-      changesEn.push(`Fusion Links not supported on this item; reset to 0`);
-      d.fusionLinks = 0;
-    }
-
-    // 3. Facet check
+    // 2. Facet check
     if (d.facet) {
       const fDef = affixesMap[d.facet.guid];
       if (!fDef || !fDef.isFacet || cap.isUnique || !cap.isEnchantable || (fDef.allowedItemMask & item.enchantableBit) === 0) {
@@ -1064,7 +1055,7 @@ export function createRulesEngine(rulesData) {
       }
     }
 
-    // 4. Affixes cleanup
+    // 3. Affixes cleanup
     const seenGroups = new Map();
     if (d.facet) {
       const fd = affixesMap[d.facet.guid];
@@ -1077,7 +1068,14 @@ export function createRulesEngine(rulesData) {
     let purpleCount = 0;
 
     if (cap.isUnique) {
-      if (d.affixes.some(Boolean)) {
+      const innate = new Set(item.innateAffixes || []);
+      for (const a of d.affixes) {
+        if (!a || !innate.delete(a.guid)) continue;
+        keptAffixes.push(a);
+        const def = affixesMap[a.guid];
+        if (def?.groupType > 0) seenGroups.set(def.groupType, def.nameZh);
+      }
+      if (keptAffixes.length < d.affixes.filter(Boolean).length) {
         changesZh.push('独特装备已移除自定义词条（保留固有词条）');
         changesEn.push('Cleared custom affixes on Unique item');
       }
@@ -1137,7 +1135,7 @@ export function createRulesEngine(rulesData) {
     }
     d.affixes = keptAffixes;
 
-    // 5. Sockets & gems cleanup
+    // 4. Sockets & gems cleanup
     const maxAllowedSockets = !cap.canHaveSockets
       ? 0
       : cap.isUnique
@@ -1146,13 +1144,14 @@ export function createRulesEngine(rulesData) {
       ? 4
       : Math.min(3, Math.max(0, 4 - nonPurpleCount));
 
-    let curSlots = d.potentialGemSlots != null ? d.potentialGemSlots : d.gems.filter(Boolean).length;
+    let curSlots = cap.isUnique ? maxAllowedSockets : (d.potentialGemSlots ?? d.gems.filter(Boolean).length);
     if (!cap.canHaveSockets) {
       if (curSlots > 0 || d.gems.some(Boolean)) {
         changesZh.push('该装备不支持宝石槽，已清空宝石与孔位');
         changesEn.push('Cleared gems and sockets (unsupported item)');
       }
       d.potentialGemSlots = 0;
+      d.extraGemSlots = 0;
       d.gems = [];
     } else {
       if (curSlots > maxAllowedSockets) {
@@ -1160,7 +1159,7 @@ export function createRulesEngine(rulesData) {
         changesEn.push(`Clamped gem sockets from ${curSlots} to ${maxAllowedSockets}`);
         curSlots = maxAllowedSockets;
       }
-      d.potentialGemSlots = cap.isUnique ? curSlots : curSlots;
+      d.potentialGemSlots = cap.isUnique ? 0 : curSlots;
 
       const keptGems = [];
       const seenGemGuids = new Set();
@@ -1199,19 +1198,15 @@ export function createRulesEngine(rulesData) {
       d.gems = keptGems;
     }
 
-    // 6. Clamp Fusion Links against final gemSlots
-    if (d.rarity === 0 && cap.canAddFusionLinks) {
-      const maxLinks = Math.min(2, Math.floor((d.potentialGemSlots || 0) / 2));
-      if (d.fusionLinks > maxLinks) {
-        changesZh.push(`宝石槽不足，融合链接已调整为 ${maxLinks}`);
-        changesEn.push(`Adjusted Fusion Links to ${maxLinks} based on gem sockets`);
-        d.fusionLinks = maxLinks;
-      }
-    } else {
-      d.fusionLinks = 0;
+    // 5. Recompute links after socket cleanup, including automatic Unique links.
+    const { fusionLinks } = getSlotBudget(d);
+    if (d.fusionLinks !== fusionLinks) {
+      changesZh.push(`按装备类型和孔位将融合链接调整为 ${fusionLinks}`);
+      changesEn.push(`Adjusted Fusion Links to ${fusionLinks} for this item and its sockets`);
+      d.fusionLinks = fusionLinks;
     }
 
-    // 7. Runes cleanup
+    // 6. Runes cleanup
     const isBowgun = isBowgunItem(item);
     const seenRunes = new Set();
     const cleanedRunes = [];

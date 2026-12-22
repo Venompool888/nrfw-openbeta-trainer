@@ -92,7 +92,7 @@ function normalizeProfile(p, fallbackGuid) {
     isUnique: Boolean(p.isUnique ?? caps.isUnique),
     canHaveRunes: p.canHaveRunes ?? caps.canHaveRunes ?? (catNum === 0 || catNum === 1),
     canHaveGems: p.canHaveGems ?? caps.canHaveSockets ?? (catNum !== 6),
-    canUsePotential: p.canUsePotential ?? caps.usesPotential ?? (!caps.isUnique && catNum !== 6),
+    canUsePotential: p.canUsePotential ?? caps.usesPotential ?? (!(p.isUnique ?? caps.isUnique) && catNum !== 6),
     isOffhand: p.isOffhand ?? caps.isPotentialOffhand ?? (String(p.cat) === 'offhand' || catNum === 1),
     maxSafeForcedRarity: p.maxSafeForcedRarity ?? caps.maxSafeForcedRarity ?? (p.isUnique ? 3 : 2),
     damageSchool: p.damageSchool ?? dmgSchoolFromStr ?? 9,
@@ -231,7 +231,7 @@ const I18N = {
   repairDurability: ['应用时同时修满耐久度', 'Repair durability on apply'],
   potentialTitle: ['潜能与融合槽位', 'Potential & Fusion'],
   gemSlotsLabel: ['宝石孔位', 'Gem Sockets'],
-  fusionLinksLabel: ['白装融合连接', 'Fusion Links (White)'],
+  fusionLinksLabel: ['融合链接', 'Fusion Links'],
   storedPotLabel: ['存储潜能点 (0–999)', 'Stored Potential (0–999)'],
   facetTitle: ['装备刻面 (Facet)', 'Item Facet'],
   clear: ['清除', 'Clear'],
@@ -449,6 +449,8 @@ function getProfile(guid) {
       nameEn: catItem.nameEn || catItem.en || catItem.key,
       cat: Number(catItem.cat ?? 0),
       isUnique: Boolean(catItem.isUnique),
+      canHaveGems: catItem.cap?.sockets,
+      canUsePotential: catItem.cap?.potential,
       iconIndex: catItem.iconIndex,
       weaponClass: catItem.weaponClass ?? -1,
       weaponType: catItem.weaponType ?? -1,
@@ -463,6 +465,40 @@ function getProfile(guid) {
     }, g);
   }
   return null;
+}
+
+// The controls always show total sockets. Unique items store only the extra
+// sockets above their one innate socket. Their potential bytes can be stale.
+function socketSettings(d, prof = getProfile(d.itemGuid)) {
+  const white = Number(d.rarity) === 0;
+  const unique = prof?.isUnique ?? (Number(d.rarity) === 3);
+  const enabled = prof?.canHaveGems !== false;
+  const min = enabled && (unique || white) ? 1 : 0;
+  const max = !enabled ? 0 : unique || white ? 4 : 3;
+  const raw = unique ? 1 + Number(d.extraGemSlots ?? 0) : d.potentialGemSlots;
+  const count = Math.trunc(clamp(raw, min, max));
+  const canAddFusionLinks = enabled && !unique && white && !prof?.isOffhand && prof?.canUsePotential !== false;
+  return { unique, min, max, count, canAddFusionLinks };
+}
+
+function socketLinks(d, sockets, count = sockets.count) {
+  if (sockets.unique) return Number(count >= 2);
+  return sockets.canAddFusionLinks ? Math.trunc(clamp(d.fusionLinks, 0, Math.floor(count / 2))) : 0;
+}
+
+function setSocketCount(d, total, sockets = socketSettings(d)) {
+  const count = Math.trunc(clamp(total, sockets.min, sockets.max));
+  d.potentialGemSlots = sockets.unique ? 0 : count;
+  d.extraGemSlots = sockets.unique && count ? count - 1 : 0;
+  d.fusionLinks = socketLinks(d, sockets, count);
+}
+
+function liveDraftItem(d) {
+  if (state.mode !== 'edit' || !d?.itemRef) return null;
+  return state.bagGear.find(item =>
+    Number(item.refIndex) === Number(d.itemRef.refIndex) &&
+    Number(item.refVersion) === Number(d.itemRef.refVersion) &&
+    String(item.itemGuid) === String(d.itemGuid));
 }
 
 function normalizeDraftFromBagItem(item) {
@@ -504,12 +540,7 @@ function normalizeDraftFromBagItem(item) {
         exaltStacks: clamp(item.facet.exaltStacks ?? 0, 0, 3),
       }
     : null;
-  const potSlots = clamp(
-    item.potentialGemSlots ?? (rarity === 0 ? Math.max(gems.length, 2) : gems.length),
-    0,
-    rarity === 0 ? 4 : 3
-  );
-  return {
+  const draft = {
     mode: 'edit',
     itemRef: item.refIndex !== undefined ? { refIndex: item.refIndex, refVersion: item.refVersion } : null,
     itemGuid: guid,
@@ -518,8 +549,8 @@ function normalizeDraftFromBagItem(item) {
     level: clamp(item.level ?? 1, 1, 40),
     rarity,
     repairDurability: true,
-    potentialGemSlots: potSlots,
-    fusionLinks: clamp(item.fusionLinks ?? 0, 0, rarity === 0 ? 2 : 0),
+    potentialGemSlots: item.potentialGemSlots ?? (rarity === 0 ? Math.max(gems.length, 2) : gems.length),
+    fusionLinks: item.fusionLinks ?? 0,
     storedPotential: clamp(item.storedPotential ?? 0, 0, 999),
     extraGemSlots: clamp(item.extraGemSlots ?? 0, 0, 3),
     durability: item.durability ?? 100,
@@ -530,6 +561,9 @@ function normalizeDraftFromBagItem(item) {
     runes,
     _meta: { iconIndex: item.iconIndex ?? prof?.iconIndex },
   };
+  const sockets = socketSettings(draft, prof);
+  setSocketCount(draft, sockets.count, sockets);
+  return draft;
 }
 
 function createDraftFromCatalogItem(item) {
@@ -537,8 +571,7 @@ function createDraftFromCatalogItem(item) {
   const prof = getProfile(guid);
   const maxSafe = prof?.maxSafeForcedRarity ?? 2;
   const defaultRarity = prof?.isUnique ? 3 : clamp(maxSafe >= 2 ? 2 : Math.max(0, maxSafe), 0, 3);
-  const defaultSlots = defaultRarity === 0 ? 4 : (prof?.canHaveGems === false ? 0 : 1);
-  return {
+  const draft = {
     mode: 'grant_and_forge',
     itemRef: null,
     itemGuid: guid,
@@ -547,7 +580,6 @@ function createDraftFromCatalogItem(item) {
     level: 40,
     rarity: defaultRarity,
     repairDurability: true,
-    potentialGemSlots: defaultSlots,
     fusionLinks: defaultRarity === 0 && !prof?.isOffhand ? 2 : 0,
     storedPotential: 0,
     extraGemSlots: 0,
@@ -564,6 +596,8 @@ function createDraftFromCatalogItem(item) {
     })),
     _meta: { iconIndex: item.iconIndex ?? prof?.iconIndex },
   };
+  setSocketCount(draft, defaultRarity === 0 ? 4 : 1);
+  return draft;
 }
 
 function cloneDraft(d) {
@@ -604,7 +638,7 @@ function computeBudget(draft) {
     if (tp === 1 || tp === 2) purple++;
     else nonPurple++;
   }
-  const gemSlots = Number(draft?.potentialGemSlots ?? 0);
+  const gemSlots = draft ? socketSettings(draft).count : 0;
   if (rarity === 0) {
     return {
       isWhite: true,
@@ -1419,12 +1453,14 @@ function renderTooltipGems(prof, draft) {
   const fusionBox = $('ttFusionBonuses');
   if (!sec || !strip) return;
 
-  const canHaveGems = prof?.canHaveGems !== undefined ? Boolean(prof.canHaveGems) : Number(prof?.cat ?? 0) !== 6;
-  const maxSockets = clamp(draft.potentialGemSlots ?? 0, 0, Number(draft.rarity) === 0 ? 4 : 3);
+  const sockets = socketSettings(draft, prof);
+  const maxSockets = sockets.count;
   const gems = Array.isArray(draft.gems) ? draft.gems : [];
-  const fusionLinks = Number(draft.rarity) === 0 ? clamp(draft.fusionLinks ?? 0, 0, 2) : 0;
+  const fusionLinks = socketLinks(draft, sockets);
+  clearEl(fusionBox);
+  fusionBox.hidden = fusionLinks === 0;
 
-  if (!canHaveGems && gems.length === 0) {
+  if (!sockets.max && gems.length === 0) {
     sec.hidden = true;
     return;
   }
@@ -1440,7 +1476,6 @@ function renderTooltipGems(prof, draft) {
       className: 'tt-gem-empty-note',
       textContent: t('当前未开启宝石孔位 · 点击右侧「基础」开启', 'No gem sockets enabled · configure in Base tab'),
     }));
-    fusionBox.hidden = true;
     return;
   }
 
@@ -1489,22 +1524,18 @@ function renderTooltipGems(prof, draft) {
     strip.appendChild(btn);
   }
 
-  // Live Fusion Synergy Bonuses from rules engine
-  clearEl(fusionBox);
-  if (fusionLinks > 0 && state.engine && typeof state.engine.getActiveFusionBonuses === 'function') {
-    const bonuses = state.engine.getActiveFusionBonuses(draft) || [];
-    if (bonuses.length > 0) {
-      fusionBox.hidden = false;
-      for (const b of bonuses) {
-        const text = getLang() === 'en'
-          ? (b.formattedEn || b.recipe?.nameEn || 'Fusion synergy active')
-          : (b.formattedZh || b.recipe?.nameZh || '融合协同已激活');
-        fusionBox.appendChild(el('div', { className: 'tt-fusion-chip', textContent: `✦ ${text}` }));
-      }
-      return;
-    }
+  // Preview one result per linked pair. An empty link is not a third gem socket.
+  if (!fusionLinks) return;
+  const bonuses = state.engine?.getActiveFusionBonuses?.(draft) || [];
+  for (let i = 0; i < fusionLinks; i++) {
+    const bonus = bonuses.find(b => b.linkIndex === i);
+    const pair = `${2 * i + 1}–${2 * i + 2}`;
+    let result = t('未融合 (No Fusion)', 'No Fusion');
+    if (bonus) result = t(bonus.formattedZh || bonus.recipe.nameZh, bonus.formattedEn || bonus.recipe.nameEn);
+    else if (!state.engine) result = t('配方不可用', 'Recipes unavailable');
+    const label = t(`孔 ${pair} 融合预览`, `Sockets ${pair} · Fusion preview`);
+    fusionBox.appendChild(el('div', { className: 'tt-fusion-chip', textContent: `${label} · ${result}` }));
   }
-  fusionBox.hidden = true;
 }
 
 function renderTooltipAffixes(prof, draft) {
@@ -1516,7 +1547,8 @@ function renderTooltipAffixes(prof, draft) {
   if (regEl) {
     const regLbl = regEl.parentElement.querySelector('span');
     if (regLbl) {
-      regLbl.textContent = budget.isWhite ? t('宝石槽位', 'Gem Sockets') : t('常规+宝石槽', 'Reg + Gems');
+      regLbl.textContent = prof?.isUnique ? t('词条', 'Affixes')
+        : budget.isWhite ? t('宝石槽位', 'Gem Sockets') : t('常规+宝石槽', 'Reg + Gems');
     }
     regEl.textContent = `${budget.regularUsed} / ${budget.regularMax}`;
     regEl.parentElement.classList.toggle('is-over', budget.regularUsed > budget.regularMax);
@@ -1531,7 +1563,7 @@ function renderTooltipAffixes(prof, draft) {
   }
   if (stoWrap && stoEl) {
     const sp = Number(draft.storedPotential ?? 0);
-    stoWrap.hidden = sp <= 0;
+    stoWrap.hidden = sp <= 0 || prof?.canUsePotential === false;
     stoEl.textContent = String(sp);
   }
 
@@ -1705,11 +1737,11 @@ function renderActionBar() {
     autoFixBtn.hidden = false;
   } else if (val.warnings.length > 0) {
     pill.className = 'compliance-pill is-warn';
-    pill.textContent = t(`原版合法 (${val.warnings.length} 提示)`, `Legal (${val.warnings.length} notice)`);
+    pill.textContent = t(`有 ${val.warnings.length} 项工坊提示`, `${val.warnings.length} forge notice(s)`);
     autoFixBtn.hidden = true;
   } else {
     pill.className = 'compliance-pill is-ok';
-    pill.textContent = t('原版合法', 'Vanilla Legal');
+    pill.textContent = t('符合工坊规则', 'Passes forge checks');
     autoFixBtn.hidden = true;
   }
 
@@ -1768,6 +1800,7 @@ function renderBaseTab() {
   $('readoutStoredPot').textContent = String(d ? d.storedPotential : 0);
   $('rangeStoredPotential').value = String(d ? d.storedPotential : 0);
   $('inputStoredPotential').value = String(d ? d.storedPotential : 0);
+  $('rangeStoredPotential').disabled = $('inputStoredPotential').disabled = !d || prof?.canUsePotential === false;
 
   // Rarity Cards
   const rWrap = $('rarityCards');
@@ -1814,8 +1847,8 @@ function renderBaseTab() {
       onClick: () => {
         if (!state.draft) return;
         state.draft.rarity = r;
-        if (r > 0) state.draft.fusionLinks = 0;
-        if (r > 0 && state.draft.potentialGemSlots > 3) state.draft.potentialGemSlots = 3;
+        const sockets = socketSettings(state.draft, prof);
+        setSocketCount(state.draft, sockets.count, sockets);
         if (state.strictMode && state.engine?.autoNormalizeDraft) {
           const norm = state.engine.autoNormalizeDraft(state.draft);
           state.draft = norm?.draft || norm || state.draft;
@@ -1832,33 +1865,69 @@ function renderBaseTab() {
   // Gem Slot Buttons
   const gsWrap = $('gemSlotBtns');
   clearEl(gsWrap);
-  const maxAllowedSlots = d && Number(d.rarity) === 0 ? 4 : 3;
+  const sockets = d && socketSettings(d, prof);
+  const hint = $('potentialRuleHint');
+  const linkHint = $('uniqueFusionHint');
+  hint.textContent = '';
+  linkHint.hidden = true;
+  if (sockets?.unique && sockets.max) {
+    const item = liveDraftItem(d);
+    const actual = item ? socketSettings(item, prof) : null;
+    const describe = (gear, s) => {
+      const links = socketLinks(gear, s);
+      return t(`${s.count} 孔 ${links} 链`, `${s.count} sockets, ${links} link${links === 1 ? '' : 's'}`);
+    };
+    const bag = actual ? `${t('背包', 'Bag')} ${describe(item, actual)} · ` : '';
+    hint.textContent = `${bag}${t('草稿', 'Draft')} ${describe(d, sockets)}`;
+    linkHint.hidden = false;
+    linkHint.textContent = t(
+      '金装开到 2 孔后，游戏自动连接第 1、2 孔。镶嵌不同系宝石可融合，第 3、4 孔独立。',
+      'Unique gear automatically links sockets 1 and 2. Insert gems from different families to fuse them. Sockets 3 and 4 stay separate.'
+    );
+  }
   for (let s = 0; s <= 4; s++) {
-    const blocked = !d || (state.strictMode && s > maxAllowedSlots);
+    const blocked = !d || s < sockets.min || s > sockets.max || (sockets.unique && s < (d.gems?.length ?? 0));
     gsWrap.appendChild(el('button', {
       type: 'button',
       className: 'seg-btn',
       textContent: String(s),
-      'aria-pressed': d && Number(d.potentialGemSlots) === s ? 'true' : 'false',
+      'aria-pressed': sockets?.count === s ? 'true' : 'false',
       disabled: blocked,
       dataset: { sfx: 'tap' },
       onClick: () => {
         if (!state.draft) return;
-        state.draft.potentialGemSlots = s;
-        if (state.strictMode && state.draft.fusionLinks * 2 > s) {
-          state.draft.fusionLinks = Math.floor(s / 2);
-        }
+        setSocketCount(state.draft, s, sockets);
         renderAll();
       },
     }));
   }
 
-  // Fusion Link Buttons
+  renderFusionLinks(d, sockets);
+  renderFacetList();
+}
+
+function renderFusionLinks(d, sockets) {
   const flWrap = $('fusionLinkBtns');
   clearEl(flWrap);
-  const canFuse = d && Number(d.rarity) === 0 && !prof?.isOffhand && prof?.canUsePotential !== false;
+  if (sockets?.unique && sockets.max) {
+    const occupied = (d.gems?.length ?? 0) > 2;
+    flWrap.appendChild(el('button', {
+      type: 'button',
+      className: 'seg-btn',
+      textContent: t('2 孔 + 1 融合', '2 sockets + 1 link'),
+      'aria-pressed': sockets.count === 2 ? 'true' : 'false',
+      disabled: occupied,
+      title: occupied ? t('请先卸下多余的宝石', 'Remove excess gems first') : '',
+      dataset: { sfx: 'tap', links: '1' },
+      onClick: () => {
+        setSocketCount(d, 2, sockets);
+        renderAll();
+      },
+    }));
+    return;
+  }
   for (let l = 0; l <= 2; l++) {
-    const blocked = !d || (state.strictMode && l > 0 && (!canFuse || Number(d.potentialGemSlots) < l * 2));
+    const blocked = !d || (l > 0 && (!sockets.canAddFusionLinks || (state.strictMode && sockets.count < l * 2)));
     flWrap.appendChild(el('button', {
       type: 'button',
       className: 'seg-btn',
@@ -1869,13 +1938,11 @@ function renderBaseTab() {
       onClick: () => {
         if (!state.draft) return;
         state.draft.fusionLinks = l;
-        if (l * 2 > state.draft.potentialGemSlots) state.draft.potentialGemSlots = l * 2;
+        if (l * 2 > sockets.count) setSocketCount(state.draft, l * 2, sockets);
         renderAll();
       },
     }));
   }
-
-  renderFacetList();
 }
 
 function renderFacetList() {
@@ -2178,7 +2245,9 @@ function renderGemPicker() {
   const cnt = $('gemPickerCount');
   if (!box) return;
 
-  const maxSockets = state.draft ? Math.max(1, Number(state.draft.potentialGemSlots || 0)) : 4;
+  const sockets = state.draft && socketSettings(state.draft);
+  const maxSockets = sockets?.max ? Math.max(1, sockets.count, state.draft.gems?.length ?? 0) : 0;
+  state.gemSocketTarget = clamp(state.gemSocketTarget, 0, Math.max(0, maxSockets - 1));
   if (selBar) {
     clearEl(selBar);
     for (let i = 0; i < maxSockets; i++) {
@@ -2210,7 +2279,10 @@ function renderGemPicker() {
   }
 
   clearEl(box);
-  if (!state.draft) return;
+  if (!maxSockets) {
+    if (cnt) cnt.textContent = '0';
+    return;
+  }
 
   let items = [];
   if (state.engine && typeof state.engine.getEligibleGems === 'function') {
@@ -2283,8 +2355,8 @@ function renderGemPicker() {
           } else {
             state.draft.gems.push(entry);
           }
-          if (state.draft.potentialGemSlots < state.draft.gems.length) {
-            state.draft.potentialGemSlots = Math.min(4, state.draft.gems.length);
+          if (sockets.count < state.draft.gems.length) {
+            setSocketCount(state.draft, state.draft.gems.length, sockets);
           }
           renderAll();
         },
@@ -2324,6 +2396,10 @@ function renderPresetsList() {
           onClick: () => {
             if (p.draft) {
               state.draft = cloneDraft(p.draft);
+              const sockets = socketSettings(state.draft);
+              // v0.4.0 presets saved the selected total in the potential field.
+              const oldTotal = sockets.unique && state.draft.potentialGemSlots;
+              setSocketCount(state.draft, oldTotal || sockets.count, sockets);
               state.mode = state.draft.mode === 'edit' && state.draft.itemRef ? 'edit' : 'new';
               setLeftMode(state.mode);
               renderAll();
@@ -2406,6 +2482,7 @@ async function applyForgeChanges() {
   renderActionBar();
   try {
     const d = state.draft;
+    const sockets = socketSettings(d);
     const hasValidFacet = Boolean(d.facet && d.facet.guid && String(d.facet.guid) !== '0');
     const payload = {
       mode: state.mode === 'edit' ? 'edit' : 'grant_and_forge',
@@ -2416,10 +2493,9 @@ async function applyForgeChanges() {
       level: Number(d.level),
       rarity: Number(d.rarity),
       repairDurability: Boolean(d.repairDurability),
-      potentialGemSlots: Number(d.potentialGemSlots),
-      fusionLinks: Number(d.fusionLinks),
-      storedPotential: Number(d.storedPotential),
-      extraGemSlots: Number(d.extraGemSlots || 0),
+      ...(sockets.unique
+        ? (sockets.max ? { extraGemSlots: sockets.count - 1 } : {})
+        : { potentialGemSlots: sockets.count, fusionLinks: Number(d.fusionLinks), storedPotential: Number(d.storedPotential) }),
       hasFacet: hasValidFacet,
       affixes: (d.affixes || []).map((a) => ({
         guid: String(a.guid),
@@ -2438,6 +2514,20 @@ async function applyForgeChanges() {
         unlocked: Boolean(r.unlocked),
       })),
     };
+    const live = sockets.unique && liveDraftItem(d);
+    if (live) {
+      // Do not clear or rewrite unrelated components when only the socket count changed.
+      const current = normalizeDraftFromBagItem(live);
+      for (const field of ['affixes', 'gems', 'runes']) {
+        if (JSON.stringify(current[field]) === JSON.stringify(d[field])) delete payload[field];
+      }
+    } else if (sockets.unique && payload.mode === 'grant_and_forge') {
+      // The game creates these fields. Blank editor defaults must not erase them.
+      if (!payload.affixes.length) delete payload.affixes;
+      if (!payload.gems.length) delete payload.gems;
+      payload.runes = payload.runes.filter(r => r.runeGuid !== '0');
+      if (!payload.runes.length) delete payload.runes;
+    }
     if (hasValidFacet) {
       payload.facet = {
         guid: String(d.facet.guid),
@@ -2449,8 +2539,8 @@ async function applyForgeChanges() {
     playSfx('success');
     showToast(
       state.mode === 'edit'
-        ? t('已成功将改造写入装备！', 'Gear updated successfully!')
-        : t('已成功锻造并刷入背包！', 'Forged item granted to bag!'),
+        ? t('改造已排队，请在背包中确认结果', 'Gear edit queued. Check your inventory.')
+        : t('锻造已排队，请在背包中确认结果', 'Forge request queued. Check your inventory.'),
       'ok'
     );
   } catch (err) {
@@ -2723,7 +2813,7 @@ function bindEvents() {
       showToast(
         count > 0
           ? t(`已自动修正 ${count} 项不兼容配置`, `Auto-normalized ${count} rule item(s)`)
-          : t('当前已符合原版规则', 'Already vanilla-compliant'),
+          : t('当前已符合工坊规则', 'Already passes forge checks'),
         'ok'
       );
       renderAll();

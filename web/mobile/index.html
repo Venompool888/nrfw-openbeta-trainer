@@ -379,7 +379,17 @@
       </section>
 
       <!-- ==================== TAB 2: FINLEY & WORLD ==================== -->
-      <section class="tab-panel" id="panel-finley" aria-label="Finley and World">
+      <section class="tab-panel" id="panel-finley" aria-label="World and Navigation">
+        <div class="segmented-switch world-sub-switch" role="group" aria-label="World and shortcuts switcher">
+          <button type="button" class="seg-btn is-active" aria-pressed="true" data-world-sub="finley" id="btn-world-sub-finley">
+            <span class="sub-live-dot" id="dot-world-sub-finley" hidden aria-hidden="true"></span>
+            <span class="sub-btn-lbl" id="lbl-world-sub-finley">芬利与世界</span>
+          </button>
+          <button type="button" class="seg-btn" aria-pressed="false" data-world-sub="shortcuts" id="btn-world-sub-shortcuts">
+            <span class="sub-btn-lbl" id="lbl-world-sub-shortcuts">附近捷径</span>
+            <span class="sub-count-pill" id="cnt-world-sub-shortcuts" hidden>0</span>
+          </button>
+        </div>
         <!-- Hero Finley Live Card -->
         <article class="m3-card finley-hero-card">
           <div class="finley-hero-top">
@@ -426,13 +436,13 @@
             </button>
           </div>
 
-          <!-- Expandable Barter Offers Carousel -->
+          <!-- Expandable Barter Offers Carousel (collapsed by default so map stays above the fold) -->
           <div class="finley-offers-wrap">
             <div class="finley-offers-head">
               <span class="finley-offers-title" id="lbl-finley-offers">易物与库存商品</span>
-              <button type="button" class="telemetry-expand-btn" id="btn-finley-offers-toggle" aria-expanded="true">收起 ▴</button>
+              <button type="button" class="telemetry-expand-btn" id="btn-finley-offers-toggle" aria-expanded="false">展开 ▾</button>
             </div>
-            <div class="finley-offers-scroller" id="finley-offers-scroller">
+            <div class="finley-offers-scroller" id="finley-offers-scroller" hidden>
               <div class="finley-offers-track" id="finley-offers-track"></div>
             </div>
           </div>
@@ -674,51 +684,70 @@
       </section>
 
       <!-- ==================== TAB 4: SHORTCUTS & 2D RADAR ==================== -->
-      <section class="tab-panel" id="panel-shortcuts" aria-label="Minimap">
+      <section class="tab-panel" id="panel-shortcuts" aria-label="Nearby Shortcuts">
+        <div class="segmented-switch world-sub-switch" role="group" aria-label="World and shortcuts switcher">
+          <button type="button" class="seg-btn" aria-pressed="false" data-world-sub="finley" id="btn-world-sub-finley-sc">
+            <span class="sub-live-dot" id="dot-world-sub-finley-sc" hidden aria-hidden="true"></span>
+            <span class="sub-btn-lbl" id="lbl-world-sub-finley-sc">芬利与世界</span>
+          </button>
+          <button type="button" class="seg-btn is-active" aria-pressed="true" data-world-sub="shortcuts" id="btn-world-sub-shortcuts-sc">
+            <span class="sub-btn-lbl" id="lbl-world-sub-shortcuts-sc">附近捷径</span>
+            <span class="sub-count-pill" id="cnt-world-sub-shortcuts-sc" hidden>0</span>
+          </button>
+        </div>
         <article class="m3-card radar-hero-card">
-          <div class="card-head">
-            <h2 class="card-title" id="title-radar">小地图</h2>
-            <span class="meta-badge" id="badge-shortcut-bridge">未就绪</span>
-          </div>
           <div class="hero-pos-row">
             <div class="hero-pos-main">
-              <div class="hero-zone" id="radar-hero-zone">--</div>
+              <div class="hero-zone-line">
+                <span class="hero-zone" id="radar-hero-zone">--</span>
+                <span class="meta-badge" id="badge-shortcut-bridge">未就绪</span>
+              </div>
               <div class="hero-coords" id="radar-hero-coords">X: -- · Y: -- · Z: --</div>
             </div>
-            <button type="button" class="m3-btn-tonal-gold" id="btn-trigger-nearest">开启最近未开</button>
+            <button type="button" class="m3-btn-tonal-gold radar-nearest-btn" id="btn-trigger-nearest" disabled>开启最近</button>
           </div>
           <p class="sc-readonly-note" id="sc-readonly-note" role="status" hidden></p>
-          <div class="segmented-switch map-modes" role="group" aria-label="Minimap modes">
+          <div class="card-head" hidden>
+            <h2 class="card-title" id="title-radar">小地图</h2>
+          </div>
+          <div class="segmented-switch map-modes" role="group" aria-label="Minimap modes" hidden>
             <button type="button" class="seg-btn is-active" aria-pressed="true" id="btn-sc-mode-radar">捷径</button>
-            <button type="button" class="seg-btn" aria-pressed="false" id="btn-sc-mode-finley">芬利查找</button>
+            <button type="button" class="seg-btn" aria-pressed="false" id="btn-sc-mode-finley" hidden>芬利查找</button>
             <button type="button" class="seg-btn" aria-pressed="false" id="btn-sc-mode-list">捷径列表</button>
           </div>
         </article>
 
         <!-- 2D Live Canvas Radar Compass View -->
         <article class="m3-card radar-compass-card" id="radar-compass-card">
+          <div class="radar-range-row">
+            <div class="radar-range-pills" id="radar-range-pills" role="group" aria-label="Radar range">
+              <button type="button" class="range-pill" data-radar-range="5">5m</button>
+              <button type="button" class="range-pill" data-radar-range="20">20m</button>
+              <button type="button" class="range-pill is-selected" data-radar-range="50">50m</button>
+              <button type="button" class="range-pill" data-radar-range="100">100m</button>
+            </div>
+            <button type="button" class="radar-map-toggle is-selected" id="btn-radar-map-toggle" aria-pressed="true">
+              <span class="radar-map-dot" aria-hidden="true"></span>
+              <span id="lbl-radar-map-toggle">显示地图</span>
+            </button>
+            <button type="button" class="radar-map-toggle is-selected" id="btn-map-markers" aria-pressed="true" hidden>
+              <span class="radar-map-dot" aria-hidden="true"></span>
+              <span id="lbl-map-markers">显示捷径</span>
+            </button>
+            <span class="radar-range-lbl" id="lbl-radar-range" hidden>量程</span>
+          </div>
           <div class="radar-canvas-shell">
-            <canvas class="radar-canvas" id="radar-compass-canvas" aria-label="Minimap"></canvas>
+            <canvas class="radar-canvas" id="radar-compass-canvas" aria-label="Shortcut Radar"></canvas>
             <span class="radar-cardinal n">N</span>
             <span class="radar-cardinal s">S</span>
             <span class="radar-cardinal e">E</span>
             <span class="radar-cardinal w">W</span>
           </div>
-          <div class="radar-range-row">
-            <button type="button" class="radar-map-toggle is-selected" id="btn-radar-map-toggle" aria-pressed="true">
-              <span class="radar-map-dot" aria-hidden="true"></span>
-              <span id="lbl-radar-map-toggle">显示地图</span>
-            </button>
-            <button type="button" class="radar-map-toggle is-selected" id="btn-map-markers" aria-pressed="true">
-              <span class="radar-map-dot" aria-hidden="true"></span>
-              <span id="lbl-map-markers">显示捷径</span>
-            </button>
-            <span class="radar-range-lbl" id="lbl-radar-range" hidden>量程</span>
-            <div class="radar-range-pills" id="radar-range-pills">
-              <button type="button" class="range-pill" data-radar-range="25">25m</button>
-              <button type="button" class="range-pill is-selected" data-radar-range="60">60m</button>
-              <button type="button" class="range-pill" data-radar-range="120">120m</button>
-            </div>
+          <div class="radar-legend" id="radar-legend" aria-hidden="true">
+            <span class="lg-item"><i class="lg-mark is-closed"></i><span id="lbl-lg-closed">未开</span></span>
+            <span class="lg-item"><i class="lg-mark is-open"></i><span id="lbl-lg-open">已开</span></span>
+            <span class="lg-item"><i class="lg-mark is-reuse"></i><span id="lbl-lg-reuse">可重复</span></span>
+            <span class="lg-item"><i class="lg-mark is-lock"></i><span id="lbl-lg-lock">锁定</span></span>
           </div>
           <div class="finder" id="finder" hidden>
             <div class="finder-summary">
@@ -733,15 +762,21 @@
             <div id="finder-spots"></div>
           </div>
           <div class="radar-target-card" id="radar-target-card">
-            <p class="radar-target-empty" id="radar-target-empty">点击罗盘上的亮点查看并触发机关</p>
+            <p class="radar-target-empty" id="radar-target-empty">轻点雷达亮点或下方卡片以选中并操控机关</p>
             <div class="radar-target-body" id="radar-target-body" hidden>
-              <div class="radar-target-info">
-                <div class="radar-target-title" id="radar-target-title">--</div>
-                <div class="radar-target-sub" id="radar-target-sub">--</div>
+              <div class="radar-target-head">
+                <div class="radar-target-info">
+                  <div class="radar-target-title-line">
+                    <span class="radar-target-title" id="radar-target-title">--</span>
+                    <span class="sc-state-pill" id="radar-target-status">--</span>
+                  </div>
+                  <div class="radar-target-sub" id="radar-target-sub">--</div>
+                </div>
+                <button type="button" class="radar-target-clear" id="btn-radar-target-clear" aria-label="Clear selection">✕</button>
               </div>
               <div class="radar-target-actions">
                 <button type="button" class="m3-btn-tonal-gold grow" id="btn-radar-target-open">开启</button>
-                <button type="button" class="m3-btn-outlined" id="btn-radar-target-close">关闭</button>
+                <button type="button" class="m3-btn-outlined grow" id="btn-radar-target-close">关闭</button>
               </div>
             </div>
           </div>
@@ -765,7 +800,7 @@
           </button>
         </div>
 
-        <div class="shortcut-list" id="shortcut-list" hidden></div>
+        <div class="shortcut-list" id="shortcut-list"></div>
         <p class="empty-state" id="sc-empty" hidden>附近没有符合条件的捷径</p>
       </section>
 
@@ -920,7 +955,7 @@
           <img class="nav-icon" id="nav-icon-finley" alt="" aria-hidden="true">
           <span class="nav-dot-live" id="nav-dot-finley" hidden aria-hidden="true"></span>
         </span>
-        <span class="nav-label" id="nav-lbl-finley">芬利</span>
+        <span class="nav-label" id="nav-lbl-finley">世界</span>
       </button>
       <button type="button" class="nav-dest" data-tab="inventory">
         <span class="nav-indicator">
@@ -928,7 +963,7 @@
         </span>
         <span class="nav-label" id="nav-lbl-inventory">物品</span>
       </button>
-      <button type="button" class="nav-dest" data-tab="shortcuts">
+      <button type="button" class="nav-dest" data-tab="shortcuts" hidden>
         <span class="nav-indicator">
           <img class="nav-icon" id="nav-icon-shortcuts" alt="" aria-hidden="true">
         </span>

@@ -104,6 +104,9 @@ assert.ok(!sent.some(([url]) => url === '/api/finley/restock'));
 document.querySelector('[data-tab="core"]').click();
 api._handleSnapshot(coop);
 const modeLabel = () => document.getElementById(mobile ? 'status-text' : 'connLabel').textContent;
+const scope = mobile ? document.getElementById('hint-toggles') : document.querySelector('[data-i18n="secToggles"]');
+assert.match(scope.textContent, /F1–F6/);
+assert.match(document.getElementById(mobile ? 'hint-qol' : 'soloRealmBadge').textContent, /F7.*(单人|solo)/i);
 assert.match(modeLabel(), /实验性联机|Experimental co-op/i);
 assert.match(modeLabel(), /P2/);
 assert.deepEqual(labels().slice(0, 6), originals.slice(0, 6));
@@ -191,7 +194,8 @@ save.click();
 assert.equal(sent.length, before);
 // The new directional controls and the crank's bridge-independent path
 // must all honour the realm scope, while leaving radar rows visible.
-document.querySelector('[data-tab="shortcuts"]').click();
+document.querySelector('[data-tab="finley"]').click();
+document.getElementById(mobile ? 'btn-world-sub-shortcuts' : 'btnWorldModeShortcuts').click();
 const crank = { worldId: 74, instanceGuid: -58, entityIndex: 6, entityVersion: -21,
   kind: 10, isCore: true, isOpen: false, canOpen: true, canClose: true, isReusable: true,
   isDisabled: false, distance: 5, dx: 3, dy: 0, dz: 4, descZh: '转轮', descEn: 'Crank' };
@@ -265,6 +269,23 @@ for (const control of [qolButton(), noon, rain, id('btn-finley-restock', 'btnFin
 }
 await flush();
 document.querySelector(mobile ? '[data-tab="inventory"]' : '[data-tab="items"]').click();
+
+// Regular inventory controls use the same single extra socket for Unique 2+1.
+const blade = { ...stack, itemGuid: '3220022798894100568', rarity: 3, count: 1,
+  hasStats: true, extraGemSlots: 0, fusionLinks: 0 };
+api.itemsByGuid.set(blade.itemGuid, { guid: blade.itemGuid, cat: 0, icon: -1,
+  nameZh: '午夜来客', nameEn: 'Midnight Blade', isUnique: true });
+api._handleSnapshot({ ...world, bagRevision: 79, bagItems: [blade] });
+pick();
+const extraSocket = id('input-pot-extra', 'selectPotSockets');
+assert.match(id('insp-pot-note', 'inspectorCapNote').textContent, /2.*\+ 1/);
+extraSocket.value = '1';
+extraSocket.dispatchEvent(new w.Event('change', { bubbles: true }));
+if (!mobile) assert.equal(document.getElementById('selectFusionLinks').value, '1');
+clickPost(id('btn-insp-save-pot', 'btnPotentialApply'), '/api/inventory/edit-stats',
+  { refIndex: 5, refVersion: 1, expectedGuid: blade.itemGuid, setExtraGemSlots: true, extraGemSlots: 1 });
+await flush();
+if (mobile) document.getElementById('btn-close-sheet-item').click();
 
 // A preset must not silently retarget a replacement item or the next world.
 const equipment = { ...stack, rarity: 0, potentialGemSlots: 0, hasStats: true };

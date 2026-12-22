@@ -117,22 +117,84 @@ public:
         return best;
     }
 
+    enum class PopoverClickResult : uint8_t {
+        None = 0,
+        Open = 1,
+        Close = 2
+    };
+
+    bool IsPointerInteractive() const noexcept {
+        return hoveredBlip_ >= 0 || hoverMapToggle_ || hoverPopoverAction_;
+    }
+
     bool OnMouseMove(int mx, int my) noexcept {
         pointer_ = {mx, my};
         const bool wasOverToggle = hoverMapToggle_;
-        hoverMapToggle_ = PtInRect(&mapToggleRc_, pointer_);
+        const bool wasOverAction = hoverPopoverAction_;
+        const int wasHover = hoveredBlip_;
+        hoverMapToggle_ = PtInRect(&mapToggleRc_, pointer_) != FALSE;
+
         const int nextHover = HitTest(mx, my);
-        if (nextHover != hoveredBlip_ || wasOverToggle != hoverMapToggle_) {
+        if (nextHover >= 0) {
             hoveredBlip_ = nextHover;
-            return true;
+            hoverPopoverAction_ = false;
+            return (hoveredBlip_ != wasHover) || (wasOverToggle != hoverMapToggle_) || (wasOverAction != hoverPopoverAction_);
         }
-        return false;
+
+        // Keep popover alive when pointer moves from the active blip into its card
+        if (wasHover >= 0 && static_cast<size_t>(wasHover) < blips_.size() &&
+            popoverCardRc_.right > popoverCardRc_.left) {
+            const auto& b = blips_[static_cast<size_t>(wasHover)];
+            RECT keepCard = popoverCardRc_;
+            InflateRect(&keepCard, 4, 4);
+            RECT bridgeRc{
+                std::min<LONG>(keepCard.left, b.cx - b.hitR),
+                std::min<LONG>(keepCard.top, b.cy - b.hitR),
+                std::max<LONG>(keepCard.right, b.cx + b.hitR),
+                std::max<LONG>(keepCard.bottom, b.cy + b.hitR)
+            };
+            if (PtInRect(&keepCard, pointer_) || (b.hitR > 0 && PtInRect(&bridgeRc, pointer_) &&
+                (std::abs(mx - b.cx) <= b.hitR + 18 || std::abs(my - b.cy) <= b.hitR + 18))) {
+                hoverPopoverAction_ = (popoverActionRc_.right > popoverActionRc_.left) &&
+                                      (PtInRect(&popoverActionRc_, pointer_) != FALSE);
+                return (wasOverToggle != hoverMapToggle_) || (wasOverAction != hoverPopoverAction_);
+            }
+        }
+
+        hoveredBlip_ = -1;
+        hoverPopoverAction_ = false;
+        popoverCardRc_ = {};
+        popoverActionRc_ = {};
+        return (hoveredBlip_ != wasHover) || (wasOverToggle != hoverMapToggle_) || (wasOverAction != hoverPopoverAction_);
     }
 
     void ClearHover() noexcept {
         pointer_ = {-1, -1};
         hoveredBlip_ = -1;
         hoverMapToggle_ = false;
+        hoverPopoverAction_ = false;
+        popoverCardRc_ = {};
+        popoverActionRc_ = {};
+    }
+
+    PopoverClickResult OnPopoverActionClick(int mx, int my,
+                                            const nrfw::LiveSnapshot& snap,
+                                            const std::vector<size_t>& filteredRows,
+                                            int& outFilteredRow) const noexcept {
+        outFilteredRow = -1;
+        if (popoverActionRc_.right <= popoverActionRc_.left) return PopoverClickResult::None;
+        if (!PtInRect(&popoverActionRc_, {mx, my})) return PopoverClickResult::None;
+        if (!snap.shortcuts || !snap.realmWriteAllowed) return PopoverClickResult::None;
+        if (popoverBlipRow_ >= filteredRows.size()) return PopoverClickResult::None;
+        const size_t row = filteredRows[popoverBlipRow_];
+        if (row >= snap.shortcuts->size()) return PopoverClickResult::None;
+        const auto& sc = (*snap.shortcuts)[row];
+        if (sc.worldId != popoverWorldId_ || sc.instanceGuid != popoverGuid_ ||
+            sc.entityIndex != popoverEntityIndex_ || sc.entityVersion != popoverEntityVersion_) {
+            return PopoverClickResult::None;
+        }
+        outFilteredRow = static_cast<int>(popoverBlipRow_);
+        return popoverIsCloseAction_ ? PopoverClickResult::Close : PopoverClickResult::Open;
     }
 
     bool OnMapToggle(int mx, int my) noexcept {
@@ -203,6 +265,20 @@ public:
         return route;
     }
 
+    static void FormatRingMeters(float meters, wchar_t* buf, size_t n) noexcept {
+        if (!buf || n == 0) return;
+        if (meters < 10.0f) {
+            const float rounded = std::round(meters * 10.0f) / 10.0f;
+            if (std::fabs(rounded - std::round(rounded)) < 0.05f) {
+                std::swprintf(buf, n, L"%.0fm", static_cast<double>(rounded));
+            } else {
+                std::swprintf(buf, n, L"%.1fm", static_cast<double>(rounded));
+            }
+        } else {
+            std::swprintf(buf, n, L"%.0fm", static_cast<double>(meters));
+        }
+    }
+
     void Paint(HDC hdc,
                const nrfw::LiveSnapshot& snap,
                const std::vector<size_t>& filteredRows,
@@ -214,12 +290,16 @@ public:
                const theme::FontSet& fonts,
                AssetLoader& assets,
                bool showShortcuts = true,
-               const FinleyRoute* find = nullptr) {
+               const FinleyRoute* find = nullptr,
+               int rightHeaderReservePx = 0) {
         using namespace theme;
         auto S = [dpi](int px) { return Scale(px, dpi); };
 
+        const RECT prevPopoverCardRc = popoverCardRc_;
         blips_.clear();
         mapToggleRc_ = {};
+        popoverCardRc_ = {};
+        popoverActionRc_ = {};
         UpdatePose(snap, animSeconds);
         const RECT& rc = bounds_;
         const int w = rc.right - rc.left;
@@ -261,10 +341,12 @@ public:
             ? assets.GetSprite(nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::MapIsolaSacra), true) : nullptr;
         // The map replaces only the inside of the cached dial. Restore the original
         // range rings and crosshairs on leaving the surface or hiding the layer.
-        if ((!terrain && mapCached_) || staticBgFinley_ != bool(find) || staticBgMarkers_ != showShortcuts)
+        if ((!terrain && mapCached_) || staticBgFinley_ != bool(find) || staticBgMarkers_ != showShortcuts ||
+            staticBgRightReserve_ != rightHeaderReservePx)
             staticBgKeyValid_ = false;
         staticBgFinley_ = bool(find);
         staticBgMarkers_ = showShortcuts;
+        staticBgRightReserve_ = rightHeaderReservePx;
         bool mapped = false;
         const int maxRadInt = static_cast<int>(std::lround(maxRad));
         const bool assetsReady = assets.IsLoaded();
@@ -280,15 +362,30 @@ public:
         } else {
             DrawRoundRect(hdc, rc, S(10), kBgCard, CLR_INVALID, 0);
         }
-        mapToggleRc_ = {rc.right - S(78), hdrY - S(2), rc.right - S(12), hdrY + S(20)};
+        const int rightEdge = rc.right - S(12) - rightHeaderReservePx;
+        mapToggleRc_ = {rightEdge - S(66), hdrY - S(2), rightEdge, hdrY + S(20)};
         DrawRoundRect(hdc, mapToggleRc_, S(5), showMap_ ? kAccentGoldDim : (hoverMapToggle_ ? kBtnHover : kBgInput),
                       hoverMapToggle_ ? kAccentGoldHover : (showMap_ ? kBorderGold : kBorderHover), 1);
         DrawCircle(hdc, mapToggleRc_.left + S(10), hdrY + S(9), S(3), showMap_ ? kAccentGold : kTextMuted);
         DrawTextStyled(hdc, isEn ? L"Map" : L"显示地图",
                        {mapToggleRc_.left + S(14), mapToggleRc_.top, mapToggleRc_.right - S(3), mapToggleRc_.bottom},
                        fonts.smallBold, showMap_ ? kAccentGoldHover : kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        if (mapped && (!find || maxRad <= 120.0f)) {
-            DrawMapPins(hdc, snap, assets, cx, cy, dialR, pxPerMeter, dpi);
+        if (mapped) {
+            // Re-draw crisp distance scale labels (5m/20m/50m/100m) over the terrain map
+            const float ringFracs[3] = { 0.333f, 0.666f, 1.0f };
+            for (int i = 0; i < 3; ++i) {
+                const float rr = static_cast<float>(dialR) * ringFracs[i];
+                wchar_t rLbl[24]{};
+                FormatRingMeters(maxRad * ringFracs[i], rLbl, 24);
+                const int ly = (i < 2) ? (cy - static_cast<int>(rr) + S(2)) : (cy - dialR + S(6));
+                RECT rLblRc = { cx + S(4), ly, cx + S(46), ly + S(14) };
+                DrawRoundRect(hdc, { rLblRc.left - S(2), rLblRc.top, rLblRc.right - S(10), rLblRc.bottom },
+                              S(3), RGB(0x12, 0x10, 0x0E), CLR_INVALID, 0);
+                DrawTextStyled(hdc, rLbl, rLblRc, fonts.smallBold, kAccentGoldHover, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
+            if (!find || maxRad <= 120.0f) {
+                DrawMapPins(hdc, snap, assets, cx, cy, dialR, pxPerMeter, dpi);
+            }
         } else if (showMap_ && pose_.valid && !onSurface) {
             const int y = cy + dialR / 2;
             DrawPillBadge(hdc, {cx - S(46), y - S(9), cx + S(46), y + S(9)},
@@ -344,7 +441,31 @@ public:
                 blips_.push_back(std::move(hit));
             }
 
-            hoveredBlip_ = HitTest(pointer_.x, pointer_.y);
+            // Keep hovered blip only if pointer is on a blip OR inside the previous popover card
+            int matchedHover = HitTest(pointer_.x, pointer_.y);
+            if (matchedHover >= 0) {
+                hoveredBlip_ = matchedHover;
+                const auto& hb = blips_[static_cast<size_t>(hoveredBlip_)];
+                popoverWorldId_ = hb.worldId;
+                popoverGuid_ = hb.instanceGuid;
+                popoverEntityIndex_ = hb.entityIndex;
+                popoverEntityVersion_ = hb.entityVersion;
+            } else if (hoveredBlip_ >= 0 && prevPopoverCardRc.right > prevPopoverCardRc.left &&
+                       PtInRect(&prevPopoverCardRc, pointer_)) {
+                int kept = -1;
+                for (size_t i = 0; i < blips_.size(); ++i) {
+                    const auto& b = blips_[i];
+                    if (b.worldId == popoverWorldId_ && b.instanceGuid == popoverGuid_ &&
+                        b.entityIndex == popoverEntityIndex_ && b.entityVersion == popoverEntityVersion_) {
+                        kept = static_cast<int>(i);
+                        break;
+                    }
+                }
+                hoveredBlip_ = kept;
+            } else {
+                hoveredBlip_ = -1;
+                hoverPopoverAction_ = false;
+            }
             // Draw unselected blips first, then hovered/selected on top
             auto drawOneBlip = [&](const BlipHit& b, bool isHovered) {
                 COLORREF col = kAccentGold; // Closed
@@ -435,28 +556,104 @@ public:
             DrawCircle(hdc, cx, cy, S(5), RGB(248, 216, 78), kBgWindow);
         }
 
-        // Floating Hover Tooltip
-        if (hoveredBlip_ >= 0 && static_cast<size_t>(hoveredBlip_) < blips_.size()) {
+        // Interactive Hover Popover Card (Name, Status, Distance/Bearing/Height & Open/Toggle/Close)
+        if (!find && hoveredBlip_ >= 0 && static_cast<size_t>(hoveredBlip_) < blips_.size()) {
             const auto& b = blips_[static_cast<size_t>(hoveredBlip_)];
+            popoverBlipRow_ = b.filteredRow;
+            popoverWorldId_ = b.worldId;
+            popoverGuid_ = b.instanceGuid;
+            popoverEntityIndex_ = b.entityIndex;
+            popoverEntityVersion_ = b.entityVersion;
+
+            const wchar_t* statusTxt = b.isDisabled
+                ? (isEn ? L"Locked" : L"已锁定")
+                : (b.isOpen && b.isReusable)
+                    ? (isEn ? L"Open · Reuse" : L"可重复 · 已开")
+                    : b.isOpen
+                        ? (isEn ? L"Open" : L"已开启")
+                        : b.isReusable
+                            ? (isEn ? L"Closed · Reuse" : L"可重复 · 未开")
+                            : (isEn ? L"Closed" : L"未开启");
+            COLORREF statusFg = b.isDisabled ? kTextMutedLift
+                              : (b.isReusable ? kAccentCyan
+                              : (b.isOpen ? kAccentSage : kAccentGoldHover));
+            COLORREF statusBg = b.isDisabled ? RGB(0x22, 0x20, 0x1D)
+                              : (b.isReusable ? RGB(0x16, 0x28, 0x26)
+                              : (b.isOpen ? RGB(0x18, 0x28, 0x1D) : RGB(0x2C, 0x23, 0x16)));
+
+            std::wstring subLine = b.zone.empty() ? std::wstring() : (b.zone + L" · ");
             wchar_t subBuf[128]{};
             std::swprintf(subBuf, 128, L"%.1fm %ls · %ls",
                           static_cast<double>(b.distance),
                           i18n::CompassDirection(b.dx, b.dz, isEn),
                           i18n::FormatHeightDelta(b.dy, isEn).c_str());
+            subLine += subBuf;
 
-            const int tipW = std::min(w - S(20), S(200));
-            const int tipH = S(42);
-            int tx = b.cx + S(12);
-            int ty = b.cy - tipH / 2;
-            if (tx + tipW > rc.right - S(8)) tx = b.cx - tipW - S(12);
-            tx = std::clamp<int>(tx, rc.left + S(8), rc.right - tipW - S(8));
-            ty = std::clamp<int>(ty, rc.top + S(26), rc.bottom - tipH - S(8));
+            const int tipW = std::min(w - S(20), S(210));
+            const int tipH = S(82);
+            const int minX = rc.left + S(8);
+            const int maxX = rc.right - tipW - S(8);
+            const int minY = rc.top + S(32);
+            const int maxY = rc.bottom - tipH - S(8);
+            int tx = 0;
+            int ty = 0;
+            if (b.cx + S(14) + tipW <= rc.right - S(8)) {
+                tx = b.cx + S(14);
+                ty = std::clamp<int>(b.cy - tipH / 2, minY, maxY);
+            } else if (b.cx - S(14) - tipW >= rc.left + S(8)) {
+                tx = b.cx - tipW - S(14);
+                ty = std::clamp<int>(b.cy - tipH / 2, minY, maxY);
+            } else {
+                tx = std::clamp<int>(b.cx - tipW / 2, minX, maxX);
+                if (b.cy - S(14) - tipH >= minY) {
+                    ty = b.cy - S(14) - tipH;
+                } else {
+                    ty = std::clamp<int>(b.cy + S(14), minY, maxY);
+                }
+            }
             RECT tipRc = { tx, ty, tx + tipW, ty + tipH };
-            DrawRoundRect(hdc, tipRc, S(6), kBgPopover, kBorderGold, 1);
-            DrawTextStyled(hdc, b.label.c_str(), { tx + S(8), ty + S(4), tipRc.right - S(6), ty + S(22) },
+            popoverCardRc_ = tipRc;
+
+            DrawRoundRect(hdc, tipRc, S(7), kBgPopover, kBorderGold, 1);
+
+            const int badgeW = S(78);
+            RECT badgeRc = { tipRc.right - S(8) - badgeW, ty + S(8), tipRc.right - S(8), ty + S(25) };
+            DrawRoundRect(hdc, badgeRc, S(4), statusBg, CLR_INVALID, 0);
+            DrawTextStyled(hdc, statusTxt, badgeRc, fonts.smallBold, statusFg,
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            DrawTextStyled(hdc, b.label.c_str(), { tx + S(10), ty + S(6), badgeRc.left - S(4), ty + S(26) },
                            fonts.smallBold, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            DrawTextStyled(hdc, subBuf, { tx + S(8), ty + S(21), tipRc.right - S(6), ty + S(38) },
-                           fonts.mono, kAccentGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextStyled(hdc, subLine.c_str(), { tx + S(10), ty + S(26), tipRc.right - S(8), ty + S(44) },
+                           fonts.small, kTextSecondary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            RECT actRc = { tx + S(10), ty + S(49), tipRc.right - S(10), ty + S(73) };
+            popoverActionRc_ = {};
+            popoverIsCloseAction_ = false;
+            if (b.isDisabled) {
+                DrawTextStyled(hdc, isEn ? L"Locked (key or prerequisite required)" : L"已锁定（需钥匙或条件）",
+                               actRc, fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            } else if (!snap.realmWriteAllowed) {
+                DrawRoundRect(hdc, actRc, S(5), kBgCard, kBorderSubtle, 1);
+                DrawTextStyled(hdc, isEn ? L"Read-only mode" : L"只读保护（联机/未授权）",
+                               actRc, fonts.small, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            } else if (!b.isOpen) {
+                popoverActionRc_ = actRc;
+                popoverIsCloseAction_ = false;
+                DrawRoundRect(hdc, actRc, S(5), hoverPopoverAction_ ? kAccentGoldHover : kBtnPrimaryBg, kBorderGold, 1);
+                DrawTextStyled(hdc, b.isReusable ? (isEn ? L"Open / Toggle" : L"开启 / 切换")
+                                                 : (isEn ? L"Open Shortcut" : L"开启捷径"),
+                               actRc, fonts.smallBold, kTextDark, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            } else if (b.isReusable) {
+                popoverActionRc_ = actRc;
+                popoverIsCloseAction_ = true;
+                DrawRoundRect(hdc, actRc, S(5), hoverPopoverAction_ ? kBtnHover : kAccentGoldDim, kBorderGold, 1);
+                DrawTextStyled(hdc, isEn ? L"Close / Toggle" : L"关闭 / 切换",
+                               actRc, fonts.smallBold, kAccentGoldHover, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            } else {
+                DrawTextStyled(hdc, isEn ? L"Already open (one-time shortcut)" : L"已开启（一次性捷径）",
+                               actRc, fonts.small, kAccentSage, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
         }
     }
 
@@ -562,7 +759,11 @@ private:
             const auto old = SelectObject(mapSrcDc_, map.hBitmap);
             ok = old && StretchBlt(dc, dx, dy, dw, dh, mapSrcDc_, x0, y0, x1 - x0, y1 - y0, SRCCOPY);
             if (old) SelectObject(mapSrcDc_, old);
-            theme::DrawAlphaRing(dc, cx, cy, radius * 0.5f, 1.0f, theme::kAccentGold, 70);
+            const float ringFracs[3] = { 0.333f, 0.666f, 1.0f };
+            for (int i = 0; i < 3; ++i) {
+                theme::DrawAlphaRing(dc, cx, cy, static_cast<float>(radius) * ringFracs[i],
+                                     (i == 2) ? 1.6f : 1.0f, theme::kAccentGold, (i == 2) ? 165 : 85);
+            }
         }
         if (saved) RestoreDC(dc, saved);
         mapLeft_ = left;
@@ -660,15 +861,16 @@ private:
 
         const int padX = S(12);
         const int hdrY = S(8);
-        RECT titleRc = { padX, hdrY, w - S(138), hdrY + S(18) };
+        const int rightReserve = staticBgRightReserve_;
+        RECT titleRc = { padX, hdrY, w - S(138) - rightReserve, hdrY + S(18) };
         DrawTextStyled(dc, staticBgFinley_ ? (isEn ? L"Find Finley" : L"芬利查找") :
-                       (isEn ? L"Minimap" : L"小地图"),
+                       (isEn ? L"Nearby Radar" : L"附近捷径雷达"),
                        titleRc, fonts.smallBold, kAccentGold,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         wchar_t radBuf[32]{};
         std::swprintf(radBuf, 32, L"%dm", maxRadInt);
-        RECT radRc = { w - S(138), hdrY, w - S(88), hdrY + S(18) };
+        RECT radRc = { w - S(138) - rightReserve, hdrY, w - S(88) - rightReserve, hdrY + S(18) };
         DrawTextStyled(dc, radBuf, radRc, fonts.monoBold, kTextMutedLift,
                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
@@ -687,19 +889,18 @@ private:
         DrawCircle(dc, cx, cy, dialR + S(2), RGB(0x0E, 0x0D, 0x0B), CLR_INVALID);
         DrawAlphaGlowDisc(dc, cx, cy, static_cast<float>(dialR), RGB(0x32, 0x28, 0x18), 48);
 
-        // Concentric distance rings with explicit meter units
+        // Concentric distance rings with explicit meter units (all 3 rings)
         const float ringFracs[3] = { 0.333f, 0.666f, 1.0f };
         for (int i = 0; i < 3; ++i) {
             const float rr = static_cast<float>(dialR) * ringFracs[i];
             DrawAlphaRing(dc, cx, cy, rr, (i == 2) ? 1.8f : 1.0f,
                           (i == 2) ? kBorderGold : RGB(0x52, 0x47, 0x37),
                           (i == 2) ? 195 : 95);
-            if (i < 2) {
-                wchar_t rLbl[24]{};
-                std::swprintf(rLbl, 24, L"%.0fm", static_cast<double>(static_cast<float>(maxRadInt) * ringFracs[i]));
-                RECT rLblRc = { cx + S(4), cy - static_cast<int>(rr) + S(2), cx + S(42), cy - static_cast<int>(rr) + S(15) };
-                DrawTextStyled(dc, rLbl, rLblRc, fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            }
+            wchar_t rLbl[24]{};
+            FormatRingMeters(static_cast<float>(maxRadInt) * ringFracs[i], rLbl, 24);
+            const int ly = (i < 2) ? (cy - static_cast<int>(rr) + S(2)) : (cy - dialR + S(6));
+            RECT rLblRc = { cx + S(4), ly, cx + S(44), ly + S(14) };
+            DrawTextStyled(dc, rLbl, rLblRc, fonts.small, kTextMutedLift, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         }
 
         // Crosshairs (stock DC_PEN, zero kernel pen alloc)
@@ -940,6 +1141,15 @@ private:
     int hoveredBlip_ = -1;
     POINT pointer_{-1, -1};
     RECT mapToggleRc_{};
+    RECT popoverCardRc_{};
+    RECT popoverActionRc_{};
+    size_t popoverBlipRow_ = 0;
+    uint64_t popoverWorldId_ = 0;
+    int32_t popoverGuid_ = 0;
+    int32_t popoverEntityIndex_ = -1;
+    int32_t popoverEntityVersion_ = 0;
+    bool popoverIsCloseAction_ = false;
+    bool hoverPopoverAction_ = false;
     bool showMap_ = true;
     bool hoverMapToggle_ = false;
     HDC mapSrcDc_ = nullptr;
@@ -956,6 +1166,7 @@ private:
     UINT staticBgDpi_ = 0;
     bool staticBgEn_ = false;
     bool staticBgFinley_ = false, staticBgMarkers_ = true;
+    int staticBgRightReserve_ = 0;
     int staticBgMaxRad_ = 0;
     bool staticBgAssetsReady_ = false;
     bool staticBgKeyValid_ = false;

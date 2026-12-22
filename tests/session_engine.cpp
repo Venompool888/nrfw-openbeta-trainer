@@ -997,6 +997,212 @@ struct EngineFixture {
         std::puts("PASS transient poll resampling, bounded failure, definite exit, rebound and strict write checks");
     }
 
+    void soloLoadingRecovery() {
+        Block globalsV, globalsP;
+        verified.frame.link(kOffFrameGlobals, globalsV);
+        predicted.frame.link(kOffFrameGlobals, globalsP);
+        auto checkFishing = [&](bool enabled) {
+            for (auto* g : {&globalsV, &globalsP}) {
+                assert(g->data[kOffGlobalsLosslessFishing] == uint8_t(enabled));
+                assert(g->data[kOffGlobalsRareOnlyFishing] == uint8_t(enabled));
+            }
+        };
+        auto enable = [&] {
+            const auto solo = tick();
+            assert(solo.realmWriteAllowed && solo.accessMode == AccessMode::Default);
+            TogglePatch patch{};
+            patch.lockHp = true;
+            patch.qol.emplace().losslessFishing = true;
+            patch.qol->rareOnlyFishing = true;
+            assert(engine.SetToggles(solo.worldRevision, patch));
+            const auto on = tick();
+            assert(on.lockHp && on.qol.losslessFishing && on.qol.rareOnlyFishing);
+            checkFishing(true);
+            assert(engine.RequestSetLevel(solo.worldRevision, 44));
+            worker.simBridgeInstalled = true; // Inert teardown sentinel, as in resolveTransientRetry.
+            return solo.worldRevision;
+        };
+        auto interrupt = [&] {
+            const auto revision = enable();
+            verified.frame.put(kOffFrameVerified, uint8_t{0});
+            constexpr auto grace = TrainerEngine::Impl::kMaxTransientGraceTicks;
+            for (uint32_t i = 0; i < grace + 2; ++i) {
+                worker.TickOnce([] {}); // Exhaust retries without sleeping.
+                if (i < grace) continue;
+                const auto paused = engine.GetSnapshot();
+                assert(!paused.inWorld && !paused.writeAllowed && !paused.realmWriteAllowed);
+                assert(paused.worldRevision != revision && !worker.simBridgeInstalled);
+                assert(!paused.lockHp && !paused.qol.losslessFishing && !paused.qol.rareOnlyFishing);
+                assert(worker.commandQueue.empty() && !engine.RequestSetLevel(revision, 55));
+                checkFishing(false);
+            }
+            verified.frame.put(kOffFrameVerified, uint8_t{1});
+            return revision;
+        };
+        auto checkReturn = [&](bool resume) {
+            const auto back = tick();
+            assert(back.inWorld && back.realmWriteAllowed);
+            assert(back.lockHp == resume && back.qol.losslessFishing == resume && back.qol.rareOnlyFishing == resume);
+            const auto settled = tick();
+            assert(settled.lockHp == resume && settled.qol.losslessFishing == resume && settled.qol.rareOnlyFishing == resume);
+            checkFishing(resume);
+            assert(worker.commandQueue.empty() && verified.currentLevel() == 11 && predicted.currentLevel() == 11);
+        };
+
+        const auto oldRev = interrupt();
+        checkReturn(true);
+        assert(!engine.RequestSetLevel(oldRev, 55));
+
+        // Scene unload observed on 2026-12-22: both frames remain valid
+        // throughout Local -> Unverified -> Local, without a resolve failure.
+        auto unverify = [&] {
+            const auto rev = enable();
+            session.put(kOffSessionDefinitionType, 0);
+            const auto ro = tick();
+            assert(ro.inWorld && ro.hasVerifiedFrame && ro.hasPredictedFrame);
+            assert(worker.activeAccess == WorldAccess::Unverified && !ro.writeAllowed && !ro.realmWriteAllowed);
+            assert(!ro.lockHp && !ro.qol.losslessFishing && !ro.qol.rareOnlyFishing);
+            assert(!worker.simBridgeInstalled && worker.commandQueue.empty() && worker.pausedSolo);
+            assert(!engine.SetLockHp(rev, true) && !engine.RequestSetLevel(ro.worldRevision, 55));
+            checkFishing(false);
+            const auto deadline = worker.pausedSolo->expiresMs;
+            for (int i = 0; i < 5; ++i) assert(!tick().writeAllowed);
+            assert(worker.pausedSolo && worker.pausedSolo->expiresMs == deadline);
+            session.put(kOffSessionDefinitionType, 1);
+        };
+        unverify();
+        checkReturn(true);
+        unverify();
+        worker.pausedSolo->expiresMs = 0;
+        session.put(kOffSessionDefinitionType, 0);
+        assert(!tick().writeAllowed && !worker.pausedSolo);
+        session.put(kOffSessionDefinitionType, 1);
+        checkReturn(false);
+        unverify();
+        const int originalHandle = session.number(kOffSessionHandleId);
+        session.put(kOffSessionHandleId, originalHandle + 1);
+        checkReturn(false);
+        session.put(kOffSessionHandleId, originalHandle);
+        unverify();
+        session.put(kOffSessionDefinitionType, 2);
+        assert(!tick().writeAllowed && !worker.pausedSolo);
+        session.put(kOffSessionDefinitionType, 1);
+        checkReturn(false);
+        // Changing transport during the unknown interval invalidates the pause,
+        // even if the original transport is later reattached.
+        unverify();
+        Block replacement;
+        replacement.link(0, localClass);
+        replacement.link(kOffLocalNetworkSession, quantum);
+        quantum.link(kOffQuantumNetwork, replacement);
+        session.put(kOffSessionDefinitionType, 0);
+        assert(!tick().writeAllowed && !worker.pausedSolo);
+        quantum.link(kOffQuantumNetwork, net);
+        session.put(kOffSessionDefinitionType, 1);
+        checkReturn(false);
+        // A write-side check can see the loss before the next full poll.
+        enable();
+        session.put(kOffSessionDefinitionType, 0);
+        ActiveWorldContext transient{};
+        assert(!worker.RefreshWritableWorld(transient) && worker.writeInvalidated && worker.unverifiedDuringWrite);
+        session.put(kOffSessionDefinitionType, 1);
+        assert(!tick().writeAllowed && worker.pausedSolo && worker.commandQueue.empty());
+        checkReturn(true);
+        // Switching between unavailable frames and an unresolved access type
+        // must not extend the original pause window or lose the saved intent.
+        unverify();
+        const auto expires = worker.pausedSolo->expiresMs;
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        worker.TickOnce([] {});
+        assert(!engine.GetSnapshot().inWorld && worker.pausedSolo && worker.pausedSolo->expiresMs == expires);
+        verified.frame.put(kOffFrameVerified, uint8_t{1});
+        session.put(kOffSessionDefinitionType, 0);
+        assert(!tick().writeAllowed && worker.pausedSolo && worker.pausedSolo->expiresMs == expires);
+        session.put(kOffSessionDefinitionType, 1);
+        checkReturn(true);
+        std::puts("PASS transient unverified solo access pauses writes, preserves intent and rejects changed bindings");
+
+        // An unreadable access sample is not a confirmed non-local binding.
+        const auto currentRev = worker.worldRevision;
+        quantum.put(kOffQuantumNetwork, uintptr_t{0});
+        worker.TickOnce([] {});
+        assert(engine.GetSnapshot().worldRevision == currentRev && worker.lockHp);
+        quantum.link(kOffQuantumNetwork, net);
+        checkReturn(true);
+
+        // Empty controller storage while loading is distinct from conflicting owners.
+        const auto countOffset = kSparseSetStride + offsetof(SparseSetRaw, count);
+        predicted.sets.put(countOffset, 0);
+        ActiveWorldContext empty{};
+        assert(!worker.RefreshWritableWorld(empty) && !worker.writeInvalidated);
+        worker.TickOnce([] {});
+        assert(!engine.GetSnapshot().writeAllowed);
+        predicted.sets.put(countOffset, 1);
+        checkReturn(true);
+
+        interrupt();
+        assert(worker.pausedSolo.has_value());
+        worker.pausedSolo->expiresMs = 0;
+        checkReturn(false);
+        interrupt();
+        const auto pauseSeq = engine.GetSnapshot().lastActionSeq;
+        worker.pausedSolo->expiresMs = 0;
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        worker.TickOnce([] {});
+        assert(!worker.pausedSolo && engine.GetSnapshot().lastActionSeq > pauseSeq);
+        verified.frame.put(kOffFrameVerified, uint8_t{1});
+        checkReturn(false);
+        interrupt();
+        engine.SetAccessMode(AccessMode::ReadOnly);
+        engine.SetAccessMode(AccessMode::Default);
+        checkReturn(false);
+        interrupt();
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        const int savedHandle = session.number(kOffSessionHandleId);
+        session.put(kOffSessionHandleId, savedHandle + 1);
+        worker.TickOnce([] {});
+        verified.frame.put(kOffFrameVerified, uint8_t{1});
+        session.put(kOffSessionHandleId, savedHandle);
+        checkReturn(false);
+        interrupt();
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        session.put(kOffSessionDefinitionType, 2);
+        quantum.put(kOffQuantumMode, 0);
+        worker.TickOnce([] {});
+        verified.frame.put(kOffFrameVerified, uint8_t{1});
+        session.put(kOffSessionDefinitionType, 1);
+        quantum.put(kOffQuantumMode, 1);
+        checkReturn(false);
+        interrupt();
+        for (auto* f : {&verified, &predicted}) f->hero.put(32 + kOffHeroCharacterRef, 8);
+        checkReturn(false);
+        interrupt();
+        session.put(kOffSessionHandleId, 77);
+        checkReturn(false);
+        interrupt();
+        session.put(kOffSessionState, 5);
+        assert(!tick().inWorld);
+        session.put(kOffSessionState, kSessionStateRunning);
+        checkReturn(false);
+        interrupt();
+        engine.SetAccessMode(AccessMode::ReadOnly);
+        const auto ro = tick();
+        assert(!ro.writeAllowed && !ro.lockHp && !ro.qol.losslessFishing && !ro.qol.rareOnlyFishing);
+        engine.SetAccessMode(AccessMode::Default);
+        checkReturn(false);
+        interrupt();
+        session.put(kOffSessionDefinitionType, 2);
+        quantum.put(kOffQuantumMode, 0);
+        net.link(0, view);
+        const auto shared = tick();
+        assert(shared.coopAvailable && !shared.lockHp && !shared.qol.losslessFishing && !shared.qol.rareOnlyFishing);
+        net.link(0, localClass);
+        quantum.put(kOffQuantumMode, 1);
+        session.put(kOffSessionDefinitionType, 1);
+        checkReturn(false);
+        std::puts("PASS solo loading recovery keeps toggle intent only for the same uninterrupted identity");
+    }
+
     void soloControls() {
         auto setLossless = [&](uint64_t rev, bool on) {
             TogglePatch p{};
@@ -1598,6 +1804,111 @@ struct EngineFixture {
         rawSlot.assign(verified.items.data, verified.items.data + kInventoryItemStride);
         assert(CountNonPurpleAffixesInRawSlot(rawSlot, worker.itemTables) == 3);
 
+        // Falling Sky uses one base socket plus extras, even when the nullable
+        // enchantment component needs to be initialized by this same edit.
+        constexpr int64_t fallingSky = 3044636054273618990LL;
+        CustomizeGearRequest forge{};
+        forge.mode = "edit";
+        forge.itemRef = {1, 1};
+        forge.expectedGuid = fallingSky;
+        forge.rarity = 3;
+        forge.setExtraGemSlots = true;
+        forge.extraGemSlots = 2;
+        forge.setAffixes = true;
+        forge.affixes = {{kReg1, 0, 10}};
+        for (uint8_t hasEnch : {1, 0}) {
+            seedItem(3, 0, {});
+            for (auto* f : {&verified, &predicted}) {
+                f->items.put(kOffItemDataGuid, fallingSky);
+                f->items.put(kOffItemHasEnchantment, hasEnch);
+            }
+            assert(worker.ApplyCustomizeGearToRef(w, forge.itemRef, fallingSky, forge, false));
+            for (auto* f : {&verified, &predicted}) {
+                assert(f->items.data[kOffItemHasEnchantment] == 1);
+                assert(f->items.data[kOffItemEnchantCount] == 1);
+                assert(f->items.data[kOffItemPotentialGemSlots] == 0);
+                assert(f->items.data[kOffItemExtraGemSlots] == 2);
+            }
+        }
+        // Reject a shrink with too many gems without partially applying it.
+        worker.itemTables.gemGuidToId[1001] = 1;
+        worker.itemTables.gemGuidToId[1002] = 2;
+        forge.extraGemSlots = 0;
+        forge.setGems = true;
+        forge.gems = {{1001, kReg1}, {1002, kReg2}};
+        assert(!worker.ApplyCustomizeGearToRef(w, forge.itemRef, fallingSky, forge, false));
+        assert(verified.items.data[kOffItemExtraGemSlots] == 2 && predicted.items.data[kOffItemExtraGemSlots] == 2);
+
+        // Midnight Blade: 2 ordinary sockets + 1 automatic link. The two
+        // Potential bytes must not be needed to activate the first pair.
+        constexpr int64_t midnightBlade = 3220022798894100568LL;
+        constexpr int64_t amethyst = 2248649211323206320LL, ruby = 4477757756196945340LL;
+        constexpr int64_t amethystEnch = 1792526894503115817LL, rubyEnch = 677874019925330239LL;
+        addEnch(8, amethystEnch, 0, true);
+        addEnch(9, rubyEnch, 0, true);
+        worker.itemTables.gemGuidToId[amethyst] = 3;
+        worker.itemTables.gemGuidToId[ruby] = 4;
+        worker.itemTables.gemIdToGuid[3] = amethyst;
+        worker.itemTables.gemIdToGuid[4] = ruby;
+        seedItem(3, 0, {1});
+        for (auto* f : {&verified, &predicted}) f->items.put(kOffItemDataGuid, midnightBlade);
+        forge.expectedGuid = midnightBlade;
+        forge.setAffixes = false;
+        forge.setGems = false;
+        forge.extraGemSlots = 1;
+        assert(worker.ApplyCustomizeGearToRef(w, forge.itemRef, midnightBlade, forge, false));
+        const auto emptyPair = tick();
+        assert(emptyPair.bagItems.size() == 1 && emptyPair.bagItems[0].itemGuid == midnightBlade);
+        assert(emptyPair.bagItems[0].gemCount == 0 && emptyPair.bagItems[0].fusionLinks == 1);
+        forge.setGems = true;
+        forge.gems = {{amethyst, amethystEnch, 10}, {ruby, rubyEnch, 10}};
+        for (uint8_t extras : {1, 2, 3}) {
+            forge.extraGemSlots = extras;
+            assert(worker.ApplyCustomizeGearToRef(w, forge.itemRef, midnightBlade, forge, false));
+            for (auto* f : {&verified, &predicted}) {
+                assert(f->items.data[kOffItemExtraGemSlots] == extras);
+                assert(f->items.data[kOffItemPotentialFusionLinks] == 0);
+                assert(f->items.data[kOffItemPotentialGemSlots] == 0);
+                assert(f->items.data[kOffItemGemCount] == 2 && f->items.data[kOffItemEnchantCount] == 1);
+            }
+            const auto updated = tick();
+            assert(updated.bagItems.size() == 1);
+            const auto& item = updated.bagItems[0];
+            assert(item.extraGemSlots == extras && item.fusionLinks == 1 && item.rarity == 3);
+            assert(item.gems[0].gemGuid == amethyst && item.gems[1].gemGuid == ruby);
+            assert(item.gems[0].enchantment.guid == amethystEnch && item.gems[1].enchantment.guid == rubyEnch);
+        }
+        forge.extraGemSlots = 0;
+        forge.setGems = false;
+        assert(!worker.ApplyCustomizeGearToRef(w, forge.itemRef, midnightBlade, forge, false));
+        forge.setGems = true;
+        forge.gems.clear();
+        assert(worker.ApplyCustomizeGearToRef(w, forge.itemRef, midnightBlade, forge, false));
+        const auto single = tick();
+        assert(single.bagItems.size() == 1 && single.bagItems[0].fusionLinks == 0);
+        // Inventory editor, without an existing enchantment component. Ignore
+        // stale bytes in its missing value when checking for occupied sockets.
+        for (auto* f : {&verified, &predicted}) {
+            f->items.put(kOffItemHasEnchantment, uint8_t(0));
+            f->items.put(kOffItemGemCount, uint8_t(4));
+        }
+        EditItemStatsRequest extra{};
+        extra.itemRef = forge.itemRef;
+        extra.expectedGuid = midnightBlade;
+        extra.setExtraGemSlots = true;
+        extra.extraGemSlots = 1;
+        worker.ExecuteEditBagItemStats(w, extra);
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->items.data[kOffItemHasEnchantment] == 1 && f->items.data[kOffItemGemCount] == 0);
+            assert(f->items.data[kOffItemExtraGemSlots] == 1 && f->items.data[kOffItemPotentialFusionLinks] == 0);
+        }
+        assert(EffectiveFusionLinks(FindCatalogItemByGuid(midnightBlade), 0, 2) == 0);
+        assert(EffectiveFusionLinks(FindCatalogItemByGuid(3000207142235992474LL), 1, 0) == 1); // Shield
+        assert(EffectiveFusionLinks(FindCatalogItemByGuid(121817498378425601LL), 1, 2) == 0); // Ring
+        assert(EffectiveFusionLinks(FindCatalogItemByGuid(21730459505635335LL), 1, 2) == 0); // Trinket
+        assert(EffectiveFusionLinks(FindCatalogItemByGuid(kItemMayhem), 0, 2) == 2);
+        std::puts("PASS Unique 2+1 socket edit, two-frame gem pair, automatic link readback and shrink");
+
         // Restore fixture inventory slot 0 and compIds.
         worker.itemTables.Reset();
         worker.compIds.inventory = worker.compIds.heroInventory = worker.compIds.equipment = 0;
@@ -2031,6 +2342,7 @@ int main() {
     std::make_unique<nrfw::EngineFixture>()->potentialAffixCapAndSockets();
     std::make_unique<nrfw::EngineFixture>()->coreUnlockAndParry();
     std::make_unique<nrfw::EngineFixture>()->pollFrameChanges();
+    std::make_unique<nrfw::EngineFixture>()->soloLoadingRecovery();
     std::make_unique<nrfw::EngineFixture>()->soloControls();
     std::make_unique<nrfw::EngineFixture>()->accessModeOverrides();
     std::make_unique<nrfw::EngineFixture>()->forgedItemIdentity();

@@ -175,7 +175,7 @@ struct BagItemSnapshot {
     uint8_t gemCount = 0;
     uint8_t extraGemSlots = 0;
     uint8_t potentialGemSlots = 0; // m_potential.GemSlotCount (+0x121), authoritative for non-Unique Open Beta gear
-    uint8_t fusionLinks = 0;       // m_potential.FusionLinkCount (+0x120)
+    uint8_t fusionLinks = 0;       // Effective links: derived from socket count on Unique gear, otherwise m_potential.FusionLinkCount
     int32_t storedPotential = 0;   // m_potential.StoredPoints (+0x11C)
     std::array<ItemGemEntry, kMaxItemGems> gems{};
     ItemAffixEntry facet{};

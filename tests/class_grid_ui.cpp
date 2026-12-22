@@ -78,6 +78,7 @@ int main() {
     CHECK(w.moonknightAssets_.Initialize(w.hInst_, nrfw::kAssetPakResourceId));
     w.snapshot_ = nrfw::BuildDemoSnapshot(0, false);
     w.CreateClassTiles();
+    w.hBtnActiveMax_ = w.CreateCustomButton(w.hwnd_, ID_BTN_ACTIVE_MAX, L"Max", ButtonStyle::Normal);
     w.hEditClassInsight_ = w.CreateDarkEdit(w.hwnd_, ID_EDIT_CLASS_INSIGHT, L"", ID_BTN_CLASS_SET, true, 6);
     w.hBtnGiveItem_ = w.CreateCustomButton(w.hwnd_, ID_BTN_GIVE_ITEM, L"Give", ButtonStyle::PrimaryGold);
     w.hBtnTransformItem_ = w.CreateCustomButton(w.hwnd_, ID_BTN_TRANSFORM_ITEM, L"Replace", ButtonStyle::Normal);
@@ -95,6 +96,18 @@ int main() {
             CHECK(MoveWindow(w.hwnd_, 0, 0, w.S(size.cx), w.S(size.cy), FALSE));
             w.LayoutControls();
             const auto& layout = w.layout_;
+            // Keep the first row below each painted divider, including in compact mode.
+            CHECK(layout.hpBarTrack.top >= layout.vitalsCard.top + w.S(40));
+            CHECK(layout.focusBarTrack.bottom + w.S(6) <= layout.vitalsCard.bottom);
+            CHECK(layout.levelHeaderRc.top >= layout.levelCard.top + w.S(40));
+            CHECK(layout.cerimHeaderRc.top == layout.levelHeaderRc.top);
+            CHECK(layout.cerimDivider.bottom < layout.levelNoteRc.top);
+            RECT maxButton{};
+            CHECK(GetWindowRect(w.hBtnActiveMax_, &maxButton));
+            MapWindowPoints(nullptr, w.hwnd_, reinterpret_cast<POINT*>(&maxButton), 2);
+            const auto& banner = layout.activeBanner;
+            CHECK(maxButton.right <= banner.right - (banner.right - banner.left) / 20);
+            CHECK(layout.activeEditFrame.left >= banner.left + w.S(210));
             CHECK(layout.invPanel.right <= layout.rightDetailCard.left);
             CHECK(layout.catListFrame.bottom - layout.catListFrame.top >= w.S(80));
             CHECK(layout.catListFrame.bottom <= layout.favBarRc.top);

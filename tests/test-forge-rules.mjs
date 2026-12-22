@@ -400,6 +400,52 @@ test('Safety caps: Pipe White-only, Ring Magic max & 0 sockets, Quiver Magic max
   }
 });
 
+test('Unique socket normalization keeps gems independently of the potential field', () => {
+  const itemGuid = '3044636054273618990'; // Falling Sky
+  const innate = rulesData.items[itemGuid].innateAffixes;
+  const draft = { itemGuid, rarity: 3, potentialGemSlots: 0, extraGemSlots: 2,
+    affixes: innate.map(guid => ({ guid, level: 8, exaltStacks: 1 })),
+    gems: [{ gemGuid: gems[0].guid }], fusionLinks: 1 };
+  const normalized = engine.autoNormalizeDraft(draft).draft;
+  assert.deepEqual(normalized.affixes, draft.affixes);
+  assert.equal(engine.getSlotBudget(normalized).gemSlots, 3);
+  assert.equal(normalized.gems.length, 1);
+  assert.equal(normalized.fusionLinks, 1); // first pair links automatically
+  assert.equal(engine.getSlotBudget({ ...draft, extraGemSlots: 3 }).gemSlots, 4);
+});
+
+test('Unique sockets derive one automatic fusion on the first pair only', () => {
+  const pair = ['2248649211323206320', '4477757756196945340'].map(gemGuid => ({ gemGuid }));
+  for (const itemGuid of ['3220022798894100568', '3044636054273618990']) {
+    // Midnight Blade and Falling Sky. The game's Potential fields do not drive their sockets.
+    for (const strict of [true, false]) {
+      for (const extraGemSlots of [0, 1, 2, 3]) {
+        const expected = Number(extraGemSlots >= 1);
+        const draft = { itemGuid, rarity: 3, level: 10, potentialGemSlots: 4,
+          extraGemSlots, fusionLinks: expected ? 0 : 2, gems: [] };
+        const budget = engine.getSlotBudget(draft);
+        assert.equal(budget.gemSlots, 1 + extraGemSlots);
+        assert.equal(budget.fusionLinks, expected);
+        assert.equal(engine.autoNormalizeDraft(draft, { strict }).draft.fusionLinks, expected);
+        assert.deepEqual(engine.getActiveFusionBonuses(draft), []);
+        if (!expected) continue;
+        for (const gems of [pair, [...pair].reverse()]) {
+          const equipped = { ...draft, gems };
+          const result = engine.validateDraft(equipped, { strict });
+          assert.ok(result.valid, JSON.stringify(result.hardErrors));
+          const bonuses = engine.getActiveFusionBonuses(equipped);
+          assert.equal(bonuses.length, 1);
+          assert.equal(bonuses[0].recipe.modifierGuid, '3330845481940134687');
+          assert.match(bonuses[0].formattedZh, /10%/);
+        }
+      }
+    }
+    const four = { itemGuid, rarity: 3, extraGemSlots: 3, fusionLinks: 2 };
+    assert.deepEqual(engine.getActiveFusionBonuses({ ...four, gems: [null, null, ...pair] }), []);
+    assert.equal(engine.autoNormalizeDraft(four).draft.fusionLinks, 1);
+  }
+});
+
 // 8. All 63 gems resolve valid enchantment GUIDs for all 8 GemEnchantSlots
 test('All 63 gems resolve valid enchantments across all 8 GemEnchantSlots', () => {
   for (const gem of gems) {

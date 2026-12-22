@@ -525,6 +525,11 @@ enum class CoreSubTab : int {
     Loadouts = 2, // 配装方案
 };
 
+enum class WorldSubTab : int {
+    Finley    = 0, // 芬利商人 + 圣地岛世界地图
+    Shortcuts = 1, // 附近捷径 + 捷径雷达
+};
+
 enum class RightItemsMode : int {
     Spawn = 0, // 刷装备 / 替换物品
     Affix = 1, // 词条搜索与编辑
@@ -1030,9 +1035,10 @@ inline bool MatchesShortcutTypeFilter(int filterIdx, nrfw::ShortcutKind kind) no
 
 inline float ShortcutRadiusMetersFromIndex(int idx) noexcept {
     switch (idx) {
-        case 0:  return 20.0f;
-        case 1:  return 50.0f;
-        case 2:  return 100.0f;
+        case 0:  return 5.0f;
+        case 1:  return 20.0f;
+        case 2:  return 50.0f;
+        case 3:  return 100.0f;
         default: return 0.0f; // 0 = All Loaded
     }
 }
@@ -1473,17 +1479,17 @@ public:
                 if (root == hwnd_ && msg.wParam == 'F' && FocusActiveSearchBox()) {
                     continue;
                 }
-                if (root == hwnd_ && msg.wParam >= '1' && msg.wParam <= '6') {
-                    static constexpr ActiveTab kVisualTabOrder[6] = {
+                if (root == hwnd_ && msg.wParam >= '1' && msg.wParam <= '5') {
+                    static constexpr ActiveTab kVisualTabOrder[5] = {
                         ActiveTab::Core, ActiveTab::Finley, ActiveTab::Items,
-                        ActiveTab::Forge, ActiveTab::Shortcuts, ActiveTab::Updates
+                        ActiveTab::Forge, ActiveTab::Updates
                     };
                     SwitchTab(kVisualTabOrder[static_cast<size_t>(msg.wParam - '1')]);
                     continue;
                 }
             }
             if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN &&
-                activeTab_ == ActiveTab::Shortcuts && GetFocus() == hListShortcuts_) {
+                IsWorldShortcutsActive() && GetFocus() == hListShortcuts_) {
                 SendMessageW(hwnd_, WM_COMMAND, MAKEWPARAM(ID_BTN_SC_TRIGGER, BN_CLICKED), 0);
                 continue;
             }
@@ -1979,6 +1985,9 @@ private:
             caps.usesPotential = bagItem.hasEnchantment && !isLiveUnique;
             caps.canAddFusionLinks = caps.usesPotential;
             caps.maxSafeForcedRarity = (bagItem.hasEnchantment && !isLiveUnique) ? 2 : -1;
+        } else if (!bagItem.hasEnchantment && !cat->isUnique) {
+            // Only a known socketable Unique can create its missing component.
+            caps.canHaveSockets = false;
         }
         return caps;
     }
@@ -1990,7 +1999,7 @@ private:
     }
 
     bool FocusActiveSearchBox() {
-        if (activeTab_ == ActiveTab::Shortcuts) {
+        if (IsWorldShortcutsActive()) {
             if (hEditScSearch_ && IsWindowVisible(hEditScSearch_)) {
                 SetFocus(hEditScSearch_);
                 SendMessageW(hEditScSearch_, EM_SETSEL, 0, -1);
@@ -2295,6 +2304,7 @@ private:
         refill(hComboScType_, scTypeItems);
 
         std::vector<std::wstring> scRadItems = {
+            T(L"半径 5m", L"5m Radius"),
             T(L"半径 20m", L"20m Radius"),
             T(L"半径 50m", L"50m Radius"),
             T(L"半径 100m", L"100m Radius"),
@@ -2363,10 +2373,9 @@ private:
         if (hBtnTopmost_) InvalidateRect(hBtnTopmost_, nullptr, FALSE);
         if (hBtnLan_)     InvalidateRect(hBtnLan_, nullptr, FALSE);
         setBtn(ID_TAB_CORE,        hTabCore_,        T(L"核心与职业", L"Core"));
-        setBtn(ID_TAB_FINLEY,      hTabFinley_,      T(L"芬利与世界", L"World"));
+        setBtn(ID_TAB_FINLEY,      hTabFinley_,      T(L"世界与导航", L"World & Nav"));
         setBtn(ID_TAB_ITEMS,       hTabItems_,       T(L"物品与背包", L"Items & Bag"));
         setBtn(ID_TAB_FORGE,       hTabForge_,       T(L"装备工坊",   L"Forge"));
-        setBtn(ID_TAB_SHORTCUTS,   hTabShortcuts_,   T(L"小地图", L"Minimap"));
         setBtn(ID_TAB_UPDATES,     hTabUpdates_,     T(L"升级与伴侣", L"Updates"));
         setBtn(ID_BTN_PRESET_FORGE, hBtnPresetForge_, T(L"锻造选中", L"Forge"));
         setBtn(ID_BTN_PRESET_GIVE,  hBtnPresetGive_,  T(L"生成新件", L"Grant"));
@@ -2568,7 +2577,7 @@ private:
         hBtnLan_        = CreateCustomButton(hwnd_, ID_BTN_LAN,         L"网页",     ButtonStyle::LanPill, nullptr, nrfw::UiSprite::IconRealmGlobe, nrfw::UiSprite::IconLanOnline);
         hBtnCmdPalette_ = CreateCustomButton(hwnd_, ID_BTN_CMD_PALETTE, L"搜索  Ctrl+K", ButtonStyle::SearchPill, nullptr, nrfw::UiSprite::IconSearch);
         hTabCore_       = CreateCustomButton(hwnd_, ID_TAB_CORE,        L"核心与职业", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabStats);
-        hTabFinley_     = CreateCustomButton(hwnd_, ID_TAB_FINLEY,      L"芬利与世界", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabFinley);
+        hTabFinley_     = CreateCustomButton(hwnd_, ID_TAB_FINLEY,      L"世界与导航", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabFinley);
         hTabItems_      = CreateCustomButton(hwnd_, ID_TAB_ITEMS,       L"物品与背包", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabInventory);
         hTabForge_      = CreateCustomButton(hwnd_, ID_TAB_FORGE,       L"装备工坊",   ButtonStyle::NavTab, nullptr, nrfw::UiSprite::ExaltedTierCrest);
         hTabShortcuts_  = CreateCustomButton(hwnd_, ID_TAB_SHORTCUTS,   L"小地图", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabShortcuts);
@@ -2852,11 +2861,12 @@ private:
         SendMessageW(hComboScType_, CB_SETCURSEL, 0, 0);
 
         hComboScRadius_ = CreateDarkComboBox(ID_COMBO_SC_RADIUS);
+        SendMessageW(hComboScRadius_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"半径 5m"));
         SendMessageW(hComboScRadius_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"半径 20m"));
         SendMessageW(hComboScRadius_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"半径 50m"));
         SendMessageW(hComboScRadius_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"半径 100m"));
         SendMessageW(hComboScRadius_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"全图已加载"));
-        SendMessageW(hComboScRadius_, CB_SETCURSEL, 1, 0); // Default: 50m
+        SendMessageW(hComboScRadius_, CB_SETCURSEL, 2, 0); // Default: 50m
 
         hBtnScRefresh_   = CreateCustomButton(hwnd_, ID_BTN_SC_REFRESH, L"立即扫描", ButtonStyle::Normal);
         hEditScSearch_   = CreateDarkEdit(hwnd_, ID_EDIT_SC_SEARCH, L"", ID_BTN_SC_TRIGGER, false, 64);
@@ -2997,21 +3007,59 @@ private:
 
     void CancelWorldDrag() {
         if (!finleyWorldView_.IsDragging()) return;
+        InvalidateRect(hwnd_, &finleyWorldView_.GetPointerUpdateRect(), FALSE);
         finleyWorldView_.CancelDrag();
         if (GetCapture() == hwnd_) ReleaseCapture();
     }
 
+    bool IsWorldFinleyActive() const noexcept {
+        return activeTab_ == ActiveTab::Finley && worldSubTab_ == WorldSubTab::Finley;
+    }
+    bool IsWorldShortcutsActive() const noexcept {
+        return activeTab_ == ActiveTab::Finley && worldSubTab_ == WorldSubTab::Shortcuts;
+    }
+
+    void SetWorldSubTab(WorldSubTab sub) {
+        if (worldSubTab_ == sub && activeTab_ == ActiveTab::Finley) {
+            SyncMapButtons();
+            return;
+        }
+        if (worldSubTab_ == WorldSubTab::Finley && sub != WorldSubTab::Finley) {
+            CancelWorldDrag();
+            finleyWorldView_.OnMouseLeave();
+        } else if (worldSubTab_ == WorldSubTab::Shortcuts && sub != WorldSubTab::Shortcuts) {
+            radarWidget_.ClearHover();
+        }
+        worldSubTab_ = sub;
+        findFinley_ = false;
+        SyncMapButtons();
+        UpdateShortcutsScanState();
+        if (IsWorldShortcutsActive()) {
+            RebuildShortcutFilter();
+            moonknightEngine_.RequestRefreshShortcuts();
+        }
+        if (hwnd_) InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
+        NotifyUiInteraction(0.5);
+    }
+
     void SwitchTab(ActiveTab tab) {
+        // Route legacy ActiveTab::Shortcuts calls straight into the merged tab
+        if (tab == ActiveTab::Shortcuts) {
+            tab = ActiveTab::Finley;
+            worldSubTab_ = WorldSubTab::Shortcuts;
+            findFinley_ = false;
+        }
         if (activeTab_ == ActiveTab::Finley && tab != activeTab_) {
             CancelWorldDrag();
             finleyWorldView_.OnMouseLeave();
+            radarWidget_.ClearHover();
         }
         activeTab_ = tab;
         buttonMeta_[ID_TAB_CORE].active      = (tab == ActiveTab::Core);
         buttonMeta_[ID_TAB_FINLEY].active    = (tab == ActiveTab::Finley);
         buttonMeta_[ID_TAB_ITEMS].active     = (tab == ActiveTab::Items);
         buttonMeta_[ID_TAB_FORGE].active     = (tab == ActiveTab::Forge);
-        buttonMeta_[ID_TAB_SHORTCUTS].active = (tab == ActiveTab::Shortcuts);
+        buttonMeta_[ID_TAB_SHORTCUTS].active = false;
         buttonMeta_[ID_TAB_UPDATES].active   = (tab == ActiveTab::Updates);
 
         if (tab != ActiveTab::Items) {
@@ -3060,7 +3108,7 @@ private:
         if (tab == ActiveTab::Items) {
             moonknightEngine_.RequestRefreshBag();
             RefreshPresetsCombo();
-        } else if (tab == ActiveTab::Shortcuts && !findFinley_) {
+        } else if (IsWorldShortcutsActive()) {
             moonknightEngine_.RequestRefreshShortcuts();
             RebuildShortcutFilter();
         } else if (tab == ActiveTab::Updates) {
@@ -3073,7 +3121,7 @@ private:
         if (hTabFinley_)    InvalidateRect(hTabFinley_, nullptr, FALSE);
         if (hTabItems_)     InvalidateRect(hTabItems_, nullptr, FALSE);
         if (hTabForge_)     InvalidateRect(hTabForge_, nullptr, FALSE);
-        if (hTabShortcuts_) InvalidateRect(hTabShortcuts_, nullptr, FALSE);
+        if (hTabShortcuts_) ShowWindow(hTabShortcuts_, SW_HIDE);
         if (hTabUpdates_)   InvalidateRect(hTabUpdates_, nullptr, FALSE);
         InvalidateRect(hwnd_, nullptr, FALSE);
         NotifyUiInteraction(0.6);
@@ -3580,7 +3628,8 @@ private:
                     case SB_LINEDOWN:      si.nPos += S(42); break;
                     case SB_PAGEUP:        si.nPos -= static_cast<int>(si.nPage); break;
                     case SB_PAGEDOWN:      si.nPos += static_cast<int>(si.nPage); break;
-                    case SB_THUMBTRACK:    si.nPos = si.nTrackPos; break;
+                    case SB_THUMBTRACK:
+                    case SB_THUMBPOSITION: si.nPos = si.nTrackPos; break;
                     default: break;
                 }
                 int maxPos = std::max(0, si.nMax - static_cast<int>(si.nPage) + 1);
@@ -3730,7 +3779,6 @@ private:
         layout_.clientH = ch;
 
         const int M = S(16);
-        const int G = S(12);
 
         // 1. Top Atmospheric Header (Logo | 5 Nav Tabs | Ctrl+K | Status Pill | LAN | Lang | Topmost)
         const int hdrH = S(48);
@@ -3760,22 +3808,22 @@ private:
             rightX -= cmdBtnW + S(6);
         }
 
-        // 6 Navigation Tabs centered cleanly between Logo and Ctrl+K pill (fits cleanly at 1060px!)
+        // 5 Navigation Tabs centered cleanly between Logo and Ctrl+K pill
         const int navLeft = layout_.logoRc.right + S(6);
         const int navRight = rightX;
-        const int navAvail = std::max(S(460), navRight - navLeft);
-        const int navGap = S(3);
-        const int navW = std::min(S(112), (navAvail - 5 * navGap) / 6);
-        const int navTotalW = 6 * navW + 5 * navGap;
+        const int navAvail = std::max(S(440), navRight - navLeft);
+        const int navGap = S(4);
+        const int navW = std::min(S(124), (navAvail - 4 * navGap) / 5);
+        const int navTotalW = 5 * navW + 4 * navGap;
         const int navStartX = navLeft + (navAvail - navTotalW) / 2;
         const int navH = S(34);
         const int navY = layout_.headerRc.top + (hdrH - navH) / 2;
-        MoveWindow(hTabCore_,      navStartX,                         navY, navW, navH, TRUE);
-        MoveWindow(hTabFinley_,    navStartX + 1 * (navW + navGap),   navY, navW, navH, TRUE);
-        MoveWindow(hTabItems_,     navStartX + 2 * (navW + navGap),   navY, navW, navH, TRUE);
-        MoveWindow(hTabForge_,     navStartX + 3 * (navW + navGap),   navY, navW, navH, TRUE);
-        MoveWindow(hTabShortcuts_, navStartX + 4 * (navW + navGap),   navY, navW, navH, TRUE);
-        MoveWindow(hTabUpdates_,   navStartX + 5 * (navW + navGap),   navY, navW, navH, TRUE);
+        MoveWindow(hTabCore_,    navStartX,                         navY, navW, navH, TRUE);
+        MoveWindow(hTabFinley_,  navStartX + 1 * (navW + navGap),   navY, navW, navH, TRUE);
+        MoveWindow(hTabItems_,   navStartX + 2 * (navW + navGap),   navY, navW, navH, TRUE);
+        MoveWindow(hTabForge_,   navStartX + 3 * (navW + navGap),   navY, navW, navH, TRUE);
+        MoveWindow(hTabUpdates_, navStartX + 4 * (navW + navGap),   navY, navW, navH, TRUE);
+        if (hTabShortcuts_) ShowWindow(hTabShortcuts_, SW_HIDE);
 
         // Official DividerWicked below header
         layout_.headerDivider = { M, layout_.headerRc.bottom + S(1), cw - M, layout_.headerRc.bottom + S(11) };
@@ -3824,7 +3872,7 @@ private:
             const int fullHeight = S(96) + S(44) + S(190) + S(104) + 4 * S(7) + S(170);
             const bool compactH = (contentH < fullHeight);
             const int vGap = compactH ? S(5) : S(7);
-            const int vitalsH = compactH ? S(80) : S(96);
+            const int vitalsH = compactH ? S(94) : S(104);
             layout_.vitalsCard = { lx, ly, lx + leftW, ly + vitalsH };
             {
                 const int padX = S(14);
@@ -3833,7 +3881,8 @@ private:
                 const int barX = lx + padX + lblW;
                 const int barR = lx + leftW - padX - valW - S(6);
                 const int barH = compactH ? S(11) : S(12);
-                const int r0 = ly + (compactH ? S(28) : S(34));
+                // The shared card header's divider ends at S(36), even in compact mode.
+                const int r0 = ly + S(40);
                 const int step = compactH ? S(17) : S(20);
                 layout_.hpBarTrack      = { barX, r0 + S(1),          barR, r0 + S(1) + barH };
                 layout_.staminaBarTrack = { barX, r0 + step + S(1),   barR, r0 + step + S(1) + barH };
@@ -3847,7 +3896,8 @@ private:
             ly += combatH + vGap;
 
             // Both pages share one area. Reserve the compact split level/core editor before sizing rows.
-            const int levelH = contentH >= S(640) ? S(128) : S(116);
+            const bool tightLv = contentH < S(640);
+            const int levelH = tightLv ? S(124) : S(136);
             const int togglesH = contentBottom - ly - vGap - levelH;
             layout_.togglesCard = { lx, ly, lx + leftW, ly + togglesH };
             {
@@ -3941,9 +3991,7 @@ private:
                 const int rightColL = lx + leftW - padX - halfW;
                 const int rightColR = lx + leftW - padX;
 
-                const int cardH = static_cast<int>(layout_.levelCard.bottom - layout_.levelCard.top);
-                const bool tightLv = (cardH < S(124));
-                const int subY = ly + (tightLv ? S(35) : S(38));
+                const int subY = ly + S(42);
                 const int subH = tightLv ? S(14) : S(16);
                 const int ctrlH = tightLv ? S(21) : S(24);
                 const int rowGap = tightLv ? S(4) : S(5);
@@ -4016,7 +4064,8 @@ private:
                 const int wSet   = S(40);
                 const int wEdit  = S(52);
                 const int gap    = S(5);
-                int arx = innerR - S(11);
+                // The painted arrow stretches with the banner width.
+                int arx = innerR - std::max(S(28), innerW / 20);
                 MoveWindow(hBtnActiveMax_,    arx - wMax,   abBtnY, wMax,   abBtnH, TRUE); arx -= wMax + gap;
                 MoveWindow(hBtnActiveAdd10k_, arx - wAdd10, abBtnY, wAdd10, abBtnH, TRUE); arx -= wAdd10 + gap;
                 MoveWindow(hBtnActiveAdd1k_,  arx - wAdd1,  abBtnY, wAdd1,  abBtnH, TRUE); arx -= wAdd1 + gap;
@@ -4264,88 +4313,85 @@ private:
             }
         }
 
-        // ==================== TAB 1: FINLEY & WORLD ====================
+        // ==================== TAB 1: MERGED WORLD & NAVIGATION (SCHEME A) ====================
         layout_.finleyAreaRc = { M, contentTop, cw - M, contentBottom };
         finleyWorldView_.SetBounds(layout_.finleyAreaRc);
-
-        // ==================== TAB 3: SHORTCUTS & 2D RADAR COMPASS ====================
         {
-            const int radarW = std::clamp(totalW * 35 / 100, S(280), S(390));
-            const int rGap = S(12);
-            const int modeW = (radarW - S(12)) / 3;
-            MoveWindow(hMapShortcuts_, M, contentTop, modeW, S(32), TRUE);
-            MoveWindow(hMapFinley_, M + modeW + S(6), contentTop, modeW, S(32), TRUE);
-            MoveWindow(hMapMarkers_, M + 2*(modeW + S(6)), contentTop, modeW, S(32), TRUE);
-            layout_.radarCardRc = { M, contentTop + S(40), M + radarW, contentBottom };
-            radarWidget_.SetBounds(layout_.radarCardRc);
+            const int subTabH = S(32);
+            const int leftTopOff = subTabH + S(8);
+            RECT leftBodyRc{}, rightRc{}, stripRc{};
+            finleyWorldView_.GetMainRegionRects(dpi_, leftTopOff, leftBodyRc, rightRc, stripRc);
 
-            const int scL = layout_.radarCardRc.right + rGap;
-            const int scR = cw - M;
-            const int padX = S(14);
+            // Top-left sub-tab switcher: 芬利商人 | 附近捷径
+            const int swGap = S(6);
+            const int swW = (leftBodyRc.right - leftBodyRc.left - swGap) / 2;
+            MoveWindow(hMapFinley_,    leftBodyRc.left,            contentTop, swW, subTabH, TRUE);
+            MoveWindow(hMapShortcuts_, leftBodyRc.left + swW + swGap, contentTop, (leftBodyRc.right - leftBodyRc.left) - swW - swGap, subTabH, TRUE);
+
+            // Right panel when in Shortcuts sub-tab: pure large Shortcut Radar
+            layout_.radarCardRc = rightRc;
+            radarWidget_.SetBounds(layout_.radarCardRc);
+            layout_.finderRc = {};
+
+            // Put "立即扫描" cleanly in the top-right header of the radar card
+            const int wRef = S(68);
+            MoveWindow(hBtnScRefresh_, rightRc.right - S(10) - wRef, rightRc.top + S(6), wRef, S(22), TRUE);
+
+            // Compact left-column shortcut cards inside leftBodyRc
+            const int scL = leftBodyRc.left;
+            const int scR = leftBodyRc.right;
+            const int padX = S(12);
             const int inL = scL + padX;
             const int inR = scR - padX;
+            const int inW = std::max(S(160), inR - inL);
             const int rowH = S(26);
 
-            layout_.finderRc = {scL, contentTop, scR, contentBottom};
-            const int spotGap = S(8);
-            const int spotW = (inR - inL - spotGap) / 2;
-            const int spotH = std::clamp((contentBottom - contentTop - S(262)) / 5, S(36), S(62));
-            const int spotTop = contentBottom - S(14) - 5 * spotH - 4 * spotGap;
-            MoveWindow(hMapSpots_[0], inL, spotTop, inR - inL, spotH, TRUE);
-            for (int i = 0; i < 8; ++i)
-                MoveWindow(hMapSpots_[i+1], inL + (i%2)*(spotW + spotGap),
-                           spotTop + (1+i/2)*(spotH + spotGap), spotW, spotH, TRUE);
-            const int filterH = S(106);
-            layout_.shortcutFilterCard = { scL, contentTop, scR, contentTop + filterH };
+            const int filterH = S(116);
+            layout_.shortcutFilterCard = { scL, leftBodyRc.top, scR, leftBodyRc.top + filterH };
             {
-                const int r0 = contentTop + S(40);
-                int fx = inL;
-                const int wCore = S(108);
-                const int wClosed = S(92);
-                MoveWindow(hBtnScCoreOnly_,   fx, r0, wCore,   rowH, TRUE); fx += wCore + S(6);
-                MoveWindow(hBtnScClosedOnly_, fx, r0, wClosed, rowH, TRUE); fx += wClosed + S(8);
+                const int r0 = leftBodyRc.top + S(28);
+                const int halfGap = S(6);
+                const int halfW = (inW - halfGap) / 2;
+                MoveWindow(hBtnScCoreOnly_,   inL,                   r0, halfW, rowH, TRUE);
+                MoveWindow(hBtnScClosedOnly_, inL + halfW + halfGap, r0, inW - halfW - halfGap, rowH, TRUE);
 
-                const int wType = S(114);
-                const int wRad  = S(96);
-                const int wRef  = S(76);
-                MoveWindow(hComboScType_,   fx, r0, wType, S(200), TRUE); fx += wType + S(6);
-                MoveWindow(hComboScRadius_, fx, r0, wRad,  S(160), TRUE);
-                MoveWindow(hBtnScRefresh_,  inR - wRef, r0, wRef, rowH, TRUE);
+                const int r1 = r0 + rowH + S(6);
+                const int typeW = (inW - halfGap) * 52 / 100;
+                MoveWindow(hComboScType_,   inL,                   r1, typeW, S(200), TRUE);
+                MoveWindow(hComboScRadius_, inL + typeW + halfGap, r1, inW - typeW - halfGap, S(200), TRUE);
 
-                const int r1 = r0 + rowH + S(8);
-                layout_.scSearchIconRc = { inL, r1 + S(5), inL + S(16), r1 + S(21) };
-                const int cntW = S(186);
-                layout_.scCountRc = { inR - cntW, r1, inR, r1 + rowH };
-                layout_.scSearchFrame = { inL + S(20), r1, std::max<LONG>(inL + S(100), inR - cntW - S(8)), r1 + rowH };
+                const int r2 = r1 + rowH + S(6);
+                layout_.scSearchIconRc = { inL + S(2), r2 + S(5), inL + S(18), r2 + S(21) };
+                layout_.scCountRc = {};
+                layout_.scSearchFrame = { inL + S(22), r2, inR, r2 + rowH };
                 MoveWindow(hEditScSearch_,
-                           layout_.scSearchFrame.left + S(4), r1 + S(5),
-                           (layout_.scSearchFrame.right - layout_.scSearchFrame.left) - S(8), rowH - S(8), TRUE);
+                           layout_.scSearchFrame.left + S(4), r2 + S(5),
+                           std::max<int>(S(80), (layout_.scSearchFrame.right - layout_.scSearchFrame.left) - S(8)),
+                           rowH - S(8), TRUE);
             }
 
-            const int actionH = S(92);
-            layout_.shortcutActionCard = { scL, contentBottom - actionH, scR, contentBottom };
+            const int actionH = S(82);
+            layout_.shortcutActionCard = { scL, leftBodyRc.bottom - actionH, scR, leftBodyRc.bottom };
             {
-                const int btnW = S(226);
-                const int btnX = inR - btnW;
-                const int gap = S(6);
-                const int half = (btnW - gap) / 2;
-                const int topBtnY = layout_.shortcutActionCard.top + S(14);
-                const int botBtnY = topBtnY + S(32) + S(6);
-                MoveWindow(hBtnScTrigger_, btnX, topBtnY, half, S(32), TRUE);
-                MoveWindow(hBtnScClose_, btnX + half + gap, topBtnY, btnW - half - gap, S(32), TRUE);
-                MoveWindow(hBtnScTriggerNearest_, btnX, botBtnY, btnW, S(26), TRUE);
+                const int halfGap = S(6);
+                const int halfW = (inW - halfGap) / 2;
+                const int topBtnY = layout_.shortcutActionCard.top + S(12);
+                const int botBtnY = topBtnY + S(30) + S(6);
+                MoveWindow(hBtnScTrigger_,        inL,                   topBtnY, halfW, S(30), TRUE);
+                MoveWindow(hBtnScClose_,          inL + halfW + halfGap, topBtnY, inW - halfW - halfGap, S(30), TRUE);
+                MoveWindow(hBtnScTriggerNearest_, inL,                   botBtnY, inW, S(26), TRUE);
             }
 
-            const int listTop = layout_.shortcutFilterCard.bottom + G;
-            const int listBot = layout_.shortcutActionCard.top - G;
-            layout_.shortcutListCard = { scL, listTop, scR, std::max<LONG>(listTop + S(120), listBot) };
+            const int listTop = layout_.shortcutFilterCard.bottom + S(8);
+            const int listBot = layout_.shortcutActionCard.top - S(8);
+            layout_.shortcutListCard = { scL, listTop, scR, std::max<LONG>(listTop + S(80), listBot) };
             {
-                layout_.shortcutColHeader = { inL, listTop + S(36), inR, listTop + S(54) };
-                layout_.shortcutListFrame = { inL, layout_.shortcutColHeader.bottom + S(2), inR, layout_.shortcutListCard.bottom - S(10) };
+                layout_.shortcutColHeader = { inL, listTop + S(32), inR, listTop + S(48) };
+                layout_.shortcutListFrame = { inL, layout_.shortcutColHeader.bottom + S(2), inR, layout_.shortcutListCard.bottom - S(8) };
                 MoveWindow(hListShortcuts_,
                            layout_.shortcutListFrame.left + 1, layout_.shortcutListFrame.top + 1,
-                           (layout_.shortcutListFrame.right - layout_.shortcutListFrame.left) - 2,
-                           (layout_.shortcutListFrame.bottom - layout_.shortcutListFrame.top) - 2, TRUE);
+                           std::max<int>(S(80), (layout_.shortcutListFrame.right - layout_.shortcutListFrame.left) - 2),
+                           std::max<int>(S(40), (layout_.shortcutListFrame.bottom - layout_.shortcutListFrame.top) - 2), TRUE);
             }
         }
 
@@ -4545,7 +4591,7 @@ private:
             (GetFocus() == hComboPotSockets_ || SendMessageW(hComboPotSockets_, CB_GETDROPPEDSTATE, 0, 0) != FALSE);
         // Mode: 0=none, 1=White Potential(1..4), 2=Enchanted Potential(0..3), 3=Unique/Legacy Extra(0..3)
         int mode = 0;
-        if (bagItem && bagItem->hasEnchantment && caps.canHaveSockets) {
+        if (bagItem && caps.canHaveSockets) {
             if (caps.usesPotential) {
                 mode = (bagItem->rarity == 0) ? 1 : 2;
             } else {
@@ -4632,11 +4678,11 @@ private:
             }
             EnableWindow(hEditStoredPot_, (bagItem->hasEnchantment && caps.usesPotential) ? TRUE : FALSE);
             SetButtonTitleAndEnabled(ID_BTN_POT_APPLY, hBtnPotApply_,
-                                     T(L"应用潜能", L"Set Pot"),
-                                     bagItem->hasEnchantment && caps.canHaveSockets);
+                                     isUnique ? T(L"应用孔位", L"Set Slots") : T(L"应用潜能", L"Set Pot"),
+                                     caps.canHaveSockets);
             SetButtonTitleAndEnabled(ID_BTN_ITEM_GEMS3, hBtnItemGems3_,
                                      T(L"满宝石槽", L"Max Sock"),
-                                     bagItem->hasEnchantment && caps.canHaveSockets);
+                                     caps.canHaveSockets);
 
             if (!skipAffixReload) {
                 const size_t n = std::min<size_t>(bagItem->affixCount, nrfw::kMaxItemAffixes);
@@ -5167,7 +5213,7 @@ private:
         }
         RememberShortcutSelection();
 
-        if (activeTab_ == ActiveTab::Shortcuts && !findFinley_ && hListShortcuts_) {
+        if (IsWorldShortcutsActive() && hListShortcuts_) {
             const bool wantShow = !filteredShortcuts_.empty();
             const bool curShow = (IsWindowVisible(hListShortcuts_) != FALSE);
             if (wantShow != curShow) {
@@ -5175,11 +5221,12 @@ private:
             }
         }
         SyncShortcutButtons();
-        if (activeTab_ == ActiveTab::Shortcuts) {
+        if (IsWorldShortcutsActive()) {
             InvalidateRect(hListShortcuts_, nullptr, FALSE);
             InvalidateRect(hwnd_, &layout_.shortcutFilterCard, FALSE);
             InvalidateRect(hwnd_, &layout_.shortcutListCard, FALSE);
             InvalidateRect(hwnd_, &layout_.shortcutActionCard, FALSE);
+            InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
         }
     }
 
@@ -5466,10 +5513,10 @@ private:
     void UpdatePacerState(double nowSec) noexcept {
         const bool minimized = (hwnd_ && IsIconic(hwnd_) != FALSE);
         const bool liveVisual = snapshot_.inWorld || snapshot_.demoMode || cliOpts_.demoMode;
-        const bool finleyActive = (activeTab_ == ActiveTab::Finley) &&
+        const bool finleyActive = IsWorldFinleyActive() &&
             (liveVisual || finleyWorldView_.IsMapMotionActive() ||
              finleyWorldView_.IsOffersScrollActive() || finleyWorldView_.IsDragging());
-        const bool radarActive = (activeTab_ == ActiveTab::Shortcuts) && liveVisual;
+        const bool radarActive = IsWorldShortcutsActive() && liveVisual;
         const bool highHz = !minimized &&
             (nowSec < animBurstUntilSec_ ||
              finleyActive ||
@@ -5582,7 +5629,7 @@ private:
 
         // 4. Tab-specific continuous high-Hz animations (strict sub-rect invalidation!)
         const bool liveVisual = snapshot_.inWorld || snapshot_.demoMode || cliOpts_.demoMode;
-        if (activeTab_ == ActiveTab::Finley) {
+        if (IsWorldFinleyActive()) {
             bool mapDirty = false;
             bool offersDirty = false;
             finleyWorldView_.StepAnimation(dt, mapDirty, offersDirty);
@@ -5599,7 +5646,7 @@ private:
                     InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
                 }
             }
-        } else if (activeTab_ == ActiveTab::Shortcuts) {
+        } else if (IsWorldShortcutsActive()) {
             if (liveVisual) {
                 InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
             }
@@ -5608,7 +5655,7 @@ private:
         // 5. Status pill live breathing pulse (native Hz when active, low-power when idle)
         if (liveVisual && hwnd_) {
             if (nowSec - lastStatusPulseSec_ >= 0.032 || nowSec < animBurstUntilSec_ ||
-                activeTab_ == ActiveTab::Finley || activeTab_ == ActiveTab::Shortcuts) {
+                activeTab_ == ActiveTab::Finley) {
                 lastStatusPulseSec_ = nowSec;
                 InvalidateRect(hwnd_, &layout_.statusPill, FALSE);
             }
@@ -5640,7 +5687,7 @@ private:
         const uint64_t curSeq = QueryEngineSnapshotSeq(moonknightEngine_, seqSupported);
         const bool engineDirty = seqSupported
             ? (curSeq != lastEngineSnapshotSeq_ && (nowSec - lastSnapshotPollSec_) >= 0.014)
-            : ((nowSec - lastSnapshotPollSec_) >= ((snapshot_.inWorld || activeTab_ == ActiveTab::Shortcuts) ? 0.016 : 0.050));
+            : ((nowSec - lastSnapshotPollSec_) >= ((snapshot_.inWorld || IsWorldShortcutsActive()) ? 0.016 : 0.050));
         const bool updaterDue = (nowSec - lastUpdaterPollSec_) >= 0.20;
         if (engineDirty || updaterDue) {
             if (seqSupported && engineDirty) {
@@ -6012,9 +6059,9 @@ private:
             }
         }
         if (inWorldChanged) selectedShortcutGuid_ = 0;
-        if (shortcutsListChanged && activeTab_ == ActiveTab::Shortcuts) {
+        if (shortcutsListChanged && IsWorldShortcutsActive()) {
             RebuildShortcutFilter();
-        } else if (shortcutsRefreshStateChanged && activeTab_ == ActiveTab::Shortcuts) {
+        } else if (shortcutsRefreshStateChanged && IsWorldShortcutsActive()) {
             SyncShortcutButtons();
         }
         if (simBridgeChanged || inWorldChanged || recipeBusyChanged) {
@@ -6104,16 +6151,11 @@ private:
             }
         }
 
-        // Keep live nav tab badge dots synced (only invalidate when badge state actually flips!)
-        const bool nextFinleyDot = (snapshot_.finley.state == nrfw::FinleyState::ActiveAtSpot);
-        const bool nextScDot = (shortcutClosedInRadius_ > 0);
+        // Keep live nav tab badge dot synced for merged World & Nav tab
+        const bool nextFinleyDot = (snapshot_.finley.state == nrfw::FinleyState::ActiveAtSpot) || (shortcutClosedInRadius_ > 0);
         if (buttonMeta_[ID_TAB_FINLEY].badgeDot != nextFinleyDot) {
             buttonMeta_[ID_TAB_FINLEY].badgeDot = nextFinleyDot;
             if (hTabFinley_) InvalidateRect(hTabFinley_, nullptr, FALSE);
-        }
-        if (buttonMeta_[ID_TAB_SHORTCUTS].badgeDot != nextScDot) {
-            buttonMeta_[ID_TAB_SHORTCUTS].badgeDot = nextScDot;
-            if (hTabShortcuts_) InvalidateRect(hTabShortcuts_, nullptr, FALSE);
         }
 
         if (statusChanged) {
@@ -6127,7 +6169,7 @@ private:
             if (combatChanged)       InvalidateRect(hwnd_, &layout_.combatStripCard, FALSE);
             if (levelChanged)        InvalidateRect(hwnd_, &layout_.levelCard, FALSE);
             if (activeBannerChanged) InvalidateRect(hwnd_, &layout_.activeBanner, FALSE);
-        } else if (activeTab_ == ActiveTab::Finley) {
+        } else if (IsWorldFinleyActive()) {
             if (finleyPanelChanged) {
                 InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
             } else if (heroPosChanged) {
@@ -6137,6 +6179,23 @@ private:
                 } else {
                     InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
                 }
+            }
+        } else if (IsWorldShortcutsActive()) {
+            if (shortcutsListChanged) {
+                InvalidateRect(hwnd_, &layout_.shortcutFilterCard, FALSE);
+                InvalidateRect(hwnd_, &layout_.shortcutListCard, FALSE);
+                InvalidateRect(hListShortcuts_, nullptr, FALSE);
+                InvalidateRect(hwnd_, &layout_.shortcutActionCard, FALSE);
+                InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
+                SyncMapButtons();
+            } else if (heroPosChanged) {
+                InvalidateRect(hwnd_, &layout_.shortcutFilterCard, FALSE);
+                InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
+            }
+            if (finleyPanelChanged) {
+                RECT leftBodyRc{}, rightRc{}, stripRc{};
+                finleyWorldView_.GetMainRegionRects(dpi_, S(40), leftBodyRc, rightRc, stripRc);
+                InvalidateRect(hwnd_, &stripRc, FALSE);
             }
         } else if (activeTab_ == ActiveTab::Items && (bagChanged || simBridgeChanged || recipeChanged)) {
             if (bagChanged) {
@@ -6148,20 +6207,6 @@ private:
             }
             if (bagChanged || simBridgeChanged) {
                 InvalidateRect(hwnd_, &layout_.rightDetailCard, FALSE);
-            }
-        } else if (activeTab_ == ActiveTab::Shortcuts) {
-            if (findFinley_) {
-                if (heroPosChanged || finleyPanelChanged || inWorldChanged)
-                    InvalidateRect(hwnd_, &layout_.finderRc, FALSE);
-            } else if (shortcutsListChanged) {
-                InvalidateRect(hwnd_, &layout_.shortcutFilterCard, FALSE);
-                InvalidateRect(hwnd_, &layout_.shortcutListCard, FALSE);
-                InvalidateRect(hListShortcuts_, nullptr, FALSE);
-                InvalidateRect(hwnd_, &layout_.shortcutActionCard, FALSE);
-                InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
-            } else if (heroPosChanged) {
-                InvalidateRect(hwnd_, &layout_.shortcutFilterCard, FALSE);
-                InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
             }
         } else if (activeTab_ == ActiveTab::Updates && updChanged) {
             InvalidateRect(hwnd_, &layout_.trainerUpdCard, FALSE);
@@ -6361,8 +6406,9 @@ private:
             if (!parryDragging_) CommitParryEditBox(false);
             return;
         }
-        if (findFinley_ && (id == ID_LIST_SHORTCUTS || id == ID_BTN_SC_TRIGGER ||
-                             id == ID_BTN_SC_CLOSE || id == ID_BTN_SC_TRIGGER_NEAREST)) return;
+        if (activeTab_ == ActiveTab::Finley && worldSubTab_ != WorldSubTab::Shortcuts &&
+            (id == ID_LIST_SHORTCUTS || id == ID_BTN_SC_TRIGGER ||
+             id == ID_BTN_SC_CLOSE || id == ID_BTN_SC_TRIGGER_NEAREST)) return;
         if (code == EN_CHANGE) {
             if (id == ID_EDIT_BAG_SEARCH)     { HideQuantityPopover(); RebuildBagFilter(); return; }
             if (id == ID_EDIT_CATALOG_SEARCH) { RebuildCatalogItemFilter(); return; }
@@ -6430,21 +6476,15 @@ private:
             SelectClassTile(static_cast<size_t>(id - ID_CLASS_TILE_FIRST));
             return;
         }
-        if (id >= ID_MAP_SHORTCUTS && id < ID_QOL_FIRST) {
-            if (id == ID_MAP_MARKERS) showMarkers_ = !showMarkers_;
-            else if (id >= ID_MAP_SPOT_FIRST) findSpot_ = id - ID_MAP_SPOT_FIRST - 1;
-            else {
-                findFinley_ = id == ID_MAP_FINLEY;
-                if (findFinley_) findSpot_ = -1;
-            }
-            radarWidget_.ClearHover();
-            SyncMapButtons();
-            UpdateShortcutsScanState();
-            if (id == ID_MAP_SHORTCUTS) {
-                RebuildShortcutFilter();
-                moonknightEngine_.RequestRefreshShortcuts();
-            }
-            InvalidateRect(hwnd_, nullptr, FALSE);
+        if (id == ID_MAP_FINLEY) {
+            SetWorldSubTab(WorldSubTab::Finley);
+            return;
+        }
+        if (id == ID_MAP_SHORTCUTS) {
+            SetWorldSubTab(WorldSubTab::Shortcuts);
+            return;
+        }
+        if (id >= ID_MAP_MARKERS && id < ID_QOL_FIRST) {
             return;
         }
         if (id >= ID_QOL_FIRST && id < ID_QOL_FIRST + static_cast<int>(kQolCount)) {
@@ -6890,7 +6930,7 @@ private:
             }
             case ID_BTN_POT_APPLY: {
                 const auto* bagItem = GetSelectedBagItem();
-                if (!snapshot_.inWorld || !bagItem || !bagItem->hasEnchantment) {
+                if (!snapshot_.inWorld || !bagItem) {
                     SetToast(T(L"请先选中一件支持宝石槽的装备", L"Select socket-capable gear first"), false);
                     return;
                 }
@@ -6962,7 +7002,7 @@ private:
             }
             case ID_BTN_ITEM_GEMS3: {
                 const auto* bagItem = GetSelectedBagItem();
-                if (!snapshot_.inWorld || !bagItem || !bagItem->hasEnchantment) {
+                if (!snapshot_.inWorld || !bagItem) {
                     SetToast(T(L"请先选中一件可附魔装备", L"Select an enchantable item first"), false); return;
                 }
                 const auto* cat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
@@ -7427,22 +7467,29 @@ private:
             if (overlaps(layout_.levelCard))       PaintLevelCard(hdc);
             if (overlaps(layout_.insightsCard))    PaintInsightsCard(hdc);
         } else if (activeTab_ == ActiveTab::Finley) {
-            if (overlaps(layout_.finleyAreaRc)) {
-                finleyWorldView_.Paint(hdc, snapshot_, animSeconds_, isEn_, dpi_, venompoolFonts_, moonknightAssets_, &paintRc);
+            const int leftTopOff = S(40);
+            if (worldSubTab_ == WorldSubTab::Finley) {
+                if (overlaps(layout_.finleyAreaRc)) {
+                    finleyWorldView_.Paint(hdc, snapshot_, animSeconds_, isEn_, dpi_, venompoolFonts_,
+                                           moonknightAssets_, &paintRc, leftTopOff, false);
+                }
+            } else {
+                // Shortcuts mode: bottom world control strip + left shortcut list + right pure radar
+                if (overlaps(layout_.finleyAreaRc)) {
+                    finleyWorldView_.Paint(hdc, snapshot_, animSeconds_, isEn_, dpi_, venompoolFonts_,
+                                           moonknightAssets_, &paintRc, leftTopOff, true);
+                }
+                if (overlaps(layout_.radarCardRc)) {
+                    const float curRad = ShortcutRadiusMetersFromIndex(
+                        hComboScRadius_ ? static_cast<int>(SendMessageW(hComboScRadius_, CB_GETCURSEL, 0, 0)) : 2);
+                    radarWidget_.Paint(hdc, snapshot_, filteredShortcuts_, selectedShortcutGuid_,
+                                       curRad, animSeconds_, isEn_, dpi_, venompoolFonts_, moonknightAssets_,
+                                       /*showShortcuts=*/true, /*find=*/nullptr, /*rightHeaderReservePx=*/S(74));
+                }
+                PaintShortcutsTab(hdc, &paintRc);
             }
         } else if (activeTab_ == ActiveTab::Items) {
             PaintItemsTab(hdc, &paintRc);
-        } else if (activeTab_ == ActiveTab::Shortcuts) {
-            const auto route = findFinley_ ? RadarWidget::FindFinley(snapshot_, findSpot_) : RadarWidget::FinleyRoute{};
-            if (overlaps(layout_.radarCardRc)) {
-                const float curRad = ShortcutRadiusMetersFromIndex(
-                    hComboScRadius_ ? static_cast<int>(SendMessageW(hComboScRadius_, CB_GETCURSEL, 0, 0)) : 1);
-                radarWidget_.Paint(hdc, snapshot_, filteredShortcuts_, selectedShortcutGuid_,
-                                   curRad, animSeconds_, isEn_, dpi_, venompoolFonts_, moonknightAssets_,
-                                   showMarkers_, findFinley_ ? &route : nullptr);
-            }
-            if (!findFinley_) PaintShortcutsTab(hdc, &paintRc);
-            else if (overlaps(layout_.finderRc)) PaintFinleyFinder(hdc, route);
         } else {
             PaintUpdatesTab(hdc, &paintRc);
         }
@@ -7911,7 +7958,7 @@ private:
         }
 
         RECT footRc = { rc.left + S(14), rc.bottom - S(19), rc.right - S(14), rc.bottom - S(3) };
-        std::wstring coop = T(L"仅本人 · 可能回滚或不同步", L"Self only · May roll back or desync");
+        std::wstring coop = T(L"F1–F6 仅本人 · 可能回滚或不同步", L"F1–F6 self only · May roll back or desync");
         if (snapshot_.rosterPending) {
             coop = T(L"成员变化中 · 仅本人，可能回滚或不同步", L"Roster changing · Self only, rollback possible");
         } else if (snapshot_.predictionLead) {
@@ -7919,7 +7966,9 @@ private:
                 std::to_wstring(*snapshot_.predictionLead) + T(L" 帧 · ", L" frames · ") + coop;
         }
         DrawTextStyled(hdc, coreSubTab_ == CoreSubTab::Extra
-            ? T(L"离线单人 · 开启 Num Lock 后使用小键盘 1–7", L"Offline solo · Enable Num Lock for Num 1–7")
+            ? (snapshot_.coopAvailable
+                ? T(L"主机和队友均限 F1–F6，F7 和扩展仅限单人", L"Hosts and guests · F1–F6 only. F7 and extras require solo play.")
+                : T(L"离线单人 · 开启 Num Lock 后使用小键盘 1–7", L"Offline solo · Enable Num Lock for Num 1–7"))
             : snapshot_.pendingToggleMask
             ? T(L"… 表示尚未在两帧确认，再按对应热键可取消", L"… Awaiting both frames. Press again to cancel.")
             : snapshot_.coopAvailable
@@ -8618,11 +8667,15 @@ private:
             cmds.push_back({ id, L"页面", L"Tab", zh, en, L"切换页面", L"Switch tab", kw, badge, [this, t]() { SwitchTab(t); } });
         };
         addTab("tab_core",    L"核心与职业", L"Core & Combat",     L"core combat stats class f1 qol",     L"Ctrl+1", ActiveTab::Core);
-        addTab("tab_finley",  L"芬利与世界", L"Finley & World",    L"finley world map whisper time weather fl", L"Ctrl+2", ActiveTab::Finley);
+        addTab("tab_finley",  L"世界与导航", L"World & Nav",       L"finley world map whisper radar shortcut 芬利 地图 雷达 捷径", L"Ctrl+2", ActiveTab::Finley);
         addTab("tab_items",   L"物品与背包", L"Items & Bag",       L"items bag spawn material food 物品 背包 刷物 材料", L"Ctrl+3", ActiveTab::Items);
         addTab("tab_forge",   L"装备工坊",   L"Forge Studio",      L"forge gear customizer rune gem affix 装备 定制 工坊 符文 宝石", L"Ctrl+4", ActiveTab::Forge);
-        addTab("tab_radar",   L"小地图", L"Minimap", L"shortcut radar compass door lever finley 芬利 捷径",  L"Ctrl+5", ActiveTab::Shortcuts);
-        addTab("tab_updates", L"升级与伴侣", L"Updates & Companion", L"update lan qr web studio zh",      L"Ctrl+6", ActiveTab::Updates);
+        addTab("tab_updates", L"升级与伴侣", L"Updates & Companion", L"update lan qr web studio zh",      L"Ctrl+5", ActiveTab::Updates);
+        cmds.push_back({ "tab_radar", L"导航", L"Nav",
+                         L"打开附近捷径雷达", L"Open Nearby Shortcuts Radar",
+                         L"切换至世界与导航 · 附近捷径", L"Switch to World & Nav · Shortcuts",
+                         L"shortcut radar compass door lever 捷径 雷达 开关", L"NAV",
+                         [this]() { SwitchTab(ActiveTab::Finley); SetWorldSubTab(WorldSubTab::Shortcuts); } });
 
         // 1b. Access Mode overrides (runtime-only)
         cmds.push_back({ "access_readonly", L"模式", L"Mode",
@@ -8737,6 +8790,7 @@ private:
                 L"finley spot fl map", L"#" + std::to_wstring(i + 1),
                 [this, i, sp]() {
                     SwitchTab(ActiveTab::Finley);
+                    SetWorldSubTab(WorldSubTab::Finley);
                     finleyWorldView_.SelectFinleySpot(static_cast<int32_t>(i));
                     if (!sp.isUnderground && !sp.isInterior) finleyWorldView_.FocusWorldPoint(sp.x, sp.z, 2.0f);
                     InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
@@ -8755,6 +8809,7 @@ private:
                 L"whisper ws map landmark", w.isUnderground ? L"UG" : L"MAP",
                 [this, w]() {
                     SwitchTab(ActiveTab::Finley);
+                    SetWorldSubTab(WorldSubTab::Finley);
                     finleyWorldView_.SelectWhisperId(w.id);
                     if (!w.isUnderground && !w.isInterior) finleyWorldView_.FocusWorldPoint(w.x, w.z, 2.2f);
                     InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
@@ -9289,27 +9344,27 @@ private:
     }
 
     void SyncMapButtons() {
-        const bool active = activeTab_ == ActiveTab::Shortcuts;
+        const bool onWorldTab = (activeTab_ == ActiveTab::Finley);
+        const bool onShortcuts = onWorldTab && (worldSubTab_ == WorldSubTab::Shortcuts);
         auto tab = [&](HWND h, int id, const std::wstring& label, bool selected, bool visible) {
             if (!h) return;
             buttonMeta_[id].active = selected;
             SetButtonTitleAndEnabled(id, h, label, true);
-            ShowWindow(h, active && visible ? SW_SHOW : SW_HIDE);
+            ShowWindow(h, onWorldTab && visible ? SW_SHOW : SW_HIDE);
             InvalidateRect(h, nullptr, FALSE);
         };
-        tab(hMapShortcuts_, ID_MAP_SHORTCUTS, T(L"捷径", L"Shortcuts"), !findFinley_, true);
-        tab(hMapFinley_, ID_MAP_FINLEY, T(L"芬利查找", L"Find Finley"), findFinley_, true);
-        tab(hMapMarkers_, ID_MAP_MARKERS, showMarkers_ ? T(L"✓ 显示捷径", L"✓ Markers") : T(L"显示捷径", L"Markers"),
-            showMarkers_, !findFinley_);
-        for (HWND h : shortcutControls_) if (h)
-            ShowWindow(h, active && !findFinley_ && (h != hListShortcuts_ || !filteredShortcuts_.empty()) ? SW_SHOW : SW_HIDE);
-        tab(hMapSpots_[0], ID_MAP_SPOT_FIRST, T(L"自动跟踪", L"Auto track"), findSpot_ < 0, findFinley_);
-        const auto* spots = nrfw::GetFinleySpots();
-        for (int i = 0; i < 8; ++i) {
-            const auto& sp = spots[i];
-            const std::wstring title = std::wstring(T(sp.regionZh, sp.regionEn)) + L" · " + T(sp.nameZh, sp.nameEn);
-            tab(hMapSpots_[i+1], ID_MAP_SPOT_FIRST+i+1, title, findSpot_ == i, findFinley_);
+        tab(hMapFinley_, ID_MAP_FINLEY, T(L"芬利商人", L"Finley"), !onShortcuts, true);
+        std::wstring scLbl = T(L"附近捷径", L"Shortcuts");
+        if (snapshot_.inWorld && shortcutClosedInRadius_ > 0) {
+            scLbl += L" (" + std::to_wstring(shortcutClosedInRadius_) + L")";
         }
+        tab(hMapShortcuts_, ID_MAP_SHORTCUTS, scLbl, onShortcuts, true);
+        if (hMapMarkers_) ShowWindow(hMapMarkers_, SW_HIDE);
+        for (int i = 0; i < 9; ++i) {
+            if (hMapSpots_[i]) ShowWindow(hMapSpots_[i], SW_HIDE);
+        }
+        for (HWND h : shortcutControls_) if (h)
+            ShowWindow(h, onShortcuts && (h != hListShortcuts_ || !filteredShortcuts_.empty()) ? SW_SHOW : SW_HIDE);
     }
 
     void PaintFinleyFinder(HDC dc, const RadarWidget::FinleyRoute& route) {
@@ -9356,161 +9411,68 @@ private:
     }
 
     void PaintShortcutsTab(HDC hdc, const RECT* dirtyRc = nullptr) {
-        const int padX = S(14);
         auto overlapsDirty = [&](const RECT& rc) -> bool {
             if (!dirtyRc) return true;
             RECT hit{};
             return IntersectRect(&hit, &rc, dirtyRc) != FALSE;
         };
 
-        // 1. Top Filter & Hero Status Card
+        // 1. Top Filter Card
         if (overlapsDirty(layout_.shortcutFilterCard)) {
             const RECT& rc = layout_.shortcutFilterCard;
-            std::wstring subText;
-            COLORREF subCol = kTextMuted;
-            if (!snapshot_.inWorld) {
-                subText = T(L"进入游戏世界后自动实时扫描周围捷径", L"Enter the game world to scan nearby shortcuts");
-            } else {
-                std::wstring zoneStr;
-                if (snapshot_.heroPosValid) {
-                    if (const auto* zb = nrfw::FindZoneByPos(snapshot_.heroPosX, snapshot_.heroPosY, snapshot_.heroPosZ)) {
-                        zoneStr = isEn_ ? (zb->zoneEn ? zb->zoneEn : L"") : (zb->zoneZh ? zb->zoneZh : L"");
-                    }
-                    wchar_t posBuf[80]{};
-                    std::swprintf(posBuf, 80, L"(%.1f, %.1f, %.1f)",
-                                  static_cast<double>(snapshot_.heroPosX),
-                                  static_cast<double>(snapshot_.heroPosY),
-                                  static_cast<double>(snapshot_.heroPosZ));
-                    if (!zoneStr.empty()) {
-                        subText = zoneStr + L"  " + posBuf;
-                    } else {
-                        subText = std::wstring(T(L"角色坐标 ", L"Hero ")) + posBuf;
-                    }
-                } else {
-                    subText = T(L"等待角色坐标同步...", L"Syncing hero coordinates...");
-                }
-                subText += !snapshot_.realmWriteAllowed ? T(L"  ·  只读", L"  ·  Read only") : snapshot_.shortcutBridgeReady
-                    ? T(L"  ·  原生桥就绪", L"  ·  Sim Bridge Ready")
-                    : T(L"  ·  原生桥未就绪", L"  ·  Sim Bridge N/A");
-                subCol = snapshot_.shortcutBridgeReady ? kStatusConnected : kStatusWaiting;
-            }
-            DrawPainterlyCardHeader(hdc, rc, T(L"附近捷径雷达 · 开启与还原", L"Nearby Shortcuts · Open / Close"),
-                                    subText.c_str(), subCol, venompoolFonts_.small, nrfw::UiSprite::IconWhisperSwirl);
+            DrawPainterlyCardHeader(hdc, rc, T(L"附近捷径筛选", L"Shortcut Filter"),
+                                    nullptr, kTextMuted, venompoolFonts_.small, nrfw::UiSprite::IconWhisperSwirl);
 
             DrawUiSprite(hdc, nrfw::UiSprite::IconSearch, layout_.scSearchIconRc, 205, true);
             DrawInputWell(hdc, layout_.scSearchFrame, S(4), GetFocus() == hEditScSearch_, true);
-
-            std::wstring cntStr;
-            if (!snapshot_.inWorld) {
-                cntStr = T(L"未进入游戏世界", L"Not in World");
-            } else if (isEn_) {
-                cntStr = L"Showing " + std::to_wstring(filteredShortcuts_.size()) +
-                         L" / " + std::to_wstring(shortcutTotalInRadius_) +
-                         L" (" + std::to_wstring(shortcutClosedInRadius_) + L" closed)";
-            } else {
-                cntStr = L"显示 " + std::to_wstring(filteredShortcuts_.size()) +
-                         L" / 共 " + std::to_wstring(shortcutTotalInRadius_) +
-                         L"（未开 " + std::to_wstring(shortcutClosedInRadius_) + L"）";
-            }
-            DrawTextStyled(hdc, cntStr.c_str(), layout_.scCountRc, venompoolFonts_.mono,
-                           shortcutClosedInRadius_ > 0 ? kAccentGold : kTextSecondary,
-                           DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
         // 2. Middle Proximity List Card
         if (overlapsDirty(layout_.shortcutListCard)) {
             const RECT& rc = layout_.shortcutListCard;
-            DrawPainterlyCardHeader(hdc, rc, T(L"周围可互动捷径列表", L"Nearby Shortcuts"),
-                                    !snapshot_.realmWriteAllowed ? T(L"按距离升序 · 请在游戏内靠近互动", L"Sorted by distance · Interact in game")
-                                    : T(L"按距离升序 · 双击条目开启捷径", L"Sorted by distance · Double-click to open"),
-                                    kTextMuted, venompoolFonts_.small, nrfw::UiSprite::IconShortcutDoor);
+            std::wstring subStr;
+            if (!snapshot_.inWorld) {
+                subStr = T(L"未进入游戏世界", L"Not in World");
+            } else if (isEn_) {
+                subStr = std::to_wstring(filteredShortcuts_.size()) + L"/" + std::to_wstring(shortcutTotalInRadius_) +
+                         L" (" + std::to_wstring(shortcutClosedInRadius_) + L" closed)";
+            } else {
+                subStr = std::to_wstring(filteredShortcuts_.size()) + L"/" + std::to_wstring(shortcutTotalInRadius_) +
+                         L"（未开 " + std::to_wstring(shortcutClosedInRadius_) + L"）";
+            }
+            DrawPainterlyCardHeader(hdc, rc, T(L"周围捷径", L"Nearby"),
+                                    subStr.c_str(),
+                                    shortcutClosedInRadius_ > 0 ? kAccentGold : kTextMuted,
+                                    venompoolFonts_.small, nrfw::UiSprite::IconShortcutDoor);
 
             const RECT& ch = layout_.shortcutColHeader;
             const int baseX = layout_.shortcutListFrame.left + 1;
-            const int listW = std::max(S(300), static_cast<int>(layout_.shortcutListFrame.right - layout_.shortcutListFrame.left) - S(18));
-            const int colKind = baseX + S(10);
-            const int colDesc = baseX + S(84);
-            const int colDist = baseX + listW - S(230);
-            const int colStat = baseX + listW - S(86);
+            const int listW = std::max(S(200), static_cast<int>(layout_.shortcutListFrame.right - layout_.shortcutListFrame.left) - S(12));
+            const int colKind = baseX + S(8);
+            const int colDesc = baseX + S(62);
+            const int colStat = baseX + listW - S(72);
 
-            DrawTextStyled(hdc, T(L"类型", L"Kind"),               { colKind, ch.top, colDesc - S(4), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawTextStyled(hdc, T(L"捷径与地标描述 / 区域", L"Shortcut & Landmark / Zone"), { colDesc, ch.top, colDist - S(6), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawTextStyled(hdc, T(L"距离 · 方位 · 高度", L"Dist · Dir · Height"), { colDist, ch.top, colStat - S(6), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            DrawTextStyled(hdc, T(L"状态", L"State"),              { colStat, ch.top, baseX + listW - S(6), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"类型", L"Kind"),        { colKind, ch.top, colDesc - S(4), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"名称 / 区域", L"Name"), { colDesc, ch.top, colStat - S(4), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextStyled(hdc, T(L"状态 / 距离", L"State"),{ colStat, ch.top, baseX + listW - S(4), ch.bottom }, venompoolFonts_.small, kTextMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
             DrawRoundRect(hdc, layout_.shortcutListFrame, S(6), kBgInput, CLR_INVALID, 0);
 
             if (filteredShortcuts_.empty()) {
                 const wchar_t* emptyMsg = !snapshot_.inWorld
-                    ? T(L"尚未进入游戏世界 · 请先在游戏内加载存档", L"Not in game world yet — load a realm first")
-                    : T(L"当前半径与筛选条件下未发现捷径（可调大扫描半径或取消「仅核心捷径/仅未开启」）",
-                        L"No shortcuts in current radius/filter (try widening radius or toggling filters)");
+                    ? T(L"尚未进入游戏世界", L"Not in game world yet")
+                    : T(L"当前筛选无匹配捷径", L"No matching shortcuts");
                 DrawTextStyled(hdc, emptyMsg, layout_.shortcutListFrame, venompoolFonts_.body, kTextMuted,
                                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
         }
 
-        // 3. Bottom Selected Shortcut Detail & Trigger Bar (borderless elevated tonal card + left gold accent)
+        // 3. Bottom Compact Action Card (borderless elevated tonal card + left gold accent)
         if (overlapsDirty(layout_.shortcutActionCard)) {
             const RECT& rc = layout_.shortcutActionCard;
             DrawPainterlySurface(hdc, rc, S(10), kBgCardElevated, true, 28);
-            RECT accentRc = { rc.left + S(1), rc.top + S(12), rc.left + S(4), rc.bottom - S(12) };
+            RECT accentRc = { rc.left + S(1), rc.top + S(10), rc.left + S(4), rc.bottom - S(10) };
             FillSolidRect(hdc, accentRc, kAccentGold);
-
-            const int inL = rc.left + padX + S(2);
-            const int textR = rc.right - padX - S(256);
-            const auto* sel = GetSelectedShortcut();
-
-            if (sel) {
-                const uint8_t kIdx = static_cast<uint8_t>(sel->kind);
-                const std::wstring& desc = isEn_ ? (sel->descEn.empty() ? sel->descZh : sel->descEn)
-                                                 : (sel->descZh.empty() ? sel->descEn : sel->descZh);
-                const std::wstring& zone = isEn_ ? (sel->zoneEn.empty() ? sel->zoneZh : sel->zoneEn)
-                                                 : (sel->zoneZh.empty() ? sel->zoneEn : sel->zoneZh);
-
-                std::wstring titleLine = std::wstring(L"[") + ShortcutKindShortName(kIdx, isEn_) + L"] " + desc;
-                COLORREF titleCol = sel->isDisabled ? kTextMuted : (sel->isOpen ? kStatusConnected : kAccentGold);
-                DrawTextStyled(hdc, titleLine.c_str(), { inL, rc.top + S(10), textR, rc.top + S(32) },
-                               venompoolFonts_.title, titleCol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-                wchar_t metaBuf[256]{};
-                const wchar_t* dirStr = CompassDirection(sel->dx, sel->dz, isEn_);
-                const std::wstring dyStr = FormatHeightDelta(sel->dy, isEn_);
-                std::swprintf(metaBuf, 256, L"%ls · %.1fm %ls (%ls) · (%.1f, %.1f, %.1f) · ID %d",
-                              zone.empty() ? T(L"未知区域", L"Unknown Zone") : zone.c_str(),
-                              static_cast<double>(sel->distance), dirStr, dyStr.c_str(),
-                              static_cast<double>(sel->x), static_cast<double>(sel->y), static_cast<double>(sel->z),
-                              sel->instanceGuid);
-                DrawTextStyled(hdc, metaBuf, { inL, rc.top + S(35), textR, rc.top + S(55) },
-                               venompoolFonts_.mono, kTextPrimary, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-                std::wstring hintLine;
-                if (!snapshot_.realmWriteAllowed) {
-                    hintLine = T(L"机关会改变共享场景。可查看状态和位置，直接触发仅限单人王国。", L"Shared world state. Location and status only in co-op.");
-                } else if (sel->isDisabled) {
-                    hintLine = T(L"机关已锁定、移动中或联动状态未知，请稍后刷新。",
-                                 L"Mechanism locked, moving or unavailable. Refresh in a moment.");
-                } else if (sel->kind == nrfw::ShortcutKind::PushCog) {
-                    hintLine = T(L"转动舵轮可驱动联动机关。复位会将舵轮转回初始角度。",
-                                 L"Turn to drive the mechanism. Reset returns the crank to its starting angle.");
-                } else if (sel->isOpen && sel->canOpen) {
-                    hintLine = T(L"通道已开启，但拉杆尚未复位。点击「修复捷径」恢复互动。",
-                                 L"Passage open, lever stuck. Choose Repair to reset the lever.");
-                } else if (sel->isOpen && !sel->canClose) {
-                    hintLine = T(L"此剧情捷径已开启，没有可安全关闭的机关。",
-                                 L"This puzzle is already open and has no reversible mechanism.");
-                } else {
-                    hintLine = T(L"双击或 Enter 开启捷径。关闭或复位请使用「关闭/还原」。",
-                                 L"Double-click or press Enter to open. Choose Close to revert.");
-                }
-                DrawTextStyled(hdc, hintLine.c_str(), { inL, rc.top + S(58), textR, rc.bottom - S(8) },
-                               venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            } else {
-                DrawTextStyled(hdc, T(L"未选中捷径 · 在上方列表选择或直接点击右侧「开启最近未开捷径」",
-                                      L"No shortcut selected — pick one above or click Open Nearest Closed"),
-                               { inL, rc.top + S(14), textR, rc.bottom - S(14) },
-                               venompoolFonts_.body, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            }
         }
     }
 
@@ -10613,11 +10575,12 @@ private:
         else if (sc.isReusable) stripeCol = RGB(0x56, 0xB6, 0xC2);
         FillSolidRect(hdc, { 0, S(4), S(3), h - S(4) }, stripeCol);
 
+        // Compact 2-line layout tailored for the 340-460px left column
         const uint8_t kIdx = static_cast<uint8_t>(sc.kind);
-        const int colKind = S(10);
-        const int colDesc = S(84);
-        const int colStat = w - S(86);
-        const int colDist = colStat - S(144);
+        const int colKind = S(8);
+        const int colDesc = S(62);
+        const int rightColW = S(104);
+        const int colRight = w - rightColW;
 
         // Borderless tonal kind pill
         RECT kindRc = { colKind, (h - S(22)) / 2, colDesc - S(6), (h + S(22)) / 2 };
@@ -10626,52 +10589,35 @@ private:
         DrawTextStyled(hdc, ShortcutKindShortName(kIdx, isEn_), kindRc, venompoolFonts_.smallBold, kCol,
                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        // Description (line 1) + Zone & Tags (line 2)
+        // Description (line 1) + Zone (line 2)
         const std::wstring& desc = isEn_ ? (sc.descEn.empty() ? sc.descZh : sc.descEn)
                                          : (sc.descZh.empty() ? sc.descEn : sc.descZh);
         const std::wstring& zone = isEn_ ? (sc.zoneEn.empty() ? sc.zoneZh : sc.zoneEn)
                                          : (sc.zoneZh.empty() ? sc.zoneEn : sc.zoneZh);
 
         std::wstring line1 = desc;
-        if (sc.isOneWay)    line1 += T(L" [单向]", L" [1-Way]");
-        if (sc.requiresKey) line1 += T(L" [钥匙]", L" [Key]");
+        if (sc.isOneWay)    line1 += T(L" [单]", L" [1W]");
+        if (sc.requiresKey) line1 += T(L" [钥]", L" [K]");
 
-        std::wstring line2 = zone.empty() ? std::wstring(T(L"未知区域", L"Unknown Zone")) : zone;
-        line2 += L" · ";
-        line2 += ShortcutKindLongName(kIdx, isEn_);
-        if (sc.isReusable) line2 += T(L" · 可重复", L" · Reusable");
+        std::wstring line2 = zone.empty() ? std::wstring(T(L"未知区域", L"Unknown")) : zone;
+        if (sc.isReusable) line2 += T(L" · 复用", L" · Reuse");
 
         const COLORREF descCol = sc.isDisabled ? kTextMuted
                                                : (sc.isOpen && !sc.isReusable ? kTextSecondary : kTextPrimary);
-        DrawTextStyled(hdc, line1.c_str(), { colDesc, S(3), colDist - S(6), h / 2 + S(1) },
+        DrawTextStyled(hdc, line1.c_str(), { colDesc, S(3), colRight - S(4), h / 2 + S(1) },
                        (!sc.isOpen || selected) ? venompoolFonts_.bodyBold : venompoolFonts_.body,
                        descCol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        DrawTextStyled(hdc, line2.c_str(), { colDesc, h / 2, colDist - S(6), h - S(3) },
+        DrawTextStyled(hdc, line2.c_str(), { colDesc, h / 2, colRight - S(4), h - S(3) },
                        venompoolFonts_.small, kTextMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        // Distance + Compass (line 1) & Height Delta (line 2)
-        wchar_t distLine[64]{};
-        std::swprintf(distLine, 64, L"%.1fm  %ls",
-                      static_cast<double>(sc.distance),
-                      CompassDirection(sc.dx, sc.dz, isEn_));
-        const std::wstring dyStr = FormatHeightDelta(sc.dy, isEn_);
-        COLORREF dyCol = kTextMuted;
-        if (sc.dy >= 1.2f)       dyCol = RGB(0x6C, 0xB4, 0xFF);
-        else if (sc.dy <= -1.2f) dyCol = RGB(0xE0, 0x90, 0x60);
-
-        DrawTextStyled(hdc, distLine, { colDist, S(3), colStat - S(8), h / 2 + S(1) },
-                       venompoolFonts_.monoBold, sc.distance <= 20.0f ? kAccentGold : kTextPrimary,
-                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        DrawTextStyled(hdc, dyStr.c_str(), { colDist, h / 2, colStat - S(8), h - S(3) },
-                       venompoolFonts_.mono, dyCol, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-        // Borderless semantic State Pill
-        RECT pillRc = { colStat, (h - S(22)) / 2, w - S(8), (h + S(22)) / 2 };
+        // Right column: Status Pill (line 1) + Distance / Dir / ΔY (line 2)
+        const int pillW = S(58);
+        RECT pillRc = { w - S(8) - pillW, S(4), w - S(8), h / 2 };
         const wchar_t* stText = T(L"未开启", L"Closed");
         COLORREF stBg = RGB(0x2B, 0x22, 0x15);
         COLORREF stTx = kAccentGold;
         if (sc.isDisabled) {
-            stText = T(L"不可用", L"Inactive");
+            stText = T(L"不可用", L"Lock");
             stBg = kBgCard;
             stTx = kTextMuted;
         } else if (sc.isOpen && sc.canOpen && sc.kind != nrfw::ShortcutKind::PushCog) {
@@ -10683,8 +10629,17 @@ private:
             stBg = RGB(0x18, 0x28, 0x1D);
             stTx = RGB(0x78, 0xC6, 0x8C);
         }
-        DrawRoundRect(hdc, pillRc, S(5), stBg, CLR_INVALID, 0);
+        DrawRoundRect(hdc, pillRc, S(4), stBg, CLR_INVALID, 0);
         DrawTextStyled(hdc, stText, pillRc, venompoolFonts_.smallBold, stTx, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        wchar_t distLine[64]{};
+        std::swprintf(distLine, 64, L"%.1fm %ls %ls",
+                      static_cast<double>(sc.distance),
+                      CompassDirection(sc.dx, sc.dz, isEn_),
+                      FormatHeightDelta(sc.dy, isEn_).c_str());
+        DrawTextStyled(hdc, distLine, { colRight, h / 2, w - S(8), h - S(3) },
+                       venompoolFonts_.small, sc.distance <= 20.0f ? kAccentGold : kTextSecondary,
+                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         BitBlt(dis->hDC, rc.left, rc.top, w, h, hdc, 0, 0, SRCCOPY);
     }
@@ -10693,7 +10648,7 @@ private:
 
     bool UpdateShortcutsScanState() {
         const bool isMinimized = hwnd_ && (IsIconic(hwnd_) != FALSE);
-        const bool wantScan = (!isMinimized && activeTab_ == ActiveTab::Shortcuts && !findFinley_) ||
+        const bool wantScan = (!isMinimized && IsWorldShortcutsActive()) ||
                               remoteServer_.IsRemoteShortcutsActive();
         moonknightEngine_.SetShortcutsScanEnabled(wantScan);
         return wantScan;
@@ -11754,7 +11709,8 @@ private:
                 if (LOWORD(lParam) == HTCLIENT) {
                     POINT pt{};
                     if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt) &&
-                        PtInRect(&layout_.statusPill, pt)) {
+                        (PtInRect(&layout_.statusPill, pt) ||
+                         (IsWorldShortcutsActive() && radarWidget_.IsPointerInteractive()))) {
                         SetCursor(LoadCursorW(nullptr, IDC_HAND));
                         return TRUE;
                     }
@@ -11793,18 +11749,20 @@ private:
                         InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
                     }
                 }
-                if (activeTab_ == ActiveTab::Finley) {
+                if (IsWorldFinleyActive()) {
                     if (finleyWorldView_.OnMouseMove(mx, my, snapshot_, isEn_)) {
-                        const RECT& mapRc = finleyWorldView_.GetMapCanvasRect();
-                        if (finleyWorldView_.IsDragging() && mapRc.right > mapRc.left) {
-                            InvalidateRect(hwnd_, &mapRc, FALSE);
-                        } else {
-                            InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
-                        }
+                        InvalidateRect(hwnd_, &finleyWorldView_.GetPointerUpdateRect(), FALSE);
                         NotifyUiInteraction(0.5);
                     }
-                } else if (activeTab_ == ActiveTab::Shortcuts) {
-                    if (radarWidget_.OnMouseMove(mx, my)) {
+                } else if (IsWorldShortcutsActive()) {
+                    RECT leftBodyRc{}, rightRc{}, stripRc{};
+                    finleyWorldView_.GetMainRegionRects(dpi_, S(40), leftBodyRc, rightRc, stripRc);
+                    if (PtInRect(&stripRc, { mx, my }) || finleyWorldView_.IsDragging()) {
+                        if (finleyWorldView_.OnMouseMove(mx, my, snapshot_, isEn_)) {
+                            InvalidateRect(hwnd_, &stripRc, FALSE);
+                            NotifyUiInteraction(0.5);
+                        }
+                    } else if (radarWidget_.OnMouseMove(mx, my)) {
                         InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
                         NotifyUiInteraction(0.4);
                     }
@@ -11835,11 +11793,12 @@ private:
                     parryHovered_ = false;
                     InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
                 }
-                if (activeTab_ == ActiveTab::Finley && finleyWorldView_.OnMouseLeave()) {
+                if (IsWorldFinleyActive() && finleyWorldView_.OnMouseLeave()) {
                     InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
-                } else if (activeTab_ == ActiveTab::Shortcuts) {
+                } else if (IsWorldShortcutsActive()) {
+                    finleyWorldView_.OnMouseLeave();
                     radarWidget_.ClearHover();
-                    InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
+                    InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
                 } else if (activeTab_ == ActiveTab::Items && catalogHoverPill_ != -1) {
                     const int prev = catalogHoverPill_;
                     catalogHoverPill_ = -1;
@@ -11849,7 +11808,7 @@ private:
             }
 
             case WM_MOUSEWHEEL: {
-                if (activeTab_ == ActiveTab::Finley) {
+                if (IsWorldFinleyActive()) {
                     POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
                     ScreenToClient(hwnd, &pt);
                     if (finleyWorldView_.OnMouseWheel(pt.x, pt.y, GET_WHEEL_DELTA_WPARAM(wParam))) {
@@ -11884,7 +11843,7 @@ private:
                     NotifyUiInteraction(0.5);
                     return 0;
                 }
-                if (activeTab_ == ActiveTab::Finley) {
+                if (IsWorldFinleyActive()) {
                     auto ev = finleyWorldView_.OnLButtonDown(mx, my, snapshot_, isEn_);
                     if (finleyWorldView_.IsDragging()) SetCapture(hwnd);
                     HandleFinleyAction(ev);
@@ -11892,13 +11851,37 @@ private:
                     NotifyUiInteraction(0.7);
                     return 0;
                 }
-                if (activeTab_ == ActiveTab::Shortcuts) {
+                if (IsWorldShortcutsActive()) {
+                    RECT leftBodyRc{}, rightRc{}, stripRc{};
+                    finleyWorldView_.GetMainRegionRects(dpi_, S(40), leftBodyRc, rightRc, stripRc);
+                    if (PtInRect(&stripRc, { mx, my })) {
+                        auto ev = finleyWorldView_.OnLButtonDown(mx, my, snapshot_, isEn_);
+                        if (finleyWorldView_.IsDragging()) SetCapture(hwnd);
+                        HandleFinleyAction(ev);
+                        InvalidateRect(hwnd_, &stripRc, FALSE);
+                        NotifyUiInteraction(0.6);
+                        return 0;
+                    }
                     if (radarWidget_.OnMapToggle(mx, my)) {
                         InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
                         NotifyUiInteraction(0.4);
                         return 0;
                     }
-                    if (findFinley_ || !showMarkers_) return 0;
+                    int popRow = -1;
+                    const auto popAct = radarWidget_.OnPopoverActionClick(mx, my, snapshot_, filteredShortcuts_, popRow);
+                    if (popAct != RadarWidget::PopoverClickResult::None && popRow >= 0 && hListShortcuts_) {
+                        SendMessageW(hListShortcuts_, LB_SETCURSEL, popRow, 0);
+                        RememberShortcutSelection();
+                        SyncShortcutButtons();
+                        if (const auto* sc = GetSelectedShortcut()) {
+                            TriggerShortcutEntry(*sc, popAct == RadarWidget::PopoverClickResult::Close
+                                                          ? nrfw::ShortcutAction::Close
+                                                          : nrfw::ShortcutAction::Open);
+                        }
+                        InvalidateRect(hListShortcuts_, nullptr, FALSE);
+                        InvalidateRect(hwnd_, &layout_.radarCardRc, FALSE);
+                        return 0;
+                    }
                     const int row = radarWidget_.OnClick(mx, my, snapshot_, filteredShortcuts_);
                     if (row >= 0 && hListShortcuts_) {
                         SendMessageW(hListShortcuts_, LB_SETCURSEL, row, 0);
@@ -11936,13 +11919,15 @@ private:
             }
 
             case WM_LBUTTONDBLCLK: {
-                if (activeTab_ == ActiveTab::Shortcuts) {
+                // A rapid second grab in the offers list is another press.
+                if (IsWorldFinleyActive() &&
+                    PtInRect(&finleyWorldView_.GetOffersListRect(), { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) })) {
+                    return WndProc(hwnd, WM_LBUTTONDOWN, wParam, lParam);
+                }
+                if (IsWorldShortcutsActive()) {
                     const int mx = GET_X_LPARAM(lParam);
                     const int my = GET_Y_LPARAM(lParam);
-                    if (findFinley_ || !showMarkers_) return 0;
                     const int row = radarWidget_.OnClick(mx, my, snapshot_, filteredShortcuts_);
-                    // The first click selected this mechanism. If a scan
-                    // replaced it between clicks, never select a new one here.
                     if (row >= 0 && hListShortcuts_ &&
                         SendMessageW(hListShortcuts_, LB_GETCURSEL, 0, 0) == row) {
                         if (const auto* sc = GetSelectedShortcut()) {
@@ -11973,13 +11958,14 @@ private:
                     return 0;
                 }
                 if (activeTab_ == ActiveTab::Finley) {
+                    // Invalidate the captured control before OnLButtonUp clears its drag state.
+                    if (finleyWorldView_.IsDragging()) {
+                        InvalidateRect(hwnd_, &finleyWorldView_.GetPointerUpdateRect(), FALSE);
+                    }
                     auto ev = finleyWorldView_.OnLButtonUp(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
                     // ReleaseCapture synchronously delivers WM_CAPTURECHANGED.
                     if (GetCapture() == hwnd) ReleaseCapture();
                     HandleFinleyAction(ev);
-                    // Trigger settled high-quality HALFTONE cache rebuild on map drag release
-                    const RECT& mapRc = finleyWorldView_.GetMapCanvasRect();
-                    if (mapRc.right > mapRc.left) InvalidateRect(hwnd_, &mapRc, FALSE);
                     NotifyUiInteraction(0.4);
                 } else if (GetCapture() == hwnd) {
                     ReleaseCapture();
@@ -12192,7 +12178,8 @@ private:
     // Wave 3 widgets & animation state
     FinleyWorldView finleyWorldView_{};
     RadarWidget radarWidget_{};
-    bool findFinley_ = false, showMarkers_ = true;
+    WorldSubTab worldSubTab_ = WorldSubTab::Finley;
+    bool findFinley_ = false;
     int findSpot_ = -1;
     HWND hMapShortcuts_ = nullptr, hMapFinley_ = nullptr, hMapMarkers_ = nullptr;
     std::array<HWND, 9> hMapSpots_{};

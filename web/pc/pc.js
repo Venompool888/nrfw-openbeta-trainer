@@ -144,7 +144,10 @@ const I18N_DICT = {
   cmdHintExec: ['↵ 执行', '↵ Run'],
   cmdHintEsc: ['Esc 关闭', 'Esc Close'],
   tabCore: ['核心与职业', 'Core & Combat'],
-  tabFinley: ['芬利与世界', 'Finley & World'],
+  tabFinley: ['世界与导航', 'World & Nav'],
+  worldModeFinley: ['芬利商人', 'Finley'],
+  worldModeShortcuts: ['附近捷径', 'Shortcuts'],
+  radarShowMap: ['显示地图', 'Map'],
   tabItems: ['物品与锻造', 'Inventory & Forge'],
   tabShortcuts: ['捷径与雷达', 'Shortcuts & Radar'],
   tabUpdates: ['升级与伴侣', 'Updates & Companion'],
@@ -404,9 +407,12 @@ const state = {
     stamina: { ratio: 0, timer: null },
     focus: { ratio: 0, timer: null },
   },
-  // Radar compass state
+  // Radar compass & Scheme A world mode state
+  worldMode: 'finley', // 'finley' | 'shortcuts'
+  radarShowMap: true,
   radarBlips: [], // [{sx, sy, r, key, label, sc}]
   radarHoveredKey: null,
+  radarPinnedKey: null,
   // Command palette state
   cmdItems: [],
   cmdActiveIdx: 0,
@@ -681,6 +687,7 @@ function populateSelectOptions() {
     [5, t('转动舵轮', 'Push-Cogs')],
   ], '0');
   rebuild('selectScRadius', [
+    ['5', t('半径 5m', '5m Radius')],
     ['20', t('半径 20m', '20m Radius')],
     ['50', t('半径 50m', '50m Radius')],
     ['100', t('半径 100m', '100m Radius')],
@@ -809,9 +816,42 @@ function renderConnectionPill() {
   }
 }
 
-// ---- Tab Switching (5 Tabs) ----
-const TAB_KEYS = ['core', 'finley', 'items', 'shortcuts', 'updates'];
+// ---- Tab Switching (4 Merged Tabs + Scheme A World/Shortcuts Link) ----
+const TAB_KEYS = ['core', 'finley', 'items', 'updates'];
+function setWorldMode(mode, { silent } = {}) {
+  const next = mode === 'shortcuts' ? 'shortcuts' : 'finley';
+  state.worldMode = next;
+  const isSc = next === 'shortcuts';
+  const bFin = $('btnWorldModeFinley');
+  const bSc = $('btnWorldModeShortcuts');
+  if (bFin) { bFin.classList.toggle('is-active', !isSc); bFin.setAttribute('aria-pressed', String(!isSc)); }
+  if (bSc) { bSc.classList.toggle('is-active', isSc); bSc.setAttribute('aria-pressed', String(isSc)); }
+  if ($('worldLeftFinley')) $('worldLeftFinley').hidden = isSc;
+  if ($('worldLeftShortcuts')) $('worldLeftShortcuts').hidden = !isSc;
+  if ($('worldRightMap')) $('worldRightMap').hidden = isSc;
+  if ($('worldRightRadar')) $('worldRightRadar').hidden = !isSc;
+  api.setShortcutsViewActive(state.activeTab === 'finley' && isSc);
+  if (state.activeTab === 'finley') {
+    renderFinleyAndWorld();
+    if (isSc) {
+      renderShortcuts();
+      drawRadarCompass(performance.now());
+    } else {
+      ensureFinleyAndWhisperCatalogs();
+      if (state.snapshot) updatePcPoseTarget(state.snapshot);
+      resizeIsolaCanvas();
+      if (state.mapFollowHero) stepPcMapFollow(1);
+    }
+    ensureAnimLoop();
+  }
+  if (!silent) playSfx('tap');
+}
+
 function switchTab(tabKey, { skipFocus, silent } = {}) {
+  if (tabKey === 'shortcuts') {
+    state.worldMode = 'shortcuts';
+    tabKey = 'finley';
+  }
   if (!TAB_KEYS.includes(tabKey)) return;
   const changed = state.activeTab !== tabKey;
   state.activeTab = tabKey;
@@ -819,13 +859,13 @@ function switchTab(tabKey, { skipFocus, silent } = {}) {
     core: ['tabBtnCore', 'panelCore'],
     finley: ['tabBtnFinley', 'panelFinley'],
     items: ['tabBtnItems', 'panelItems'],
-    shortcuts: ['tabBtnShortcuts', 'panelShortcuts'],
     updates: ['tabBtnUpdates', 'panelUpdates'],
   };
   for (const [key, [btnId, panelId]] of Object.entries(mapping)) {
     const active = key === tabKey;
     const btn = $(btnId);
     const panel = $(panelId);
+    if (!btn || !panel) continue;
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
     btn.tabIndex = active ? 0 : -1;
     if (active) {
@@ -835,22 +875,14 @@ function switchTab(tabKey, { skipFocus, silent } = {}) {
       panel.setAttribute('hidden', 'until-found');
     }
   }
-  api.setShortcutsViewActive(tabKey === 'shortcuts');
-  if (tabKey === 'updates') refreshUpdaterInfo();
   if (tabKey === 'finley') {
-    ensureFinleyAndWhisperCatalogs();
-    if (state.snapshot) updatePcPoseTarget(state.snapshot);
-    renderFinleyAndWorld();
-    resizeIsolaCanvas();
-    if (state.mapFollowHero) stepPcMapFollow(1);
-    ensureAnimLoop();
+    setWorldMode(state.worldMode, { silent: true });
+  } else {
+    api.setShortcutsViewActive(false);
   }
+  if (tabKey === 'updates') refreshUpdaterInfo();
   if (tabKey === 'items' && state.editorMode === 'forge') {
     refreshPresets();
-  }
-  if (tabKey === 'shortcuts') {
-    renderShortcuts();
-    ensureAnimLoop();
   }
   if (!silent) playSfx(changed ? 'tab' : 'tap');
 }
@@ -862,8 +894,8 @@ function ensureAnimLoop() {
   if (animRafId) return;
   animLastTs = performance.now();
   const tick = (now) => {
-    const needMap = state.activeTab === 'finley';
-    const needRadar = state.activeTab === 'shortcuts';
+    const needMap = state.activeTab === 'finley' && state.worldMode === 'finley';
+    const needRadar = state.activeTab === 'finley' && state.worldMode === 'shortcuts';
     if (!needMap && !needRadar) {
       animRafId = 0;
       animLastTs = 0;
@@ -954,9 +986,10 @@ function renderQolToggles() {
   const isSolo = canEditRealm(s);
   const soloBadge = $('soloRealmBadge');
   if (soloBadge) {
-    soloBadge.textContent = s?.inWorld
-      ? (isSolo ? t('单人离线王国', 'Solo Offline') : t('世界只读', 'World read only'))
-      : '—';
+    soloBadge.textContent = !s?.inWorld ? '—'
+      : s.riskModeActive ? t('风险模式', 'Risk mode')
+      : s.coopAvailable ? t('F7 和扩展仅限单人', 'F7 and extras require solo')
+      : isSolo ? t('单人离线王国', 'Solo Offline') : t('世界只读', 'World read only');
     soloBadge.className = `badge ${s?.inWorld ? (isSolo ? 'badge-green' : 'badge-amber') : 'badge-muted'}`;
   }
 
@@ -1104,7 +1137,7 @@ function renderVitalsAndToggles() {
   const toggles = s.toggles || {};
   const hint = document.querySelector('[data-i18n="secToggles"]');
   if (hint) hint.textContent = s.pendingToggleMask ? t('… 待本机确认，可再次点击取消', '… Pending locally. Click to cancel.')
-    : s.coopAvailable ? t('联机 · 仅本人，可能回滚或不同步', 'Self only · Rollback or desync possible')
+    : s.coopAvailable && s.writeAllowed ? t('F1–F6 仅本人，可能回滚或不同步', 'F1–F6 self only · Rollback or desync possible')
     : t('实时开关 (F1–F7)', 'Live Toggles (F1–F7)');
   for (const [i, btn] of document.querySelectorAll('#togglesGrid .toggle-tile').entries()) {
     btn.disabled = !s.writeAllowed;
@@ -2022,10 +2055,32 @@ function drawIsolaMap(now) {
         ctx.fill();
       }
       if (isActive || isHover) {
-        ctx.fillStyle = '#dfb96f';
+        const sName = getLang() === 'en' ? sp.nameEn : sp.nameZh;
+        const hp = state.snapshot?.heroPos;
+        const distTxt = (isActive && state.snapshot?.heroPosValid && hp)
+          ? ` · ${Math.hypot((Number(sp.x) || 0) - (Number(hp.x) || 0), (Number(sp.z) || 0) - (Number(hp.z) || 0)).toFixed(0)}m`
+          : '';
+        const label = isActive ? `${t('芬利', 'Finley')} #${Number(sp.index) + 1} ${sName}${distTxt}` : `#${Number(sp.index) + 1} ${sName}`;
+        ctx.save();
         ctx.font = 'bold 11px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(getLang() === 'en' ? sp.nameEn : sp.nameZh, sx, sy - pinSize / 2 - 4);
+        const tw = ctx.measureText(label).width;
+        const bw = tw + 14;
+        const bh = 20;
+        const bx = clamp(sx + pinSize / 2 + 6, 8, w - bw - 8);
+        const by = clamp(sy - bh / 2, 8, h - bh - 8);
+        ctx.fillStyle = isActive ? 'rgba(40, 32, 19, 0.92)' : 'rgba(24, 21, 18, 0.88)';
+        ctx.strokeStyle = isActive ? 'rgba(207, 166, 91, 0.88)' : 'rgba(185, 168, 201, 0.55)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 5);
+        else ctx.rect(bx, by, bw, bh);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isActive ? '#f2d28a' : '#e8e0d2';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, bx + 7, by + bh / 2 + 0.5);
+        ctx.restore();
       }
       hits.push({ type: 'finley', sx, sy, r: isActive ? 16 : 12, data: sp });
     }
@@ -2254,6 +2309,7 @@ function renderInspector() {
   // Potential & Socket capability guardrails
   const notes = [];
   clearEl(sockSel);
+  sockSel.onchange = null;
   if (!cap.sockets) {
     lblSock.textContent = t('宝石槽位 (不可用)', 'Sockets (N/A)');
     sockSel.appendChild(el('option', { value: '0', textContent: '—' })); sockSel.disabled = true;
@@ -2267,7 +2323,14 @@ function renderInspector() {
     lblSock.textContent = t('额外槽位 (0–3)', 'Extra Slots (0–3)');
     for (let s = 0; s <= 3; s++) sockSel.appendChild(el('option', { value: String(s), textContent: String(s) }));
     sockSel.value = String(clamp(bi.extraGemSlots ?? 0, 0, 3)); sockSel.disabled = false;
-    notes.push(t('非潜能/独特装备：使用额外槽位', 'Non-potential: extra gem slots'));
+    if (meta?.isUnique || Number(bi.rarity) === 3) {
+      notes.push(t('额外槽位选 1 即为 2 孔 + 1 融合。只有前两孔自动连接。', 'Choose 1 extra for 2 sockets + 1 link. Only the first pair links automatically.'));
+      const showAutoLink = () => { linkSel.value = Number(sockSel.value) > 0 ? '1' : '0'; };
+      sockSel.onchange = showAutoLink;
+      showAutoLink();
+    } else {
+      notes.push(t('非潜能装备使用额外槽位', 'Non-potential gear uses extra gem slots.'));
+    }
   }
   linkSel.disabled = !(cap.potential && cap.links && Number(bi.rarity) === 0);
   potIn.disabled = !cap.potential;
@@ -2755,49 +2818,123 @@ function renderShortcuts() {
 
   const tbody = $('scTableBody');
   clearEl(tbody);
-  if (!filtered.length) {
-    tbody.appendChild(el('tr', {}, el('td', { colSpan: '8', style: { textAlign: 'center', padding: '26px', color: 'var(--text-muted-lift)' }, textContent: t('当前筛选条件下无附近捷径', 'No shortcuts match filters') })));
-    return;
-  }
-  const frag = document.createDocumentFragment();
-  for (const sc of filtered) {
-    const key = shortcutKey(sc);
-    const isSel = key === state.selectedShortcutKey;
-    const desc = (getLang() === 'en' ? sc.descEn : sc.descZh) || shortcutKindLong(sc.kind);
-    let statusText = sc.isOpen ? t('已开启', 'Open') : t('未开启', 'Closed');
-    let statusClass = sc.isOpen ? 'badge-green' : 'badge-amber';
-    if (sc.isDisabled) { statusText = t('不可用', 'Unavailable'); statusClass = 'badge-red'; }
-    else if (sc.isOpen && sc.canOpen && sc.kind !== 10) { statusText = t('待修复', 'Repair'); statusClass = 'badge-amber'; }
-    else if (sc.isReusable) { statusText = sc.isOpen ? t('已激活', 'On') : t('复用', 'Reuse'); statusClass = 'badge-gold'; }
-
-    frag.appendChild(el('tr', {
-      className: isSel ? 'selected' : '',
-      onclick: () => { state.selectedShortcutKey = key; renderShortcuts(); },
-    }, [
-      el('td', {}, el('span', { className: 'badge badge-muted', textContent: shortcutKindShort(sc.kind) })),
-      el('td', { className: 'sc-desc' }, [desc, sc.requiresKey ? ' ' : null, sc.requiresKey ? svgIcon('key', 'ui-svg ui-svg-sm') : null]),
-      el('td', { textContent: (getLang() === 'en' ? sc.zoneEn : sc.zoneZh) || '—' }),
-      el('td', { className: 'mono', textContent: `${Number(sc.distance || 0).toFixed(1)}m` }),
-      el('td', { textContent: compassDirection(sc.dx, sc.dz) }),
-      el('td', { className: 'mono', textContent: formatHeightDelta(sc.dy) }),
-      el('td', {}, el('span', { className: `badge ${statusClass}`, textContent: statusText })),
-      el('td', {}, el('div', { className: 'sc-row-actions' }, [
+    if (!filtered.length) {
+      tbody.appendChild(el('tr', {}, el('td', { colSpan: '5', style: { textAlign: 'center', padding: '24px', color: 'var(--text-muted-lift)' }, textContent: t('当前筛选条件下无附近捷径', 'No shortcuts match filters') })));
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const sc of filtered) {
+      const key = shortcutKey(sc);
+      const isSel = key === state.selectedShortcutKey;
+      const desc = (getLang() === 'en' ? sc.descEn : sc.descZh) || shortcutKindLong(sc.kind);
+      let statusText = sc.isOpen ? t('已开', 'Open') : t('未开', 'Closed');
+      let statusClass = sc.isOpen ? 'badge-green' : 'badge-amber';
+      if (sc.isDisabled) { statusText = t('锁定', 'Lock'); statusClass = 'badge-red'; }
+      else if (sc.isOpen && sc.canOpen && sc.kind !== 10) { statusText = t('修复', 'Fix'); statusClass = 'badge-amber'; }
+      else if (sc.isReusable) { statusText = sc.isOpen ? t('开·复', 'On') : t('复用', 'Reuse'); statusClass = 'badge-gold'; }
+      const actionBtns = el('div', { className: 'sc-row-actions' }, [
         el('button', {
           type: 'button', className: 'btn btn-xs btn-primary',
-          textContent: sc.kind === 10 ? t('转动', 'Turn') : (sc.isOpen && sc.canOpen ? t('修复', 'Repair') : t('开启', 'Open')),
+          textContent: sc.kind === 10 ? t('转', 'Turn') : (sc.isOpen && sc.canOpen ? t('修', 'Fix') : t('开', 'Open')),
           disabled: !canUseShortcut(s, sc, 'open'),
           onclick: (e) => { e.stopPropagation(); triggerShortcutItem(sc, 'open'); },
         }),
         el('button', {
           type: 'button', className: 'btn btn-xs',
-          textContent: sc.kind === 10 ? t('复位', 'Reset') : t('关闭', 'Close'),
+          textContent: sc.kind === 10 ? t('复', 'Reset') : t('关', 'Close'),
           disabled: !canUseShortcut(s, sc, 'close'),
           onclick: (e) => { e.stopPropagation(); triggerShortcutItem(sc, 'close'); },
         }),
-      ])),
-    ]));
+      ]);
+      frag.appendChild(el('tr', {
+        className: isSel ? 'selected' : '',
+        onclick: () => { state.selectedShortcutKey = key; renderShortcuts(); },
+      }, [
+        el('td', {}, el('span', { className: 'badge badge-muted', textContent: shortcutKindShort(sc.kind) })),
+        el('td', { className: 'sc-desc', textContent: desc }),
+        el('td', { className: 'mono', textContent: `${Number(sc.distance || 0).toFixed(1)}m` }),
+        el('td', {}, el('span', { className: `badge ${statusClass}`, textContent: statusText })),
+        el('td', {}, actionBtns),
+      ]));
+    }
+    tbody.appendChild(frag);
+}
+
+function fmtRadarRingMeters(val) {
+  if (val >= 10) return `${Math.round(val)}m`;
+  const r = Math.round(val * 10) / 10;
+  return `${Number.isInteger(r) ? r : r.toFixed(1)}m`;
+}
+
+let radarPopoverHideTimer = 0;
+function showRadarHoverPopover(blip, pinned = false) {
+  const pop = $('radarHoverPopover');
+  const stage = $('radarStageWrap');
+  const canvas = $('radarCanvas');
+  if (!pop || !stage || !canvas || !blip?.sc) return;
+  clearTimeout(radarPopoverHideTimer);
+  const sc = blip.sc;
+  const s = state.snapshot;
+  const desc = (getLang() === 'en' ? sc.descEn : sc.descZh) || shortcutKindLong(sc.kind);
+  const zone = (getLang() === 'en' ? sc.zoneEn : sc.zoneZh) || '—';
+  let stText = sc.isOpen ? t('已开启', 'Open') : t('未开启', 'Closed');
+  let stCls = sc.isOpen ? 'badge-green' : 'badge-amber';
+  if (sc.isDisabled) { stText = t('已锁定', 'Locked'); stCls = 'badge-red'; }
+  else if (sc.isReusable) { stText = sc.isOpen ? t('复用·已开', 'On·Reuse') : t('复用·未开', 'Off·Reuse'); stCls = 'badge-gold'; }
+
+  clearEl(pop);
+  pop.appendChild(el('div', { className: 'radar-hover-head' }, [
+    el('span', { className: 'radar-hover-title', textContent: desc }),
+    el('span', { className: `badge ${stCls}`, textContent: stText }),
+  ]));
+  pop.appendChild(el('div', {
+    className: 'radar-hover-sub',
+    textContent: `${zone} · ${Number(sc.distance || 0).toFixed(1)}m ${compassDirection(sc.dx, sc.dz)} · ${formatHeightDelta(sc.dy)}`,
+  }));
+  if (sc.isDisabled) {
+    pop.appendChild(el('div', { className: 'radar-hover-meta', textContent: t('需钥匙或前置条件解锁', 'Locked (key or prereq)') }));
+  } else if (!sc.isOpen && canUseShortcut(s, sc, 'open')) {
+    pop.appendChild(el('button', {
+      type: 'button', className: 'btn btn-xs btn-primary full-w',
+      textContent: sc.isReusable ? t('开启 / 切换', 'Open / Toggle') : t('开启捷径', 'Open Shortcut'),
+      onclick: (ev) => { ev.stopPropagation(); state.selectedShortcutKey = blip.key; triggerShortcutItem(sc, 'open'); },
+    }));
+  } else if (sc.isOpen && sc.isReusable && canUseShortcut(s, sc, 'close')) {
+    pop.appendChild(el('button', {
+      type: 'button', className: 'btn btn-xs btn-tonal-gold full-w',
+      textContent: t('关闭 / 切换', 'Close / Toggle'),
+      onclick: (ev) => { ev.stopPropagation(); state.selectedShortcutKey = blip.key; triggerShortcutItem(sc, 'close'); },
+    }));
+  } else if (sc.isOpen) {
+    pop.appendChild(el('div', { className: 'radar-hover-meta', textContent: t('已开启（一次性捷径）', 'Already open') }));
+  } else {
+    pop.appendChild(el('div', { className: 'radar-hover-meta', textContent: t('只读模式（联机/未授权）', 'Read-only mode') }));
   }
-  tbody.appendChild(frag);
+
+  pop.dataset.pinned = pinned ? '1' : '0';
+  pop.hidden = false;
+  const cr = canvas.getBoundingClientRect();
+  const sr = stage.getBoundingClientRect();
+  const pw = 224;
+  const ph = pop.offsetHeight || 96;
+  const dotX = (cr.left - sr.left) + blip.sx;
+  const dotY = (cr.top - sr.top) + blip.sy;
+  let left = dotX + 14;
+  if (left + pw > sr.width - 6) left = dotX - pw - 14;
+  left = clamp(left, 6, Math.max(6, sr.width - pw - 6));
+  const top = clamp(dotY - ph / 2, 6, Math.max(6, sr.height - ph - 6));
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+function scheduleHideRadarPopover(delayMs = 200) {
+  clearTimeout(radarPopoverHideTimer);
+  radarPopoverHideTimer = setTimeout(() => {
+    const pop = $('radarHoverPopover');
+    if (pop && pop.dataset.pinned === '1') return;
+    state.radarHoveredKey = null;
+    if (pop) pop.hidden = true;
+  }, delayMs);
 }
 
 function drawRadarCompass(now) {
@@ -2806,67 +2943,101 @@ function drawRadarCompass(now) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const size = Math.round(canvas.getBoundingClientRect().width || 332);
+  const size = Math.round(canvas.getBoundingClientRect().width || 408);
   if (canvas.width !== size * dpr) { canvas.width = size * dpr; canvas.height = size * dpr; }
 
   ctx.save();
   ctx.scale(dpr, dpr);
-  const cx = size / 2, cy = size / 2, R = size * 0.45;
+  const cx = size / 2, cy = size / 2, R = size * 0.44;
   ctx.clearRect(0, 0, size, size);
 
-  // Dark slate circular disc
+  const maxRad = Number(state.scRadius) > 0 ? Number(state.scRadius) : 100;
+  const badge = $('radarScaleBadge');
+  if (badge) badge.textContent = Number(state.scRadius) > 0 ? `${state.scRadius}m` : t('全图', 'All');
+
+  // Clip circular disc
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.clip();
+
   const bg = ctx.createRadialGradient(cx, cy, 4, cx, cy, R);
   bg.addColorStop(0, '#1e1b17');
   bg.addColorStop(1, '#100f0d');
   ctx.fillStyle = bg;
-  ctx.beginPath();
-  ctx.arc(cx, cy, R, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.fillRect(0, 0, size, size);
+
+  // Optional local Isola Sacra terrain underlay when 显示地图 is on
+  const hp = state.snapshot?.heroPos;
+  const proj = api.finleyCatalog?.projection;
+  let terrainDrawn = false;
+  if (state.radarShowMap && state.snapshot?.heroPosValid && hp && proj && mapImages.isola?.complete && mapImages.isola.naturalWidth > 0) {
+    const uv = worldToMapUV(Number(hp.x) || 0, Number(hp.z) || 0, proj);
+    if (isOnSurfaceMap(uv.u, uv.v)) {
+      const kScale = Number(proj.scale || proj.k) || 0.0011767578;
+      const sidePx = (R / maxRad) / kScale;
+      ctx.save();
+      ctx.globalAlpha = 0.56;
+      ctx.drawImage(mapImages.isola, cx - uv.u * sidePx, cy - uv.v * sidePx, sidePx, sidePx);
+      ctx.restore();
+      ctx.fillStyle = 'rgba(16, 14, 12, 0.36)';
+      ctx.fillRect(0, 0, size, size);
+      terrainDrawn = true;
+    }
+  }
 
   // Concentric range rings
-  const maxRad = Number(state.scRadius) > 0 ? Number(state.scRadius) : 100;
-  ctx.strokeStyle = 'rgba(207, 166, 91, 0.16)';
+  ctx.strokeStyle = terrainDrawn ? 'rgba(207, 166, 91, 0.38)' : 'rgba(207, 166, 91, 0.2)';
   ctx.lineWidth = 1;
-  [0.33, 0.66, 1.0].forEach((frac) => {
+  [0.333, 0.666, 1.0].forEach((frac) => {
     ctx.beginPath();
     ctx.arc(cx, cy, R * frac, 0, Math.PI * 2);
     ctx.stroke();
   });
 
-  // Crosshair & cardinal ticks
-  ctx.strokeStyle = 'rgba(232, 224, 210, 0.08)';
+  // Crosshair
+  ctx.strokeStyle = 'rgba(232, 224, 210, 0.1)';
   ctx.beginPath();
   ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
   ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
   ctx.stroke();
 
-  ctx.fillStyle = '#8a8072';
-  ctx.font = 'bold 10px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('N', cx, cy - R + 10);
-  ctx.fillText('S', cx, cy + R - 10);
-  ctx.fillText('E', cx + R - 10, cy);
-  ctx.fillText('W', cx - R + 10, cy);
-
-  // Rotating phosphor-gold sweep wedge (1 rev / 6s)
-  const angle = ((now % 6000) / 6000) * Math.PI * 2 - Math.PI / 2;
+  // Distance scale labels on all 3 rings (5m / 20m / 50m / 100m)
   ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(cx, cy);
-  ctx.arc(cx, cy, R, angle - 0.38, angle);
-  ctx.closePath();
-  ctx.fillStyle = 'rgba(207, 166, 91, 0.09)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(207, 166, 91, 0.32)';
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.moveTo(cx, cy);
-  ctx.lineTo(cx + Math.cos(angle) * R, cy + Math.sin(angle) * R);
-  ctx.stroke();
+  ctx.font = 'bold 10.5px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  [0.333, 0.666, 1.0].forEach((frac, idx) => {
+    const lbl = fmtRadarRingMeters(maxRad * frac);
+    const ly = idx < 2 ? (cy - R * frac + 9) : (cy - R + 18);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(14, 12, 10, 0.9)';
+    ctx.strokeText(lbl, cx + 5, ly);
+    ctx.fillStyle = '#dfc07c';
+    ctx.fillText(lbl, cx + 5, ly);
+  });
   ctx.restore();
 
-  // Blips
+  // Rotating phosphor-gold sweep wedge (1 rev / 6s)
+  if (!terrainDrawn) {
+    const angle = ((now % 6000) / 6000) * Math.PI * 2 - Math.PI / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, R, angle - 0.38, angle);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(207, 166, 91, 0.09)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(207, 166, 91, 0.32)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(angle) * R, cy + Math.sin(angle) * R);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Shortcut blips ONLY (never draw Finley on shortcut radar)
   const list = getFilteredShortcuts();
   const blips = [];
   for (const sc of list) {
@@ -2880,22 +3051,30 @@ function drawRadarCompass(now) {
     const isSel = key === state.selectedShortcutKey;
     const isHov = key === state.radarHoveredKey;
     let color = '#e8b04b'; // closed
-    if (sc.isDisabled) color = '#c25a5a';
-    else if (sc.isReusable || sc.kind === 10) color = '#d8c07c';
+    if (sc.isDisabled) color = '#8a8072';
+    else if (sc.isReusable || sc.kind === 10) color = '#76e7ce';
     else if (sc.isOpen) color = '#63ad77';
 
     if (isSel || isHov) {
-      ctx.strokeStyle = color;
+      ctx.strokeStyle = isHov ? '#f2d28a' : color;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.arc(sx, sy, 9, 0, Math.PI * 2);
+      ctx.arc(sx, sy, isHov ? 11 : 9, 0, Math.PI * 2);
       ctx.stroke();
     }
     ctx.fillStyle = color;
+    ctx.strokeStyle = '#131211';
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.arc(sx, sy, isSel ? 6 : 4.5, 0, Math.PI * 2);
+    if (!sc.isOpen && !sc.isDisabled) {
+      const dr = isHov ? 6.5 : 5.5;
+      ctx.moveTo(sx, sy - dr); ctx.lineTo(sx + dr, sy); ctx.lineTo(sx, sy + dr); ctx.lineTo(sx - dr, sy); ctx.closePath();
+    } else {
+      ctx.arc(sx, sy, isHov || isSel ? 5.5 : 4.5, 0, Math.PI * 2);
+    }
     ctx.fill();
-    blips.push({ sx, sy, r: 10, key, sc });
+    ctx.stroke();
+    blips.push({ sx, sy, r: 12, key, sc });
   }
 
   // Hero center diamond
@@ -2904,6 +3083,23 @@ function drawRadarCompass(now) {
   ctx.moveTo(cx, cy - 6); ctx.lineTo(cx + 5, cy); ctx.lineTo(cx, cy + 6); ctx.lineTo(cx - 5, cy);
   ctx.closePath();
   ctx.fill();
+  ctx.restore();
+
+  // Outer rim + cardinals
+  ctx.strokeStyle = 'rgba(207, 166, 91, 0.42)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = '#bfa475';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(t('北', 'N'), cx, cy - R - 10);
+  ctx.fillText(t('南', 'S'), cx, cy + R + 10);
+  ctx.fillText(t('东', 'E'), cx + R + 10, cy);
+  ctx.fillText(t('西', 'W'), cx - R - 10, cy);
 
   state.radarBlips = blips;
   ctx.restore();
@@ -3180,10 +3376,10 @@ function buildCommandList() {
   // Tabs
   const gTabs = t('页面导航', 'Navigation');
   add(gTabs, t('核心与职业', 'Core & Combat'), 'Ctrl+1', 'TAB 1', 'core stats combat class 职业 遥测', () => switchTab('core'));
-  add(gTabs, t('芬利与世界', 'Finley & World'), 'Ctrl+2', 'TAB 2', 'finley map world weather time 芬利 地图 天气 时间', () => switchTab('finley'));
+  add(gTabs, t('世界与导航', 'World & Nav'), 'Ctrl+2', 'TAB 2', 'finley map world weather time radar shortcut 芬利 地图 天气 时间 雷达 捷径', () => switchTab('finley'));
   add(gTabs, t('物品与锻造', 'Inventory & Forge'), 'Ctrl+3', 'TAB 3', 'items bag affix forge preset 物品 词条 锻造 预设', () => switchTab('items'));
-  add(gTabs, t('捷径与雷达', 'Shortcuts & Radar'), 'Ctrl+4', 'TAB 4', 'shortcuts radar compass 捷径 雷达', () => switchTab('shortcuts'));
-  add(gTabs, t('升级与伴侣', 'Updates & Companion'), 'Ctrl+5', 'TAB 5', 'updates lan pin zh 升级 连接 汉化', () => switchTab('updates'));
+  add(gTabs, t('附近捷径雷达', 'Shortcuts Radar'), 'NAV', 'RADAR', 'shortcuts radar compass 捷径 雷达', () => { switchTab('finley'); setWorldMode('shortcuts'); });
+  add(gTabs, t('升级与伴侣', 'Updates & Companion'), 'Ctrl+4', 'TAB 4', 'updates lan pin zh 升级 连接 汉化', () => switchTab('updates'));
 
   // Quick Actions
   const realm = canEditRealm(state.snapshot);
@@ -3339,7 +3535,7 @@ function renderAll() {
   renderAffixCatalog();
   renderPresetsList();
   if (state.activeTab === 'finley') renderFinleyAndWorld();
-  if (state.activeTab === 'shortcuts') renderShortcuts();
+  if (state.activeTab === 'finley' && state.worldMode === 'shortcuts') renderShortcuts();
   if (state.activeTab === 'updates') renderUpdatesAndLan();
 }
 
@@ -3394,7 +3590,7 @@ function bindEvents() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       openCmdPalette();
-    } else if ((e.ctrlKey || e.metaKey) && e.key >= '1' && e.key <= '5' && !e.shiftKey && !e.altKey) {
+    } else if ((e.ctrlKey || e.metaKey) && e.key >= '1' && e.key <= '4' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       switchTab(TAB_KEYS[Number(e.key) - 1]);
     } else if (e.key === 'Escape' && $('cmdPalette')?.open) {
@@ -3574,10 +3770,17 @@ function bindEvents() {
   for (const btn of document.querySelectorAll('.tab-bar .tab-btn')) {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   }
-  const panelToTab = { panelCore: 'core', panelFinley: 'finley', panelItems: 'items', panelShortcuts: 'shortcuts', panelUpdates: 'updates' };
+  const panelToTab = { panelCore: 'core', panelFinley: 'finley', panelItems: 'items', panelUpdates: 'updates' };
   for (const [pid, tk] of Object.entries(panelToTab)) {
     $(pid)?.addEventListener('beforematch', () => switchTab(tk, { skipFocus: true }));
   }
+  $('btnWorldModeFinley')?.addEventListener('click', () => setWorldMode('finley'));
+  $('btnWorldModeShortcuts')?.addEventListener('click', () => setWorldMode('shortcuts'));
+  $('btnRadarShowMap')?.addEventListener('click', (e) => {
+    state.radarShowMap = !state.radarShowMap;
+    e.currentTarget.setAttribute('aria-pressed', String(state.radarShowMap));
+    drawRadarCompass(performance.now());
+  });
 
   // PIN modal
   $('btnPinModal').addEventListener('click', () => openPinDialog());
@@ -4069,6 +4272,7 @@ function bindEvents() {
   });
 
   const radarCanvas = $('radarCanvas');
+  const radarPop = $('radarHoverPopover');
   if (radarCanvas) {
     radarCanvas.addEventListener('pointermove', (e) => {
       const r = radarCanvas.getBoundingClientRect();
@@ -4078,17 +4282,42 @@ function bindEvents() {
         const d = Math.hypot(mx - b.sx, my - b.sy);
         if (d <= b.r && d < best) { hit = b; best = d; }
       }
-      state.radarHoveredKey = hit ? hit.key : null;
-      $('radarHoverLabel').textContent = hit
-        ? `${(getLang() === 'en' ? hit.sc.descEn : hit.sc.descZh) || shortcutKindShort(hit.sc.kind)} · ${Number(hit.sc.distance || 0).toFixed(1)}m`
-        : '—';
+      if (hit) {
+        state.radarHoveredKey = hit.key;
+        $('radarHoverLabel').textContent = `${(getLang() === 'en' ? hit.sc.descEn : hit.sc.descZh) || shortcutKindShort(hit.sc.kind)} · ${Number(hit.sc.distance || 0).toFixed(1)}m`;
+        showRadarHoverPopover(hit, false);
+      } else if (state.radarHoveredKey) {
+        scheduleHideRadarPopover(200);
+      }
     });
-    radarCanvas.addEventListener('click', () => {
-      if (state.radarHoveredKey) {
-        state.selectedShortcutKey = state.radarHoveredKey;
+    radarCanvas.addEventListener('pointerleave', () => scheduleHideRadarPopover(200));
+    radarCanvas.addEventListener('click', (e) => {
+      const r = radarCanvas.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      let hit = null, best = 999;
+      for (const b of state.radarBlips) {
+        const d = Math.hypot(mx - b.sx, my - b.sy);
+        if (d <= b.r && d < best) { hit = b; best = d; }
+      }
+      if (hit) {
+        state.selectedShortcutKey = hit.key;
+        state.radarHoveredKey = hit.key;
+        state.radarPinnedKey = hit.key;
         playSfx('tap');
         renderShortcuts();
+        showRadarHoverPopover(hit, true);
+      } else if (radarPop) {
+        state.radarPinnedKey = null;
+        radarPop.dataset.pinned = '0';
+        radarPop.hidden = true;
       }
+    });
+  }
+  if (radarPop) {
+    radarPop.addEventListener('pointerenter', () => clearTimeout(radarPopoverHideTimer));
+    radarPop.addEventListener('pointerleave', () => {
+      if (radarPop.dataset.pinned === '1') return;
+      scheduleHideRadarPopover(160);
     });
   }
 
@@ -4283,8 +4512,12 @@ function wireApiEvents() {
       renderActiveAffixes();
     }
     if (!snap.inWorld) state.selectedShortcutKey = '';
-    if (state.activeTab === 'finley') renderFinleyAndWorld();
-    if (state.activeTab === 'shortcuts' && shortcutViewKey(snap) !== state.lastShortcutView) renderShortcuts();
+    if (state.activeTab === 'finley') {
+      renderFinleyAndWorld();
+      if (state.worldMode === 'shortcuts' && shortcutViewKey(snap) !== state.lastShortcutView) {
+        renderShortcuts();
+      }
+    }
   });
 
   api.on('vitals', (snap) => {
@@ -4293,12 +4526,17 @@ function wireApiEvents() {
     recordHeroTrail(snap);
     renderVitalsAndToggles();
     if (!snap.inWorld) state.selectedShortcutKey = '';
-    if (state.activeTab === 'finley') renderFinleyAndWorld();
-    if (state.activeTab === 'shortcuts' && shortcutViewKey(snap) !== state.lastShortcutView) {
-      renderShortcuts();
-    } else if (state.activeTab === 'shortcuts' && snap.heroPosValid) {
-      $('heroZoneText').textContent = (getLang() === 'en' ? snap.heroZoneEn : snap.heroZoneZh) || t('未知区域', 'Unknown Zone');
-      $('heroCoordsText').textContent = `(${Number(snap.heroPos.x).toFixed(1)}, ${Number(snap.heroPos.y).toFixed(1)}, ${Number(snap.heroPos.z).toFixed(1)})`;
+    if (state.activeTab === 'finley') {
+      if (state.worldMode === 'shortcuts') {
+        if (shortcutViewKey(snap) !== state.lastShortcutView) {
+          renderShortcuts();
+        } else if (snap.heroPosValid) {
+          $('heroZoneText').textContent = (getLang() === 'en' ? snap.heroZoneEn : snap.heroZoneZh) || t('未知区域', 'Unknown Zone');
+          $('heroCoordsText').textContent = `(${Number(snap.heroPos.x).toFixed(1)}, ${Number(snap.heroPos.y).toFixed(1)}, ${Number(snap.heroPos.z).toFixed(1)})`;
+        }
+      } else {
+        renderFinleyAndWorld();
+      }
     }
   });
 }
@@ -4336,7 +4574,7 @@ async function bootstrapConnection() {
   });
 
   api.connectSSE();
-  if (state.activeTab === 'shortcuts') api.setShortcutsViewActive(true);
+  if (state.activeTab === 'finley' && state.worldMode === 'shortcuts') api.setShortcutsViewActive(true);
 }
 
 // Smooth 1s countdown ticker for Finley ring

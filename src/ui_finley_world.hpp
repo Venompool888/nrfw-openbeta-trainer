@@ -60,6 +60,7 @@ public:
             BtnTeleportInfo,
             SpotChip,
             OfferFilter,
+            OffersScrollbar,
             LayerWhispers,
             LayerFinley,
             LayerPlague,
@@ -306,6 +307,7 @@ public:
     }
 
     bool OnMouseMove(int mx, int my, const nrfw::LiveSnapshot& snap, bool isEn) noexcept {
+        if (draggingOffers_) return DragOffersTo(my);
         bool dirty = false;
         if (draggingMap_) {
             followHero_ = false;
@@ -366,9 +368,11 @@ public:
     void CancelDrag() noexcept {
         draggingMap_ = false;
         draggingTimeSlider_ = false;
+        draggingOffers_ = false;
     }
 
     bool OnMouseWheel(int mx, int my, int delta) noexcept {
+        if (draggingOffers_) return false;
         if (PtInRect(&offersListRc_, { mx, my })) {
             const int step = -static_cast<int>(std::lround(static_cast<double>(delta) / 120.0 * 64.0));
             const int next = std::clamp(targetOffersScrollY_ + step, 0, offersMaxScroll_);
@@ -460,10 +464,19 @@ public:
                     return ev;
                 case HitRect::OfferFilter:
                     offerFilter_ = h.id;
-                    offersScrollY_ = 0;
-                    targetOffersScrollY_ = 0;
-                    offersScrollYf_ = 0.0f;
+                    SetOffersScroll(0);
                     return ev;
+                case HitRect::OffersScrollbar: {
+                    // Preserve the grab point on the thumb. A track click centers it under the pointer.
+                    const int thumbH = h.rc.bottom - h.rc.top - offersThumbTravel_;
+                    const int thumbTop = h.rc.top + OffersThumbOffset();
+                    const bool onThumb = my >= thumbTop && my < thumbTop + thumbH;
+                    draggingOffers_ = true;
+                    dragStartY_ = onThumb ? my : h.rc.top + thumbH / 2;
+                    dragStartOffersY_ = onThumb ? offersScrollY_ : 0;
+                    DragOffersTo(my);
+                    return ev;
+                }
                 case HitRect::LayerWhispers:
                     showWhispers_ = !showWhispers_;
                     return ev;
@@ -557,9 +570,14 @@ public:
         return ev;
     }
 
-    ActionEvent OnLButtonUp(int mx, int /*my*/) noexcept {
+    ActionEvent OnLButtonUp(int mx, int my) noexcept {
         ActionEvent ev;
         draggingMap_ = false;
+        if (draggingOffers_) {
+            DragOffersTo(my);
+            draggingOffers_ = false;
+            hoveredHit_ = FindHit(mx, my);
+        }
         if (draggingTimeSlider_) {
             draggingTimeSlider_ = false;
             ev.kind = ActionKind::SetTimeNormalized;
@@ -582,7 +600,26 @@ public:
         followSnapNext_ = false;
     }
 
-    bool IsDragging() const noexcept { return draggingMap_ || draggingTimeSlider_; }
+    bool IsDragging() const noexcept { return draggingMap_ || draggingTimeSlider_ || draggingOffers_; }
+    const RECT& GetPointerUpdateRect() const noexcept {
+        if (draggingOffers_) return offersListRc_;
+        if (draggingMap_) return mapCanvasRc_;
+        return area_;
+    }
+
+    void GetMainRegionRects(UINT dpi, int leftTopOffset,
+                            RECT& outLeftBody, RECT& outRight, RECT& outStrip) const noexcept {
+        auto S = [dpi](int px) { return theme::Scale(px, dpi); };
+        const int totalW = area_.right - area_.left;
+        const int totalH = area_.bottom - area_.top;
+        const int gap = S(12);
+        const int stripH = S(74);
+        const int mainH = std::max(S(180), totalH - stripH - gap);
+        const int leftW = std::clamp(totalW * 36 / 100, S(340), S(460));
+        outLeftBody = { area_.left, area_.top + leftTopOffset, area_.left + leftW, area_.top + mainH };
+        outRight    = { outLeftBody.right + gap, area_.top, area_.right, area_.top + mainH };
+        outStrip    = { area_.left, outRight.bottom + gap, area_.right, area_.bottom };
+    }
 
     void Paint(HDC hdc,
                const nrfw::LiveSnapshot& snap,
@@ -591,22 +628,17 @@ public:
                UINT dpi,
                const theme::FontSet& fonts,
                AssetLoader& assets,
-               const RECT* dirtyRc = nullptr) {
+               const RECT* dirtyRc = nullptr,
+               int leftTopOffset = 0,
+               bool worldStripOnly = false) {
         using namespace theme;
-        auto S = [dpi](int px) { return Scale(px, dpi); };
 
         const int totalW = area_.right - area_.left;
         const int totalH = area_.bottom - area_.top;
         if (totalW < 300 || totalH < 240) return;
 
-        const int gap = S(12);
-        const int stripH = S(74);
-        const int mainH = std::max(S(180), totalH - stripH - gap);
-        const int leftW = std::clamp(totalW * 36 / 100, S(340), S(460));
-
-        RECT leftRc  = { area_.left, area_.top, area_.left + leftW, area_.top + mainH };
-        RECT rightRc = { leftRc.right + gap, area_.top, area_.right, area_.top + mainH };
-        RECT stripRc = { area_.left, leftRc.bottom + gap, area_.right, area_.bottom };
+        RECT leftRc{}, rightRc{}, stripRc{};
+        GetMainRegionRects(dpi, leftTopOffset, leftRc, rightRc, stripRc);
 
         auto overlapsDirty = [&](const RECT& rc) -> bool {
             if (!dirtyRc) return true;
@@ -614,16 +646,22 @@ public:
             return IntersectRect(&hit, &rc, dirtyRc) != FALSE;
         };
 
-        if (overlapsDirty(leftRc)) {
+        if (worldStripOnly) {
             leftHits_.clear();
-            activeHits_ = &leftHits_;
-            PaintFinleyCommandCenter(hdc, leftRc, snap, animSeconds, isEn, dpi, fonts, assets);
-        }
-        if (overlapsDirty(rightRc)) {
             rightHits_.clear();
             pins_.clear();
-            activeHits_ = &rightHits_;
-            PaintWorldMap(hdc, rightRc, snap, animSeconds, isEn, dpi, fonts, assets);
+        } else {
+            if (overlapsDirty(leftRc)) {
+                leftHits_.clear();
+                activeHits_ = &leftHits_;
+                PaintFinleyCommandCenter(hdc, leftRc, snap, animSeconds, isEn, dpi, fonts, assets);
+            }
+            if (overlapsDirty(rightRc)) {
+                rightHits_.clear();
+                pins_.clear();
+                activeHits_ = &rightHits_;
+                PaintWorldMap(hdc, rightRc, snap, animSeconds, isEn, dpi, fonts, assets);
+            }
         }
         if (overlapsDirty(stripRc)) {
             stripHits_.clear();
@@ -634,6 +672,23 @@ public:
     }
 
 private:
+    void SetOffersScroll(int y) noexcept {
+        offersScrollY_ = std::clamp(y, 0, offersMaxScroll_);
+        targetOffersScrollY_ = offersScrollY_;
+        offersScrollYf_ = static_cast<float>(offersScrollY_);
+    }
+
+    int OffersThumbOffset() const noexcept {
+        return offersMaxScroll_ > 0 ? MulDiv(offersScrollY_, offersThumbTravel_, offersMaxScroll_) : 0;
+    }
+
+    bool DragOffersTo(int y) noexcept {
+        if (offersThumbTravel_ <= 0) return false;
+        const int prev = offersScrollY_;
+        SetOffersScroll(dragStartOffersY_ + MulDiv(y - dragStartY_, offersMaxScroll_, offersThumbTravel_));
+        return prev != offersScrollY_;
+    }
+
     struct HitId {
         HitRect::Kind kind = HitRect::None;
         int32_t id = 0;
@@ -1165,14 +1220,21 @@ private:
         }
         RestoreDC(hdc, saved);
 
-        // Minimal scrollbar indicator
+        // Use the full gutter for hit testing while keeping the painted thumb slim.
+        offersThumbTravel_ = 0;
         if (offersMaxScroll_ > 0 && listInnerH > S(20)) {
-            const float thumbFrac = std::max(0.12f, static_cast<float>(listInnerH) / static_cast<float>(totalContentH));
-            const int thumbH = static_cast<int>(static_cast<float>(listInnerH) * thumbFrac);
-            const float posFrac = static_cast<float>(offersScrollY_) / static_cast<float>(offersMaxScroll_);
-            const int thumbY = offersListRc_.top + S(4) + static_cast<int>(posFrac * static_cast<float>(listInnerH - thumbH));
+            const int minThumbH = std::max(S(16), listInnerH * 12 / 100);
+            const int thumbH = std::clamp(MulDiv(listInnerH, listInnerH, totalContentH),
+                                         minThumbH, listInnerH - 1);
+            offersThumbTravel_ = listInnerH - thumbH;
+            const int trackTop = offersListRc_.top + S(4);
+            AddHit(HitRect::OffersScrollbar, { offersListRc_.right - S(8), trackTop,
+                                               offersListRc_.right, trackTop + listInnerH });
+            const int thumbY = trackTop + OffersThumbOffset();
             RECT sbRc = { offersListRc_.right - S(5), thumbY, offersListRc_.right - S(2), thumbY + thumbH };
-            DrawRoundRect(hdc, sbRc, S(2), RGB(0x4E, 0x45, 0x38), CLR_INVALID, 0);
+            const COLORREF color = draggingOffers_ ? kAccentGold :
+                IsHitHovered(HitRect::OffersScrollbar) ? kTextMutedLift : RGB(0x4E, 0x45, 0x38);
+            DrawRoundRect(hdc, sbRc, S(2), color, CLR_INVALID, 0);
         }
         (void)animSeconds;
     }
@@ -1512,6 +1574,49 @@ private:
                     RECT numRc = { sx - S(10), sy + S(10), sx + S(10), sy + S(21) };
                     DrawPillBadge(hdc, numRc, numBuf, fonts.small, RGB(0x16, 0x13, 0x0F),
                                   isInsp ? kAccentGold : kTextSecondary, isInsp ? kBorderGold : CLR_INVALID, S(3));
+                }
+
+                // Inline Finley callout label for active spot (and different inspected surface spot)
+                if (snap.inWorld && (isActive || isInsp)) {
+                    std::wstring callout;
+                    if (isActive) {
+                        const wchar_t* sName = isEn ? sp.nameEn : sp.nameZh;
+                        if (snap.heroPosValid) {
+                            const float distM = std::hypot(sp.x - snap.heroPosX, sp.z - snap.heroPosZ);
+                            wchar_t dBuf[128]{};
+                            std::swprintf(dBuf, 128, L"%ls #%d %ls · %.0fm",
+                                          isEn ? L"Finley" : L"芬利", static_cast<int>(sp.index + 1),
+                                          sName ? sName : L"", static_cast<double>(distM));
+                            callout = dBuf;
+                        } else {
+                            wchar_t dBuf[128]{};
+                            std::swprintf(dBuf, 128, L"%ls #%d %ls",
+                                          isEn ? L"Finley" : L"芬利", static_cast<int>(sp.index + 1),
+                                          sName ? sName : L"");
+                            callout = dBuf;
+                        }
+                    } else {
+                        wchar_t dBuf[128]{};
+                        std::swprintf(dBuf, 128, L"#%d %ls·%ls",
+                                      static_cast<int>(sp.index + 1),
+                                      isEn ? (sp.regionEn ? sp.regionEn : L"") : (sp.regionZh ? sp.regionZh : L""),
+                                      isEn ? (sp.nameEn ? sp.nameEn : L"") : (sp.nameZh ? sp.nameZh : L""));
+                        callout = dBuf;
+                    }
+                    const int estW = std::min<int>(
+                        static_cast<int>(mapCanvasRc_.right - mapCanvasRc_.left) - S(16),
+                        std::max(S(78), MeasureTextWidth(hdc, callout.c_str(), fonts.smallBold) + S(16)));
+                    const int bh = S(20);
+                    int bx = sx + (isActive ? S(18) : S(14));
+                    if (bx + estW > mapCanvasRc_.right - S(8)) bx = sx - (isActive ? S(18) : S(14)) - estW;
+                    bx = std::clamp<int>(bx, mapCanvasRc_.left + S(8), mapCanvasRc_.right - estW - S(8));
+                    int by = std::clamp<int>(sy - bh / 2, mapCanvasRc_.top + S(8), mapCanvasRc_.bottom - bh - S(8));
+                    RECT callRc = { bx, by, bx + estW, by + bh };
+                    DrawRoundRect(hdc, callRc, S(5), isActive ? RGB(0x28, 0x20, 0x13) : RGB(0x1B, 0x18, 0x16),
+                                  isActive ? kAccentGold : kBorderGold, 1);
+                    DrawTextStyled(hdc, callout.c_str(), { callRc.left + S(6), callRc.top, callRc.right - S(4), callRc.bottom },
+                                   fonts.smallBold, isActive ? kAccentGoldHover : kTextPrimary,
+                                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 }
             }
         }
@@ -1858,6 +1963,9 @@ private:
     int targetOffersScrollY_ = 0;
     float offersScrollYf_ = 0.0f;
     int offersMaxScroll_ = 0;
+    int offersThumbTravel_ = 0;
+    bool draggingOffers_ = false;
+    int dragStartOffersY_ = 0;
 
     bool showWhispers_ = true;
     bool showFinley_ = true;

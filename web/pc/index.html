@@ -103,7 +103,7 @@
       </div>
     </header>
 
-    <!-- Main 5-Tab Navigation (Ctrl+1..5) -->
+    <!-- Main 4-Tab Navigation (Ctrl+1..4) -->
     <nav class="tab-bar" role="tablist" aria-label="Trainer sections">
       <button type="button" role="tab" id="tabBtnCore" class="tab-btn" data-tab="core" aria-selected="true">
         <img class="tab-icon" data-sprite="NavTabStats" alt="" aria-hidden="true" />
@@ -112,7 +112,7 @@
       </button>
       <button type="button" role="tab" id="tabBtnFinley" class="tab-btn" data-tab="finley" aria-selected="false">
         <img class="tab-icon" data-sprite="NavTabFinley" alt="" aria-hidden="true" />
-        <span data-i18n="tabFinley">芬利与世界</span>
+        <span data-i18n="tabFinley">世界与导航</span>
         <span class="tab-kbd">2</span>
       </button>
       <button type="button" role="tab" id="tabBtnItems" class="tab-btn" data-tab="items" aria-selected="false">
@@ -120,15 +120,10 @@
         <span data-i18n="tabItems">物品与锻造</span>
         <span class="tab-kbd">3</span>
       </button>
-      <button type="button" role="tab" id="tabBtnShortcuts" class="tab-btn" data-tab="shortcuts" aria-selected="false">
-        <img class="tab-icon" data-sprite="NavTabShortcuts" alt="" aria-hidden="true" />
-        <span data-i18n="tabShortcuts">捷径与雷达</span>
-        <span class="tab-kbd">4</span>
-      </button>
       <button type="button" role="tab" id="tabBtnUpdates" class="tab-btn" data-tab="updates" aria-selected="false">
         <img class="tab-icon" data-sprite="NavTabSettings" alt="" aria-hidden="true" />
         <span data-i18n="tabUpdates">升级与伴侣</span>
-        <span class="tab-kbd">5</span>
+        <span class="tab-kbd">4</span>
       </button>
     </nav>
 
@@ -426,71 +421,120 @@
         </div>
       </section>
 
-      <!-- ==================== TAB 2: FINLEY & WORLD ==================== -->
+      <!-- ==================== TAB 2: WORLD & NAV (SCHEME A) ==================== -->
       <section id="panelFinley" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnFinley" hidden="until-found">
         <div class="finley-split">
-          <!-- Left: Finley Command Center -->
+          <!-- Left: Switchable Finley Command Center / Nearby Shortcuts -->
           <section class="card finley-cmd-card">
-            <div class="card-header">
-              <div class="card-title-with-icon">
-                <img class="sec-icon" data-sprite="NavTabFinley" alt="" aria-hidden="true" />
-                <h2 class="card-title" data-i18n="secFinley">芬利指挥中心</h2>
-              </div>
-              <span id="finleyStateBadge" class="badge badge-muted">—</span>
+            <div class="world-mode-switcher" role="group" aria-label="World mode">
+              <button type="button" id="btnWorldModeFinley" class="world-mode-btn is-active" aria-pressed="true" data-i18n="worldModeFinley">芬利商人</button>
+              <button type="button" id="btnWorldModeShortcuts" class="world-mode-btn" aria-pressed="false" data-i18n="worldModeShortcuts">附近捷径</button>
             </div>
 
-            <div class="finley-hero">
-              <div class="finley-portrait-ring">
-                <img id="finleyOrnamentImg" class="finley-ring-ornament" data-sprite="DanosImageOrnament" alt="" aria-hidden="true" />
-                <svg class="finley-countdown-svg" viewBox="0 0 128 128" aria-hidden="true">
-                  <circle class="ring-bg" cx="64" cy="64" r="56" />
-                  <circle id="finleyCountdownArc" class="ring-fg" cx="64" cy="64" r="56" />
-                </svg>
-                <img id="finleyPortraitImg" class="finley-portrait" alt="Finley" />
-                <div class="finley-timer-pill mono">
-                  <img class="tiny-glyph" data-sprite="TimeClockGlyph" alt="" aria-hidden="true" />
-                  <span id="finleyCountdownText">--:--</span>
+            <div id="worldLeftFinley" class="world-left-pane">
+              <div class="card-header">
+                <div class="card-title-with-icon">
+                  <img class="sec-icon" data-sprite="NavTabFinley" alt="" aria-hidden="true" />
+                  <h2 class="card-title" data-i18n="secFinley">芬利指挥中心</h2>
+                </div>
+                <span id="finleyStateBadge" class="badge badge-muted">—</span>
+              </div>
+
+              <div class="finley-hero">
+                <div class="finley-portrait-ring">
+                  <img id="finleyOrnamentImg" class="finley-ring-ornament" data-sprite="DanosImageOrnament" alt="" aria-hidden="true" />
+                  <svg class="finley-countdown-svg" viewBox="0 0 128 128" aria-hidden="true">
+                    <circle class="ring-bg" cx="64" cy="64" r="56" />
+                    <circle id="finleyCountdownArc" class="ring-fg" cx="64" cy="64" r="56" />
+                  </svg>
+                  <img id="finleyPortraitImg" class="finley-portrait" alt="Finley" />
+                  <div class="finley-timer-pill mono">
+                    <img class="tiny-glyph" data-sprite="TimeClockGlyph" alt="" aria-hidden="true" />
+                    <span id="finleyCountdownText">--:--</span>
+                  </div>
+                </div>
+
+                <div class="finley-meta">
+                  <div id="finleySpotName" class="finley-spot-title">—</div>
+                  <div id="finleySpotRegion" class="hint">—</div>
+                  <div id="finleyLandmarkTip" class="finley-landmark">—</div>
+                  <div class="finley-distance-row">
+                    <span id="finleyDistPill" class="badge badge-gold mono">—</span>
+                    <span id="finleyClockSource" class="hint">07:00</span>
+                  </div>
+                  <button id="finleyNearestWhisperPill" type="button" class="finley-nearest-whisper-pill" hidden>
+                    <span class="whisper-swirl-chip is-ft" aria-hidden="true"></span>
+                    <span id="finleyNearestWhisperText">—</span>
+                  </button>
                 </div>
               </div>
 
-              <div class="finley-meta">
-                <div id="finleySpotName" class="finley-spot-title">—</div>
-                <div id="finleySpotRegion" class="hint">—</div>
-                <div id="finleyLandmarkTip" class="finley-landmark">—</div>
-                <div class="finley-distance-row">
-                  <span id="finleyDistPill" class="badge badge-gold mono">—</span>
-                  <span id="finleyClockSource" class="hint">07:00</span>
+              <div class="finley-actions">
+                <button id="btnFinleyRestock" type="button" class="btn btn-primary flex-1" data-i18n="finleyRestock">立即补货 (芬利与全部商人)</button>
+                <button id="btnFinleyTeleport" type="button" class="btn btn-tonal-gold" data-i18n="finleyTeleport" disabled>传送</button>
+              </div>
+              <div class="finley-relocate-row">
+                <select id="selectFinleySpot" class="input input-sm flex-1" aria-label="Finley spot"></select>
+                <button id="btnFinleyRelocate" type="button" class="btn btn-sm" data-i18n="finleyRelocate" disabled>切换点位</button>
+              </div>
+              <div id="finleyCapHint" class="cap-note"></div>
+
+              <div class="offers-header">
+                <span class="field-label" data-i18n="finleyOffersTitle">易物与商品货架</span>
+                <div class="filter-pills" id="finleyOfferFilters">
+                  <button type="button" class="pill-btn" data-offer-filter="all" aria-pressed="true" data-i18n="filterAll">全部</button>
+                  <button type="button" class="pill-btn" data-offer-filter="fixed" aria-pressed="false" data-i18n="filterFixed">常驻</button>
+                  <button type="button" class="pill-btn" data-offer-filter="rotating" aria-pressed="false" data-i18n="filterRotating">轮换</button>
                 </div>
-                <button id="finleyNearestWhisperPill" type="button" class="finley-nearest-whisper-pill" hidden>
-                  <span class="whisper-swirl-chip is-ft" aria-hidden="true"></span>
-                  <span id="finleyNearestWhisperText">—</span>
-                </button>
               </div>
+              <div id="finleyOffersList" class="finley-offers-list"></div>
             </div>
 
-            <div class="finley-actions">
-              <button id="btnFinleyRestock" type="button" class="btn btn-primary flex-1" data-i18n="finleyRestock">立即补货 (芬利与全部商人)</button>
-              <button id="btnFinleyTeleport" type="button" class="btn btn-tonal-gold" data-i18n="finleyTeleport" disabled>传送</button>
-            </div>
-            <div class="finley-relocate-row">
-              <select id="selectFinleySpot" class="input input-sm flex-1" aria-label="Finley spot"></select>
-              <button id="btnFinleyRelocate" type="button" class="btn btn-sm" data-i18n="finleyRelocate" disabled>切换点位</button>
-            </div>
-            <div id="finleyCapHint" class="cap-note"></div>
-
-            <div class="offers-header">
-              <span class="field-label" data-i18n="finleyOffersTitle">易物与商品货架</span>
-              <div class="filter-pills" id="finleyOfferFilters">
-                <button type="button" class="pill-btn" data-offer-filter="all" aria-pressed="true" data-i18n="filterAll">全部</button>
-                <button type="button" class="pill-btn" data-offer-filter="fixed" aria-pressed="false" data-i18n="filterFixed">常驻</button>
-                <button type="button" class="pill-btn" data-offer-filter="rotating" aria-pressed="false" data-i18n="filterRotating">轮换</button>
+            <div id="worldLeftShortcuts" class="world-left-pane" hidden>
+              <div class="sc-compact-filters">
+                <div class="sc-filter-row">
+                  <button id="btnScCoreOnly" type="button" class="btn btn-sm filter-chip flex-1" aria-pressed="true" data-i18n="coreOnly">仅核心捷径</button>
+                  <button id="btnScClosedOnly" type="button" class="btn btn-sm filter-chip flex-1" aria-pressed="false" data-i18n="closedOnly">仅未开启</button>
+                </div>
+                <div class="sc-filter-row">
+                  <select id="selectScType" class="input input-sm flex-1"></select>
+                  <select id="selectScRadius" class="input input-sm flex-1"></select>
+                </div>
+                <div class="search-wrap">
+                  <img class="search-icon" data-sprite="IconSearch" alt="" aria-hidden="true" />
+                  <input id="inputScSearch" type="search" class="input input-search" data-i18n-placeholder="searchShortcuts" placeholder="搜索描述 / 区域 / GUID..." />
+                </div>
+              </div>
+              <div class="sc-summary-row">
+                <span id="scSummaryText" class="hint">—</span>
+                <span id="scBridgeBadge" class="badge badge-muted">—</span>
+              </div>
+              <div class="table-wrap sc-compact-table-wrap">
+                <table class="sc-table sc-table-compact">
+                  <thead>
+                    <tr>
+                      <th data-i18n="colType">类型</th>
+                      <th data-i18n="colDesc">描述</th>
+                      <th data-i18n="colDist">距离</th>
+                      <th data-i18n="colStatus">状态</th>
+                      <th data-i18n="colAction">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="scTableBody"></tbody>
+                </table>
+              </div>
+              <div class="sc-compact-actions">
+                <div class="sc-filter-row">
+                  <button id="btnScTriggerSel" type="button" class="btn btn-sm btn-primary flex-1" data-i18n="triggerSelected" disabled>开启选中</button>
+                  <button id="btnScCloseSel" type="button" class="btn btn-sm flex-1" data-i18n="closeSelected" disabled>关闭选中</button>
+                </div>
+                <button id="btnScTriggerNearest" type="button" class="btn btn-sm btn-tonal-gold full-w" data-i18n="triggerNearest">开启最近未开</button>
               </div>
             </div>
-            <div id="finleyOffersList" class="finley-offers-list"></div>
           </section>
 
-          <!-- Right: Interactive Isola Sacra World Map -->
-          <section class="card world-map-card">
+          <!-- Right: World Map (Finley mode) OR Pure Shortcut Radar (Shortcuts mode) -->
+          <section id="worldRightMap" class="card world-map-card">
             <div class="card-header">
               <div class="card-title-with-icon">
                 <img class="sec-icon" data-sprite="IconWhisperSwirl" alt="" aria-hidden="true" />
@@ -542,6 +586,40 @@
               <span class="map-inset-label" data-i18n="undergroundInset">地下 / 室内点位</span>
               <div id="mapInsetStrip" class="map-inset-strip"></div>
               <button id="btnUnlockAllWhispers" type="button" class="btn btn-xs btn-tonal-gold" data-i18n="unlockAllWhispers">解锁全部低语</button>
+            </div>
+          </section>
+
+          <section id="worldRightRadar" class="card radar-card world-radar-panel" hidden>
+            <div class="card-header">
+              <div class="card-title-with-icon">
+                <img class="sec-icon" data-sprite="IconShortcutDoor" alt="" aria-hidden="true" />
+                <h2 class="card-title" data-i18n="secRadarCompass">附近捷径雷达</h2>
+                <div class="hero-pos-pill mono" id="heroPosPill">
+                  <span id="heroZoneText">—</span>
+                  <span id="heroCoordsText">(0.0, 0.0, 0.0)</span>
+                </div>
+              </div>
+              <div class="header-btn-group">
+                <span id="radarScaleBadge" class="badge badge-gold mono">50m</span>
+                <button id="btnRadarShowMap" type="button" class="btn btn-xs filter-chip" aria-pressed="true" data-i18n="radarShowMap">显示地图</button>
+                <button id="btnScRefresh" type="button" class="btn btn-xs" data-i18n="refresh">刷新</button>
+              </div>
+            </div>
+            <div class="radar-stage-shell">
+              <div class="radar-stage radar-stage-lg" id="radarStageWrap">
+                <img class="radar-ornament radar-ornament-lg" data-sprite="DanosImageOrnament" alt="" aria-hidden="true" />
+                <canvas id="radarCanvas" class="radar-canvas radar-canvas-lg" width="420" height="420" aria-label="Proximity shortcut radar compass"></canvas>
+                <div id="radarHoverPopover" class="radar-hover-popover" hidden></div>
+              </div>
+            </div>
+            <div class="radar-footer-bar">
+              <div class="radar-legend">
+                <span class="legend-item"><i class="lg-dot lg-sc-closed"></i><span data-i18n="scClosed">未开启</span></span>
+                <span class="legend-item"><i class="lg-dot lg-sc-open"></i><span data-i18n="scOpen">已开启</span></span>
+                <span class="legend-item"><i class="lg-dot lg-sc-reuse"></i><span data-i18n="scReuse">复用/舵轮</span></span>
+                <span class="legend-item"><i class="lg-dot lg-sc-lock"></i><span data-i18n="scLocked">不可用</span></span>
+              </div>
+              <span id="radarHoverLabel" class="hint truncate">—</span>
             </div>
           </section>
         </div>
@@ -835,85 +913,7 @@
         </div>
       </section>
 
-      <!-- ==================== TAB 4: SHORTCUTS & RADAR ==================== -->
-      <section id="panelShortcuts" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnShortcuts" hidden="until-found">
-        <div class="shortcuts-split">
-          <!-- Left: Live 2D Proximity Radar Compass -->
-          <section class="card radar-card">
-            <div class="card-header">
-              <div class="card-title-with-icon">
-                <img class="sec-icon" data-sprite="IconShortcutDoor" alt="" aria-hidden="true" />
-                <h2 class="card-title" data-i18n="secRadarCompass">空间雷达罗盘</h2>
-              </div>
-              <span id="radarHoverLabel" class="hint truncate">—</span>
-            </div>
-            <div class="radar-stage">
-              <img class="radar-ornament" data-sprite="DanosImageOrnament" alt="" aria-hidden="true" />
-              <canvas id="radarCanvas" class="radar-canvas" width="380" height="380" aria-label="Proximity shortcut radar compass"></canvas>
-            </div>
-            <div class="radar-legend">
-              <span class="legend-item"><i class="lg-dot lg-sc-closed"></i><span data-i18n="scClosed">未开启</span></span>
-              <span class="legend-item"><i class="lg-dot lg-sc-open"></i><span data-i18n="scOpen">已开启</span></span>
-              <span class="legend-item"><i class="lg-dot lg-sc-reuse"></i><span data-i18n="scReuse">复用/舵轮</span></span>
-              <span class="legend-item"><i class="lg-dot lg-sc-lock"></i><span data-i18n="scLocked">不可用</span></span>
-            </div>
-          </section>
-
-          <!-- Right: Filterable Shortcuts Table -->
-          <div class="card shortcuts-card">
-            <div class="card-header">
-              <div class="card-title-with-icon">
-                <img class="sec-icon" data-sprite="IconPlagueSkull" alt="" aria-hidden="true" />
-                <h2 class="card-title" data-i18n="secShortcuts">附近捷径列表</h2>
-              </div>
-              <div class="hero-pos-pill mono" id="heroPosPill">
-                <span id="heroZoneText">—</span>
-                <span id="heroCoordsText">(0.0, 0.0, 0.0)</span>
-              </div>
-            </div>
-
-            <div class="shortcut-toolbar">
-              <button id="btnScCoreOnly" type="button" class="btn btn-sm filter-chip" aria-pressed="true" data-i18n="coreOnly">仅核心捷径</button>
-              <button id="btnScClosedOnly" type="button" class="btn btn-sm filter-chip" aria-pressed="false" data-i18n="closedOnly">仅未开启</button>
-              <select id="selectScType" class="input input-sm"></select>
-              <select id="selectScRadius" class="input input-sm"></select>
-              <div class="search-wrap flex-1">
-                <img class="search-icon" data-sprite="IconSearch" alt="" aria-hidden="true" />
-                <input id="inputScSearch" type="search" class="input input-search" data-i18n-placeholder="searchShortcuts" placeholder="搜索描述 / 区域 / GUID..." />
-              </div>
-              <button id="btnScRefresh" type="button" class="btn btn-sm" data-i18n="refresh">刷新</button>
-              <button id="btnScTriggerSel" type="button" class="btn btn-sm btn-primary" data-i18n="triggerSelected" disabled>开启选中</button>
-              <button id="btnScCloseSel" type="button" class="btn btn-sm" data-i18n="closeSelected" disabled>关闭选中</button>
-              <button id="btnScTriggerNearest" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="triggerNearest">开启最近未开</button>
-            </div>
-
-            <div class="sc-summary-row">
-              <span id="scSummaryText" class="hint">—</span>
-              <span id="scBridgeBadge" class="badge badge-muted">—</span>
-            </div>
-
-            <div class="table-wrap">
-              <table class="sc-table">
-                <thead>
-                  <tr>
-                    <th data-i18n="colType">类型</th>
-                    <th data-i18n="colDesc">描述</th>
-                    <th data-i18n="colZone">区域</th>
-                    <th data-i18n="colDist">距离</th>
-                    <th data-i18n="colDir">方位</th>
-                    <th data-i18n="colDy">高度差</th>
-                    <th data-i18n="colStatus">状态</th>
-                    <th data-i18n="colAction">操作</th>
-                  </tr>
-                </thead>
-                <tbody id="scTableBody"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ==================== TAB 5: UPDATES & COMPANION (SCHEME B) ==================== -->
+      <!-- ==================== TAB 4: UPDATES & COMPANION (SCHEME B) ==================== -->
       <section id="panelUpdates" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnUpdates" hidden="until-found">
         <div class="updates-b-topbar">
           <div class="updates-b-titleblock">

@@ -775,6 +775,7 @@ struct WorldIdentity {
 
 struct ActiveWorldContext : WorldIdentity {
     WorldAccess access = WorldAccess::Unavailable;
+    const wchar_t* unverifiedReason = nullptr;
     int32_t playerCount = 0;
     bool rosterPending = false;
     uintptr_t verifiedFrame = 0;
@@ -1942,6 +1943,28 @@ bool UsesPotentialGemSlots(const CatalogItem* item, ItemCat fallbackCat) noexcep
         }
     }
     return true;
+}
+
+bool CanSocketUnique(const CatalogItem* item) noexcept {
+    if (!item || !item->isUnique || !IsEnchantableCategory(item->cat) || item->cat == ItemCat::Ring) return false;
+    // Shields, tomes and pipes can hold gems. Weapon also includes trinkets
+    // and other non-socketable offhands.
+    if (item->cat == ItemCat::Weapon && IsPotentialOffhandItem(item, item->cat) &&
+        !HasSpaceToken(item->subTag, L"tomes") && !HasSpaceToken(item->subTag, L"pipes")) return false;
+    return true;
+}
+
+// GetFusionLinkCount ignores PotentialData for Unique gear. With one base
+// socket, the first extra unlocks one link, even if both sockets are empty.
+uint8_t EffectiveFusionLinks(const CatalogItem* item, uint8_t extraGemSlots, uint8_t potentialLinks) noexcept {
+    if (!item || !item->isUnique) return potentialLinks;
+    return extraGemSlots && CanSocketUnique(item) ? 1 : 0;
+}
+
+void StageEmptyEnchantment(ItemMutation& edit) {
+    uint8_t empty[kItemEnchantmentCompSize]{};
+    edit.Write<uint8_t>(kOffItemHasEnchantment, 1);
+    edit.WriteBytes(kOffItemEnchantmentComp, empty, sizeof(empty));
 }
 
 // Mirrors Quantum.EnchantmentsAPI::GetPotentialEnchantmentCount (Build 36823 @ 0x183A99948):
@@ -4316,6 +4339,7 @@ struct TrainerEngine::Impl {
     WorldAccess activeAccess = WorldAccess::Unavailable;
     AccessMode activeAccessMode = AccessMode::Default;
     bool writeInvalidated = false; // sticky until the worker has discarded the entire batch
+    bool unverifiedDuringWrite = false; // same solo binding, still abort this entire batch
 
     std::atomic<bool> running{false};
     std::atomic<bool> stopRequested{false};
@@ -4432,6 +4456,15 @@ struct TrainerEngine::Impl {
     bool weightlessOffsetsResolved = false;
     uint32_t consecutiveTransientMisses = 0;
     static constexpr uint32_t kMaxTransientGraceTicks = 3;
+    // Intent only. Never keep an old frame, write permission, queued command or F7 patch alive.
+    struct PausedSoloControls {
+        WorldIdentity world{};
+        uint32_t controls = 0;
+        QolToggles qol{};
+        ULONGLONG expiresMs = 0;
+    };
+    static constexpr ULONGLONG kSoloResumeWindowMs = 10000;
+    std::optional<PausedSoloControls> pausedSolo; // commandLock
     uintptr_t staggerCfgClass = 0;
     float cachedMaxPoise = 0.0f;
     bool staggerCfgTried = false;
@@ -4551,9 +4584,10 @@ struct TrainerEngine::Impl {
         AppendDiag("ACCESS", "INFO",
                    L"AccessMode changed: " + std::wstring(prevName, prevName + std::strlen(prevName)) +
                    L" -> " + std::wstring(nextName, nextName + std::strlen(nextName)));
-        if (mode == AccessMode::ReadOnly) {
+        {
             SrwExclusiveLock guard(commandLock);
-            writableRevision = realmRevision = 0;
+            CancelSoloResume();
+            if (mode == AccessMode::ReadOnly) writableRevision = realmRevision = 0;
         }
         {
             SrwExclusiveLock guard(snapshotLock);
@@ -5344,9 +5378,79 @@ struct TrainerEngine::Impl {
                publishedQolToggles != 0 || toggleRequestPublished;
     }
 
-    void TransitionTo(const WorldIdentity& identity, WorldAccess access) {
+    // Called with commandLock held. A cancelled pause must not leave the UI saying "paused".
+    void CancelSoloResume() {
+        if (!pausedSolo) return;
+        pausedSolo.reset();
+        AppendDiag("WORLD", "INFO", L"Solo toggle resume cancelled during loading");
+        PublishActionFeedback(false, Tr(L"未能及时确认原单人会话，开关已关闭",
+            L"Original solo session not confirmed. Toggles remain off."));
+    }
+
+    bool SameLoadingSession(const WorldIdentity& previous, const ActiveWorldContext& sample) const {
+        if (sample.access == WorldAccess::Unverified) {
+            // Both frames can be valid while scene unloading obscures the realm.
+            // Compare every known binding here. Only a subsequent *complete*
+            // Local identity match may restore the saved switches.
+            WorldIdentity candidate = sample;
+            candidate.realmType = previous.realmType;
+            if (!candidate.transport) candidate.transport = previous.transport;
+            return candidate == previous;
+        }
+        if (sample.access != WorldAccess::Unavailable) {
+            return sample.access == WorldAccess::Local && sample == previous;
+        }
+        // Invalid frames can hide a change of session, local player or transport.
+        // This partial check can veto a pause, never authorize a write or resume.
+        if (previous.session != sample.session || previous.handleId != sample.handleId ||
+            previous.game != sample.game || previous.quantum != sample.quantum ||
+            (sample.hero.IsActive() && sample.hero != previous.hero) ||
+            (sample.characterRef && sample.characterRef != previous.characterRef)) return false;
+        WorldIdentity probe = sample;
+        if ((!probe.playerRef && !ReadLocalPlayerRef(probe.quantum, probe.playerRef)) ||
+            probe.playerRef != previous.playerRef) return false;
+        bool torn = false;
+        const auto access = DetectAccess(probe, true, &torn);
+        return torn || (access == WorldAccess::Unverified && (!probe.transport || probe.transport == previous.transport)) ||
+                       (access == WorldAccess::Local && probe.realmType == previous.realmType &&
+                        probe.transport == previous.transport);
+    }
+
+    void SetControlIntent(uint32_t mask, const QolToggles& q) {
+        lockHp = (mask & 1u) != 0;
+        lockStamina = (mask & 2u) != 0;
+        infiniteFocus = (mask & 4u) != 0;
+        invincible = (mask & 8u) != 0;
+        invisible = (mask & 16u) != 0;
+        infiniteDurability = (mask & 32u) != 0;
+        unobservedControls = mask;
+        qolInfinitePoise = q.infinitePoise;
+        qolIgnoreItemReqs = q.ignoreItemReqs;
+        qolIgnoreTraitReqs = q.ignoreTraitReqs;
+        qolKeepItemsOnDeath = q.keepItemsOnDeath;
+        qolForceTornDrops = q.forceTornDrops;
+        qolLosslessFishing = q.losslessFishing;
+        qolRareOnlyFishing = q.rareOnlyFishing;
+        qolInstagib = q.instagib;
+        qolWeightless = q.weightless;
+        qolNoFallDamage = q.noFallDamage;
+        qolSpeedMultEnabled = q.speedMultEnabled;
+        qolSpeedMultiplier = q.speedMultiplier;
+        qolParryWindowMult = q.parryWindowMultiplier;
+    }
+
+    void TransitionTo(const WorldIdentity& identity, WorldAccess access, const ActiveWorldContext* loading = nullptr) {
         const AccessMode mode = CurrentAccessMode();
-        if (identity == activeWorld && access == activeAccess && mode == activeAccessMode) return;
+        if (identity == activeWorld && access == activeAccess && mode == activeAccessMode) {
+            if (access == WorldAccess::Unavailable || access == WorldAccess::Unverified) {
+                SrwExclusiveLock guard(commandLock);
+                if (pausedSolo && (!loading || GetTickCount64() >= pausedSolo->expiresMs ||
+                                   !SameLoadingSession(pausedSolo->world, *loading))) {
+                    CancelSoloResume();
+                }
+            }
+            return;
+        }
         const std::string prevAcc = WorldAccessName(activeAccess);
         const std::string nextAcc = WorldAccessName(access);
         const std::string prevMode = AccessModeName(activeAccessMode);
@@ -5366,25 +5470,51 @@ struct TrainerEngine::Impl {
             SrwExclusiveLock guard(commandLock);
             writableRevision = realmRevision = 0;
             costRequest.store(CostRequest::None);
-            if (!commandQueue.empty() || lockHp || lockStamina || infiniteFocus ||
-                invincible || invisible || infiniteDurability ||
+            const bool togglesOn = RequestedControls() != 0 ||
                 qolInfinitePoise || qolIgnoreItemReqs || qolIgnoreTraitReqs ||
                 qolKeepItemsOnDeath || qolForceTornDrops || qolLosslessFishing ||
                 qolRareOnlyFishing || qolInstagib || qolWeightless ||
-                qolNoFallDamage || qolSpeedMultEnabled || qolParryWindowMult.load() > 1.005f) {
-                PublishActionFeedback(false, Tr(L"会话已变化，已取消排队操作并关闭保护",
-                    L"Session changed. Pending edits cancelled and toggles switched off."));
+                qolNoFallDamage || qolSpeedMultEnabled || qolParryWindowMult.load() > 1.005f;
+            const bool automatic = mode == AccessMode::Default && activeAccessMode == mode &&
+                                   CurrentAccessMode() == mode && !stopRequested.load();
+            if (automatic && loading && pausedSolo && GetTickCount64() < pausedSolo->expiresMs &&
+                SameLoadingSession(pausedSolo->world, *loading)) {
+                // Unverified <-> unavailable is still one pause. Keep its original deadline.
+                SetControlIntent(0, {});
+            } else if (automatic && loading && activeAccess == WorldAccess::Local && togglesOn &&
+                       SameLoadingSession(activeWorld, *loading)) {
+                auto& paused = pausedSolo.emplace();
+                paused.world = activeWorld;
+                paused.controls = RequestedControls();
+                CopyQolState(paused.qol);
+                paused.expiresMs = GetTickCount64() + kSoloResumeWindowMs;
+                SetControlIntent(0, {});
+                AppendDiag("WORLD", "INFO", loading->access == WorldAccess::Unverified
+                    ? L"Solo toggles paused during access verification"
+                    : L"Solo toggles paused after transient frame loss");
+                PublishActionFeedback(false, Tr(L"单人读图中，已取消排队操作并暂停开关",
+                    L"Solo loading. Pending edits cancelled and toggles paused."));
+            } else {
+                if (automatic && access == WorldAccess::Local && pausedSolo && identity == pausedSolo->world &&
+                    GetTickCount64() < pausedSolo->expiresMs) {
+                    SetControlIntent(pausedSolo->controls, pausedSolo->qol);
+                    AppendDiag("WORLD", "INFO", L"Solo toggles resumed after full identity match");
+                    PublishActionFeedback(true, Tr(L"已确认原单人角色，恢复开关设置",
+                        L"Same solo character confirmed. Toggle settings restored."));
+                    pausedSolo.reset();
+                } else {
+                    SetControlIntent(0, {});
+                    if (pausedSolo) {
+                        CancelSoloResume();
+                    } else if (!commandQueue.empty() || togglesOn) {
+                        PublishActionFeedback(false, Tr(L"会话已变化，已取消排队操作并关闭保护",
+                            L"Session changed. Pending edits cancelled and toggles switched off."));
+                    }
+                }
             }
             commandQueue.clear();
+            pendingGrantForge.Clear();
             unlockRecipesInFlight = false;
-            lockHp = lockStamina = infiniteFocus = invincible = invisible = infiniteDurability = false;
-            qolInfinitePoise = qolIgnoreItemReqs = qolIgnoreTraitReqs = false;
-            qolKeepItemsOnDeath = qolForceTornDrops = qolLosslessFishing = false;
-            qolRareOnlyFishing = qolInstagib = false;
-            qolWeightless = qolNoFallDamage = qolSpeedMultEnabled = false;
-            qolSpeedMultiplier = 1.0f;
-            qolParryWindowMult = 1.0f;
-            unobservedControls = 0;
         }
         // Restore F7 and solo globals toggles under the old binding before retiring that session.
         if (proc.IsAttached() && (upgrades.active || upgrades.starting || upgrades.changes.Pending())) {
@@ -5431,6 +5561,7 @@ struct TrainerEngine::Impl {
         activeAccess = access;
         activeAccessMode = mode;
         writeInvalidated = false;
+        unverifiedDuringWrite = false;
         ++worldRevision;
         itemTables.Reset();
         lastTablesAttemptMs = 0;
@@ -6863,7 +6994,8 @@ struct TrainerEngine::Impl {
                proc.Read(items + 0x20, player) && player >= 1 && player <= 32;
     }
 
-    WorldAccess DetectAccess(WorldIdentity& id, bool solePlayer, bool* outTorn = nullptr, bool finalAttempt = true) const {
+    WorldAccess DetectAccess(WorldIdentity& id, bool solePlayer, bool* outTorn = nullptr, bool finalAttempt = true,
+                             const wchar_t** unverifiedReason = nullptr) const {
         if (outTorn) *outTorn = false;
         int32_t mode = -1, type = -1;
         uintptr_t online = 0, network = 0, networkClass = 0, owner = 0;
@@ -6900,6 +7032,10 @@ struct TrainerEngine::Impl {
         }
         // Local simulation + Private/Prologue/Encounter/Crucible realm only.
         if (mode != 1 || (type != 1 && type != 3 && type != 5 && type != 6) || !localNetworkClass) {
+            if (unverifiedReason) *unverifiedReason = mode != 1 ? L"simulation mode" :
+                (!localNetworkClass ? L"local network class unavailable" : L"realm type");
+            if (proc.ReadPointer(id.quantum + kOffQuantumNetwork, network) && ProcessMemory::IsValidUserAddress(network))
+                id.transport = network;
             return WorldAccess::Unverified;
         }
         if (!proc.ReadPointer(id.quantum + kOffQuantumNetwork, network) ||
@@ -6910,6 +7046,9 @@ struct TrainerEngine::Impl {
             return WorldAccess::Unverified;
         }
         if (networkClass != localNetworkClass || owner != id.quantum) {
+            if (unverifiedReason) *unverifiedReason = networkClass != localNetworkClass
+                ? L"network class mismatch" : L"network owner mismatch";
+            id.transport = network;
             return WorldAccess::Unverified;
         }
         id.realmType = type;
@@ -6920,14 +7059,18 @@ struct TrainerEngine::Impl {
     // PlayerViewsAPI.m_localPlayerState can be null even during normal solo
     // play. Only the local player map may designate a controller in that case.
     bool FindLocalHero(FrameEcsCache& ecs, int32_t player, EntityRef& hero,
-                       int32_t& character, bool& solePlayer) const {
+                       int32_t& character, bool& solePlayer, bool& emptyControllers) const {
         SparseSetRaw ss{};
         if (compIds.playerController <= 0 || compIds.playerController >= ecs.ssLen ||
             !proc.Read(ecs.pSparseSets + static_cast<size_t>(compIds.playerController) * kSparseSetStride, ss) ||
             ss.componentId != compIds.playerController || ss.componentStride < 0x24C ||
             ss.denseBlockCapacity <= 0 || ss.denseBlockOffset < 0 ||
-            ss.count <= 0 || ss.count > 32 || ss.denseBlockArrayCount <= 0 ||
+            ss.count < 0 || ss.count > 32 || ss.denseBlockArrayCount <= 0 ||
             !ProcessMemory::IsValidUserAddress(ss.denseBlockArray)) {
+            return false;
+        }
+        if (ss.count == 0) {
+            emptyControllers = true;
             return false;
         }
         solePlayer = solePlayer && ss.count == 1;
@@ -6976,6 +7119,7 @@ struct TrainerEngine::Impl {
         HealthInvalid,
         RecheckFramesChanged,
         AccessReadTorn,
+        ControllerUnavailable,
     };
 
     static constexpr int kResolveMaxAttempts = 6;
@@ -6986,6 +7130,7 @@ struct TrainerEngine::Impl {
             case WorldResolveFailure::FrameFlagsMismatch:
             case WorldResolveFailure::EcsHeaderInvalid:
             case WorldResolveFailure::PlayerLinkMismatch:
+            case WorldResolveFailure::ControllerUnavailable:
             case WorldResolveFailure::LocalBitMissing:
             case WorldResolveFailure::HeroMismatch:
             case WorldResolveFailure::LocalViewMismatch:
@@ -7029,6 +7174,7 @@ struct TrainerEngine::Impl {
             case WorldResolveFailure::PlayerLinkMismatch:   return "PlayerLinkMismatch";
             case WorldResolveFailure::LocalBitMissing:      return "LocalBitMissing";
             case WorldResolveFailure::HeroMismatch:         return "HeroMismatch";
+            case WorldResolveFailure::ControllerUnavailable: return "ControllerUnavailable";
             case WorldResolveFailure::LocalViewMismatch:    return "LocalViewMismatch";
             case WorldResolveFailure::HealthInvalid:        return "HealthInvalid";
             case WorldResolveFailure::RecheckFramesChanged: return "RecheckFramesChanged";
@@ -7100,6 +7246,16 @@ struct TrainerEngine::Impl {
             !ProcessMemory::IsValidUserAddress(framesContainer)) {
             return fail(WorldResolveFailure::SessionUnavailable);
         }
+        // Keep the session binding available even if the frame pair is temporarily missing.
+        out.game = game;
+        out.session = session;
+        uintptr_t boundGame = 0;
+        if (!proc.Read(session + kOffSessionHandleId, out.handleId) ||
+            !proc.ReadPointer(session + kOffSessionDeterministic, out.quantum) ||
+            !ProcessMemory::IsValidUserAddress(out.quantum) ||
+            !proc.ReadPointer(out.quantum + kOffQuantumGame, boundGame) || boundGame != game) {
+            return fail(WorldResolveFailure::SessionUnavailable);
+        }
         if (!proc.ReadPointer(framesContainer + kOffFramesVerified, verifiedFrame) ||
             !proc.ReadPointer(framesContainer + kOffFramesPredicted, predictedFrame) ||
             !ProcessMemory::IsValidUserAddress(verifiedFrame) ||
@@ -7130,16 +7286,8 @@ struct TrainerEngine::Impl {
             return fail(WorldResolveFailure::EcsHeaderInvalid);
         }
 
-        out.game = game;
-        out.session = session;
-        uintptr_t boundGame = 0, playersApi = 0, localView = 0;
+        uintptr_t playersApi = 0, localView = 0;
         uint32_t predictedPlayers = 0;
-        if (!proc.Read(session + kOffSessionHandleId, out.handleId) ||
-            !proc.ReadPointer(session + kOffSessionDeterministic, out.quantum) ||
-            !ProcessMemory::IsValidUserAddress(out.quantum) ||
-            !proc.ReadPointer(out.quantum + kOffQuantumGame, boundGame) || boundGame != game) {
-            return fail(WorldResolveFailure::SessionUnavailable);
-        }
         if (!ReadLocalPlayerRef(out.quantum, out.playerRef) ||
             !proc.ReadPointer(viewFrame + static_cast<size_t>(offViewFramePlayers), playersApi) ||
             !ProcessMemory::IsValidUserAddress(playersApi) ||
@@ -7155,9 +7303,11 @@ struct TrainerEngine::Impl {
         bool solePlayer = activePlayers == localBit && predictedPlayers == localBit;
         EntityRef predictedHero{};
         int32_t predictedCharacter = 0;
-        if (!FindLocalHero(out.verEcs, out.playerRef, out.hero, out.characterRef, solePlayer) ||
-            !FindLocalHero(out.predEcs, out.playerRef, predictedHero, predictedCharacter, solePlayer) ||
+        bool emptyControllers = false;
+        if (!FindLocalHero(out.verEcs, out.playerRef, out.hero, out.characterRef, solePlayer, emptyControllers) ||
+            !FindLocalHero(out.predEcs, out.playerRef, predictedHero, predictedCharacter, solePlayer, emptyControllers) ||
             out.hero != predictedHero || out.characterRef != predictedCharacter) {
+            if (solePlayer && emptyControllers) return fail(WorldResolveFailure::ControllerUnavailable);
             return fail(WorldResolveFailure::HeroMismatch);
         }
         if (localView != 0) {
@@ -7172,10 +7322,11 @@ struct TrainerEngine::Impl {
         out.playerCount = std::popcount(activePlayers & predictedPlayers);
         out.rosterPending = activePlayers != predictedPlayers;
         bool accessTorn = false;
-        out.access = DetectAccess(out, solePlayer, &accessTorn, finalAttempt);
+        const auto access = DetectAccess(out, solePlayer, &accessTorn, finalAttempt, &out.unverifiedReason);
         if (accessTorn) {
             return fail(WorldResolveFailure::AccessReadTorn);
         }
+        out.access = access;
 
         // Gate 7: Resolve & cache HealthComponent on BOTH frames (reused by toggles & snapshot)
         out.verHealthLoc = GetHeroComponentLoc(proc, out.verEcs, compIds.health, 0x49);
@@ -7289,15 +7440,23 @@ struct TrainerEngine::Impl {
         WorldResolveFailure failure = WorldResolveFailure::None;
         if (!ResolveActiveWorldWithRetry(world, verified, predicted, &failure)) {
             if (outFailure) *outFailure = failure;
-            if (!(activeAccess == WorldAccess::Local && IsSoloGraceableFailure(failure))) {
+            const bool loading = IsSoloGraceableFailure(failure) || failure == WorldResolveFailure::ControllerUnavailable;
+            if (!loading || activeAccess != WorldAccess::Local || CurrentAccessMode() != activeAccessMode ||
+                !SameLoadingSession(activeWorld, world)) {
                 writeInvalidated = true;
             }
+            const char* why = WorldResolveFailureName(failure);
+            AppendDiag("WORLD", "WARN", L"Write cancelled during refresh: " + std::wstring(why, why + std::strlen(why)));
             return false;
         }
         const bool valid = world.access == activeAccess && world == activeWorld &&
                            CurrentAccessMode() == activeAccessMode;
         if (!valid) {
             writeInvalidated = true;
+            unverifiedDuringWrite = activeAccess == WorldAccess::Local && world.access == WorldAccess::Unverified &&
+                                    CurrentAccessMode() == activeAccessMode && SameLoadingSession(activeWorld, world);
+            if (unverifiedDuringWrite && world.unverifiedReason)
+                AppendDiag("WORLD", "WARN", std::wstring(L"Write cancelled during access verification: ") + world.unverifiedReason);
         }
         return valid;
     }
@@ -9522,7 +9681,9 @@ struct TrainerEngine::Impl {
         const bool potOnlyReq =
             (req.setPotentialGemSlots || req.setFusionLinks || req.setStoredPotential) &&
             !req.setLevel && !req.setRarity && !req.setCount && !req.repairDurability && !req.setExtraGemSlots;
-        if (extraGemsOnlyReq && (!hasEnch || !caps.canHaveSockets || caps.usesPotential)) {
+        const bool initSockets = req.setExtraGemSlots && !hasEnch && CanSocketUnique(curInfo);
+        const bool applyExtraGems = req.setExtraGemSlots && (hasEnch || initSockets) && caps.canHaveSockets && !caps.usesPotential;
+        if (extraGemsOnlyReq && !applyExtraGems) {
             PublishActionFeedback(
                 false,
                 caps.usesPotential
@@ -9539,7 +9700,6 @@ struct TrainerEngine::Impl {
         const bool applyRarity = req.setRarity && caps.isEnchantable && !isUnique && caps.maxSafeForcedRarity >= 1;
         const bool applyCount = req.setCount && (!isNonStackable || clampedCnt == 1);
         const bool applyRepair = req.repairDurability && hasDur;
-        const bool applyExtraGems = req.setExtraGemSlots && hasEnch && caps.canHaveSockets && !caps.usesPotential;
         const bool applyPotSlots = req.setPotentialGemSlots && hasEnch && caps.usesPotential;
         const bool applyLinks = req.setFusionLinks && hasEnch && caps.usesPotential;
         const bool applyStored = req.setStoredPotential && hasEnch && caps.usesPotential;
@@ -9583,6 +9743,10 @@ struct TrainerEngine::Impl {
         const uint8_t curPotSlots = verSlot[kOffItemPotentialGemSlots];
         const uint8_t curLinks = verSlot[kOffItemPotentialFusionLinks];
         const uint8_t curGemCount = std::min<uint8_t>(verSlot[kOffItemGemCount], static_cast<uint8_t>(kMaxItemGems));
+        if (applyExtraGems && isUnique && hasEnch && curGemCount > 1 + clampedExtraGems) {
+            PublishActionFeedback(false, Tr(L"请先卸下多余宝石，再减少孔数", L"Remove excess gems before reducing sockets."));
+            return;
+        }
         if (caps.usesPotential && hasEnch) {
             EnsureItemTablesResolved(world);
         }
@@ -9707,6 +9871,7 @@ struct TrainerEngine::Impl {
             edit.Write<uint8_t>(kOffItemEnchantCount, zero);
         }
         if (applyExtraGems) {
+            if (initSockets) StageEmptyEnchantment(edit);
             edit.Write<uint8_t>(kOffItemExtraGemSlots, clampedExtraGems);
         }
         if (writePotSlots) {
@@ -9915,9 +10080,10 @@ struct TrainerEngine::Impl {
             PublishActionFeedback(false, Tr(L"该物品类型不支持宝石镶嵌", L"This item type does not support gem sockets"));
             return false;
         }
+        const bool unique = curInfo ? curInfo->isUnique : proposed[kOffItemRarity] == 3u;
         const size_t maxAllowed = caps.usesPotential
-            ? std::min<size_t>(static_cast<size_t>(proposed[kOffItemPotentialGemSlots]), kMaxItemGems)
-            : kMaxItemGems;
+            ? std::min<size_t>(proposed[kOffItemPotentialGemSlots], kMaxItemGems)
+            : unique ? std::min<size_t>(1 + proposed[kOffItemExtraGemSlots], kMaxItemGems) : kMaxItemGems;
         if (req.gems.size() > maxAllowed) {
             PublishActionFeedback(
                 false,
@@ -10150,8 +10316,15 @@ struct TrainerEngine::Impl {
 
         const bool hasStats = (proposed[kOffItemHasStats] != 0);
         const bool hasDur = (proposed[kOffItemHasDurability] != 0);
-        const bool hasEnch = (proposed[kOffItemHasEnchantment] != 0);
         ItemCapabilities caps = QueryItemCapabilities(finalGuid, finalCat);
+        // A newly granted Unique can lack the optional enchantment component.
+        // Initialize it before staging sockets so a later affix edit cannot zero them.
+        if (!proposed[kOffItemHasEnchantment] && finalInfo && finalInfo->isUnique &&
+            caps.canHaveSockets && req.setExtraGemSlots) {
+            StageEmptyEnchantment(edit);
+            MergeProposedSlot(proposed, edit);
+        }
+        const bool hasEnch = (proposed[kOffItemHasEnchantment] != 0);
         if (!finalInfo) {
             const bool isLiveUnique = (proposed[kOffItemRarity] == 3u);
             caps.isEnchantable = hasEnch;
@@ -10213,6 +10386,10 @@ struct TrainerEngine::Impl {
             } else {
                 if (req.setExtraGemSlots && caps.canHaveSockets) {
                     const uint8_t ex = static_cast<uint8_t>(std::clamp<int32_t>(req.extraGemSlots, 0, kMaxExtraGemSlots));
+                    if (isUnique && !req.setGems && proposed[kOffItemGemCount] > 1 + ex) {
+                        PublishActionFeedback(false, Tr(L"请先卸下多余宝石，再减少孔数", L"Remove excess gems before reducing sockets."));
+                        return false;
+                    }
                     edit.Write<uint8_t>(kOffItemExtraGemSlots, ex);
                 }
                 if (allowTransform && req.targetGuid != 0 && req.targetGuid != curGuid) {
@@ -12335,9 +12512,9 @@ struct TrainerEngine::Impl {
                 }
                 b.gemCount = std::min<uint8_t>(slot[kOffItemGemCount], static_cast<uint8_t>(kMaxItemGems));
                 std::memcpy(&b.storedPotential, slot + kOffItemPotentialStoredPoints, sizeof(b.storedPotential));
-                b.fusionLinks = slot[kOffItemPotentialFusionLinks];
                 b.potentialGemSlots = slot[kOffItemPotentialGemSlots];
                 b.extraGemSlots = slot[kOffItemExtraGemSlots];
+                b.fusionLinks = EffectiveFusionLinks(FindCatalogItemByGuid(itemGuid), b.extraGemSlots, slot[kOffItemPotentialFusionLinks]);
                 for (uint8_t g = 0; g < b.gemCount; ++g) {
                     RawGemEnchantment rawG{};
                     std::memcpy(&rawG, slot + kOffItemGemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment), sizeof(rawG));
@@ -13373,9 +13550,10 @@ struct TrainerEngine::Impl {
                         else if (cr.setRarity) it.rarity = static_cast<uint8_t>(std::clamp<int32_t>(cr.rarity, 0, std::max<int32_t>(0, caps.maxSafeForcedRarity)));
                         if (cr.repairDurability && it.hasDurability) it.durability = it.maxDurability;
                         if (cr.setPotentialGemSlots) it.potentialGemSlots = static_cast<uint8_t>(std::clamp<int32_t>(cr.potentialGemSlots, 0, kMaxPotentialGemSlots));
-                        if (cr.setFusionLinks) it.fusionLinks = static_cast<uint8_t>(std::clamp<int32_t>(cr.fusionLinks, 0, kMaxFusionLinks));
                         if (cr.setStoredPotential) it.storedPotential = std::clamp<int32_t>(cr.storedPotential, 0, kMaxStoredPotential);
                         if (cr.setExtraGemSlots) it.extraGemSlots = static_cast<uint8_t>(std::clamp<int32_t>(cr.extraGemSlots, 0, kMaxExtraGemSlots));
+                        const uint8_t links = cr.setFusionLinks ? std::min<uint8_t>(cr.fusionLinks, kMaxFusionLinks) : it.fusionLinks;
+                        it.fusionLinks = EffectiveFusionLinks(info, it.extraGemSlots, links);
                         if (cr.setAffixes) {
                             it.affixes = {};
                             size_t n = 0;
@@ -13933,12 +14111,11 @@ struct TrainerEngine::Impl {
         bool hasPredicted = false;
         WorldResolveFailure resolveFailure = WorldResolveFailure::None;
         if (!ResolveActiveWorldWithRetry(world, hasVerified, hasPredicted, &resolveFailure, yield)) {
-            const bool samePlayerOrUnknown =
-                (world.playerRef == 0 || activeWorld.playerRef == 0 || world.playerRef == activeWorld.playerRef);
             if (activeAccess == WorldAccess::Local &&
-                samePlayerOrUnknown &&
+                CurrentAccessMode() == activeAccessMode &&
                 IsSoloGraceableFailure(resolveFailure) &&
-                consecutiveTransientMisses < kMaxTransientGraceTicks) {
+                consecutiveTransientMisses < kMaxTransientGraceTicks &&
+                SameLoadingSession(activeWorld, world)) {
                 ++consecutiveTransientMisses;
 #ifdef NRFW_COOP_DIAGNOSTICS
                 {
@@ -13978,7 +14155,9 @@ struct TrainerEngine::Impl {
             RestoreGlobalsByteToggle(kOffGlobalsIgnoreTraitReqs, bakIgnoreTraitReqs);
             RestoreGlobalsByteToggle(kOffGlobalsLosslessFishing, bakLosslessFishing);
             RestoreGlobalsByteToggle(kOffGlobalsRareOnlyFishing, bakRareOnlyFishing);
-            CommitSnapshot(next);
+            const bool loading = IsSoloGraceableFailure(resolveFailure) ||
+                                 resolveFailure == WorldResolveFailure::ControllerUnavailable;
+            CommitSnapshot(next, loading ? &world : nullptr);
             return;
         }
         consecutiveTransientMisses = 0;
@@ -14003,7 +14182,11 @@ struct TrainerEngine::Impl {
         next.attachDiagnosticDetail = IsEnglish()
             ? (L"Attached to PID " + std::to_wstring(next.pid) + L" and in-world; live memory I/O active")
             : (L"已附加到 PID " + std::to_wstring(next.pid) + L" 并进入世界，实时读写正常");
-        TransitionTo(world, world.access);
+        if (world.access == WorldAccess::Unverified && world.unverifiedReason &&
+            (activeAccess != world.access || activeWorld != world)) {
+            AppendDiag("WORLD", "INFO", std::wstring(L"Solo access unverified: ") + world.unverifiedReason);
+        }
+        TransitionTo(world, world.access, world.access == WorldAccess::Unverified ? &world : nullptr);
         BindShortcutWorld(&world);
         const bool canEditRealm = EffectiveCanEditRealm(world.access, activeAccessMode);
         if (!canEditRealm) UpdateUpgradeCosts(nullptr, next);
@@ -14116,7 +14299,7 @@ struct TrainerEngine::Impl {
                 next.statusMessage = Tr(L"会话变化，修改已中止", L"Session changed. Edits stopped.");
                 next.attachDiagnosticDetail = next.statusMessage;
                 PublishActionFeedback(false, next.statusMessage);
-                CommitSnapshot(next);
+                CommitSnapshot(next, unverifiedDuringWrite ? &world : nullptr);
                 return;
             }
             // Transient solo tear aborted this batch without invalidating session: skip rest of tick.
@@ -14150,9 +14333,9 @@ struct TrainerEngine::Impl {
         snap.venompoolFreewareVerified = prov.runtimeVerified;
     }
 
-    void CommitSnapshot(LiveSnapshot& next) {
+    void CommitSnapshot(LiveSnapshot& next, const ActiveWorldContext* loading = nullptr) {
         if (!next.inWorld) {
-            TransitionTo({}, WorldAccess::Unavailable);
+            TransitionTo({}, WorldAccess::Unavailable, loading);
             forceShortcutRefresh.store(false);
             manualShortcutRefresh.store(false);
             shortcutsRefreshing.store(false);
@@ -14213,7 +14396,7 @@ ItemCapabilities QueryItemCapabilities(int64_t itemGuid, ItemCat fallbackCat) no
     caps.isEnchantable = IsEnchantableCategory(cat);
     caps.hasStatsAndDurability = caps.isEnchantable || (cat == ItemCat::Tool);
     caps.usesPotential = UsesPotentialGemSlots(item, cat);
-    caps.canHaveSockets = caps.isEnchantable && (cat != ItemCat::Ring);
+    caps.canHaveSockets = item && item->isUnique ? CanSocketUnique(item) : caps.isEnchantable && cat != ItemCat::Ring;
     caps.canAddFusionLinks = caps.usesPotential && !IsPotentialOffhandItem(item, cat);
     caps.maxSafeForcedRarity = static_cast<int8_t>(MaxSafeForcedRarity(item, cat));
     return caps;

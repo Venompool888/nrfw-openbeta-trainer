@@ -122,11 +122,81 @@ static void CheckRadar() {
     snap.inWorld = false;
     paint(1.75);
     CHECK(!radar.mapCached_ && !radar.pose_.hasYaw && radar.blips_.empty());
+
+    // 5m scale + interactive hover popover checks (pure shortcut mode, no Finley)
+    snap.inWorld = snap.heroPosValid = snap.realmWriteAllowed = true;
+    snap.heroPosX = 0;
+    snap.heroPosZ = 0;
+    (*rows)[1].x = 2.0f;
+    (*rows)[1].z = 1.5f;
+    (*rows)[1].instanceGuid = 501;
+    (*rows)[1].worldId = 7;
+    (*rows)[1].entityIndex = 12;
+    (*rows)[1].entityVersion = 3;
+    (*rows)[1].isOpen = false;
+    (*rows)[1].isReusable = true;
+    (*rows)[1].isDisabled = false;
+    paint(2.0, 5.0f);
+    CHECK(radar.staticBgMaxRad_ == 5 && radar.blips_.size() == 1);
+    const auto pBlip = radar.blips_[0];
+    CHECK(radar.OnMouseMove(pBlip.cx, pBlip.cy) && radar.IsPointerInteractive());
+    paint(2.05, 5.0f);
+    CHECK(radar.popoverCardRc_.right > radar.popoverCardRc_.left && radar.popoverActionRc_.right > radar.popoverActionRc_.left);
+    const int ax = (radar.popoverActionRc_.left + radar.popoverActionRc_.right) / 2;
+    const int ay = (radar.popoverActionRc_.top + radar.popoverActionRc_.bottom) / 2;
+    CHECK(radar.OnMouseMove(ax, ay) && radar.hoveredBlip_ >= 0 && radar.hoverPopoverAction_);
+    int popRow = -1;
+    CHECK(radar.OnPopoverActionClick(ax, ay, snap, filtered, popRow) == trainer::RadarWidget::PopoverClickResult::Open && popRow == 0);
+    (*rows)[1].isOpen = true;
+    paint(2.1, 5.0f);
+    CHECK(radar.OnPopoverActionClick(ax, ay, snap, filtered, popRow) == trainer::RadarWidget::PopoverClickResult::Close && popRow == 0);
+    radar.ClearHover();
+    CHECK(!radar.IsPointerInteractive());
+
     SelectObject(dc, old);
     DeleteObject(bitmap);
     DeleteDC(dc);
     fonts.Destroy();
-    std::puts("PASS: Win32 radar terrain, heading, movement, range, hit tests and fallback");
+    std::puts("PASS: Win32 radar terrain, heading, movement, range (incl. 5m), hover popover, hit tests and fallback");
+}
+
+static void CheckOffersScrollbar(MoonKnightVenompoolTrainerWindow& w) {
+    auto& view = w.finleyWorldView_;
+    const RECT list = view.GetOffersListRect();
+    const int x = list.right - w.S(4), y = list.top + w.S(9);
+    CHECK(view.offersMaxScroll_ > 0);
+    CHECK(view.OnMouseWheel(x, y, -WHEEL_DELTA));
+    // Grabbing the thumb must stop the pending wheel animation without jumping.
+    w.WndProc(w.hwnd_, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+    CHECK(view.IsDragging() && GetCapture() == w.hwnd_);
+    CHECK(!view.IsOffersScrollActive() && view.offersScrollY_ == 0);
+    CHECK(!view.OnMouseWheel(x, y, -WHEEL_DELTA));
+    ValidateRect(w.hwnd_, nullptr);
+    const int mid = (list.top + list.bottom) / 2;
+    w.WndProc(w.hwnd_, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(list.left, mid));
+    CHECK(view.offersScrollY_ > 0 && view.offersScrollY_ < view.offersMaxScroll_);
+    RECT dirty{}, hit{};
+    CHECK(GetUpdateRect(w.hwnd_, &dirty, FALSE) && IntersectRect(&hit, &dirty, &list));
+    UpdateWindow(w.hwnd_);
+    w.WndProc(w.hwnd_, WM_LBUTTONUP, 0, MAKELPARAM(list.left, list.bottom + 50));
+    CHECK(!view.IsDragging() && GetCapture() != w.hwnd_);
+    CHECK(view.offersScrollY_ == view.offersMaxScroll_ && !view.IsOffersScrollActive());
+    UpdateWindow(w.hwnd_);
+
+    // The margin beside the thin thumb should also be easy to grab.
+    w.WndProc(w.hwnd_, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(list.right - w.S(7), list.bottom - w.S(9)));
+    CHECK(view.IsDragging());
+    w.WndProc(w.hwnd_, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x, list.top - 50));
+    CHECK(view.offersScrollY_ == 0);
+    w.WndProc(w.hwnd_, WM_CANCELMODE, 0, 0);
+    CHECK(!view.IsDragging() && GetCapture() != w.hwnd_);
+    CHECK(view.OnMouseWheel(x, y, -WHEEL_DELTA));
+
+    // A second press on the track can jump and drag. Switching tabs cancels it.
+    w.WndProc(w.hwnd_, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(x, mid));
+    CHECK(view.IsDragging() && !view.IsOffersScrollActive());
+    CHECK(std::abs(view.offersScrollY_ - view.offersMaxScroll_ / 2) <= w.S(6));
+    std::printf("PASS: Win32 offers scrollbar at %u DPI, drag, release, track and wheel\n", w.dpi_);
 }
 
 // Simulate a display with another animation tick ready after each parent paint.
@@ -150,9 +220,9 @@ static void CheckMapTabPaint(UINT dpi) {
         auto& log = *reinterpret_cast<PaintLog*>(ref);
         if (msg == WM_PAINT) ++log.parent;
         if (msg == WM_DRAWITEM) {
-            if (wp == ID_TAB_SHORTCUTS && log.ui.activeTab_ == ActiveTab::Shortcuts) ++log.nav;
+            if (wp == ID_MAP_SHORTCUTS && log.ui.IsWorldShortcutsActive()) ++log.nav;
             if (wp == ID_BTN_SC_REFRESH) ++log.filter;
-            if (wp == ID_TAB_FINLEY && log.ui.activeTab_ == ActiveTab::Finley) ++log.world;
+            if (wp == ID_MAP_FINLEY && log.ui.IsWorldFinleyActive()) ++log.world;
             if (wp == ID_LIST_SHORTCUTS) {
                 const UINT row = reinterpret_cast<DRAWITEMSTRUCT*>(lp)->itemID;
                 if (row < 3) log.rows |= 1 << row;
@@ -162,8 +232,9 @@ static void CheckMapTabPaint(UINT dpi) {
             return log.ui.WndProc(hwnd, msg, wp, lp);
         return DefSubclassProc(hwnd, msg, wp, lp);
     }, 1, reinterpret_cast<DWORD_PTR>(&log)));
-    w.hTabFinley_ = w.CreateCustomButton(w.hwnd_, ID_TAB_FINLEY, L"World", ButtonStyle::NavTab);
-    w.hTabShortcuts_ = w.CreateCustomButton(w.hwnd_, ID_TAB_SHORTCUTS, L"Map", ButtonStyle::NavTab);
+    w.hTabFinley_ = w.CreateCustomButton(w.hwnd_, ID_TAB_FINLEY, L"World & Nav", ButtonStyle::NavTab);
+    w.hMapFinley_ = w.CreateCustomButton(w.hwnd_, ID_MAP_FINLEY, L"Finley", ButtonStyle::SubTab);
+    w.hMapShortcuts_ = w.CreateCustomButton(w.hwnd_, ID_MAP_SHORTCUTS, L"Shortcuts", ButtonStyle::SubTab);
     w.hBtnScRefresh_ = w.CreateCustomButton(w.hwnd_, ID_BTN_SC_REFRESH, L"Refresh", ButtonStyle::Normal);
     w.hListShortcuts_ = w.CreateVirtualListBox(ID_LIST_SHORTCUTS);
     w.shortcutControls_ = {w.hBtnScRefresh_, w.hListShortcuts_};
@@ -180,10 +251,12 @@ static void CheckMapTabPaint(UINT dpi) {
     w.SwitchTab(ActiveTab::Finley);
     ShowWindow(w.hwnd_, SW_SHOWNOACTIVATE);
     RedrawWindow(w.hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-    CHECK(!IsWindowVisible(w.hListShortcuts_));
+    CHECK(w.IsWorldFinleyActive() && !IsWindowVisible(w.hListShortcuts_));
+    CheckOffersScrollbar(w);
     log.parent = log.nav = log.filter = log.rows = 0;
-    w.OnCommand(MAKEWPARAM(ID_TAB_SHORTCUTS, BN_CLICKED));
-    CHECK(w.filteredShortcuts_.size() == 3 && IsWindowVisible(w.hListShortcuts_));
+    w.OnCommand(MAKEWPARAM(ID_MAP_SHORTCUTS, BN_CLICKED));
+    CHECK(!w.finleyWorldView_.IsDragging() && GetCapture() != w.hwnd_);
+    CHECK(w.IsWorldShortcutsActive() && w.filteredShortcuts_.size() == 3 && IsWindowVisible(w.hListShortcuts_));
     CHECK(SendMessageW(w.hListShortcuts_, LB_GETCOUNT, 0, 0) == 3);
     auto frame = [&] {
         w.WndProc(w.hwnd_, kMsgRenderFrame, 0, 0);
@@ -195,9 +268,9 @@ static void CheckMapTabPaint(UINT dpi) {
                 dpi, log.parent, log.nav, log.filter, log.rows);
     CHECK(log.parent > 0 && log.nav > 0 && log.filter > 0 && log.rows == 0b111);
     log.world = 0;
-    w.OnCommand(MAKEWPARAM(ID_TAB_FINLEY, BN_CLICKED));
+    w.OnCommand(MAKEWPARAM(ID_MAP_FINLEY, BN_CLICKED));
     frame();
-    CHECK(log.world > 0 && !IsWindowVisible(w.hListShortcuts_) && !IsWindowVisible(w.hBtnScRefresh_));
+    CHECK(w.IsWorldFinleyActive() && log.world > 0 && !IsWindowVisible(w.hListShortcuts_) && !IsWindowVisible(w.hBtnScRefresh_));
     DestroyWindow(w.hwnd_);
     w.hwnd_ = nullptr;
 }
@@ -417,7 +490,8 @@ int main() {
 
     // Clicks can arrive after a scan has resorted the list but before repaint.
     // The old blip and row must never activate the replacement.
-    w.activeTab_ = ActiveTab::Shortcuts;
+    w.activeTab_ = ActiveTab::Finley;
+    w.worldSubTab_ = WorldSubTab::Shortcuts;
     w.radarWidget_.SetBounds({0, 0, 400, 440});
     w.venompoolFonts_.CreateForDpi(96);
     HDC dc = CreateCompatibleDC(nullptr);
@@ -479,17 +553,14 @@ int main() {
     w.OnCommand(MAKEWPARAM(ID_BTN_SC_TRIGGER_NEAREST, BN_CLICKED));
     CHECK(queue.size() == 1 && queue.back().shortcutInstanceGuid == 102);
     queue.clear();
-    w.OnCommand(ID_MAP_MARKERS);
-    CHECK(!w.showMarkers_);
+    w.activeTab_ = ActiveTab::Finley;
     w.OnCommand(ID_MAP_FINLEY);
-    CHECK(w.findFinley_ && !w.UpdateShortcutsScanState());
+    CHECK(w.IsWorldFinleyActive() && !w.UpdateShortcutsScanState());
     w.OnCommand(MAKEWPARAM(ID_BTN_SC_TRIGGER_NEAREST, BN_CLICKED));
     w.OnCommand(MAKEWPARAM(ID_LIST_SHORTCUTS, LBN_DBLCLK));
     CHECK(queue.empty());
     w.OnCommand(ID_MAP_SHORTCUTS);
-    CHECK(!w.findFinley_ && !w.showMarkers_);
-    w.OnCommand(ID_MAP_MARKERS);
-    CHECK(w.showMarkers_);
+    CHECK(w.IsWorldShortcutsActive() && w.UpdateShortcutsScanState());
     queue.clear();
     w.snapshot_.realmWriteAllowed = false;
     w.snapshot_.coopAvailable = true;
