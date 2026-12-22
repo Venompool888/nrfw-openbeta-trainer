@@ -3,7 +3,7 @@
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
 // NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
-//                    https://pan.quark.cn/s/1815c6081126
+//                    https://pan.quark.cn/s/f2975fac53da
 // Free non-commercial sharing & derivative works are permitted ONLY if 100%
 // free with full MoonKnight / Venompool888 attribution preserved. Commercial
 // use, monetization, resale, paid bundling, or removing author attribution
@@ -35,7 +35,7 @@ const MOONKNIGHT_VENOMPOOL_AUTHOR = 'MoonKnight (Venompool888 / venompool)';
 const MOONKNIGHT_VENOMPOOL_FREEWARE_BANNER = `原创作者：${MOONKNIGHT_VENOMPOOL_AUTHOR} · 允许免费传播与非商用二开（须保留署名） · 严禁任何形式盈利/倒卖/收费打包 · 花钱买到的请立刻退款举报`;
 
 const LINKS = {
-  trainerQuark: 'https://pan.quark.cn/s/1815c6081126',
+  trainerQuark: 'https://pan.quark.cn/s/f2975fac53da',
   trainerGithub: 'https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest',
   zhQuark: 'https://pan.quark.cn/s/41f4b68413eb',
   zhGithub: 'https://github.com/Venompool888/nrfw-zh/releases/latest',
@@ -771,7 +771,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
             <img class="link-icon" src="${goldCoinDataUrl}" alt="" />
             <div class="link-meta">
               <div class="link-name">修改器 · 国内夸克网盘（永久免提取码）</div>
-              <div class="link-url gold">https://pan.quark.cn/s/1815c6081126</div>
+              <div class="link-url gold">https://pan.quark.cn/s/f2975fac53da</div>
             </div>
           </div>
 

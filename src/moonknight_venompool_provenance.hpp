@@ -2,7 +2,7 @@
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
 // NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
-//                    https://pan.quark.cn/s/1815c6081126
+//                    https://pan.quark.cn/s/f2975fac53da
 // Free non-commercial sharing & derivative works are permitted ONLY if 100%
 // free with full MoonKnight / Venompool888 attribution preserved. Commercial
 // use, monetization, resale, paid bundling, or removing author attribution
@@ -28,7 +28,7 @@ inline constexpr const wchar_t* kVenompoolShortW        = L"venompool";
 inline constexpr const char*    kAuthorDisplayA         = "MoonKnight (Venompool888)";
 inline constexpr const wchar_t* kAuthorDisplayW         = L"MoonKnight (Venompool888)";
 inline constexpr const wchar_t* kOfficialGitHubRepoW    = L"https://github.com/Venompool888/nrfw-openbeta-trainer";
-inline constexpr const wchar_t* kOfficialQuarkUrlW      = L"https://pan.quark.cn/s/1815c6081126";
+inline constexpr const wchar_t* kOfficialQuarkUrlW      = L"https://pan.quark.cn/s/f2975fac53da";
 
 // Prominent bilingual freeware & anti-resale UI strings
 inline constexpr const wchar_t* kWindowTitleZh =

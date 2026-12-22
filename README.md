@@ -6,7 +6,7 @@
 > - **★ 允许免费传播与非商业二次开发（须完整保留原作者 `MoonKnight / Venompool888` 署名并保持同等免费无偿）。严禁任何形式的盈利、倒卖、收费整合打包及去除作者署名！若您花钱买到本工具，请立刻申请退款并举报倒卖商！**
 > - **★ 100% FREEWARE · Non-commercial sharing & forks permitted ONLY with full author attribution & free terms · NO MONETIZATION / NO RESALE / NO ATTRIBUTION REMOVAL. If you paid for this tool, demand a refund immediately!**
 > - **许可协议 / License**: Non-Commercial Attribution License（非商业署名许可协议，保留所有权利，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。未经作者明确书面授权，严禁使用人工或 AI 工具移除、篡改作者署名与免费声明。
-> - **官方唯一免费渠道**: [GitHub Releases](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) · [夸克网盘（永久免提取码）](https://pan.quark.cn/s/1815c6081126)
+> - **官方唯一免费渠道**: [GitHub Releases](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) · [夸克网盘（永久免提取码）](https://pan.quark.cn/s/f2975fac53da)
 
 A standalone, zero-dependency, pure-external Windows desktop trainer for **No Rest for the Wicked — Open Beta** (Unity 6 / IL2CPP / Photon Quantum), with automatic **Chinese / English** OS language detection and instant 1-click live UI switching.
 
@@ -45,7 +45,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - Desktop, web and Android use the same controls. The host rechecks the live target and linked states in the verified frame before calling `TriggerEntity` or `UntriggerEntity` through SimBridge v9. Back up the realm before changing persistent shortcuts.
 - **Tab 5 — Updates**:
   - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
-  - Always displays & provides 1-click access to the permanent **Quark Drive** links (`https://pan.quark.cn/s/1815c6081126` & `https://pan.quark.cn/s/41f4b68413eb`) plus **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
+  - Always displays & provides 1-click access to the permanent **Quark Drive** links (`https://pan.quark.cn/s/f2975fac53da` & `https://pan.quark.cn/s/41f4b68413eb`) plus **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
 
 ### Download Links
 
@@ -55,8 +55,8 @@ The filenames below match this source revision. Check the download page for the 
 
 | Package | International (GitHub Releases) | China Mainland (Quark Drive · No Passcode) |
 | --- | --- | --- |
-| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.3.9.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) |
-| **Android Companion App (`NRFW_OpenBeta_Companion_v0.3.9.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/1815c6081126) |
+| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.3.9.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
+| **Android Companion App (`NRFW_OpenBeta_Companion_v0.3.9.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
 | **Companion Chinese Patch (`nrfw_zh`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/41f4b68413eb) |
 
 ---
@@ -151,7 +151,7 @@ The filenames below match this source revision. Check the download page for the 
 
 #### 5. 升级与伴侣页签 (`Updates`)
 - **直连 GitHub Releases 检测 + 条件显示更新按钮**：启动时自动探测 GitHub Releases API，**仅当 GitHub 可连通时显示「更新 (GitHub)」按钮**，点击直接在浏览器打开最新 Release 页面；无多余中转服务器依赖。
-- **永久保留夸克网盘更新地址**：界面固定展示并可一键打开修改器（`https://pan.quark.cn/s/1815c6081126`）与汉化包（`https://pan.quark.cn/s/41f4b68413eb`）永久免提取码夸克网盘地址，任何网络环境均能获取最新版本。
+- **永久保留夸克网盘更新地址**：界面固定展示并可一键打开修改器（`https://pan.quark.cn/s/f2975fac53da`）与汉化包（`https://pan.quark.cn/s/41f4b68413eb`）永久免提取码夸克网盘地址，任何网络环境均能获取最新版本。
 - **F9 零重启热重载汉化**：不抢占游戏焦点直接向运行中的游戏发送 `F9` 热重载指令并验证 `nrfw_zh_patch.log` 刷新结果；游戏目录与语言偏好保存在 `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`。
 
 ## 实验性联机 / Experimental co-op

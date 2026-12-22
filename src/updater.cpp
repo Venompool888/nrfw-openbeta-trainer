@@ -2,7 +2,7 @@
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
 // NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
-//                    https://pan.quark.cn/s/1815c6081126
+//                    https://pan.quark.cn/s/f2975fac53da
 // Free non-commercial sharing & derivative works are permitted ONLY if 100%
 // free with full MoonKnight / Venompool888 attribution preserved. Commercial
 // use, monetization, resale, paid bundling, or removing author attribution
@@ -48,7 +48,7 @@ constexpr const wchar_t* kZhJsonFileName       = L"runtime_patch_delta.json";
 constexpr const wchar_t* kZhLogFileName        = L"nrfw_zh_patch.log";
 constexpr const wchar_t* kAppDataSubDir        = L"NRFWOpenBetaTrainer";
 constexpr const wchar_t* kMoonKnightVenompoolUserAgent = L"MoonKnight-Venompool888-NRFW-OpenBeta-Trainer/0.4.0";
-constexpr const wchar_t* kDefaultTrainerQuarkUrl   = L"https://pan.quark.cn/s/1815c6081126";
+constexpr const wchar_t* kDefaultTrainerQuarkUrl   = L"https://pan.quark.cn/s/f2975fac53da";
 constexpr const wchar_t* kDefaultZhPatchQuarkUrl   = L"https://pan.quark.cn/s/41f4b68413eb";
 constexpr const wchar_t* kDefaultTrainerGitHubUrl  = L"https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest";
 constexpr const wchar_t* kDefaultZhPatchGitHubUrl  = L"https://github.com/Venompool888/nrfw-zh/releases/latest";

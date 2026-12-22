@@ -2,7 +2,7 @@
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
 // NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
-//                    https://pan.quark.cn/s/1815c6081126
+//                    https://pan.quark.cn/s/f2975fac53da
 // Free non-commercial sharing & derivative works are permitted ONLY if 100%
 // free with full MoonKnight / Venompool888 attribution preserved. Commercial
 // use, monetization, resale, paid bundling, or removing author attribution
@@ -7303,7 +7303,7 @@ private:
                 const bool useQuark = (updaterSnap_.effectiveRoute == nrfw::NetworkRoute::DomesticQuark);
                 if (useQuark) {
                     const std::wstring u = !updaterSnap_.trainer.externalUrl.empty()
-                        ? updaterSnap_.trainer.externalUrl : L"https://pan.quark.cn/s/1815c6081126";
+                        ? updaterSnap_.trainer.externalUrl : L"https://pan.quark.cn/s/f2975fac53da";
                     CopyPlainTextToClipboard(u);
                     SetToast(T(L"已复制修改器夸克网盘链接（免提取码）", L"Copied Trainer Quark Drive URL"), true);
                 } else if (venompoolUpdater_.OpenGitHubReleaseLink(nrfw::UpdateChannel::Trainer)) {

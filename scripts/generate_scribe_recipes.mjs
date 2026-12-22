@@ -2,7 +2,7 @@
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
 // NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.
 // Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer
-//                    https://pan.quark.cn/s/1815c6081126
+//                    https://pan.quark.cn/s/f2975fac53da
 // Free non-commercial sharing & derivative works are permitted ONLY if 100%
 // free with full MoonKnight / Venompool888 attribution preserved. Commercial
 // use, monetization, resale, paid bundling, or removing author attribution
@@ -126,7 +126,7 @@ lines.push('// =================================================================
 lines.push('// Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.');
 lines.push('// NON-COMMERCIAL ATTRIBUTION LICENSE — 100% FREE / NOT FOR SALE.');
 lines.push('// Official channels: https://github.com/Venompool888/nrfw-openbeta-trainer');
-lines.push('//                    https://pan.quark.cn/s/1815c6081126');
+lines.push('//                    https://pan.quark.cn/s/f2975fac53da');
 lines.push('// Free non-commercial sharing & derivative works are permitted ONLY if 100%');
 lines.push('// free with full MoonKnight / Venompool888 attribution preserved. Commercial');
 lines.push('// use, monetization, resale, paid bundling, or removing author attribution');

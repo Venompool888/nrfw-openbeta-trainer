@@ -4,7 +4,7 @@
 
 ## 固定渠道与目录
 
-- [GitHub Releases](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) 与 [夸克永久分享](https://pan.quark.cn/s/1815c6081126) 使用同一份 EXE 和同一份 APK。
+- [GitHub Releases](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) 与 [夸克永久分享](https://pan.quark.cn/s/f2975fac53da) 使用同一份 EXE 和同一份 APK。
 - 使用夸克网盘的 `恶意不息修改器_发布管理/恶意不息_OpenBeta外部修改器/`。在原共享文件夹内更新，保持永久有效、免提取码。不要删除或重建该文件夹、另建分享链接或改动 `nrfw_zh` 汉化包目录。
 - 以下 `X.Y.Z` 表示当次版本号，不含前缀 `v`。公开目录只保留最新版，文件名、编号和层级保持如下格式。
 

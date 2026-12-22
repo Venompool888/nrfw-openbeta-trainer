@@ -2,7 +2,7 @@
 
 > **Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.**  
 > 100% Free / Non-Commercial Attribution License — See [LICENSE](../LICENSE) and [NOTICE](../NOTICE).  
-> Official channels: [GitHub Releases](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) · [夸克永久分享](https://pan.quark.cn/s/1815c6081126)
+> Official channels: [GitHub Releases](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) · [夸克永久分享](https://pan.quark.cn/s/f2975fac53da)
 
 This specification defines the curated official painterly asset manifest, calibrated **Isola Sacra** world-map projection, unified **Calm Painterly Sacrament Obsidian/Umber** design system, **5-tab information architecture**, **`Ctrl+K` Command Palette**, and concrete pixel-budget wireframes synchronized across:
 
