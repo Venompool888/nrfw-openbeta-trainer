@@ -70,6 +70,7 @@ import {
   shortcutViewKey,
 } from '../shared/api.js';
 import { createRateControls } from '../shared/rates.js';
+import { ISOLA_MAP_PROJECTION } from '../shared/isola.js';
 import { inventoryTabs, wornSlots, emptyWornSlot, handKey } from '../shared/worn.js';
 import { CLIENT_VERSION, normalizeVersion, formatVersionBadge } from '../shared/version.js';
 
@@ -107,14 +108,6 @@ const AFFIX_TYPE_COLORS = {
   4: '#EEC264',
   5: '#56B6C2',
   6: '#98C379',
-};
-
-const DEFAULT_MAP_PROJ = {
-  scale: 0.0011767578,
-  offsetU: 0.2675781250,
-  offsetV: 0.6894531250,
-  mapWidth: 1024,
-  mapHeight: 1024,
 };
 
 const FINLEY_RING_CIRCUMFERENCE = 2 * Math.PI * 44;
@@ -435,7 +428,7 @@ const state = {
   // Finley & World catalogs / runtime state
   finleyCatalog: null,
   whispersCatalog: null,
-  mapProj: { ...DEFAULT_MAP_PROJ },
+  mapProj: ISOLA_MAP_PROJECTION,
   finleyOffersExpanded: false,
   finleyCountdownBaseSec: -1,
   finleyCountdownAtMs: 0,
@@ -2080,12 +2073,12 @@ async function ensureWorldCatalogs() {
       ]);
       if (fin) {
         state.finleyCatalog = fin;
-        if (fin.projection) state.mapProj = { ...DEFAULT_MAP_PROJ, ...fin.projection };
+        if (fin.projection) state.mapProj = { ...ISOLA_MAP_PROJECTION, ...fin.projection };
       }
       if (wh) {
         state.whispersCatalog = wh;
         if (wh.projection && !state.finleyCatalog?.projection) {
-          state.mapProj = { ...DEFAULT_MAP_PROJ, ...wh.projection };
+          state.mapProj = { ...ISOLA_MAP_PROJECTION, ...wh.projection };
         }
       }
       renderFinderSpots();
@@ -2469,14 +2462,6 @@ function renderWorldControls(snap, force = false) {
 }
 
 // ==================== INTERACTIVE WORLD MAP (ISOLA SACRA / BLACK TRENCH) ====================
-function worldToMapUv(x, z) {
-  const p = state.mapProj;
-  return {
-    u: p.scale * x + p.offsetU,
-    v: -p.scale * z + p.offsetV,
-  };
-}
-
 function isSurfaceUv(u, v) {
   return u >= -0.05 && u <= 1.05 && v >= -0.05 && v <= 1.05;
 }
@@ -3929,7 +3914,7 @@ function findFinley(snap, hero) {
   const live = snap?.inWorld && f.liveStateResolved && spots.find(s => f.state === 1 ? s.kind === 'trapped' :
     f.state === 2 && s.kind === 'roaming' && s.index === f.activeSpotIndex);
   const valid = snap?.inWorld && hero.valid;
-  const uv = worldToMapUv(hero.x, hero.z);
+  const uv = projectActiveMap(false, hero.x, hero.z, state.mapProj);
   const surface = isSurfaceUv(uv.u, uv.v);
   const distance = p => Math.hypot(p.x - hero.x, p.z - hero.z);
   const spot = state.finderSpot < 0 ? live : spots.find(s => s.index === state.finderSpot);

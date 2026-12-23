@@ -412,6 +412,33 @@ void CheckHttp(TrainerEngine& engine) {
             DeleteFileW(demoLoadoutsFile.c_str());
             demoServer.SetLoadoutsPath(demoLoadoutsFile);
 
+            // Both catalogs drive desktop web and Android. Pin UVs must agree with
+            // the live hero projection, including at the far edge of the mosaic.
+            auto checkMapCatalog = [&](const char* path, const char* key, size_t count) {
+                JsonValue catalog{};
+                assert(ParseJson(getOn(demoServer, path, 200), catalog));
+                const auto* proj = catalog.Find("projection");
+                const auto* pins = catalog.Find(key);
+                assert(proj && pins && pins->arrVal.size() == count);
+                int32_t width{}, height{};
+                assert(TryGetInt32(*proj, "mapWidth", width) && width == 2048);
+                assert(TryGetInt32(*proj, "mapHeight", height) && height == 2048);
+                float scale{}, ou{}, ov{};
+                assert(TryGetFloat(*proj, "scale", scale) && TryGetFloat(*proj, "offsetU", ou));
+                assert(TryGetFloat(*proj, "offsetV", ov));
+                assert(std::fabs(scale * 866 - 1) < 1e-6f);
+                assert(std::fabs(ou - 227.f / 866) < 1e-6f && std::fabs(ov - 614.f / 866) < 1e-6f);
+                for (const auto& pin : pins->arrVal) {
+                    float x{}, z{}, u{}, v{};
+                    assert(TryGetFloat(pin, "x", x) && TryGetFloat(pin, "z", z));
+                    assert(TryGetFloat(pin, "mapU", u) && TryGetFloat(pin, "mapV", v));
+                    assert(std::fabs(u - (ou + x * scale)) < 2e-6f);
+                    assert(std::fabs(v - (ov - z * scale)) < 2e-6f);
+                }
+            };
+            checkMapCatalog("/api/catalog/finley", "spots", 9);
+            checkMapCatalog("/api/catalog/whispers", "whispers", 31);
+
             // 1) /api/info and /api/capabilities report loadouts & weightless capabilities.
             {
                 const std::string infoBody = getOn(demoServer, "/api/info", 200);

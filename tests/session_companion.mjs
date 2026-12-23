@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { TrainerApiClient, canEditRealm, itemTarget, projectActiveMap } from '../web/shared/api.js';
+import { TrainerApiClient, canEditRealm, itemTarget, projectActiveMap, unprojectActiveMap } from '../web/shared/api.js';
+import { ISOLA_MAP_PROJECTION, worldToMapUV, mapUVToWorld } from '../web/shared/i18n.js';
 import { assetUrl, getSpriteIndex, namedAssetUrl, spriteUrl } from '../web/shared/sprites.js';
 import { normalizeVersion, compareSemVer, evaluateVersionCompatibility } from '../web/shared/version.js';
 
@@ -260,15 +261,45 @@ assert.ok(namedAssetUrl('MapIsolaSacra').endsWith(`/api/asset/MapIsolaSacra?v=${
 assert.ok(assetUrl(229).endsWith('/api/assets/229.png'));
 assert.ok(namedAssetUrl('MapBlackTrench').endsWith('/api/asset/MapBlackTrench'));
 
-// The visible outline must not redefine the atlas origin or scale.
+// Unity TextureSliceData, cols 1..4, rows 3..0. Include the empty SE tile.
 const width = isola.readUInt32BE(16), height = isola.readUInt32BE(20);
 assert.deepEqual([width, height], [2048, 2048]);
 for (const [x, z, px, py] of [
-  [225.59, 150.72, 1092, 1049],   // Marketplace Whisper
-  [522.801, 349.163, 1808, 571],  // Finley, Prison Cells Top
+  [-21.164383, 99.86987, 487, 1216], // Ramparts Whisper
+  [29.08, 139.49, 606, 1122],        // Finley #6, West Dam
+  [61.71, 89.66, 683, 1240],         // Finley #2, Hollow Tower
+  [225.59, 150.72, 1070, 1096],      // Marketplace Whisper
+  [522.801, 349.163, 1773, 626],     // Finley, Prison Cells Top
+  [209.14047, 470.32306, 1031, 340], // Marin Village Whisper
 ]) {
   const { u, v } = projectActiveMap(false, x, z);
   assert.deepEqual([Math.round(u * width), Math.round(v * height)], [px, py]);
+}
+assert.deepEqual([ISOLA_MAP_PROJECTION.mapWidth, ISOLA_MAP_PROJECTION.mapHeight], [width, height]);
+const xs = [-227, -10.5, 206, 422.5, 639];
+const zs = [614, 397.5, 181, -35.5, -252];
+for (const [i, x] of xs.entries()) for (const [j, z] of zs.entries()) {
+  const u = i / 4, v = j / 4;
+  for (const uv of [projectActiveMap(false, x, z), worldToMapUV(x, z)]) {
+    assert.ok(Math.abs(uv.u - u) < 1e-12 && Math.abs(uv.v - v) < 1e-12);
+  }
+  for (const pos of [unprojectActiveMap(false, u, v), mapUVToWorld(u, v)]) {
+    assert.ok(Math.abs(pos.x - x) < 1e-9 && Math.abs(pos.z - z) < 1e-9);
+  }
+}
+
+// A same-version v0.4.3 host can still advertise the old 1024px fit. It must
+// not reintroduce drift after the phone loads the Finley and Whisper catalogs.
+const oldHost = new TrainerApiClient({ pin: '' });
+oldHost._fetchJson = async path => ({
+  projection: { mapWidth: 1024, mapHeight: 1024, scale: 1.205 / 1024, offsetU: 274 / 1024, offsetV: 706 / 1024 },
+  [path.endsWith('/finley') ? 'spots' : 'whispers']: [{ x: -21.164383, z: 99.86987, mapU: .242673, mapV: .57193 }],
+});
+for (const catalog of [await oldHost.getFinleyCatalog(), await oldHost.getWhisperCatalog()]) {
+  const [pin] = catalog.spots ?? catalog.whispers;
+  const uv = projectActiveMap(false, pin.x, pin.z, catalog.projection);
+  assert.deepEqual([Math.round(pin.mapU * width), Math.round(pin.mapV * height)], [487, 1216]);
+  assert.deepEqual([pin.mapU, pin.mapV], [uv.u, uv.v]);
 }
 
 const pack = read('src/web_assets.pak');
@@ -289,7 +320,7 @@ if (!hasAndroidWebAssets) {
 }
 for (const name of ['pc/pc.js', 'forge/forge.js', 'forge/rules_engine.js', 'forge/index.html',
   'mobile/mobile.js', 'mobile/index.html', 'mobile/mobile.css', 'shared/api.js', 'shared/version.js', 'shared/sprites.js',
-  'shared/worn.js', 'shared/rates.js', 'shared/tokens.css', 'shared/i18n.js']) {
+  'shared/worn.js', 'shared/rates.js', 'shared/tokens.css', 'shared/i18n.js', 'shared/isola.js']) {
   const src = normalize(read('web/' + name));
   assert.ok(normalize(entries.get(name)) === src, 'Stale embedded file ' + name);
   if (hasAndroidWebAssets && (name.startsWith('mobile/') || name.startsWith('shared/'))) {

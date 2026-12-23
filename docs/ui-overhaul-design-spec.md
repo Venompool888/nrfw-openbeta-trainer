@@ -108,66 +108,47 @@ Keep the southeast cell empty and exclude `_New` and region-specific variants to
 
 After rebuilding with `node scripts/pack_assets.mjs`, use the first 12 hex digits of the packed map PNG's SHA-256 for `ISOLA_MAP_REVISION` in `web/shared/sprites.js`. Both web routes cache the previous map as immutable. The companion tests check the revision against the packed PNG.
 
-> **Optional Wave 2 enhancement:** If `pack_assets.mjs` ever switches to reading exact Unity `frameworks.worldMap.TextureSliceData` bounds (`isolaSacra_ortho`, `vault/beta/objects.tsv` file `4666`, pathID `-5818463307135284632`), update the 4 scalar constants below in a single place (`ISOLA_MAP_PROJ`).
-
 ---
 
-## 2. Calibrated `(X, Z) -> (U, V)` Projection Formula
+## 2. Isola Sacra world and texture coordinates
 
-Verified visually and mathematically against `open beta/atlas/projections.tsv`, all 23 surface Whispers in `open beta/atlas/whispers.tsv`, and all 5 surface Finley instances in `open beta/atlas/npc-positions.tsv`.
+### 2.1 Unity tile bounds
 
-A 2D similarity fit across the 7 biome centroids from `projections.tsv` yielded rotation **`θ = -0.22°`** (effectively **0.00° axis-aligned orthographic**) with uniform scale **`k ≈ 1.205 px / world-unit`** on the `1024×1024` stitched grid (implied tile span `S = 256 / 1.205 ≈ 212.45 m`, verified independently across 5 vertical landmark pairs giving `-dy/dZ ∈ [1.2015, 1.2323]`).
+The Open Beta `frameworks.worldMap.TextureSliceData` records for `isolaSacra_ortho` and `isolaSacra_ortho_ptr` share the same 8×8 grid. See `experimental/textures/map-groups.tsv` and `map-tiles.tsv` in the research archive. The full grid spans 1732 m per side from the southwest corner `(-443.5, -252)`. Each tile spans 216.5 m.
 
-### 2.1 Exact Equations
-
-For world position `(X, Z)` (Unity horizontal axes; `Y` is elevation):
+The 4×4 crop in §1.4 spans **866 m**. Its western edge is `X = -227` and its northern edge is `Z = 614`. Moving right increases X. Moving down decreases Z. The empty southeast cell occupies its full share of the canvas.
 
 ```text
-// Pixel coordinates on the 1024x1024 stitched MapIsolaSacra canvas:
-px =  1.205 * X + 274.0
-py = -1.205 * Z + 706.0
-
-// Normalized UV coordinates (U ∈ [0, 1] left→right, V ∈ [0, 1] top→bottom):
-U  =  0.0011767578 * X + 0.2675781250
-V  = -0.0011767578 * Z + 0.6894531250
-
-// Inverse (click/hover on map → world XZ):
-X  = (px - 274.0) / 1.205
-Z  = (706.0 - py) / 1.205
+U = (X + 227) / 866        V = (614 - Z) / 866
+X = 866 * U - 227          Z = 614 - 866 * V
+px = 2048 * U              py = 2048 * V
 ```
 
-World bounds spanned by `U ∈ [0, 1], V ∈ [0, 1]`:
-- `X ∈ [-227.39, +622.41]` (width `849.80 m`)
-- `Z ∈ [-263.90, +585.89]` (height `849.80 m`)
+Tile boundaries from left to right are `[-227, -10.5, 206, 422.5, 639]`. From top to bottom they are `[614, 397.5, 181, -35.5, -252]`. The right and bottom boundaries map to UV 1, the outer edge of the texture.
 
-### 2.2 Benchmark Verification Table (Requested Landmarks)
+[web/shared/isola.js](../web/shared/isola.js) supplies the geometry to the web clients and [the catalog generator](../scripts/generate_world_catalogs.mjs). If the crop changes, update the geometry and run `node scripts/generate_world_catalogs.mjs` to rebuild the C++ projection and all stored pin coordinates. The desktop server supplies this projection in both the Whisper and Finley catalogs. The clients also recalculate pins from older 1024-pixel catalogs when connecting to v0.4.3.
 
-| Landmark | Region | World `(X, Y, Z)` | Projected `px, py` (`1024²`) | Normalized `(U, V)` | Residual / Placement Verification |
-| --- | --- | --- | :---: | :---: | --- |
-| **Marketplace** (`市场`) | Sacrament | `(225.59, 47.00, 150.72)` | `(545.8, 524.4)` | `(0.5330, 0.5121)` | **~8–14 px** — lands directly inside Sacrament central plaza between fountain & main keep |
-| **Saltborn Tower** (`盐裔之塔`) | Shallows | `(-70.52, 18.12, 22.40)` | `(189.0, 679.0)` | `(0.1846, 0.6631)` | **~10–18 px** — lands on the broken twin-tower beach approach (`182, 694` eastern tower / `162, 676` bridge mid) |
-| **Marin Village** (`马林村`) | Marin Village | `(209.14, 66.63, 470.32)` | `(526.0, 139.3)` | `(0.5137, 0.1360)` | **~6–12 px** — lands squarely inside the Marin Village courtyard (`536, 138`) |
-| **Ashen Road** (`灰烬之路`) | Nameless Pass | `(375.10, 81.20, 224.75)` | `(726.0, 435.2)` | `(0.7090, 0.4250)` | **~8–12 px** — lands directly on the Nameless Pass entrance cliff arch above East District |
-| **Windmill** (`磨坊`, extra check) | Lowland Meadows | `(148.65, 52.48, 42.79)` | `(453.1, 654.4)` | `(0.4425, 0.6391)` | **~18–26 px** — sits on the diagonal ramp directly west of the octagonal windmill tower (`485, 655`) |
-| **Cerim Chamber** (`塞利姆密室`, extra check) | Nameless Pass | `(482.10, 117.59, 458.17)` | `(854.9, 153.9)` | `(0.8349, 0.1503)` | **~10–18 px** — lands cleanly on the Riven Twins bridge road approaching Caylen |
-| **Central Chamber** (`中央密室`) | **Black Trench (Underground)** | `(11.12, 34.17, -1197.82)` | **Off-surface (`py=2149`)** | **Off-surface (`V=2.099`)** | **CRITICAL:** Separate underground scene (`sewer_ortho_*`, `Z ≈ -1048..-1198`). **Never clamp onto the surface coastline!** Render as a dedicated **Underground / Interiors inset pill strip** below/beside the map (`黑沟渠 · 中央密室`, `真菌神殿`, `沟渠深处`, `酒窖`, `浅滩地窖`, `塞利姆试炼`). |
+### 2.2 Reference points on the packed 2048×2048 texture
 
-> **Calibration Residual Honesty:** Overall across all 23 surface Whispers + 5 surface Finley spots, visual landmark placement error is **`~8–22 px` on `1024×1024`** (`~0.8%–2.1%` of map width), equivalent to **`~4–11 px`** when displayed inside a `500 px` panel. No single pin sits in open void.
+| Landmark | World (X, Z) | Map (U, V) | Rounded pixel (x, y) |
+| --- | --- | --- | --- |
+| 城墙 · Ramparts | (-21.164383, 99.86987) | (0.237685, 0.593684) | (487, 1216) |
+| 盐裔之塔 · Saltborn Tower | (-70.51999, 22.399994) | (0.180693, 0.683141) | (370, 1399) |
+| 市场 · Marketplace | (225.59, 150.72) | (0.522621, 0.534965) | (1070, 1096) |
+| 马林村 · Marin Village | (209.14047, 470.32306) | (0.503626, 0.165909) | (1031, 340) |
+| 灰烬之路 · Ashen Road | (375.10382, 224.74515) | (0.695270, 0.449486) | (1424, 921) |
+| 磨坊 · Windmill | (148.65216, 42.78984) | (0.433778, 0.659596) | (888, 1351) |
+| 塞利姆密室 · Cerim Chamber | (482.0971, 458.17062) | (0.818819, 0.179942) | (1677, 369) |
+| #2 水手寨 · Hollow Tower | (61.71, 89.66) | (0.333383, 0.605473) | (683, 1240) |
+| #3 低地草甸 · Tree Stump Vista | (288.25, -15.4) | (0.594977, 0.726790) | (1219, 1488) |
+| #4 马林森林 · River West | (201.83, 311.33) | (0.495185, 0.349503) | (1014, 716) |
+| #5 无名山口 · Prison Cells Top | (522.801, 349.163) | (0.865821, 0.305816) | (1773, 626) |
+| #6 欧尔班沼泽地 · West Dam | (29.08, 139.49) | (0.295704, 0.547933) | (606, 1122) |
+| 无名山口 · Prison Cell (quest) | (547.85, 386.72) | (0.894746, 0.262448) | (1832, 537) |
 
-### 2.3 All 7 Finley Vendor Spots (`open beta/atlas/npc-positions.tsv`)
+### 2.3 Other layers
 
-| # | Zone (ZH / Source Key) | World `(X, Y, Z)` | Layer | Map `(U, V)` / Inset |
-| ---: | --- | --- | --- | --- |
-| 1 | 欧尔班沼泽地 (`finleySpotWestDam`) | `(29.08, 9.80, 139.49)` | Surface | `(0.3010, 0.5253)` |
-| 2 | 马林森林 (`riverWestFinleySpot`) | `(201.83, 40.79, 311.33)` | Surface | `(0.4995, 0.3231)` |
-| 3 | 无名山口 (`prisonCellsTopFinleySpot`) | `(522.80, 127.22, 349.16)` | Surface | `(0.8685, 0.2786)` |
-| 4 | 水手寨 (`finleySpotHollowTower`) | `(61.71, 17.93, 89.66)` | Surface | `(0.3385, 0.5840)` |
-| 5 | 低地草甸 (`finleySpotTreeStumpVista`) | `(288.25, 41.61, -15.40)` | Surface | `(0.5988, 0.7076)` |
-| 6 | 黑沟渠 (`finleySpotWaterRoomBPipe`) | `(-142.52, 46.85, -1045.08)` | **Underground** | Inset chip (`黑沟渠`) |
-| 7 | 浅滩地窖 (`coastCellarFinleySpot`) | `(1948.82, 32.97, -1107.86)` | **Interior** | Inset chip (`浅滩地窖`) |
-| *(Quest)* | *无名山口牢笼 (`finleyCell/finleyTrapped`)* | *(547.85, 105.56, 386.72)* | *Surface (Quest NPC)* | *Optional dim indicator `(0.8973, 0.2344)`* |
-
-*(Also note: `Temple of Day and Night` `(1718.88, -935.15)`, `Iona's Cavern` `(1347.86, -1444.45)`, `Spirit Cavern` `(1770.11, 397.70)`, and `Crucible Atrium` `(-4089.31, -2144.81)` are interior/instanced zones and belong in the same clickable Inset Strip — never clamped onto the island edge!)*
+Black Trench and Wine Cellar use the separate `sewer_ortho` projection in [active_map.hpp](../src/active_map.hpp) and [api.js](../web/shared/api.js). This includes Finley #7 (Water Room B Pipe). Finley #1 (Coast Tower Cellar) and other interior scenes stay in the inset strip.
 
 ---
 
@@ -267,7 +248,7 @@ Unified across Desktop EXE, PC Web (`/pc/`), and Mobile Web (`/mobile/`). Keep k
   - **Primary Actions:** *传送至芬利 (Warp)* (Burnished Brass CTA), *立即补货 (Restock)*, *切换轮换点 (Relocate)* dropdown for all 7 spots.
   - **Stock & Barter Cards:** Scrollable list of current Finley stock & barter offers with `72×72` packed item icons, rarity tile wash (`SlotBgUnique/Plagued/Magical`), price badge (`CurrencyGold/Silver/Bronze`), stock count, and quick *Buy / Spawn*.
 - **Right Column — Interactive Isola Sacra World Map (`64%` Desktop / `62%` Web):**
-  - `MapAtmosphereBackdrop` behind `MapIsolaSacra` (`1024×1024`) with pan/zoom (mouse wheel / pinch / `+ − ⟲` buttons) and layer toggle chips (`低语`, `芬利`, `瘟疫区`, `宝箱/首领`).
+  - `MapAtmosphereBackdrop` behind `MapIsolaSacra` (`2048×2048`) with pan/zoom (mouse wheel / pinch / `+ − ⟲` buttons) and layer toggle chips (`低语`, `芬利`, `瘟疫区`, `宝箱/首领`).
   - Rendered layers using exact formula from §2.1:
     - **Hero Marker:** Crisp ivory directional arrow pulsing subtly.
     - **7 Finley Pins:** Inactive spots use `FinleyMapPin` (dimmed `#8A8072`); active spot uses `FinleyPortraitPin` with pulsing `#CFA65B` beacon!

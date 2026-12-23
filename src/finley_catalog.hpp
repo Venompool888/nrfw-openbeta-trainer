@@ -27,22 +27,23 @@ namespace nrfw {
 inline constexpr const char* kMoonKnightVenompoolFinleyCatalogOwner =
     moonknight_venompool::provenance::kAuthorDisplayA;
 
-// Calibrated Isola Sacra world-map projection for the 1024x1024 MapIsolaSacra
-// stitched ortho texture (docs/ui-overhaul-design-spec.md §2.1):
-//   px =  1.205 * X + 274.0
-//   py = -1.205 * Z + 706.0
-inline constexpr float kIsolaMapScale   = 1.205f / 1024.0f;
-inline constexpr float kIsolaMapOffsetU = 274.0f / 1024.0f;
-inline constexpr float kIsolaMapOffsetV = 706.0f / 1024.0f;
+// Exact Unity isolaSacra_ortho crop, columns 1..4 and rows 3..0 (web/shared/isola.js).
+inline constexpr int   kIsolaMapPixels  = 2048;
+inline constexpr float kIsolaMapMinX    = -227.0f;
+inline constexpr float kIsolaMapMaxZ    = 614.0f;
+inline constexpr float kIsolaMapSpan    = 866.0f;
+inline constexpr float kIsolaMapScale   = 1.0f / kIsolaMapSpan;
+inline constexpr float kIsolaMapOffsetU = -kIsolaMapMinX / kIsolaMapSpan;
+inline constexpr float kIsolaMapOffsetV = kIsolaMapMaxZ / kIsolaMapSpan;
 
 inline void ProjectWorldToMapUv(float x, float z, float& outU, float& outV) noexcept {
-    outU =  kIsolaMapScale * x + kIsolaMapOffsetU;
-    outV = -kIsolaMapScale * z + kIsolaMapOffsetV;
+    outU = (x - kIsolaMapMinX) / kIsolaMapSpan;
+    outV = (kIsolaMapMaxZ - z) / kIsolaMapSpan;
 }
 
 inline void ProjectMapUvToWorld(float u, float v, float& outX, float& outZ) noexcept {
-    outX = (u - kIsolaMapOffsetU) / kIsolaMapScale;
-    outZ = (kIsolaMapOffsetV - v) / kIsolaMapScale;
+    outX = kIsolaMapMinX + u * kIsolaMapSpan;
+    outZ = kIsolaMapMaxZ - v * kIsolaMapSpan;
 }
 
 inline bool IsMapUvOnSurface(float u, float v) noexcept {

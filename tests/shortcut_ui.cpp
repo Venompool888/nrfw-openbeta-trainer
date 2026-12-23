@@ -410,6 +410,45 @@ static void CheckPresets() {
     std::puts("PASS: Win32 preset selection by ID and empty favorites");
 }
 
+static void CheckIsolaProjection() {
+    using namespace nrfw;
+    // All intersections of the packed Unity tiles, independent of the fitted landmarks.
+    constexpr float xs[] = {-227.f, -10.5f, 206.f, 422.5f, 639.f};
+    constexpr float zs[] = {614.f, 397.5f, 181.f, -35.5f, -252.f};
+    for (int i = 0; i <= 4; ++i) {
+        for (int j = 0; j <= 4; ++j) {
+            float u, v, x, z;
+            ProjectActiveMap(false, xs[i], zs[j], u, v);
+            CHECK(std::fabs(u - i * .25f) < 1e-6f && std::fabs(v - j * .25f) < 1e-6f);
+            CHECK(IsMapUvOnSurface(u, v));
+            ProjectMapUvToWorld(i * .25f, j * .25f, x, z);
+            CHECK(std::fabs(x - xs[i]) < 1e-4f && std::fabs(z - zs[j]) < 1e-4f);
+        }
+    }
+    // The same rampart, dam and tower must track the terrain under zoom and pan.
+    trainer::FinleyWorldView view;
+    view.mapCanvasRc_ = {0, 0, 1000, 880};
+    view.mapZoom_ = 4.5f;
+    view.mapPanX_ = .25f;
+    view.mapPanY_ = -.075f;
+    for (const auto& pin : {std::pair{-21.164383f, 99.86987f}, std::pair{29.08f, 139.49f}, std::pair{61.71f, 89.66f}}) {
+        int sx, sy;
+        view.WorldToMapScreen(pin.first, pin.second, sx, sy);
+        CHECK(std::fabs(sx - (500 + 4500 * ((pin.first + 227.) / 866 - .25))) <= .51);
+        CHECK(std::fabs(sy - (440 + 4500 * ((614. - pin.second) / 866 - .575))) <= .51);
+    }
+    // StretchBlt rounds the destination out to (-576, -1801)..(3427, 2202).
+    // Pins must use those exact edges even for fractional pan and zoom.
+    view.mapCanvasRc_ = {0, 0, 931, 881};
+    view.mapZoom_ = 4002.f / 931;
+    view.mapPanX_ = .24f;
+    view.mapPanY_ = -.06f;
+    int sx, sy;
+    view.WorldToMapScreen(-21.164383f, 99.86987f, sx, sy);
+    CHECK(sx == 375 && sy == 576);
+    std::puts("PASS: Isola Sacra Unity tile grid, inverse coordinates and zoomed Ramparts pins");
+}
+
 static void CheckBlackTrenchCatalogAndWorldView() {
     using namespace nrfw;
     // Exact Unity sewer_ortho anchor calibration checks
@@ -929,6 +968,7 @@ int main() {
     w.hwnd_ = nullptr;
     std::puts("PASS: Win32 shortcut controls, stable selection, lost targets and nearest action");
     CheckWorldInputs();
+    CheckIsolaProjection();
     CheckBlackTrenchCatalogAndWorldView();
     CheckPresets();
 

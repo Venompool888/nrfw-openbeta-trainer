@@ -932,19 +932,27 @@ private:
         return std::max(1.f, static_cast<float>(side) * 1.18f);
     }
 
-    void WorldToMapScreen(float wx, float wz, int& outX, int& outY) const noexcept {
-        float u = 0.0f, v = 0.0f;
-        nrfw::ProjectActiveMap(trench_, wx, wz, u, v);
+    // StretchBlt takes integer edges. Use the same rounded rectangle for pins and hit tests.
+    RECT MapImageRect() const noexcept {
         float viewW = 1.0f, viewH = 1.0f;
         GetMapViewDims(viewW, viewH);
-        // Compute cover-fit square image rect inside mapCanvasRc_ (must match PaintWorldMap!)
         const float imgSz = ComputeBaseMapSize(viewW, viewH) * std::max(1.0f, mapZoom_);
         const float cx = static_cast<float>(mapCanvasRc_.left + mapCanvasRc_.right) * 0.5f;
         const float cy = static_cast<float>(mapCanvasRc_.top + mapCanvasRc_.bottom) * 0.5f;
-        const float left = cx + (u - 0.5f + mapPanX_) * imgSz;
-        const float top  = cy + (v - 0.5f + mapPanY_) * imgSz;
-        outX = static_cast<int>(left + 0.5f);
-        outY = static_cast<int>(top + 0.5f);
+        return {
+            static_cast<LONG>(std::floor(cx + (mapPanX_ - 0.5f) * imgSz)),
+            static_cast<LONG>(std::floor(cy + (mapPanY_ - 0.5f) * imgSz)),
+            static_cast<LONG>(std::ceil(cx + (mapPanX_ + 0.5f) * imgSz)),
+            static_cast<LONG>(std::ceil(cy + (mapPanY_ + 0.5f) * imgSz)),
+        };
+    }
+
+    void WorldToMapScreen(float wx, float wz, int& outX, int& outY) const noexcept {
+        float u = 0.0f, v = 0.0f;
+        nrfw::ProjectActiveMap(trench_, wx, wz, u, v);
+        const RECT dst = MapImageRect();
+        outX = std::lround(dst.left + u * (dst.right - dst.left));
+        outY = std::lround(dst.top + v * (dst.bottom - dst.top));
     }
 
     static int MeasureTextWidth(HDC hdc, const wchar_t* txt, HFONT font) noexcept {
@@ -1419,18 +1427,9 @@ private:
         // Seamless dark-ocean obsidian backing (matches MapIsolaSacra outer ocean with zero hard seam!)
         FillSolidRect(hdc, mapCanvasRc_, RGB(0x02, 0x03, 0x03));
 
-        // Render stitched 1024x1024 Isola Sacra ortho map using cover-fit (zero black borders on any aspect!)
-        float viewW = 1.0f, viewH = 1.0f;
-        GetMapViewDims(viewW, viewH);
-        const float imgSz = ComputeBaseMapSize(viewW, viewH) * std::max(1.0f, mapZoom_);
-        const float mcx = static_cast<float>(mapCanvasRc_.left + mapCanvasRc_.right) * 0.5f;
-        const float mcy = static_cast<float>(mapCanvasRc_.top + mapCanvasRc_.bottom) * 0.5f;
-        const int dstL = static_cast<int>(std::floor(mcx + (-0.5f + mapPanX_) * imgSz));
-        const int dstT = static_cast<int>(std::floor(mcy + (-0.5f + mapPanY_) * imgSz));
-        const int dstR = static_cast<int>(std::ceil(mcx + (0.5f + mapPanX_) * imgSz));
-        const int dstB = static_cast<int>(std::ceil(mcy + (0.5f + mapPanY_) * imgSz));
-        const int dstW = dstR - dstL;
-        const int dstH = dstB - dstT;
+        const RECT dst = MapImageRect();
+        const int dstL = dst.left, dstT = dst.top;
+        const int dstW = dst.right - dstL, dstH = dst.bottom - dstT;
 
         if (assets.IsLoaded()) {
             const auto* mapSp = assets.GetSprite(nrfw::GetUiSpriteAssetIndex(trench_ ? nrfw::UiSprite::MapBlackTrench : nrfw::UiSprite::MapIsolaSacra), true);

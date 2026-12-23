@@ -12,6 +12,7 @@
 
 import { initSprites, setSpriteMap } from './sprites.js';
 import { t } from './i18n.js';
+import { ISOLA_MAP_PROJECTION, worldToMapUV, mapUVToWorld } from './isola.js';
 import { CLIENT_VERSION, evaluateVersionCompatibility, normalizeVersion } from './version.js';
 
 const PIN_STORAGE_KEY = 'nrfw_pin';
@@ -85,13 +86,7 @@ export function projectActiveMap(trench, x, z, surfaceProj) {
       v: 0.5 - (fz - TRENCH_MAP_CENTER_Z) * TRENCH_MAP_SCALE,
     };
   }
-  const s = Number(surfaceProj?.scale ?? surfaceProj?.scaleU ?? 0.0011767578);
-  const ou = Number(surfaceProj?.offsetU ?? 0.267578125);
-  const ov = Number(surfaceProj?.offsetV ?? 0.689453125);
-  return {
-    u: s * fx + ou,
-    v: -s * fz + ov,
-  };
+  return worldToMapUV(fx, fz, surfaceProj);
 }
 
 export function unprojectActiveMap(trench, u, v, surfaceProj) {
@@ -103,13 +98,21 @@ export function unprojectActiveMap(trench, u, v, surfaceProj) {
       z: TRENCH_MAP_CENTER_Z + (0.5 - fv) / TRENCH_MAP_SCALE,
     };
   }
-  const s = Number(surfaceProj?.scale ?? surfaceProj?.scaleU ?? 0.0011767578) || 0.0011767578;
-  const ou = Number(surfaceProj?.offsetU ?? 0.267578125);
-  const ov = Number(surfaceProj?.offsetV ?? 0.689453125);
-  return {
-    x: (fu - ou) / s,
-    z: (ov - fv) / s,
-  };
+  return mapUVToWorld(fu, fv, surfaceProj);
+}
+
+// v0.4.3 hosts used an approximate 1024px projection even for the HD atlas.
+// Upgrade both the live projection and its precomputed pins together on load.
+function alignLegacyMapCatalog(catalog, pins) {
+  if (catalog?.projection?.mapWidth !== 1024 || catalog.projection.mapHeight !== 1024) return;
+  catalog.projection = ISOLA_MAP_PROJECTION;
+  if (!Array.isArray(pins)) return;
+  for (const pin of pins) {
+    if (!Number.isFinite(pin?.x) || !Number.isFinite(pin?.z)) continue;
+    const { u, v } = worldToMapUV(pin.x, pin.z);
+    pin.mapU = u;
+    pin.mapV = v;
+  }
 }
 
 export function onActiveMap(trench, pin) {
@@ -1375,6 +1378,7 @@ export class TrainerApiClient {
   async getFinleyCatalog(force = false) {
     if (!force && this.finleyCatalog) return this.finleyCatalog;
     const data = await this._fetchJson('/api/catalog/finley');
+    alignLegacyMapCatalog(data, data?.spots);
     this.finleyCatalog = data;
     return data;
   }
@@ -1382,6 +1386,7 @@ export class TrainerApiClient {
   async getWhisperCatalog(force = false) {
     if (!force && this.whisperCatalog) return this.whisperCatalog;
     const data = await this._fetchJson('/api/catalog/whispers');
+    alignLegacyMapCatalog(data, data?.whispers);
     this.whisperCatalog = data;
     return data;
   }

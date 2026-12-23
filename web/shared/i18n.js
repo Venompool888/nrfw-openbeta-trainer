@@ -286,39 +286,7 @@ export const exportLogFail = Object.freeze(['导出诊断日志失败', 'Failed 
 // v0.4.0 Shared Constants & Helpers (Finley / Isola Sacra / QoL / World / Time)
 // ============================================================================
 
-export const ISOLA_MAP_PROJECTION = Object.freeze({
-  mapWidth: 1024,
-  mapHeight: 1024,
-  kPx: 1.205,
-  offsetPxX: 274.0,
-  offsetPxY: 706.0,
-  scaleU: 0.0011767578,
-  offsetU: 0.267578125,
-  scaleV: -0.0011767578,
-  offsetV: 0.689453125,
-});
-
-export function worldToMapUV(x, z, proj = ISOLA_MAP_PROJECTION) {
-  const fx = Number(x) || 0;
-  const fz = Number(z) || 0;
-  const s = Number(proj?.scale ?? proj?.scaleU ?? ISOLA_MAP_PROJECTION.scaleU);
-  const ou = Number(proj?.offsetU ?? ISOLA_MAP_PROJECTION.offsetU);
-  const ov = Number(proj?.offsetV ?? ISOLA_MAP_PROJECTION.offsetV);
-  return {
-    u: s * fx + ou,
-    v: -s * fz + ov,
-  };
-}
-
-export function mapUVToWorld(u, v, proj = ISOLA_MAP_PROJECTION) {
-  const s = Number(proj?.scale ?? proj?.scaleU ?? ISOLA_MAP_PROJECTION.scaleU) || ISOLA_MAP_PROJECTION.scaleU;
-  const ou = Number(proj?.offsetU ?? ISOLA_MAP_PROJECTION.offsetU);
-  const ov = Number(proj?.offsetV ?? ISOLA_MAP_PROJECTION.offsetV);
-  return {
-    x: (Number(u) - ou) / s,
-    z: (ov - Number(v)) / s,
-  };
-}
+export { ISOLA_MAP_PROJECTION, worldToMapUV, mapUVToWorld } from './isola.js';
 
 export function isOnSurfaceMap(u, v) {
   return Number.isFinite(u) && Number.isFinite(v) && u >= -0.02 && u <= 1.02 && v >= -0.02 && v <= 1.02;

@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveOpenBetaRoot } from './resolve_paths.mjs';
+import { ISOLA_BOUNDS, worldToMapUV } from '../web/shared/isola.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,21 +35,6 @@ const outFinleyHpp = path.join(trainerRoot, 'src', 'finley_catalog.hpp');
 const outFinleyCpp = path.join(trainerRoot, 'src', 'finley_catalog.cpp');
 const outWhisperHpp = path.join(trainerRoot, 'src', 'whisper_catalog.hpp');
 const outWhisperCpp = path.join(trainerRoot, 'src', 'whisper_catalog.cpp');
-
-// Calibrated Isola Sacra ortho projection (1024x1024 stitched MapIsolaSacra).
-// Matches docs/ui-overhaul-design-spec.md §2.1:
-//   px =  1.205 * X + 274.0
-//   py = -1.205 * Z + 706.0
-const ISOLA_SCALE = 1.205 / 1024.0;
-const ISOLA_OFFSET_U = 274.0 / 1024.0;
-const ISOLA_OFFSET_V = 706.0 / 1024.0;
-
-function projectUv(x, z) {
-  return {
-    u: ISOLA_SCALE * x + ISOLA_OFFSET_U,
-    v: -ISOLA_SCALE * z + ISOLA_OFFSET_V,
-  };
-}
 
 function fmtFloat(n) {
   const s = Number(n).toFixed(6).replace(/0+$/, '').replace(/\.$/, '.0');
@@ -491,7 +477,7 @@ function main() {
       const x = Number(r.x);
       const y = Number(r.y);
       const z = Number(r.z);
-      const { u, v } = projectUv(x, z);
+      const { u, v } = worldToMapUV(x, z);
       return {
         id,
         nameZh: (r.name || '').trim(),
@@ -584,22 +570,23 @@ namespace nrfw {
 inline constexpr const char* kMoonKnightVenompoolFinleyCatalogOwner =
     moonknight_venompool::provenance::kAuthorDisplayA;
 
-// Calibrated Isola Sacra world-map projection for the 1024x1024 MapIsolaSacra
-// stitched ortho texture (docs/ui-overhaul-design-spec.md §2.1):
-//   px =  1.205 * X + 274.0
-//   py = -1.205 * Z + 706.0
-inline constexpr float kIsolaMapScale   = 1.205f / 1024.0f;
-inline constexpr float kIsolaMapOffsetU = 274.0f / 1024.0f;
-inline constexpr float kIsolaMapOffsetV = 706.0f / 1024.0f;
+// Exact Unity isolaSacra_ortho crop, columns 1..4 and rows 3..0 (web/shared/isola.js).
+inline constexpr int   kIsolaMapPixels  = ${ISOLA_BOUNDS.pixels};
+inline constexpr float kIsolaMapMinX    = ${fmtFloat(ISOLA_BOUNDS.minX)};
+inline constexpr float kIsolaMapMaxZ    = ${fmtFloat(ISOLA_BOUNDS.maxZ)};
+inline constexpr float kIsolaMapSpan    = ${fmtFloat(ISOLA_BOUNDS.span)};
+inline constexpr float kIsolaMapScale   = 1.0f / kIsolaMapSpan;
+inline constexpr float kIsolaMapOffsetU = -kIsolaMapMinX / kIsolaMapSpan;
+inline constexpr float kIsolaMapOffsetV = kIsolaMapMaxZ / kIsolaMapSpan;
 
 inline void ProjectWorldToMapUv(float x, float z, float& outU, float& outV) noexcept {
-    outU =  kIsolaMapScale * x + kIsolaMapOffsetU;
-    outV = -kIsolaMapScale * z + kIsolaMapOffsetV;
+    outU = (x - kIsolaMapMinX) / kIsolaMapSpan;
+    outV = (kIsolaMapMaxZ - z) / kIsolaMapSpan;
 }
 
 inline void ProjectMapUvToWorld(float u, float v, float& outX, float& outZ) noexcept {
-    outX = (u - kIsolaMapOffsetU) / kIsolaMapScale;
-    outZ = (kIsolaMapOffsetV - v) / kIsolaMapScale;
+    outX = kIsolaMapMinX + u * kIsolaMapSpan;
+    outZ = kIsolaMapMaxZ - v * kIsolaMapSpan;
 }
 
 inline bool IsMapUvOnSurface(float u, float v) noexcept {
@@ -693,7 +680,7 @@ const FinleyOfferEntry* FindFinleyOfferByGuid(int64_t offerGuid) noexcept;
 
   // --- Emit src/finley_catalog.cpp ---
   const spotLines = FINLEY_SPOTS.map((s) => {
-    const { u, v } = projectUv(s.x, s.z);
+    const { u, v } = worldToMapUV(s.x, s.z);
     return `    { ${s.index}, FinleySpotKind::${s.kind}, ${cppA(s.regionKey)}, ${cppW(s.nameZh)}, ${cppW(s.nameEn)}, ${cppW(s.regionZh)}, ${cppW(s.regionEn)}, ${cppW(s.landmarkTipZh)}, ${cppW(s.landmarkTipEn)}, ${s.activityGuid}LL, ${s.strategyGuid}LL, ${s.nuggetGuid}LL, ${s.absentNuggetGuid}LL, ${s.bucketGuid}LL, ${s.discoveryGuid}, ${s.instanceGuid}, ${s.chunkGuid}, ${fmtFloat(s.x)}, ${fmtFloat(s.y)}, ${fmtFloat(s.z)}, ${fmtFloat(s.rot)}, ${fmtFloat(s.dx)}, ${fmtFloat(s.dy)}, ${fmtFloat(s.dz)}, ${fmtFloat(u)}, ${fmtFloat(v)}, ${s.isUnderground}, ${s.isInterior}, ${s.nearestWhisperId}, ${cppW(s.questGateZh)}, ${cppW(s.questGateEn)} },`;
   }).join('\n');
 

@@ -253,13 +253,13 @@ void AppendJsonFloatExact(std::string& out, float v) {
     out += buf;
 }
 
-void AppendJsonFloatPrecise(std::string& out, float v) {
+void AppendJsonFloatPrecise(std::string& out, float v, int digits = 6) {
     if (!std::isfinite(v)) {
         out += "0";
         return;
     }
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.6g", static_cast<double>(v));
+    std::snprintf(buf, sizeof(buf), "%.*g", digits, static_cast<double>(v));
     out += buf;
 }
 
@@ -2537,6 +2537,21 @@ std::string BuildSpritesManifestJson(uint32_t entryCount) {
     return out;
 }
 
+// Keep the transform and the catalog coordinates at float round-trip precision.
+void AppendIsolaProjection(std::string& out) {
+    out += "{\"scale\":";
+    AppendJsonFloatPrecise(out, kIsolaMapScale, 9);
+    out += ",\"offsetU\":";
+    AppendJsonFloatPrecise(out, kIsolaMapOffsetU, 9);
+    out += ",\"offsetV\":";
+    AppendJsonFloatPrecise(out, kIsolaMapOffsetV, 9);
+    out += ",\"mapWidth\":";
+    AppendJsonU64(out, kIsolaMapPixels);
+    out += ",\"mapHeight\":";
+    AppendJsonU64(out, kIsolaMapPixels);
+    out += "}";
+}
+
 std::string BuildFinleyCatalogJson() {
     size_t spotCount = 0;
     const FinleySpotEntry* spots = GetFinleySpots(&spotCount);
@@ -2545,13 +2560,9 @@ std::string BuildFinleyCatalogJson() {
 
     std::string out;
     out.reserve(16384);
-    out += "{\"projection\":{\"scale\":";
-    AppendJsonFloatPrecise(out, kIsolaMapScale);
-    out += ",\"offsetU\":";
-    AppendJsonFloatPrecise(out, kIsolaMapOffsetU);
-    out += ",\"offsetV\":";
-    AppendJsonFloatPrecise(out, kIsolaMapOffsetV);
-    out += ",\"mapWidth\":1024,\"mapHeight\":1024},\"constants\":{\"roamingSpotCount\":";
+    out += "{\"projection\":";
+    AppendIsolaProjection(out);
+    out += ",\"constants\":{\"roamingSpotCount\":";
     AppendJsonU64(out, kFinleyRoamingSpotCount);
     out += ",\"encounterTemplateGuid\":";
     AppendJsonI64Str(out, kFinleyEncounterTemplateGuid);
@@ -2623,11 +2634,11 @@ std::string BuildFinleyCatalogJson() {
         out += ",\"chunkGuid\":";
         AppendJsonI64(out, s.chunkGuid);
         out += ",\"x\":";
-        AppendJsonFloatPrecise(out, s.x);
+        AppendJsonFloatPrecise(out, s.x, 9);
         out += ",\"y\":";
         AppendJsonFloatPrecise(out, s.y);
         out += ",\"z\":";
-        AppendJsonFloatPrecise(out, s.z);
+        AppendJsonFloatPrecise(out, s.z, 9);
         out += ",\"rotation\":";
         AppendJsonFloat(out, s.rotation);
         out += ",\"discoveryX\":";
@@ -2637,9 +2648,9 @@ std::string BuildFinleyCatalogJson() {
         out += ",\"discoveryZ\":";
         AppendJsonFloat(out, s.discoveryZ);
         out += ",\"mapU\":";
-        AppendJsonFloatPrecise(out, s.mapU);
+        AppendJsonFloatPrecise(out, s.mapU, 9);
         out += ",\"mapV\":";
-        AppendJsonFloatPrecise(out, s.mapV);
+        AppendJsonFloatPrecise(out, s.mapV, 9);
         out += ",\"isUnderground\":";
         AppendJsonBool(out, s.isUnderground);
         out += ",\"isInterior\":";
@@ -2704,13 +2715,9 @@ std::string BuildWhispersCatalogJson() {
 
     std::string out;
     out.reserve(count * 260u + 192u);
-    out += "{\"projection\":{\"scale\":";
-    AppendJsonFloatPrecise(out, kIsolaMapScale);
-    out += ",\"offsetU\":";
-    AppendJsonFloatPrecise(out, kIsolaMapOffsetU);
-    out += ",\"offsetV\":";
-    AppendJsonFloatPrecise(out, kIsolaMapOffsetV);
-    out += ",\"mapWidth\":1024,\"mapHeight\":1024},\"count\":";
+    out += "{\"projection\":";
+    AppendIsolaProjection(out);
+    out += ",\"count\":";
     AppendJsonU64(out, count);
     out += ",\"whispers\":[";
     for (size_t i = 0; i < count; ++i) {
@@ -2729,15 +2736,15 @@ std::string BuildWhispersCatalogJson() {
         out += ",\"regionEn\":";
         AppendJsonWidePtr(out, w.regionEn);
         out += ",\"x\":";
-        AppendJsonFloat(out, w.x);
+        AppendJsonFloatPrecise(out, w.x, 9);
         out += ",\"y\":";
         AppendJsonFloat(out, w.y);
         out += ",\"z\":";
-        AppendJsonFloat(out, w.z);
+        AppendJsonFloatPrecise(out, w.z, 9);
         out += ",\"mapU\":";
-        AppendJsonFloatPrecise(out, w.mapU);
+        AppendJsonFloatPrecise(out, w.mapU, 9);
         out += ",\"mapV\":";
-        AppendJsonFloatPrecise(out, w.mapV);
+        AppendJsonFloatPrecise(out, w.mapV, 9);
         out += ",\"isUnderground\":";
         AppendJsonBool(out, w.isUnderground);
         out += ",\"isInterior\":";
