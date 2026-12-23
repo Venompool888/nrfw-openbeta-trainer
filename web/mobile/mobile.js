@@ -55,7 +55,20 @@ import {
   exportLogCopied,
   exportLogFail,
 } from '../shared/i18n.js';
-import { TrainerApiClient, canEditRealm, frameLabel, PERSONAL_TOGGLES, itemCapabilities, itemTarget, canUseShortcut, shortcutViewKey } from '../shared/api.js';
+import {
+  TrainerApiClient,
+  TRENCH_MAP_SCALE,
+  canEditRealm,
+  frameLabel,
+  inBlackTrench,
+  PERSONAL_TOGGLES,
+  itemCapabilities,
+  itemTarget,
+  canUseShortcut,
+  onActiveMap,
+  projectActiveMap,
+  shortcutViewKey,
+} from '../shared/api.js';
 import { CLIENT_VERSION, normalizeVersion, formatVersionBadge } from '../shared/version.js';
 
 // ==================== CONSTANTS & HELPERS ====================
@@ -375,6 +388,9 @@ const state = {
   telemetryExpanded: false,
   speedSliderTimer: null,
   parrySliderTimer: null,
+  gatherSliderTimer: null,
+  expSliderTimer: null,
+  insightSliderTimer: null,
 
   // Trailing delta ghost bars
   ghosts: {
@@ -435,6 +451,10 @@ const state = {
   mapZoom: 1.0,
   mapPanX: 0,
   mapPanY: 0,
+  mapTrench: false,
+  mapTrenchNeedsFrame: false,
+  mapViewOverride: null, // null = auto, true = trench, false = surface
+  lastHeroInTrench: false,
   mapFollowHero: true,
   mapAutoZoomed: false,
   mapLastTs: 0,
@@ -680,6 +700,7 @@ function resolveNearestFastTravelWhisper(spot, snap) {
 function preloadMapImages() {
   const names = [
     'MapIsolaSacra',
+    'MapBlackTrench',
     'MapPlayerArrow',
     'IconWhisperSwirl',
     'FinleyPortraitPin',
@@ -767,11 +788,23 @@ function applyTranslations() {
   }
   $('lbl-qol-speed').textContent = t('移速倍率', 'Move Speed');
   if ($('lbl-qol-parry')) $('lbl-qol-parry').textContent = t('弹反窗口倍率 (1.0–3.0×)', 'Parry Window (1.0–3.0×)');
+  if ($('lbl-qol-gather')) $('lbl-qol-gather').textContent = t('采集掉落倍率 (1–10×)', 'Gather Drops (1–10×)');
+  if ($('lbl-qol-exp')) $('lbl-qol-exp').textContent = t('经验获取倍率 (1–10×)', 'XP Gain (1–10×)');
+  if ($('lbl-qol-insight')) $('lbl-qol-insight').textContent = t('职业洞察倍率 (1–10×)', 'Class Insight (1–10×)');
+  if ($('badge-qol-gather-scope')) $('badge-qol-gather-scope').textContent = t('仅单人', 'Solo only');
+  if ($('badge-qol-exp-scope')) $('badge-qol-exp-scope').textContent = t('个人 · 联机可用', 'Personal · Co-op OK');
+  if ($('badge-qol-insight-scope')) $('badge-qol-insight-scope').textContent = t('个人 · 联机可用', 'Personal · Co-op OK');
   $('title-level').textContent = t('等级', 'Level');
   $('btn-lvl-apply').textContent = t('应用', 'Set');
   $('title-cerim').textContent = t('塞利姆核心', 'Cerim Core');
   $('btn-cerim-apply').textContent = t('应用', 'Set');
   if ($('btn-cerim-unlock-all')) $('btn-cerim-unlock-all').textContent = t('全部解锁', 'Unlock All');
+  if ($('hint-cerim-unlock-all')) {
+    $('hint-cerim-unlock-all').textContent = t(
+      '仅解锁公开商店(39)+Boss脓液(9)核心，排除隐藏/阵营核心，保留已装备与当前核心数（重进游戏按已获取减去已花费重算）',
+      'Unlocks 39 shop + 9 Boss Ichor cores (excludes hidden/faction), preserves equipped cores & current currency (reload recomputes from earned minus spent)'
+    );
+  }
   if ($('title-loadouts')) $('title-loadouts').textContent = t('配装方案', 'Build Loadouts');
   if ($('btn-loadouts-refresh')) $('btn-loadouts-refresh').textContent = t('刷新', 'Refresh');
   if ($('lbl-lo-hand')) $('lbl-lo-hand').textContent = t('主手', 'Hand');
@@ -793,11 +826,15 @@ function applyTranslations() {
   $('lbl-btn-finley-relocate').textContent = t('查看/切换点位 (7)', 'All Spots (7)');
   $('lbl-finley-offers').textContent = t('易物与库存商品', 'Barter Offers & Stock');
   $('btn-finley-offers-toggle').textContent = state.finleyOffersExpanded ? t('收起 ▴', 'Hide ▴') : t('展开 ▾', 'Show ▾');
-  $('title-world-map').textContent = t('圣地岛世界地图', 'Isola Sacra Map');
+  $('title-world-map').textContent = state.mapTrench
+    ? t('黑沟渠 · 酒窖地图', 'Black Trench Map')
+    : t('圣地岛世界地图', 'Isola Sacra Map');
   $('chip-layer-finley').textContent = t('芬利', 'Finley');
   $('chip-layer-whispers').textContent = t('低语', 'Whispers');
   $('chip-layer-plague').textContent = t('瘟疫', 'Plague');
   $('chip-layer-hero').textContent = t('角色', 'Hero');
+  const trenchChip = $('chip-layer-trench');
+  if (trenchChip) trenchChip.textContent = t('黑沟渠', 'Trench');
   $('map-hint-pill').textContent = t('双指缩放 · 拖动 · 点击标记', 'Pinch · Drag · Tap Pin');
   $('lbl-map-inset').textContent = t('地下 / 室内', 'Underground / Interiors');
   $('title-world-ctrl').textContent = t('世界与环境控制', 'World Controls');
@@ -816,6 +853,13 @@ function applyTranslations() {
   $('btn-w-plague').textContent = t('疫穹', 'Plague');
   $('lbl-danos-title').textContent = t('达诺斯建造项目', 'Danos Projects');
   $('btn-danos-finish').textContent = t('一键完成', 'Finish All');
+  if ($('btn-cleanse-pestilence')) $('btn-cleanse-pestilence').textContent = t('一键消除灾地', 'Cleanse');
+  if ($('plague-cleanse-note')) {
+    $('plague-cleanse-note').textContent = t(
+      '仅消除灾地状态与词缀，已刷新怪物可能仍存在',
+      'Clears outbreak status & affixes; spawned enemies may remain'
+    );
+  }
   $('btn-unlock-whispers').textContent = t('解锁全部低语', 'Unlock Whispers');
   $('btn-restock-all-vendors').textContent = t('全部商人补货', 'Restock Vendors');
 
@@ -1108,6 +1152,10 @@ function renderCapabilitiesGrid() {
     [t('商人补货', 'Restock'), realm && Boolean(snap.finley?.canRestock || snap.vendorsCanRestock), false],
     [t('解锁低语', 'Whispers'), realm && Boolean(snap.whispersCanUnlockAll), false],
     [t('达诺斯完工', 'Danos'), realm && Boolean(snap.danosCanInstantFinish), false],
+    [t('消除灾地', 'Cleanse'), realm && Boolean(snap.pestilence?.cleanseAvailable), false],
+    [t('采集倍率', 'Gather×'), realm && Boolean(qol.gatherDropAvailable), false],
+    [t('经验倍率', 'XP×'), Boolean(snap.writeAllowed) && Boolean(qol.expMultiplierAvailable), false],
+    [t('洞察倍率', 'Insight×'), Boolean(snap.writeAllowed) && Boolean(qol.insightMultiplierAvailable), false],
     [t('昼夜时间', 'Time'), realm && Boolean(snap.realmTime?.writable), false],
     [t('动态天气', 'Weather'), realm && Boolean(snap.weather?.writable), false],
     [t('无限韧性', 'Poise'), realm && Boolean(qol.infinitePoiseAvailable), false],
@@ -1567,6 +1615,75 @@ function renderQolToggles(snap) {
   if (parrySl && document.activeElement !== parrySl) parrySl.value = pVal.toFixed(2);
   if (parryIn && document.activeElement !== parryIn) parryIn.value = pVal.toFixed(2);
   if ($('val-qol-parry')) $('val-qol-parry').textContent = `${pVal.toFixed(2)}×`;
+
+  // Gather Drop (realm), XP Gain (personal), and Class Insight (personal) multipliers
+  const renderMobileMult = ({ field, rowId, sliderId, valId, scopeId, avail, rawVal, integer, realmScoped }) => {
+    const sl = $(sliderId);
+    const valEl = $(valId);
+    const rowEl = $(rowId);
+    const scopeEl = $(scopeId);
+    const revStr = Number.isSafeInteger(snap?.worldRevision) ? String(snap.worldRevision) : '';
+    const clamped = integer
+      ? Math.min(10, Math.max(1, Math.round(Number(rawVal) || 1)))
+      : Math.min(10.0, Math.max(1.0, Math.round((Number(rawVal) || 1.0) * 10) / 10));
+    const fmt = integer ? `${clamped}×` : (Math.abs(clamped - Math.round(clamped)) < 0.05 ? `${Math.round(clamped)}×` : `${clamped.toFixed(1)}×`);
+    if (sl) {
+      sl.disabled = !avail;
+      sl.dataset.worldRev = revStr;
+      if (document.activeElement !== sl) sl.value = integer ? String(clamped) : clamped.toFixed(1);
+    }
+    if (valEl) valEl.textContent = fmt;
+    if (rowEl) rowEl.classList.toggle('is-boosted', clamped > 1.005);
+    if (scopeEl) {
+      if (realmScoped) {
+        scopeEl.textContent = snap?.riskModeActive ? t('风险解锁', 'Risk unlocked') : t('仅单人', 'Solo only');
+        scopeEl.className = `qol-scope-pill ${avail ? 'is-realm' : 'is-muted'}`;
+      } else {
+        scopeEl.textContent = t('个人 · 联机可用', 'Personal · Co-op OK');
+        scopeEl.className = `qol-scope-pill ${avail ? 'is-personal' : 'is-muted'}`;
+      }
+    }
+    for (const chip of document.querySelectorAll(`[data-qol-mult="${field}"]`)) {
+      chip.disabled = !avail;
+      chip.dataset.worldRev = revStr;
+      const cv = Number(chip.dataset.val);
+      chip.classList.toggle('is-active', Math.abs(clamped - cv) < 0.05);
+      chip.setAttribute('aria-pressed', Math.abs(clamped - cv) < 0.05 ? 'true' : 'false');
+    }
+  };
+  renderMobileMult({
+    field: 'gatherDropMultiplier',
+    rowId: 'qol-gather-row',
+    sliderId: 'slider-qol-gather',
+    valId: 'val-qol-gather',
+    scopeId: 'badge-qol-gather-scope',
+    avail: canEditRealm(snap) && Boolean(qol.gatherDropAvailable),
+    rawVal: qol.gatherDropMultiplier ?? snap?.toggles?.gatherDropMultiplier ?? 1,
+    integer: true,
+    realmScoped: true,
+  });
+  renderMobileMult({
+    field: 'expMultiplier',
+    rowId: 'qol-exp-row',
+    sliderId: 'slider-qol-exp',
+    valId: 'val-qol-exp',
+    scopeId: 'badge-qol-exp-scope',
+    avail: Boolean(snap?.writeAllowed) && Boolean(qol.expMultiplierAvailable),
+    rawVal: qol.expMultiplier ?? snap?.toggles?.expMultiplier ?? 1.0,
+    integer: false,
+    realmScoped: false,
+  });
+  renderMobileMult({
+    field: 'insightMultiplier',
+    rowId: 'qol-insight-row',
+    sliderId: 'slider-qol-insight',
+    valId: 'val-qol-insight',
+    scopeId: 'badge-qol-insight-scope',
+    avail: Boolean(snap?.writeAllowed) && Boolean(qol.insightMultiplierAvailable),
+    rawVal: qol.insightMultiplier ?? snap?.toggles?.insightMultiplier ?? 1.0,
+    integer: false,
+    realmScoped: false,
+  });
 }
 
 function renderVitals(snap) {
@@ -2130,7 +2247,10 @@ function renderFinleyWorld(snap, force = false) {
     spotSubEl.textContent = note || t('等待进入游戏世界读取芬利位置', 'Enter world to read live Finley location');
   }
 
-  if (activeSpot && (activeSpot.isInterior || activeSpot.isUnderground)) {
+  const heroInTrench = Boolean(snap.heroPosValid && snap.heroPos && inBlackTrench(snap.heroPos.x, snap.heroPos.z));
+  const spotInTrench = Boolean(activeSpot && inBlackTrench(activeSpot.x, activeSpot.z));
+  const spotIsInside = Boolean(activeSpot && (activeSpot.isInterior || activeSpot.isUnderground));
+  if (activeSpot && ((spotIsInside && !(heroInTrench && spotInTrench)) || (!spotIsInside && heroInTrench))) {
     distEl.textContent = t('室内 / 地下', 'Interior');
   } else if (Number(f.distanceToHero) > 0 && st >= 1 && st <= 2) {
     distEl.textContent = `${compassDirection(f.dx, f.dz)} ${Math.round(f.distanceToHero)}m`;
@@ -2190,14 +2310,21 @@ function renderFinleyWorld(snap, force = false) {
         nwPill.classList.toggle('is-fallback', !nearest.fastTravelVerified);
         if (nwDot) nwDot.className = `whisper-swirl-dot ${nearest.fastTravelVerified ? 'is-ft' : 'is-activated'}`;
         nwPill.onclick = () => {
-          if (!nw.isUnderground && !nw.isInterior && isSurfaceUv(nw.mapU, nw.mapV)) {
-            setMapFollowHero(false);
+          const nwInTrench = inBlackTrench(nw.x, nw.z);
+          if (nwInTrench || (!nw.isUnderground && !nw.isInterior && isSurfaceUv(nw.mapU, nw.mapV))) {
+            if (nwInTrench !== state.mapTrench) {
+              state.mapViewOverride = nwInTrench;
+              switchMobileActiveMap(nwInTrench, { keepFollow: false });
+            } else {
+              setMapFollowHero(false);
+            }
             const m = getWorldMapMetrics();
             if (m) {
+              const uv = nwInTrench ? projectActiveMap(true, nw.x, nw.z, state.mapProj) : { u: nw.mapU, v: nw.mapV };
               state.mapZoom = Math.max(state.mapZoom, 1.8);
-              const drawSize = Math.max(m.W, m.H) * state.mapZoom;
-              state.mapPanX = (0.5 - nw.mapU) * drawSize;
-              state.mapPanY = (0.5 - nw.mapV) * drawSize;
+              const drawSize = getMobileBaseMapSize(m.W, m.H) * state.mapZoom;
+              state.mapPanX = (0.5 - uv.u) * drawSize;
+              state.mapPanY = (0.5 - uv.v) * drawSize;
               clampMapPan(m.W, m.H);
               drawWorldMap();
             }
@@ -2357,17 +2484,30 @@ function renderWorldControls(snap, force = false) {
 
   // Plague / Pestilence
   const p = snap.pestilence || {};
+  const outbreak = Boolean(p.outbreakActive);
+  const outbreakCount = Math.max(1, Number(p.activeOutbreakCount) || 0);
   if (p.available) {
     const pZone = getLang() === 'en' ? (p.zoneEn || p.zoneZh || '') : (p.zoneZh || p.zoneEn || '');
     $('plague-title').textContent = t(`全球瘟疫 Lv.${p.globalPlagueLevel || 0}`, `Global Plague Lv.${p.globalPlagueLevel || 0}`);
-    $('plague-sub').textContent = p.active
-      ? `${pZone || t('疫区爆发中', 'Outbreak active')} · ${Math.round(p.corruptionPct || 0)}%`
+    $('plague-sub').textContent = (outbreak || p.active)
+      ? `${pZone || t('疫区爆发中', 'Outbreak active')}${p.corruptionPct ? ` · ${Math.round(p.corruptionPct)}%` : ''}`
       : t('当前无剧烈瘟疫爆发', 'No active major outbreak');
-    $('plague-badge').textContent = p.active ? t(`阶段 ${p.stage || 1}`, `Stage ${p.stage || 1}`) : t('平静', 'Calm');
+    const badgeEl = $('plague-badge');
+    badgeEl.textContent = outbreak
+      ? t(`灾地中 ×${outbreakCount}`, `Outbreak ×${outbreakCount}`)
+      : t('无灾地', 'Clear');
+    badgeEl.classList.toggle('is-clear', !outbreak);
   } else {
     $('plague-title').textContent = t('全球瘟疫等级 --', 'Global Plague --');
     $('plague-sub').textContent = t('等待进入游戏世界读取', 'Enter world to read plague state');
-    $('plague-badge').textContent = '--';
+    const badgeEl = $('plague-badge');
+    badgeEl.textContent = '--';
+    badgeEl.classList.remove('is-clear');
+  }
+  const cleanseBtn = $('btn-cleanse-pestilence');
+  if (cleanseBtn) {
+    cleanseBtn.disabled = !realm || !p.cleanseAvailable;
+    cleanseBtn.dataset.worldRev = Number.isSafeInteger(snap?.worldRevision) ? String(snap.worldRevision) : '';
   }
 
   // Danos Construction Projects
@@ -2395,7 +2535,7 @@ function renderWorldControls(snap, force = false) {
   }
 }
 
-// ==================== INTERACTIVE ISOLA SACRA WORLD MAP ====================
+// ==================== INTERACTIVE WORLD MAP (ISOLA SACRA / BLACK TRENCH) ====================
 function worldToMapUv(x, z) {
   const p = state.mapProj;
   return {
@@ -2408,9 +2548,123 @@ function isSurfaceUv(u, v) {
   return u >= -0.05 && u <= 1.05 && v >= -0.05 && v <= 1.05;
 }
 
+const TRENCH_FRAME_BOUNDS = Object.freeze({
+  minX: -150, maxX: 190,
+  minZ: -1280, maxZ: -1040,
+  centerX: 20, centerZ: -1160,
+});
+
+function getMobileBaseMapSize(W, H) {
+  return state.mapTrench ? Math.min(W, H) : Math.max(W, H);
+}
+
+function applyMobileTrenchFraming(W, H) {
+  if (!(W > 10 && H > 10)) {
+    const m = getWorldMapMetrics();
+    if (m) {
+      W = m.W;
+      H = m.H;
+    }
+  }
+  if (!(W > 10 && H > 10)) {
+    state.mapZoom = 1.65;
+    state.mapPanX = 0;
+    state.mapPanY = 0;
+    state.mapTrenchNeedsFrame = true;
+    return;
+  }
+  const nw = projectActiveMap(true, TRENCH_FRAME_BOUNDS.minX, TRENCH_FRAME_BOUNDS.maxZ);
+  const se = projectActiveMap(true, TRENCH_FRAME_BOUNDS.maxX, TRENCH_FRAME_BOUNDS.minZ);
+  const center = projectActiveMap(true, TRENCH_FRAME_BOUNDS.centerX, TRENCH_FRAME_BOUNDS.centerZ);
+  const uSpan = Math.max(0.1, Math.abs(se.u - nw.u));
+  const vSpan = Math.max(0.1, Math.abs(se.v - nw.v));
+  const baseSize = Math.min(W, H);
+  const zoomX = (W * 0.90) / (baseSize * uSpan);
+  const zoomY = (H * 0.88) / (baseSize * vSpan);
+  state.mapZoom = clamp(Math.min(zoomX, zoomY), 1.35, 2.4);
+  const drawSize = baseSize * state.mapZoom;
+  state.mapPanX = (0.5 - center.u) * drawSize;
+  state.mapPanY = (0.5 - center.v) * drawSize;
+  clampMapPan(W, H);
+  state.mapTrenchNeedsFrame = false;
+}
+
+function syncMobileMapChrome() {
+  const trench = Boolean(state.mapTrench);
+  const titleEl = $('title-world-map');
+  if (titleEl) {
+    titleEl.textContent = trench
+      ? t('黑沟渠 · 酒窖地图', 'Black Trench Map')
+      : t('圣地岛世界地图', 'Isola Sacra Map');
+  }
+  const insetWrap = $('map-inset-chips')?.closest('.map-inset-wrap');
+  if (insetWrap) insetWrap.hidden = trench;
+  const trenchChip = $('chip-layer-trench');
+  if (trenchChip) {
+    trenchChip.textContent = t('黑沟渠', 'Trench');
+    trenchChip.classList.toggle('is-selected', trench);
+    trenchChip.setAttribute('aria-pressed', String(trench));
+  }
+}
+
+function switchMobileActiveMap(nextTrench, { keepFollow = true } = {}) {
+  state.mapTrench = Boolean(nextTrench);
+  if (state.mapTrench) {
+    applyMobileTrenchFraming();
+  } else {
+    state.mapZoom = 1.0;
+    state.mapPanX = 0;
+    state.mapPanY = 0;
+    state.mapTrenchNeedsFrame = false;
+  }
+  state.mapAutoZoomed = false;
+  state.mapPointers.clear();
+  state.mapDragStart = null;
+  if (!keepFollow) setMapFollowHero(false);
+  syncMobileMapChrome();
+}
+
+function syncMobileActiveMapFromPose(snap) {
+  if (!snap || snap.inWorld === false) {
+    state.lastHeroInTrench = false;
+    state.mapViewOverride = null;
+    if (state.mapTrench) switchMobileActiveMap(false, { keepFollow: true });
+    return;
+  }
+  if (!snap.heroPosValid || !snap.heroPos) return;
+  const heroInTrench = inBlackTrench(snap.heroPos.x, snap.heroPos.z);
+  if (state.poseTarget.valid && heroInTrench !== state.lastHeroInTrench) {
+    state.mapViewOverride = null;
+  }
+  state.lastHeroInTrench = heroInTrench;
+  const desired = state.mapViewOverride !== null ? state.mapViewOverride : heroInTrench;
+  if (desired !== state.mapTrench) {
+    switchMobileActiveMap(desired, { keepFollow: true });
+  }
+}
+
+function focusMobileTrenchPin(x, z) {
+  if (!inBlackTrench(x, z)) return;
+  state.mapViewOverride = true;
+  if (!state.mapTrench) switchMobileActiveMap(true, { keepFollow: false });
+  else setMapFollowHero(false);
+  const m = getWorldMapMetrics();
+  if (m) {
+    const uv = projectActiveMap(true, x, z, state.mapProj);
+    state.mapTrenchNeedsFrame = false;
+    state.mapZoom = Math.max(state.mapZoom, 1.8);
+    const drawSize = getMobileBaseMapSize(m.W, m.H) * state.mapZoom;
+    state.mapPanX = (0.5 - uv.u) * drawSize;
+    state.mapPanY = (0.5 - uv.v) * drawSize;
+    clampMapPan(m.W, m.H);
+    drawWorldMap();
+  }
+}
+
 function renderMapInsetChips(snap) {
   const row = $('map-inset-chips');
   if (!row) return;
+  syncMobileMapChrome();
   clearNode(row);
   const f = snap.finley || {};
   const wsLive = Array.isArray(snap.whispers) ? snap.whispers : [];
@@ -2428,7 +2682,10 @@ function renderMapInsetChips(snap) {
     chip.type = 'button';
     const label = getLang() === 'en' ? (s.nameEn || s.nameZh) : (s.nameZh || s.nameEn);
     chip.textContent = `${isAct ? '★ ' : ''}${t('芬利', 'Finley')} · ${label}`;
-    chip.addEventListener('click', () => openMapPinSheet({ kind: 'finley', spot: s, isActive: isAct }));
+    chip.addEventListener('click', () => {
+      if (inBlackTrench(s.x, s.z)) focusMobileTrenchPin(s.x, s.z);
+      openMapPinSheet({ kind: 'finley', spot: s, isActive: isAct });
+    });
     frag.appendChild(chip);
   }
 
@@ -2442,7 +2699,10 @@ function renderMapInsetChips(snap) {
     const chip = el('button', `inset-chip ${stCls}`.trim());
     chip.type = 'button';
     chip.textContent = getLang() === 'en' ? (w.nameEn || w.nameZh) : (w.nameZh || w.nameEn);
-    chip.addEventListener('click', () => openMapPinSheet({ kind: 'whisper', whisper: w, live }));
+    chip.addEventListener('click', () => {
+      if (inBlackTrench(w.x, w.z)) focusMobileTrenchPin(w.x, w.z);
+      openMapPinSheet({ kind: 'whisper', whisper: w, live });
+    });
     frag.appendChild(chip);
   }
 
@@ -2469,13 +2729,21 @@ function drawWorldMap() {
   const H = rect.height;
   ctx.clearRect(0, 0, W, H);
 
-  const baseSize = Math.max(W, H);
+  const trench = Boolean(state.mapTrench);
+  if (trench && state.mapTrenchNeedsFrame) {
+    applyMobileTrenchFraming(W, H);
+  }
+  if (trench) {
+    ctx.fillStyle = '#020303';
+    ctx.fillRect(0, 0, W, H);
+  }
+  const baseSize = getMobileBaseMapSize(W, H);
   clampMapPan(W, H);
   const drawSize = baseSize * state.mapZoom;
   const ox = (W - drawSize) / 2 + state.mapPanX;
   const oy = (H - drawSize) / 2 + state.mapPanY;
 
-  const mapImg = state.mapImages.MapIsolaSacra;
+  const mapImg = trench ? state.mapImages.MapBlackTrench : state.mapImages.MapIsolaSacra;
   if (mapImg && mapImg.complete && mapImg.naturalWidth > 0) {
     ctx.drawImage(mapImg, ox, oy, drawSize, drawSize);
   } else {
@@ -2484,16 +2752,20 @@ function drawWorldMap() {
     ctx.fillStyle = '#8A8072';
     ctx.font = '600 12px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(t('地图加载中…', 'Loading Isola Sacra…'), W / 2, H / 2);
+    ctx.fillText(
+      trench ? t('黑沟渠地图加载中…', 'Loading Black Trench…') : t('地图加载中…', 'Loading Isola Sacra…'),
+      W / 2, H / 2
+    );
   }
 
   const snap = api.lastSnapshot || {};
   const toScreen = (u, v) => ({ x: ox + u * drawSize, y: oy + v * drawSize });
+  const pinUv = (pin) => (trench ? projectActiveMap(true, pin.x, pin.z, state.mapProj) : { u: pin.mapU, v: pin.mapV });
   const hitboxes = [];
   const tSec = performance.now() / 1000;
 
-  // Plague bloom
-  if (state.mapLayers.plague && snap.pestilence && snap.pestilence.active) {
+  // Plague bloom (surface only)
+  if (!trench && state.mapLayers.plague && snap.pestilence && snap.pestilence.active) {
     const pPos = toScreen(0.54, 0.50);
     const grad = ctx.createRadialGradient(pPos.x, pPos.y, 4, pPos.x, pPos.y, drawSize * 0.22);
     grad.addColorStop(0, 'rgba(184, 127, 214, 0.34)');
@@ -2510,12 +2782,14 @@ function drawWorldMap() {
     const activeSpot = state.finleyCatalog.spots.find((s) =>
       (Number(f.state) === 2 && Number(f.activeSpotIndex) === Number(s.index)) ||
       (Number(f.state) === 1 && s.kind === 'trapped'));
-    if (activeSpot && activeSpot.kind !== 'sacrament_sign' && !activeSpot.isUnderground && !activeSpot.isInterior && isSurfaceUv(activeSpot.mapU, activeSpot.mapV)) {
+    if (activeSpot && activeSpot.kind !== 'sacrament_sign' && onActiveMap(trench, activeSpot)) {
       const nearest = resolveNearestFastTravelWhisper(activeSpot, snap);
       const nw = nearest.whisper;
-      if (nw && !nw.isUnderground && !nw.isInterior && isSurfaceUv(nw.mapU, nw.mapV)) {
-        const pF = toScreen(activeSpot.mapU, activeSpot.mapV);
-        const pW = toScreen(nw.mapU, nw.mapV);
+      if (nw && onActiveMap(trench, nw)) {
+        const fUv = pinUv(activeSpot);
+        const wUv = pinUv(nw);
+        const pF = toScreen(fUv.u, fUv.v);
+        const pW = toScreen(wUv.u, wUv.v);
         ctx.save();
         ctx.setLineDash([6, 4]);
         ctx.strokeStyle = 'rgba(246, 223, 30, 0.9)';
@@ -2535,13 +2809,14 @@ function drawWorldMap() {
     }
   }
 
-  // Surface Whispers (official CerimWhispersMapIcon swirl: Yellow FT / White Activated / Grey Locked)
+  // Active-map Whispers (official CerimWhispersMapIcon swirl: Yellow FT / White Activated / Grey Locked)
   if (state.mapLayers.whispers && state.whispersCatalog && Array.isArray(state.whispersCatalog.whispers)) {
     const liveByIdx = getMobileWhisperLiveMap(snap);
 
     for (const w of state.whispersCatalog.whispers) {
-      if (w.isUnderground || w.isInterior || !isSurfaceUv(w.mapU, w.mapV)) continue;
-      const pt = toScreen(w.mapU, w.mapV);
+      if (!onActiveMap(trench, w)) continue;
+      const wUv = pinUv(w);
+      const pt = toScreen(wUv.u, wUv.v);
       if (pt.x < -20 || pt.x > W + 20 || pt.y < -20 || pt.y > H + 20) continue;
       const live = liveByIdx.get(Number(w.catalogIndex));
       const activated = Boolean(live && live.unlocked);
@@ -2578,15 +2853,16 @@ function drawWorldMap() {
     }
   }
 
-  // Surface Finley Spots
+  // Active-map Finley Spots
   if (state.mapLayers.finley && state.finleyCatalog && Array.isArray(state.finleyCatalog.spots)) {
     const f = snap.finley || {};
     const pinAct = state.mapImages.FinleyPortraitPin;
     const pinOff = state.mapImages.FinleyMapPin;
 
     for (const s of state.finleyCatalog.spots) {
-      if (s.kind === 'sacrament_sign' || s.isUnderground || s.isInterior || !isSurfaceUv(s.mapU, s.mapV)) continue;
-      const pt = toScreen(s.mapU, s.mapV);
+      if (s.kind === 'sacrament_sign' || !onActiveMap(trench, s)) continue;
+      const sUv = pinUv(s);
+      const pt = toScreen(sUv.u, sUv.v);
       const isActive = (Number(f.state) === 2 && Number(f.activeSpotIndex) === Number(s.index))
         || (Number(f.state) === 1 && s.kind === 'trapped');
 
@@ -2659,10 +2935,12 @@ function drawWorldMap() {
     const hx = state.poseSmooth.valid ? state.poseSmooth.x : (snap.heroPos.x || 0);
     const hz = state.poseSmooth.valid ? state.poseSmooth.z : (snap.heroPos.z || 0);
     const hyaw = state.poseSmooth.hasYaw ? state.poseSmooth.yaw : (Number(snap.heroYaw) || 0);
-    const uv = worldToMapUv(hx, hz);
-    if (isSurfaceUv(uv.u, uv.v)) {
-      const pt = toScreen(uv.u, uv.v);
-      drawPlayerDirectionArrow(ctx, pt.x, pt.y, hyaw, 22);
+    if (inBlackTrench(hx, hz) === trench) {
+      const uv = projectActiveMap(trench, hx, hz, state.mapProj);
+      if (isSurfaceUv(uv.u, uv.v)) {
+        const pt = toScreen(uv.u, uv.v);
+        drawPlayerDirectionArrow(ctx, pt.x, pt.y, hyaw, 22);
+      }
     }
   }
 
@@ -2712,7 +2990,7 @@ function clampMapPan(W, H) {
     W = m.W;
     H = m.H;
   }
-  const drawSize = Math.max(W, H) * state.mapZoom;
+  const drawSize = getMobileBaseMapSize(W, H) * state.mapZoom;
   const maxPanX = Math.max(0, (drawSize - W) / 2);
   const maxPanY = Math.max(0, (drawSize - H) / 2);
   state.mapPanX = clamp(state.mapPanX, -maxPanX, maxPanX);
@@ -2741,7 +3019,9 @@ function stepMapFollow(dt) {
 
   const hx = state.poseSmooth.valid ? state.poseSmooth.x : (Number(snap?.heroPos?.x) || 0);
   const hz = state.poseSmooth.valid ? state.poseSmooth.z : (Number(snap?.heroPos?.z) || 0);
-  const uv = worldToMapUv(hx, hz);
+  const trench = Boolean(state.mapTrench);
+  if (inBlackTrench(hx, hz) !== trench) return;
+  const uv = projectActiveMap(trench, hx, hz, state.mapProj);
   if (!isSurfaceUv(uv.u, uv.v)) return;
 
   if (!state.mapAutoZoomed && state.mapZoom < 1.35) {
@@ -2749,7 +3029,7 @@ function stepMapFollow(dt) {
     state.mapAutoZoomed = true;
   }
 
-  const drawSize = Math.max(W, H) * state.mapZoom;
+  const drawSize = getMobileBaseMapSize(W, H) * state.mapZoom;
   const maxPanX = Math.max(0, (drawSize - W) / 2);
   const maxPanY = Math.max(0, (drawSize - H) / 2);
 
@@ -2775,6 +3055,7 @@ function stepMapFollow(dt) {
     state.mapPanY += dy * alpha;
   }
   clampMapPan(W, H);
+  state.mapTrenchNeedsFrame = false;
 }
 
 function openMapPinSheet(payload) {
@@ -3565,6 +3846,7 @@ function wrapAngleRad(a) {
 }
 
 function updatePoseTarget(snap) {
+  syncMobileActiveMapFromPose(snap);
   if (!snap || !snap.heroPosValid || !snap.heroPos) {
     state.poseTarget.valid = false;
     state.poseSmooth.valid = false;
@@ -3721,7 +4003,7 @@ function findFinley(snap, hero) {
     if (!nw || nw.isInterior || nw.isUnderground || !isSurfaceUv(nw.mapU, nw.mapV)) return route;
     point = nw;
     route.via = nw;
-  } else if (!surface && (!inside || distance(point) > 250)) return route;
+  } else if (!surface && (!inside || (inBlackTrench(hero.x, hero.z) ? !inBlackTrench(point.x, point.z) : distance(point) > 250))) return route;
   const d = distance(point);
   if (!Number.isFinite(d)) return route;
   route.dx = point.x - hero.x;
@@ -3870,8 +4152,10 @@ function drawRadarCompass() {
   // Pure shortcut radar: never draw Finley here
   const range = Math.max(5, Number(state.radarRange) || 50);
   const pxPerMeter = R / range;
-  const heroUv = hero.valid ? worldToMapUv(hero.x, hero.z) : null;
-  const mapImg = state.mapImages.MapIsolaSacra;
+  const trench = Boolean(hero.valid && inBlackTrench(hero.x, hero.z));
+  const heroUv = hero.valid ? projectActiveMap(trench, hero.x, hero.z, state.mapProj) : null;
+  const mapImg = trench ? state.mapImages.MapBlackTrench : state.mapImages.MapIsolaSacra;
+  const mapScale = trench ? TRENCH_MAP_SCALE : state.mapProj.scale;
   const canDrawMap = Boolean(
     state.radarShowMap && hero.valid && heroUv && isSurfaceUv(heroUv.u, heroUv.v)
     && mapImg && mapImg.complete && mapImg.naturalWidth > 0
@@ -3884,12 +4168,12 @@ function drawRadarCompass() {
   ctx.clip();
 
   if (canDrawMap) {
-    // Full un-fogged Isola Sacra HD map, 1:1 co-registered with world coordinates
+    // Full un-fogged Isola Sacra / Black Trench HD map, 1:1 co-registered with world coordinates
     const imgW = mapImg.naturalWidth;
     const imgH = mapImg.naturalHeight;
     const srcCx = heroUv.u * imgW;
     const srcCy = heroUv.v * imgH;
-    const srcR = range * state.mapProj.scale * imgW;
+    const srcR = range * mapScale * imgW;
     const k = R / srcR;
 
     ctx.fillStyle = '#0F0E0D';
@@ -3919,16 +4203,17 @@ function drawRadarCompass() {
     ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
     ctx.stroke();
 
-    // Whispers on surface terrain (never Finley)
+    // Whispers on active terrain (Isola Sacra or Black Trench; never Finley)
     if (Array.isArray(state.whispersCatalog?.whispers)) {
       const wsLive = Array.isArray(snap.whispers) ? snap.whispers : [];
       const liveByIdx = new Map(wsLive.map((w) => [Number(w.catalogIndex), w]));
       const swirlImg = state.mapImages.IconWhisperSwirl;
-      const scaleInv = 1 / state.mapProj.scale;
+      const scaleInv = 1 / mapScale;
       for (const w of state.whispersCatalog.whispers) {
-        if (w.isUnderground || w.isInterior || !isSurfaceUv(w.mapU, w.mapV)) continue;
-        const wx = cx + (w.mapU - heroUv.u) * scaleInv * pxPerMeter;
-        const wy = cy + (w.mapV - heroUv.v) * scaleInv * pxPerMeter;
+        if (!onActiveMap(trench, w)) continue;
+        const wUv = trench ? projectActiveMap(true, w.x, w.z, state.mapProj) : { u: w.mapU, v: w.mapV };
+        const wx = cx + (wUv.u - heroUv.u) * scaleInv * pxPerMeter;
+        const wy = cy + (wUv.v - heroUv.v) * scaleInv * pxPerMeter;
         if (Math.hypot(wx - cx, wy - cy) > R + 12) continue;
         const live = liveByIdx.get(Number(w.catalogIndex));
         const unlocked = Boolean(live && live.unlocked);
@@ -4740,8 +5025,18 @@ function bindMapInteractions() {
         // Double-tap to zoom
         const now = Date.now();
         if (now - state.mapLastTapMs < 290) {
-          state.mapZoom = state.mapZoom > 1.6 ? 1.0 : 2.2;
-          if (state.mapZoom === 1.0) { state.mapPanX = 0; state.mapPanY = 0; setMapFollowHero(false); }
+          if (state.mapTrench) {
+            if (state.mapZoom > 2.0) {
+              applyMobileTrenchFraming();
+              setMapFollowHero(false);
+            } else {
+              state.mapZoom = 2.5;
+              state.mapTrenchNeedsFrame = false;
+            }
+          } else {
+            state.mapZoom = state.mapZoom > 1.6 ? 1.0 : 2.2;
+            if (state.mapZoom === 1.0) { state.mapPanX = 0; state.mapPanY = 0; setMapFollowHero(false); }
+          }
           clampMapPan();
           drawWorldMap();
         }
@@ -4761,6 +5056,7 @@ function bindMapInteractions() {
 
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
+    state.mapTrenchNeedsFrame = false;
     const factor = e.deltaY < 0 ? 1.18 : 0.85;
     state.mapZoom = clamp(state.mapZoom * factor, 1.0, 4.5);
     if (state.mapZoom === 1.0) { state.mapPanX = 0; state.mapPanY = 0; }
@@ -4769,6 +5065,10 @@ function bindMapInteractions() {
   }, { passive: false });
 
   $('btn-map-follow')?.addEventListener('click', () => {
+    state.mapViewOverride = null;
+    if (state.poseTarget.valid && state.mapTrench !== state.lastHeroInTrench) {
+      switchMobileActiveMap(state.lastHeroInTrench, { keepFollow: true });
+    }
     state.mapAutoZoomed = true;
     if (state.mapZoom < 1.35) state.mapZoom = 1.8;
     setMapFollowHero(true);
@@ -4777,18 +5077,24 @@ function bindMapInteractions() {
     drawWorldMap();
   });
   $('btn-map-zoom-in').addEventListener('click', () => {
+    state.mapTrenchNeedsFrame = false;
     state.mapZoom = clamp(state.mapZoom * 1.35, 1.0, 4.5);
     clampMapPan();
     drawWorldMap();
   });
   $('btn-map-zoom-out').addEventListener('click', () => {
+    state.mapTrenchNeedsFrame = false;
     state.mapZoom = clamp(state.mapZoom / 1.35, 1.0, 4.5);
     if (state.mapZoom === 1.0) { state.mapPanX = 0; state.mapPanY = 0; }
     clampMapPan();
     drawWorldMap();
   });
   $('btn-map-reset').addEventListener('click', () => {
-    state.mapZoom = 1.0; state.mapPanX = 0; state.mapPanY = 0;
+    if (state.mapTrench) {
+      applyMobileTrenchFraming();
+    } else {
+      state.mapZoom = 1.0; state.mapPanX = 0; state.mapPanY = 0; state.mapTrenchNeedsFrame = false;
+    }
     state.mapAutoZoomed = true;
     setMapFollowHero(false);
     drawWorldMap();
@@ -4803,11 +5109,29 @@ function bindMapInteractions() {
   for (const chip of document.querySelectorAll('.map-chip')) {
     chip.addEventListener('click', () => {
       const layer = chip.dataset.layer;
+      if (!layer) return;
       state.mapLayers[layer] = !state.mapLayers[layer];
       chip.classList.toggle('is-selected', state.mapLayers[layer]);
       haptic('click');
       drawWorldMap();
     });
+  }
+  const layerChipsRow = $('map-layer-chips');
+  if (layerChipsRow && !$('chip-layer-trench')) {
+    const trenchChip = el('button', 'map-chip', t('黑沟渠', 'Trench'));
+    trenchChip.type = 'button';
+    trenchChip.id = 'chip-layer-trench';
+    trenchChip.setAttribute('aria-pressed', 'false');
+    trenchChip.addEventListener('click', () => {
+      const next = !state.mapTrench;
+      state.mapViewOverride = next;
+      const heroOnNext = Boolean(state.poseTarget.valid && (state.lastHeroInTrench === next));
+      switchMobileActiveMap(next, { keepFollow: heroOnNext });
+      haptic('click');
+      drawWorldMap();
+    });
+    layerChipsRow.appendChild(trenchChip);
+    syncMobileMapChrome();
   }
 }
 
@@ -5039,6 +5363,57 @@ function bindEvents() {
     });
   }
 
+  // Gather Drop (realm) + XP Gain (personal) + Class Insight (personal) multipliers
+  const bindMobileMult = (sliderId, valId, field, timerKey, integer) => {
+    const sl = $(sliderId);
+    const valEl = $(valId);
+    const formatVal = (n) => integer
+      ? `${Math.min(10, Math.max(1, Math.round(n)))}×`
+      : (Math.abs(n - Math.round(n)) < 0.05 ? `${Math.round(n)}×` : `${n.toFixed(1)}×`);
+    const sendVal = (raw, rev, debounceMs) => {
+      const n = integer
+        ? Math.min(10, Math.max(1, Math.round(Number(raw) || 1)))
+        : Math.min(10.0, Math.max(1.0, Math.round((Number(raw) || 1.0) * 10) / 10));
+      const finalVal = (!integer && n < 1.005) ? 1.0 : n;
+      if (valEl) valEl.textContent = formatVal(finalVal);
+      clearTimeout(state[timerKey]);
+      const dispatch = () => {
+        if (!Number.isSafeInteger(rev) || rev !== api.lastSnapshot?.worldRevision) return;
+        mobilePostAction('/api/qol', { [field]: finalVal, worldRevision: rev }).catch(() => {});
+      };
+      if (debounceMs > 0) state[timerKey] = setTimeout(dispatch, debounceMs);
+      else dispatch();
+    };
+    if (sl) {
+      sl.addEventListener('input', () => {
+        if (sl.disabled) return;
+        const rev = Number(sl.dataset.worldRev);
+        if (!Number.isSafeInteger(rev) || rev !== api.lastSnapshot?.worldRevision) return;
+        sendVal(sl.value, rev, 150);
+      });
+      sl.addEventListener('change', () => {
+        if (sl.disabled) return;
+        const rev = Number(sl.dataset.worldRev);
+        if (!Number.isSafeInteger(rev) || rev !== api.lastSnapshot?.worldRevision) return;
+        sendVal(sl.value, rev, 0);
+      });
+    }
+  };
+  bindMobileMult('slider-qol-gather', 'val-qol-gather', 'gatherDropMultiplier', 'gatherSliderTimer', true);
+  bindMobileMult('slider-qol-exp', 'val-qol-exp', 'expMultiplier', 'expSliderTimer', false);
+  bindMobileMult('slider-qol-insight', 'val-qol-insight', 'insightMultiplier', 'insightSliderTimer', false);
+  for (const chip of document.querySelectorAll('[data-qol-mult]')) {
+    chip.addEventListener('click', () => {
+      if (chip.disabled) return;
+      const field = chip.dataset.qolMult;
+      const val = Number(chip.dataset.val);
+      const rev = Number(chip.dataset.worldRev);
+      if (!field || !Number.isFinite(val) || !Number.isSafeInteger(rev) || rev !== api.lastSnapshot?.worldRevision) return;
+      playSfx('tap'); haptic('click');
+      mobilePostAction('/api/qol', { [field]: field === 'gatherDropMultiplier' ? Math.round(val) : val, worldRevision: rev }).catch(() => {});
+    });
+  }
+
   // Finley & World actions
   $('btn-finley-restock').addEventListener('click', () => {
     playSfx('primary');
@@ -5089,11 +5464,23 @@ function bindEvents() {
     });
   }
 
-  // Danos & Whispers Batch
+  // Danos, Pestilence Cleanse & Whispers Batch
   $('btn-danos-finish').addEventListener('click', () => {
     playSfx('primary');
     haptic('success');
     notifyRequest(api.finishDanos(), t('已请求完成达诺斯工程', 'Danos request submitted')).catch(() => {});
+  });
+  $('btn-cleanse-pestilence')?.addEventListener('click', () => {
+    const btn = $('btn-cleanse-pestilence');
+    if (!btn || btn.disabled) return;
+    const rev = Number(btn.dataset.worldRev);
+    if (!Number.isSafeInteger(rev) || rev !== api.lastSnapshot?.worldRevision) return;
+    playSfx('primary');
+    haptic('success');
+    notifyRequest(
+      api.cleansePestilence(rev),
+      t('已请求消除灾地（仅消除灾地状态与词缀，已刷新怪物可能仍存在）', 'Cleanse requested (clears outbreak status & affixes; spawned enemies may remain)')
+    ).catch(() => {});
   });
   $('btn-unlock-whispers').addEventListener('click', () => {
     playSfx('primary');
@@ -5838,6 +6225,7 @@ function bindEvents() {
     if (snap.worldRevision !== state.worldRevision) {
       state.worldRevision = snap.worldRevision;
       state.finderSpot = -1;
+      state.mapViewOverride = null;
       renderFinderSpots();
       $('lbl-fab-spawn').textContent = snap.writeAllowed ? t('刷装备', 'Spawn') : t('物品图鉴', 'Item catalog');
       $('btn-fab-spawn').setAttribute('aria-label', $('lbl-fab-spawn').textContent);
@@ -5845,6 +6233,9 @@ function bindEvents() {
       state.lastShortcutView = null;
       clearTimeout(state.speedSliderTimer);
       clearTimeout(state.parrySliderTimer);
+      clearTimeout(state.gatherSliderTimer);
+      clearTimeout(state.expSliderTimer);
+      clearTimeout(state.insightSliderTimer);
       state.presetsTargetItem = null;
       for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item', 'sheet-presets', 'sheet-map-pin', 'sheet-finley-spots']) closeSheet(id);
       state.selectedBagRef = state.inspItem = state.affixTarget = null;

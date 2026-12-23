@@ -74,6 +74,55 @@ static void CheckRadar() {
     CHECK(radar.OnMapToggle(345, 25));
     paint(1.3);
     CHECK(radar.mapCached_ && GetPixel(dc, 254, 230) == movedTerrain);
+    trainer::FinleyWorldView world;
+    world.UpdateHeroPose(snap);
+    CHECK(!world.trench_);
+    snap.heroPosX = -142.52f;
+    snap.heroPosZ = -1045.08f;
+    world.UpdateHeroPose(snap);
+    paint(1.31);
+    CHECK(world.trench_ && radar.mapCached_ && radar.mapWasTrench_);
+    CHECK(std::fabs(radar.mapSide_ * nrfw::kTrenchScale - 3.f) < 0.01f);
+    snap.heroPosX = 258;
+    snap.heroPosZ = 279;
+    world.UpdateHeroPose(snap);
+    paint(1.33);
+    CHECK(!world.trench_ && radar.mapCached_ && !radar.mapWasTrench_ && GetPixel(dc, 254, 230) == movedTerrain);
+
+    // Force identical left/top/side across Isola Sacra and Black Trench to verify mapWasTrench_ cache invalidation.
+    {
+        const float uTarget = 0.576f;
+        const float vTarget = 0.5f;
+        const float isolaRange = 50.0f;
+        const float trenchRange = isolaRange * (nrfw::kIsolaMapScale / nrfw::kTrenchScale);
+        snap.heroPosX = (uTarget - nrfw::kIsolaMapOffsetU) / nrfw::kIsolaMapScale;
+        snap.heroPosZ = (nrfw::kIsolaMapOffsetV - vTarget) / nrfw::kIsolaMapScale;
+        ++snap.worldRevision;
+        paint(1.335, isolaRange);
+        CHECK(radar.mapCached_ && !radar.mapWasTrench_);
+        const int prevLeft = radar.mapLeft_;
+        const int prevTop = radar.mapTop_;
+        const float prevSide = radar.mapSide_;
+        const auto isolaPxA = GetPixel(dc, 160, 210);
+        const auto isolaPxB = GetPixel(dc, 230, 270);
+
+        snap.heroPosX = 0.0f;
+        snap.heroPosZ = nrfw::kTrenchCenterZ;
+        ++snap.worldRevision;
+        paint(1.34, trenchRange);
+        CHECK(radar.mapCached_ && radar.mapWasTrench_);
+        CHECK(radar.mapLeft_ == prevLeft && radar.mapTop_ == prevTop && std::fabs(radar.mapSide_ - prevSide) < 0.05f);
+        CHECK(GetPixel(dc, 160, 210) != isolaPxA || GetPixel(dc, 230, 270) != isolaPxB);
+
+        snap.heroPosX = (uTarget - nrfw::kIsolaMapOffsetU) / nrfw::kIsolaMapScale;
+        snap.heroPosZ = (nrfw::kIsolaMapOffsetV - vTarget) / nrfw::kIsolaMapScale;
+        ++snap.worldRevision;
+        paint(1.345, isolaRange);
+        CHECK(radar.mapCached_ && !radar.mapWasTrench_);
+        CHECK(GetPixel(dc, 160, 210) == isolaPxA && GetPixel(dc, 230, 270) == isolaPxB);
+        snap.heroPosX = 258;
+        snap.heroPosZ = 279;
+    }
     snap.heroPosX = -nrfw::kIsolaMapOffsetU / nrfw::kIsolaMapScale + 0.1f;
     paint(1.35, 20);
     CHECK(radar.mapCached_ && GetPixel(dc, 130, 230) == RGB(0x0F, 0x0E, 0x0D));
@@ -359,6 +408,151 @@ static void CheckPresets() {
     DestroyWindow(w.hwnd_);
     w.hwnd_ = nullptr;
     std::puts("PASS: Win32 preset selection by ID and empty favorites");
+}
+
+static void CheckBlackTrenchCatalogAndWorldView() {
+    using namespace nrfw;
+    // Exact Unity sewer_ortho anchor calibration checks
+    float u = 0.0f, v = 0.0f;
+    ProjectActiveMap(true, -38.0f, kTrenchCenterZ, u, v);
+    CHECK(std::fabs(u - 0.5f) < 1e-4f && std::fabs(v - 0.5f) < 1e-4f);
+    ProjectActiveMap(true, -288.0f, kTrenchCenterZ + 200.0f, u, v);
+    CHECK(std::fabs(u - 0.0f) < 1e-4f && std::fabs(v - 0.1f) < 1e-4f);
+    ProjectActiveMap(true, 212.0f, kTrenchCenterZ - 200.0f, u, v);
+    CHECK(std::fabs(u - 1.0f) < 1e-4f && std::fabs(v - 0.9f) < 1e-4f);
+
+    // Every Black Trench / Wine Cellar catalog shortcut must pass InBlackTrench and project inside [0,1]x[0.1,0.9].
+    size_t scCount = 0;
+    const auto* scCat = GetShortcutCatalog(&scCount);
+    CHECK(scCat && scCount > 0);
+    int trenchShortcuts = 0;
+    for (size_t i = 0; i < scCount; ++i) {
+        const auto& e = scCat[i];
+        const bool namedTrench = e.zoneEn && std::wcsstr(e.zoneEn, L"Black Trench") != nullptr;
+        CHECK(InBlackTrench(e.x, e.z) == namedTrench);
+        if (namedTrench) {
+            ++trenchShortcuts;
+            ProjectActiveMap(true, e.x, e.z, u, v);
+            CHECK(u >= 0.0f && u <= 1.0f && v >= 0.1f && v <= 0.9f);
+        }
+    }
+    CHECK(trenchShortcuts >= 28);
+
+    // All 4 Black Trench whispers + Finley spot #6 must match InBlackTrench and project cleanly.
+    size_t wCount = 0;
+    const auto* whispers = GetWhispers(&wCount);
+    int trenchWhispers = 0;
+    for (size_t i = 0; i < wCount; ++i) {
+        const auto& w = whispers[i];
+        const bool namedTrench = w.regionEn && std::wcsstr(w.regionEn, L"Black Trench") != nullptr;
+        CHECK(InBlackTrench(w.x, w.z) == namedTrench);
+        if (namedTrench) {
+            ++trenchWhispers;
+            ProjectActiveMap(true, w.x, w.z, u, v);
+            CHECK(u >= 0.0f && u <= 1.0f && v >= 0.1f && v <= 0.9f);
+            CHECK(OnActiveMap(true, w) && !OnActiveMap(false, w));
+        }
+    }
+    CHECK(trenchWhispers == 4);
+
+    size_t fCount = 0;
+    const auto* spots = GetFinleySpots(&fCount);
+    CHECK(spots && fCount >= 7);
+    for (size_t i = 0; i < fCount; ++i) {
+        const bool expectTrench = (i == 6);
+        CHECK(InBlackTrench(spots[i].x, spots[i].z) == expectTrench);
+        if (expectTrench) {
+            ProjectActiveMap(true, spots[i].x, spots[i].z, u, v);
+            CHECK(u >= 0.0f && u <= 1.0f && v >= 0.1f && v <= 0.9f);
+            CHECK(OnActiveMap(true, spots[i]) && !OnActiveMap(false, spots[i]));
+        }
+    }
+
+    // Exercise FinleyWorldView enter/exit Black Trench, manual toggle, inset strip restoration & negative Whisper ID chips.
+    trainer::AssetLoader assets;
+    CHECK(assets.Initialize(GetModuleHandleW(nullptr), kAssetPakResourceId));
+    CHECK(assets.GetSprite(GetUiSpriteAssetIndex(UiSprite::MapBlackTrench)));
+    trainer::theme::FontSet fonts;
+    fonts.CreateForDpi(96);
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, 1200, 760);
+    ReleaseDC(nullptr, screen);
+    auto old = SelectObject(dc, bmp);
+    CHECK(dc && bmp && old);
+
+    trainer::FinleyWorldView view;
+    view.SetBounds({0, 0, 1200, 760});
+    LiveSnapshot snap = BuildDemoSnapshot(0, false);
+    snap.inWorld = snap.heroPosValid = true;
+    snap.heroPosX = 225.59f;
+    snap.heroPosZ = 150.72f;
+    view.UpdateHeroPose(snap);
+    view.Paint(dc, snap, 0.0, false, 96, fonts, assets);
+    CHECK(!view.trench_ && view.mapCacheValid_ && !view.mapCacheTrench_);
+    const LONG surfaceMapBottom = view.mapCanvasRc_.bottom;
+    auto hasHitKind = [&](trainer::FinleyWorldView::HitRect::Kind k) {
+        for (const auto& h : view.rightHits_) if (h.kind == k) return true;
+        return false;
+    };
+    CHECK(hasHitKind(trainer::FinleyWorldView::HitRect::InsetChip));
+    CHECK(hasHitKind(trainer::FinleyWorldView::HitRect::MapToggleTrench));
+
+    // Click a negative-ID Black Trench Whisper inset chip (-278905769 Fungal Shrine) -> must switch to Trench & select whisper!
+    RECT fungalChipRc{};
+    for (const auto& h : view.rightHits_) {
+        if (h.kind == trainer::FinleyWorldView::HitRect::InsetChip && h.id == -278905769) {
+            fungalChipRc = h.rc;
+            break;
+        }
+    }
+    CHECK(fungalChipRc.right > fungalChipRc.left);
+    view.OnLButtonDown((fungalChipRc.left + fungalChipRc.right) / 2, (fungalChipRc.top + fungalChipRc.bottom) / 2, snap, false);
+    CHECK(view.trench_ && view.selectedWhisperId_ == -278905769 && !view.mapCacheValid_);
+    for (int i = 0; i < 60 && view.IsMapMotionActive(); ++i) {
+        bool mapDirty = false, offersDirty = false;
+        view.StepAnimation(0.05f, mapDirty, offersDirty);
+    }
+    view.Paint(dc, snap, 0.1, false, 96, fonts, assets);
+    CHECK(view.mapCacheValid_ && view.mapCacheTrench_);
+    CHECK(view.mapCanvasRc_.bottom > surfaceMapBottom);
+    CHECK(!hasHitKind(trainer::FinleyWorldView::HitRect::InsetChip));
+
+    // Toggle back to Isola Sacra via toolbar MapToggleTrench button -> inset strip must restore cleanly.
+    RECT toggleRc{};
+    for (const auto& h : view.rightHits_) {
+        if (h.kind == trainer::FinleyWorldView::HitRect::MapToggleTrench) {
+            toggleRc = h.rc;
+            break;
+        }
+    }
+    CHECK(toggleRc.right > toggleRc.left);
+    view.OnLButtonDown((toggleRc.left + toggleRc.right) / 2, (toggleRc.top + toggleRc.bottom) / 2, snap, false);
+    CHECK(!view.trench_ && !view.mapCacheValid_);
+    view.Paint(dc, snap, 0.2, false, 96, fonts, assets);
+    CHECK(view.mapCacheValid_ && !view.mapCacheTrench_);
+    CHECK(view.mapCanvasRc_.bottom == surfaceMapBottom);
+    CHECK(hasHitKind(trainer::FinleyWorldView::HitRect::InsetChip));
+
+    // Hero physically enters Black Trench -> auto-switches even after previous manual override.
+    snap.heroPosX = -142.52f;
+    snap.heroPosZ = -1045.08f;
+    view.UpdateHeroPose(snap);
+    CHECK(view.trench_ && !view.mapCacheValid_ && view.hoveredPinIdx_ == -1);
+    view.Paint(dc, snap, 0.3, false, 96, fonts, assets);
+    CHECK(view.mapCacheValid_ && view.mapCacheTrench_ && view.mapCanvasRc_.bottom > surfaceMapBottom);
+
+    // Leaving world resets cleanly back to Isola Sacra.
+    snap.inWorld = false;
+    snap.heroPosValid = false;
+    view.UpdateHeroPose(snap);
+    CHECK(!view.trench_ && !view.mapCacheValid_);
+
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    fonts.Destroy();
+    std::puts("PASS: Black Trench catalog bounds, Unity ortho projection, FinleyWorldView map switch & inset restoration");
 }
 
 static void CheckWorldInputs() {
@@ -735,5 +929,156 @@ int main() {
     w.hwnd_ = nullptr;
     std::puts("PASS: Win32 shortcut controls, stable selection, lost targets and nearest action");
     CheckWorldInputs();
+    CheckBlackTrenchCatalogAndWorldView();
     CheckPresets();
+
+    // Verify Pestilence Cleanse button hit-rect, gating, and CoreSubTab::Rates zero-overlap layout at 100%/125%/150% DPI.
+    {
+        auto rectsOverlap = [](const RECT& a, const RECT& b) {
+            return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        };
+        for (UINT dpi : { 96u, 120u, 144u }) {
+            MoonKnightVenompoolTrainerWindow rw;
+            rw.hInst_ = GetModuleHandleW(nullptr);
+            rw.dpi_ = dpi;
+            rw.hwnd_ = CreateWindowW(L"STATIC", L"RatesDPI", WS_POPUP, 0, 0,
+                                     rw.S(kMinClientW), rw.S(kMinClientH),
+                                     nullptr, nullptr, rw.hInst_, nullptr);
+            CHECK(rw.hwnd_);
+            rw.LayoutControls();
+            for (int i = 0; i < 3; ++i) {
+                const auto& rr = rw.layout_.rateRows_[static_cast<size_t>(i)];
+                CHECK(rr.cardRc.right > rr.cardRc.left && rr.cardRc.bottom > rr.cardRc.top);
+                CHECK(rr.cardRc.bottom <= rw.layout_.parryRowRc.top - rw.S(6));
+                CHECK(!rectsOverlap(rr.titleRc, rr.badgeRc));
+                CHECK(!rectsOverlap(rr.badgeRc, rr.valueRc));
+                CHECK(!rectsOverlap(rr.sliderRc, rr.chipRcs[0]));
+                CHECK(rr.titleRc.bottom <= rr.sliderRc.top);
+                for (int ci = 0; ci < 4; ++ci) {
+                    CHECK(rr.chipRcs[static_cast<size_t>(ci)].right <= rr.chipRcs[static_cast<size_t>(ci + 1)].left);
+                }
+                if (i > 0) {
+                    CHECK(rw.layout_.rateRows_[static_cast<size_t>(i - 1)].cardRc.bottom <= rr.cardRc.top);
+                }
+            }
+            // Verify clamping math also guarantees zero overlap when protoBarH trims vertical budget at kMinClientH
+            {
+                const int normalAvail = rw.layout_.parryRowRc.top - rw.layout_.rateRows_[0].cardRc.top - rw.S(6);
+                const int protoAvail = std::max(rw.S(96), normalAvail - rw.S(34));
+                const int rGap = (protoAvail < rw.S(156)) ? rw.S(3) : rw.S(5);
+                const int rH = std::min(rw.S(78), std::max(rw.S(1), (protoAvail - 2 * rGap) / 3));
+                CHECK(3 * rH + 2 * rGap <= protoAvail);
+            }
+            DestroyWindow(rw.hwnd_);
+            rw.hwnd_ = nullptr;
+        }
+
+        // Pestilence Cleanse hit-rect, co-op vs solo/RiskAll gating, and 1020x720 World Control Strip crowding checks
+        trainer::AssetLoader assets;
+        CHECK(assets.Initialize(GetModuleHandleW(nullptr), kAssetPakResourceId));
+        trainer::theme::FontSet fonts;
+        fonts.CreateForDpi(96);
+        HDC screen = GetDC(nullptr);
+        HDC dc = CreateCompatibleDC(screen);
+        HBITMAP bmp = CreateCompatibleBitmap(screen, 1020, 720);
+        ReleaseDC(nullptr, screen);
+        auto old = SelectObject(dc, bmp);
+        CHECK(dc && bmp && old);
+
+        trainer::FinleyWorldView view;
+        view.SetBounds({ 0, 0, 988, 574 });
+        LiveSnapshot ps = BuildDemoSnapshot(0, false);
+        ps.realmWriteAllowed = false;
+        ps.pestilence.outbreakActive = true;
+        ps.pestilence.activeOutbreakCount = 10;
+        ps.pestilence.globalPlagueLevel = 10;
+        ps.pestilence.cleanseAvailable = true;
+        view.Paint(dc, ps, 0.0, false, 96, fonts, assets);
+        const RECT cRc = view.GetCleansePestilenceRect();
+        CHECK(cRc.right > cRc.left && cRc.bottom > cRc.top);
+        const int cx = (cRc.left + cRc.right) / 2;
+        const int cy = (cRc.top + cRc.bottom) / 2;
+        CHECK(view.OnLButtonDown(cx, cy, ps, false).kind == trainer::FinleyWorldView::ActionKind::None);
+        // ZH minimum-width layout assertions (Danos readable width, Plague badge containment, Trench button width)
+        {
+            const RECT dRc = view.GetDanosBoxRect();
+            const RECT pRc = view.GetPlagueCardRect();
+            const RECT obRc = view.GetPlagueOutbreakBadgeRect();
+            const RECT trRc = view.GetTrenchToggleRect();
+            CHECK(dRc.right - dRc.left >= 150);
+            CHECK(pRc.right < dRc.left);
+            CHECK(obRc.left >= pRc.left && obRc.right <= pRc.right);
+            CHECK(obRc.top >= pRc.top && obRc.bottom <= pRc.bottom);
+            CHECK(trRc.right - trRc.left == 58);
+        }
+
+        ps.realmWriteAllowed = true;
+        view.Paint(dc, ps, 0.1, true, 96, fonts, assets);
+        CHECK(view.OnLButtonDown(cx, cy, ps, true).kind == trainer::FinleyWorldView::ActionKind::CleansePestilence);
+        // EN minimum-width layout assertions ("Outbreak ×10" unclipped, Danos roomy, "Trench" button 64px)
+        {
+            const RECT dRc = view.GetDanosBoxRect();
+            const RECT pRc = view.GetPlagueCardRect();
+            const RECT obRc = view.GetPlagueOutbreakBadgeRect();
+            const RECT trRc = view.GetTrenchToggleRect();
+            CHECK(dRc.right - dRc.left >= 150);
+            CHECK(pRc.right < dRc.left);
+            CHECK(obRc.left >= pRc.left && obRc.right <= pRc.right);
+            CHECK(obRc.right - obRc.left >= 82);
+            CHECK(trRc.right - trRc.left == 64);
+        }
+
+        // Engine queue check for CleansePestilence & co-op personal vs realm rate multipliers
+        MoonKnightVenompoolTrainerWindow cw;
+        cw.hwnd_ = CreateWindowW(L"STATIC", L"CleanseCheck", WS_POPUP, 0, 0, 400, 300,
+                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        CHECK(cw.hwnd_);
+        auto& eng = *cw.moonknightEngine_.impl_;
+        eng.running = true;
+        eng.activeAccess = WorldAccess::Coop;
+        eng.worldRevision = eng.writableRevision = 77;
+        eng.realmRevision = 0;
+        LiveSnapshot cs{};
+        cs.connected = cs.inWorld = cs.writeAllowed = cs.coopAvailable = true;
+        cs.realmWriteAllowed = false;
+        cs.worldRevision = 77;
+        cs.qol.gatherDropAvailable = true;
+        cs.qol.expMultiplierAvailable = true;
+        cs.qol.insightMultiplierAvailable = true;
+        cs.pestilence.cleanseAvailable = true;
+        eng.CommitSnapshot(cs);
+        cw.snapshot_ = cs;
+        cw.CommitRateMultiplier(0, 5.0f, false);
+        CHECK(eng.qolGatherDropMult.load() == 1); // blocked in co-op default
+        cw.CommitRateMultiplier(1, 3.5f, false);
+        CHECK(std::fabs(eng.qolExpMult.load() - 3.5f) < 0.01f); // personal allowed in co-op
+        cw.CommitRateMultiplier(2, 4.0f, false);
+        CHECK(std::fabs(eng.qolInsightMult.load() - 4.0f) < 0.01f); // personal allowed in co-op
+
+        trainer::FinleyWorldView::ActionEvent cleanseEv;
+        cleanseEv.kind = trainer::FinleyWorldView::ActionKind::CleansePestilence;
+        eng.commandQueue.clear();
+        cw.HandleFinleyAction(cleanseEv);
+        CHECK(eng.commandQueue.empty()); // blocked in co-op default
+
+        eng.activeAccess = WorldAccess::Local;
+        eng.realmRevision = 77;
+        cs.coopAvailable = false;
+        cs.realmWriteAllowed = true;
+        eng.CommitSnapshot(cs);
+        cw.snapshot_ = cs;
+        cw.CommitRateMultiplier(0, 5.0f, false);
+        CHECK(eng.qolGatherDropMult.load() == 5);
+        cw.HandleFinleyAction(cleanseEv);
+        CHECK(eng.commandQueue.size() == 1 && eng.commandQueue.back().type == TrainerCommand::Type::CleansePestilence);
+        eng.running = false;
+        DestroyWindow(cw.hwnd_);
+        cw.hwnd_ = nullptr;
+
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        fonts.Destroy();
+        std::puts("PASS: Win32 Rates 100%/125%/150% DPI zero-overlap layout, co-op personal/realm rate gating & Pestilence Cleanse");
+    }
 }

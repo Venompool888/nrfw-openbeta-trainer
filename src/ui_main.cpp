@@ -522,7 +522,8 @@ enum class ActiveTab : int {
 enum class CoreSubTab : int {
     Basic    = 0, // 生存与锻造 · F1–F7
     Extra    = 1, // 扩展功能 · Num 1–7
-    Loadouts = 2, // 配装方案
+    Rates    = 2, // 倍率调节 (采集/经验/洞察)
+    Loadouts = 3, // 配装方案
 };
 
 enum class WorldSubTab : int {
@@ -745,7 +746,10 @@ enum ControlId : int {
     ID_BTN_LOADOUT_APPLY,
     ID_BTN_LOADOUT_DEL,
     ID_BTN_LOADOUT_REFRESH,
+    ID_CORE_RATES,
 };
+
+constexpr std::array<int32_t, 5> kRatePresets = { 1, 2, 3, 5, 10 };
 
 constexpr size_t kQolCount = 7;
 constexpr int kQolInstagibIndex = 5;
@@ -833,6 +837,16 @@ struct UiLayout {
     RECT vitalsCard{};
     RECT combatStripCard{};
     RECT togglesCard{};
+    struct RateRowLayout {
+        RECT cardRc{};
+        RECT titleRc{};
+        RECT badgeRc{};
+        RECT valueRc{};
+        RECT sliderRc{};
+        RECT trackRc{};
+        std::array<RECT, 5> chipRcs{};
+    };
+    std::array<RateRowLayout, 3> rateRows_{};
     RECT parryRowRc{};
     RECT parryLabelRc{};
     RECT parrySliderRc{};
@@ -2386,9 +2400,10 @@ private:
         RefreshPresetsCombo();
 
         // Tab 0
-        setBtn(ID_CORE_BASIC,    hCoreBasic_,    T(L"生存 · F1–F7", L"Survival · F1–F7"));
-        setBtn(ID_CORE_EXTRA,    hCoreExtra_,    T(L"扩展 · Num 1–7", L"Extras · Num 1–7"));
-        setBtn(ID_CORE_LOADOUTS, hCoreLoadouts_, T(L"配装方案", L"Loadouts"));
+        setBtn(ID_CORE_BASIC,    hCoreBasic_,    T(L"生存 · F1–7", L"Survival"));
+        setBtn(ID_CORE_EXTRA,    hCoreExtra_,    T(L"扩展 · Num",  L"Extras"));
+        setBtn(ID_CORE_RATES,    hCoreRates_,    T(L"倍率调节",    L"Rates"));
+        setBtn(ID_CORE_LOADOUTS, hCoreLoadouts_, T(L"配装方案",    L"Loadouts"));
         setBtn(ID_BTN_LOADOUT_REFRESH, hBtnLoadoutRefresh_, T(L"刷新", L"Sync"));
         setBtn(ID_BTN_LOADOUT_SAVE,    hBtnLoadoutSave_,    T(L"保存当前", L"Save Cur"));
         setBtn(ID_BTN_LOADOUT_APPLY,   hBtnLoadoutApply_,   T(L"一键切换配装", L"Apply Loadout"));
@@ -2657,9 +2672,10 @@ private:
         hBtnAllAdd10k_     = CreateCustomButton(hwnd_, ID_BTN_ALL_ADD10K,    L"全部职业 +10000 洞察", ButtonStyle::Normal);
         hBtnUnlockAll_     = CreateCustomButton(hwnd_, ID_BTN_UNLOCK_ALL,    L"解锁全部职业发现",     ButtonStyle::Normal);
 
-        hCoreBasic_    = CreateCustomButton(hwnd_, ID_CORE_BASIC,    L"生存 · F1–F7", ButtonStyle::SubTab);
-        hCoreExtra_    = CreateCustomButton(hwnd_, ID_CORE_EXTRA,    L"扩展 · Num 1–7", ButtonStyle::SubTab);
-        hCoreLoadouts_ = CreateCustomButton(hwnd_, ID_CORE_LOADOUTS, L"配装方案", ButtonStyle::SubTab);
+        hCoreBasic_    = CreateCustomButton(hwnd_, ID_CORE_BASIC,    L"生存 · F1–7", ButtonStyle::SubTab);
+        hCoreExtra_    = CreateCustomButton(hwnd_, ID_CORE_EXTRA,    L"扩展 · Num",  ButtonStyle::SubTab);
+        hCoreRates_    = CreateCustomButton(hwnd_, ID_CORE_RATES,    L"倍率调节",    ButtonStyle::SubTab);
+        hCoreLoadouts_ = CreateCustomButton(hwnd_, ID_CORE_LOADOUTS, L"配装方案",    ButtonStyle::SubTab);
         for (int i = 0; i < static_cast<int>(kQolCount); ++i)
             hQol_[static_cast<size_t>(i)] = CreateCustomButton(hwnd_, ID_QOL_FIRST + i, L"", ButtonStyle::ToggleTile, kQolKeys[static_cast<size_t>(i)]);
         hEditParryMult_ = CreateDarkEdit(hwnd_, ID_EDIT_PARRY_MULT, L"1.00", ID_BTN_PARRY_COMMIT, false, 5, 0, true);
@@ -2670,7 +2686,7 @@ private:
         hBtnLoadoutApply_   = CreateCustomButton(hwnd_, ID_BTN_LOADOUT_APPLY,   L"一键切换配装", ButtonStyle::PrimaryGold);
         hBtnLoadoutDel_     = CreateCustomButton(hwnd_, ID_BTN_LOADOUT_DEL,     L"删除", ButtonStyle::DangerTonal);
         coreControls_ = {
-            hCoreBasic_, hCoreExtra_, hCoreLoadouts_,
+            hCoreBasic_, hCoreExtra_, hCoreRates_, hCoreLoadouts_,
             hEditLevel_, hBtnLevelApply_, hBtnLevelDec1_, hBtnLevelInc1_, hBtnLevelInc5_, hBtnLevelMax_,
             hEditCerimCore_, hBtnCerimApply_, hBtnCerimDec1_, hBtnCerimInc1_, hBtnCerimInc5_, hBtnCerimInc10_, hBtnCerimUnlockAll_,
             hEditActiveInsight_, hBtnActiveSet_, hBtnActiveAdd1k_, hBtnActiveAdd10k_, hBtnActiveMax_,
@@ -3903,20 +3919,23 @@ private:
             const int togglesH = contentBottom - ly - vGap - levelH;
             layout_.togglesCard = { lx, ly, lx + leftW, ly + togglesH };
             {
-                const int pad = S(12), gap = S(5), tabH = S(30);
+                const int pad = S(12), gap = S(4), tabH = S(30);
                 const int tileW = leftW - pad * 2;
-                const int thirdW = (tileW - 2 * gap) / 3;
+                const int qtrW = (tileW - 3 * gap) / 4;
                 const int subX0 = lx + pad;
-                const int subX1 = subX0 + thirdW + gap;
-                const int subX2 = subX1 + thirdW + gap;
-                MoveWindow(hCoreBasic_,    subX0, ly + S(8), thirdW, tabH, TRUE);
-                MoveWindow(hCoreExtra_,    subX1, ly + S(8), thirdW, tabH, TRUE);
-                MoveWindow(hCoreLoadouts_, subX2, ly + S(8), std::max(S(40), lx + pad + tileW - subX2), tabH, TRUE);
+                const int subX1 = subX0 + qtrW + gap;
+                const int subX2 = subX1 + qtrW + gap;
+                const int subX3 = subX2 + qtrW + gap;
+                MoveWindow(hCoreBasic_,    subX0, ly + S(8), qtrW, tabH, TRUE);
+                MoveWindow(hCoreExtra_,    subX1, ly + S(8), qtrW, tabH, TRUE);
+                MoveWindow(hCoreRates_,    subX2, ly + S(8), qtrW, tabH, TRUE);
+                MoveWindow(hCoreLoadouts_, subX3, ly + S(8), std::max(S(40), lx + pad + tileW - subX3), tabH, TRUE);
                 const int top = ly + S(44);
                 const int footMargin = S(21);
                 const int parryH = S(30);
                 const int parryTop = ly + togglesH - footMargin - parryH;
-                const int span = std::max(S(140), parryTop - top - S(6));
+                const int availSpan = std::max(S(1), parryTop - top - S(6));
+                const int span = availSpan;
                 auto arrange = [&](const auto& tiles) {
                     const int count = static_cast<int>(tiles.size());
                     for (int i = 0; i < count; ++i) {
@@ -3926,6 +3945,47 @@ private:
                 };
                 arrange(BasicTiles());
                 arrange(hQol_);
+
+                // Rates sub-page inside togglesCard (3 clean rows: Gather Drops, XP Gain, Class Insight Gain)
+                // Clamped directly to availSpan so 3 * rH + 2 * rGap <= parryTop - top - S(6) even with protoBarH.
+                {
+                    const int rL = lx + pad;
+                    const int rR = lx + leftW - pad;
+                    const int rGap = (availSpan < S(156)) ? S(3) : S(5);
+                    const int rH = std::min(S(78), std::max(S(1), (availSpan - 2 * rGap) / 3));
+                    const int chipW = S(34);
+                    const int chipGap = S(3);
+                    const int chipsTotalW = 5 * chipW + 4 * chipGap;
+                    const int valW = S(46);
+                    const int badgeW = S(58);
+                    for (int i = 0; i < 3; ++i) {
+                        auto& rr = layout_.rateRows_[static_cast<size_t>(i)];
+                        const int ry = top + i * (rH + rGap);
+                        rr.cardRc = { rL, ry, rR, ry + rH };
+                        const int inL = rL + S(8);
+                        const int inR = rR - S(8);
+                        const int vPad = (rH < S(48)) ? S(2) : S(4);
+                        const int innerGap = (rH < S(44)) ? S(1) : S(2);
+                        const int topLineY = ry + vPad;
+                        const int topLineH = std::min(S(22), std::max(S(14), (rH - 2 * vPad - innerGap) / 2));
+                        rr.valueRc = { inR - valW, topLineY, inR, topLineY + topLineH };
+                        rr.badgeRc = { rr.valueRc.left - S(5) - badgeW, topLineY + S(1),
+                                       rr.valueRc.left - S(5), topLineY + topLineH - S(1) };
+                        rr.titleRc = { inL, topLineY, std::max<LONG>(inL + S(40), rr.badgeRc.left - S(5)), topLineY + topLineH };
+
+                        const int botY = topLineY + topLineH + innerGap;
+                        const int botH = std::min(S(24), std::max(S(14), ry + rH - vPad - botY));
+                        const int chipsStartX = std::max(inL + S(60), inR - chipsTotalW);
+                        for (int ci = 0; ci < 5; ++ci) {
+                            const int cx = chipsStartX + ci * (chipW + chipGap);
+                            rr.chipRcs[static_cast<size_t>(ci)] = { cx, botY, std::min<LONG>(inR, cx + chipW), botY + botH };
+                        }
+                        rr.sliderRc = { inL, botY, std::max<LONG>(inL + S(24), chipsStartX - S(8)), botY + botH };
+                        const int trY = botY + botH / 2;
+                        rr.trackRc = { rr.sliderRc.left + S(6), trY - S(3),
+                                       std::max<LONG>(rr.sliderRc.left + S(12), rr.sliderRc.right - S(6)), trY + S(3) };
+                    }
+                }
 
                 // Compact Loadouts sub-page inside togglesCard (shares body with Basic/Extra, zero overlap)
                 const int rowL = lx + pad;
@@ -5897,7 +5957,13 @@ private:
             (next.qol.weightless != snapshot_.qol.weightless) ||
             (next.qol.weightlessAvailable != snapshot_.qol.weightlessAvailable) ||
             (q10(next.qol.parryWindowMultiplier * 10.0f) != q10(snapshot_.qol.parryWindowMultiplier * 10.0f)) ||
-            (next.qol.parryWindowAvailable != snapshot_.qol.parryWindowAvailable);
+            (next.qol.parryWindowAvailable != snapshot_.qol.parryWindowAvailable) ||
+            (next.qol.gatherDropMultiplier != snapshot_.qol.gatherDropMultiplier) ||
+            (next.qol.gatherDropAvailable != snapshot_.qol.gatherDropAvailable) ||
+            (q10(next.qol.expMultiplier * 10.0f) != q10(snapshot_.qol.expMultiplier * 10.0f)) ||
+            (next.qol.expMultiplierAvailable != snapshot_.qol.expMultiplierAvailable) ||
+            (q10(next.qol.insightMultiplier * 10.0f) != q10(snapshot_.qol.insightMultiplier * 10.0f)) ||
+            (next.qol.insightMultiplierAvailable != snapshot_.qol.insightMultiplierAvailable);
 
         const bool loadoutStateChanged =
             worldChanged ||
@@ -5922,6 +5988,9 @@ private:
             (q10(next.realmTime.normalizedTime * 100.0f) != q10(snapshot_.realmTime.normalizedTime * 100.0f)) ||
             (next.weather.dynamicEnabled != snapshot_.weather.dynamicEnabled) ||
             (next.pestilence.available != snapshot_.pestilence.available) ||
+            (next.pestilence.outbreakActive != snapshot_.pestilence.outbreakActive) ||
+            (next.pestilence.cleanseAvailable != snapshot_.pestilence.cleanseAvailable) ||
+            (next.pestilence.activeOutbreakCount != snapshot_.pestilence.activeOutbreakCount) ||
             (next.pestilence.globalPlagueLevel != snapshot_.pestilence.globalPlagueLevel) ||
             (next.whispersRevision != snapshot_.whispersRevision);
 
@@ -5975,7 +6044,21 @@ private:
             qolChanged || (coreSubTab_ == CoreSubTab::Loadouts && loadoutStateChanged)) {
             InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
         }
+        if (worldChanged) {
+            rateDragIdx_ = -1;
+        }
         snapshot_ = std::move(next);
+        {
+            const bool anyRateBoosted =
+                snapshot_.qol.gatherDropMultiplier > nrfw::kMinGatherDropMultiplier ||
+                snapshot_.qol.expMultiplier > 1.005f ||
+                snapshot_.qol.insightMultiplier > 1.005f;
+            auto& rm = buttonMeta_[ID_CORE_RATES];
+            if (rm.badgeDot != anyRateBoosted) {
+                rm.badgeDot = anyRateBoosted;
+                if (hCoreRates_) InvalidateRect(hCoreRates_, nullptr, FALSE);
+            }
+        }
         finleyWorldView_.UpdateHeroPose(snapshot_);
         if (snapshot_.inWorld && !classSelectionInitialized_ && GetFocus() != hEditClassInsight_) {
             SelectActiveClass();
@@ -6401,6 +6484,112 @@ private:
         CommitParryMultiplier(static_cast<float>(val), showToast);
     }
 
+    bool IsRateRowAvailable(int row) const noexcept {
+        switch (row) {
+            case 0: return snapshot_.realmWriteAllowed && snapshot_.qol.gatherDropAvailable;
+            case 1: return snapshot_.writeAllowed && snapshot_.qol.expMultiplierAvailable;
+            case 2: return snapshot_.writeAllowed && snapshot_.qol.insightMultiplierAvailable;
+            default: return false;
+        }
+    }
+
+    float GetLiveRateValue(int row) const noexcept {
+        switch (row) {
+            case 0: return static_cast<float>(std::clamp(
+                snapshot_.qol.gatherDropMultiplier, nrfw::kMinGatherDropMultiplier, nrfw::kMaxGatherDropMultiplier));
+            case 1: return std::clamp(snapshot_.qol.expMultiplier, nrfw::kMinExpMultiplier, nrfw::kMaxExpMultiplier);
+            case 2: return std::clamp(snapshot_.qol.insightMultiplier, nrfw::kMinInsightMultiplier, nrfw::kMaxInsightMultiplier);
+            default: return 1.0f;
+        }
+    }
+
+    float RateValFromClientX(int row, int mx) const noexcept {
+        if (row < 0 || row >= 3) return 1.0f;
+        const RECT& tr = layout_.rateRows_[static_cast<size_t>(row)].trackRc;
+        if (tr.right <= tr.left) return 1.0f;
+        const double ratio = std::clamp(static_cast<double>(mx - tr.left) / static_cast<double>(tr.right - tr.left), 0.0, 1.0);
+        if (row == 0) {
+            const int32_t span = nrfw::kMaxGatherDropMultiplier - nrfw::kMinGatherDropMultiplier;
+            const int32_t v = nrfw::kMinGatherDropMultiplier + static_cast<int32_t>(std::lround(ratio * static_cast<double>(span)));
+            return static_cast<float>(std::clamp(v, nrfw::kMinGatherDropMultiplier, nrfw::kMaxGatherDropMultiplier));
+        }
+        const float minV = (row == 1) ? nrfw::kMinExpMultiplier : nrfw::kMinInsightMultiplier;
+        const float maxV = (row == 1) ? nrfw::kMaxExpMultiplier : nrfw::kMaxInsightMultiplier;
+        float val = minV + static_cast<float>(ratio) * (maxV - minV);
+        val = std::round(val * 2.0f) / 2.0f;
+        if (val < 1.005f) val = 1.0f;
+        return std::clamp(val, minV, maxV);
+    }
+
+    static std::wstring FormatRateValue(int row, float val) {
+        wchar_t buf[24]{};
+        if (row == 0) {
+            const int32_t iv = std::clamp(static_cast<int32_t>(std::lround(val)),
+                                          nrfw::kMinGatherDropMultiplier, nrfw::kMaxGatherDropMultiplier);
+            std::swprintf(buf, 24, L"%d×", iv);
+        } else {
+            const float snapped = std::round(val * 10.0f) / 10.0f;
+            if (std::fabs(snapped - std::round(snapped)) < 0.05f) {
+                std::swprintf(buf, 24, L"%d×", static_cast<int>(std::lround(snapped)));
+            } else {
+                std::swprintf(buf, 24, L"%.1f×", static_cast<double>(snapped));
+            }
+        }
+        return buf;
+    }
+
+    void CommitRateMultiplier(int row, float rawVal, bool showToast) {
+        if (row < 0 || row >= 3) return;
+        const auto latest = moonknightEngine_.GetSnapshot();
+        if (latest.worldRevision != snapshot_.worldRevision) {
+            if (showToast) {
+                SetToast(T(L"会话已切换，请重新确认", L"Session changed. Check your character."), false);
+            }
+            return;
+        }
+        if (!IsRateRowAvailable(row)) {
+            if (showToast) {
+                if (row == 0) {
+                    SetToast(T(L"采集掉落倍率仅限单人王国（或风险模式）",
+                               L"Gather Drop Multiplier requires a solo realm (or Risk mode)"), false);
+                } else {
+                    SetToast(T(L"请先进入游戏世界后再调整个人倍率",
+                               L"Enter a writable game session before adjusting personal multipliers"), false);
+                }
+            }
+            return;
+        }
+        nrfw::TogglePatch patch{};
+        auto& q = patch.qol.emplace();
+        std::wstring valStr;
+        if (row == 0) {
+            const int32_t iv = std::clamp(static_cast<int32_t>(std::lround(rawVal)),
+                                          nrfw::kMinGatherDropMultiplier, nrfw::kMaxGatherDropMultiplier);
+            q.gatherDropMultiplier = iv;
+            valStr = FormatRateValue(0, static_cast<float>(iv));
+        } else if (row == 1) {
+            float fv = std::clamp(rawVal, nrfw::kMinExpMultiplier, nrfw::kMaxExpMultiplier);
+            fv = std::round(fv * 10.0f) / 10.0f;
+            if (fv < 1.005f) fv = 1.0f;
+            q.expMultiplier = fv;
+            valStr = FormatRateValue(1, fv);
+        } else {
+            float fv = std::clamp(rawVal, nrfw::kMinInsightMultiplier, nrfw::kMaxInsightMultiplier);
+            fv = std::round(fv * 10.0f) / 10.0f;
+            if (fv < 1.005f) fv = 1.0f;
+            q.insightMultiplier = fv;
+            valStr = FormatRateValue(2, fv);
+        }
+        if (!moonknightEngine_.SetToggles(latest.worldRevision, patch)) return;
+        if (showToast) {
+            const wchar_t* nameZh = (row == 0) ? L"采集掉落倍率 -> " : (row == 1) ? L"经验获取倍率 -> " : L"职业洞察倍率 -> ";
+            const wchar_t* nameEn = (row == 0) ? L"Gather Drop Multiplier -> " : (row == 1) ? L"XP Gain Multiplier -> " : L"Insight Gain Multiplier -> ";
+            SetToast(std::wstring(isEn_ ? nameEn : nameZh) + valStr, true);
+        }
+        PollAllSnapshots();
+        NotifyUiInteraction(0.4);
+    }
+
     void OnCommand(WPARAM wParam) {
         const int id = LOWORD(wParam);
         const int code = HIWORD(wParam);
@@ -6498,6 +6687,7 @@ private:
         switch (id) {
             case ID_CORE_BASIC:    ShowCorePage(CoreSubTab::Basic); break;
             case ID_CORE_EXTRA:    ShowCorePage(CoreSubTab::Extra); break;
+            case ID_CORE_RATES:    ShowCorePage(CoreSubTab::Rates); break;
             case ID_CORE_LOADOUTS: ShowCorePage(CoreSubTab::Loadouts); break;
             case ID_BTN_LOADOUT_REFRESH:
                 RefreshLoadoutsCombo(true);
@@ -6664,8 +6854,8 @@ private:
                     return;
                 }
                 if (!moonknightEngine_.RequestUnlockAllCerimCores(snapshot_.worldRevision)) return;
-                SetToast(T(L"已发送一键解锁全部塞利姆核心请求",
-                           L"Requested unlocking all Cerim Cores"), true);
+                SetToast(T(L"已请求解锁公开商店(39)+Boss脓液(9)核心（排除隐藏/阵营核心，保留已装备与当前数）",
+                           L"Unlocking 39 shop + 9 Boss Ichor cores (excludes hidden/faction; keeps equipped & currency)"), true);
                 break;
             }
             case ID_BTN_PARRY_COMMIT:
@@ -7924,6 +8114,86 @@ private:
             return;
         }
 
+        if (coreSubTab_ == CoreSubTab::Rates) {
+            const wchar_t* titlesZh[3] = { L"采集掉落倍率 (1–10×)", L"经验获取倍率 (1–10×)", L"职业洞察倍率 (1–10×)" };
+            const wchar_t* titlesEn[3] = { L"Gather Drops (1–10×)", L"XP Gain (1–10×)", L"Insight Gain (1–10×)" };
+            for (int i = 0; i < 3; ++i) {
+                const auto& rr = layout_.rateRows_[static_cast<size_t>(i)];
+                if (rr.cardRc.right <= rr.cardRc.left || rr.cardRc.bottom <= rr.cardRc.top) continue;
+                const bool avail = IsRateRowAvailable(i);
+                const float curVal = (rateDragIdx_ == i) ? ratePreviewVal_ : GetLiveRateValue(i);
+                const bool boosted = (i == 0) ? (curVal > 1.05f) : (curVal > 1.005f);
+                const float minV = (i == 0) ? static_cast<float>(nrfw::kMinGatherDropMultiplier)
+                                 : (i == 1) ? nrfw::kMinExpMultiplier : nrfw::kMinInsightMultiplier;
+                const float maxV = (i == 0) ? static_cast<float>(nrfw::kMaxGatherDropMultiplier)
+                                 : (i == 1) ? nrfw::kMaxExpMultiplier : nrfw::kMaxInsightMultiplier;
+                const float ratio = std::clamp((curVal - minV) / std::max(0.001f, maxV - minV), 0.0f, 1.0f);
+
+                DrawRoundRect(hdc, rr.cardRc, S(7),
+                              boosted ? kToggleOnBg : kBgCardElevated,
+                              boosted ? RGB(0x61, 0x4E, 0x2F) : kBorderSubtle, 1);
+
+                DrawTextStyled(hdc, isEn_ ? titlesEn[i] : titlesZh[i], rr.titleRc,
+                               venompoolFonts_.smallBold, avail ? kTextPrimary : kTextMuted,
+                               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+                const bool isRealmRow = (i == 0);
+                const wchar_t* badgeTxt = isRealmRow
+                    ? (snapshot_.riskModeActive ? T(L"风险解锁", L"Risk") : T(L"仅单人", L"Solo"))
+                    : T(L"个人可用", L"Personal");
+                const COLORREF badgeBg = isRealmRow
+                    ? (snapshot_.riskModeActive ? RGB(0x36, 0x26, 0x16) : RGB(0x28, 0x22, 0x1C))
+                    : RGB(0x18, 0x26, 0x1C);
+                const COLORREF badgeFg = !avail ? kTextMuted
+                    : (isRealmRow ? (snapshot_.riskModeActive ? kAccentAmber : kAccentGold) : kAccentSage);
+                DrawPillBadge(hdc, rr.badgeRc, badgeTxt, venompoolFonts_.small, badgeBg, badgeFg, CLR_INVALID, S(4));
+
+                const std::wstring valTxt = FormatRateValue(i, curVal);
+                DrawTextStyled(hdc, valTxt.c_str(), rr.valueRc, venompoolFonts_.monoBold,
+                               !avail ? kTextMuted : (boosted ? kAccentGold : kTextPrimary),
+                               DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+                // Slider track
+                const RECT& tr = rr.trackRc;
+                if (tr.right > tr.left) {
+                    DrawRoundRect(hdc, tr, S(3), RGB(32, 35, 44), RGB(58, 63, 76), 1);
+                    const int trW = std::max(1, static_cast<int>(tr.right - tr.left));
+                    const int thumbX = tr.left + static_cast<int>(std::lround(ratio * static_cast<float>(trW)));
+                    const int thumbY = (tr.top + tr.bottom) / 2;
+                    if (thumbX > tr.left) {
+                        RECT fillRc = { tr.left, tr.top, std::min<LONG>(tr.right, static_cast<LONG>(thumbX + S(1))), tr.bottom };
+                        DrawRoundRect(hdc, fillRc, S(3), avail ? (isRealmRow ? kAccentGold : kAccentSage) : kTextMuted, CLR_INVALID, 0);
+                    }
+                    const bool hot = (rateDragIdx_ == i || rateHoverSlider_ == i);
+                    const int thumbR = hot ? S(6) : S(5);
+                    if (hot && avail) {
+                        DrawAlphaGlowDisc(hdc, thumbX, thumbY, static_cast<float>(thumbR + S(3)),
+                                          isRealmRow ? kAccentGold : kAccentSage, 75);
+                    }
+                    DrawCircle(hdc, thumbX, thumbY, thumbR, avail ? kTextPrimary : kTextMuted);
+                    DrawCircle(hdc, thumbX, thumbY, std::max(2, thumbR - S(2)),
+                               avail ? (isRealmRow ? kAccentGold : kAccentSage) : RGB(90, 94, 108));
+                }
+
+                // 5 Preset chips (1x / 2x / 3x / 5x / 10x)
+                for (int ci = 0; ci < 5; ++ci) {
+                    const RECT& cRc = rr.chipRcs[static_cast<size_t>(ci)];
+                    const int32_t presetVal = kRatePresets[static_cast<size_t>(ci)];
+                    const bool isAct = (std::fabs(curVal - static_cast<float>(presetVal)) < 0.05f);
+                    const bool isHov = avail && (rateHoverChipRow_ == i && rateHoverChipIdx_ == ci);
+                    wchar_t cBuf[12]{};
+                    std::swprintf(cBuf, 12, L"%d×", presetVal);
+                    DrawRoundRect(hdc, cRc, S(4),
+                                  !avail ? kBgInput : (isAct ? kAccentGoldDim : (isHov ? kBtnHover : kBtnBg)),
+                                  !avail ? CLR_INVALID : (isAct ? kBorderGold : (isHov ? kBorderHover : CLR_INVALID)),
+                                  (avail && (isAct || isHov)) ? 1 : 0);
+                    DrawTextStyled(hdc, cBuf, cRc, venompoolFonts_.smallBold,
+                                   !avail ? kTextMuted : (isAct ? kAccentGold : kTextSecondary),
+                                   DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                }
+            }
+        }
+
         // Parry window multiplier slider + numeric input row
         if (layout_.parryRowRc.right > layout_.parryRowRc.left) {
             DrawHLine(hdc, layout_.parryRowRc.left, layout_.parryRowRc.right,
@@ -7973,7 +8243,10 @@ private:
             coop = std::wstring(T(L"本机预测 +", L"Local prediction +")) +
                 std::to_wstring(*snapshot_.predictionLead) + T(L" 帧 · ", L" frames · ") + coop;
         }
-        DrawTextStyled(hdc, coreSubTab_ == CoreSubTab::Extra
+        DrawTextStyled(hdc, coreSubTab_ == CoreSubTab::Rates
+            ? T(L"采集倍率限单人王国；经验/洞察倍率联机个人可用，退出自动还原",
+                L"Gather: solo only · XP/Insight: personal (co-op safe), auto-restored")
+            : coreSubTab_ == CoreSubTab::Extra
             ? (snapshot_.coopAvailable
                 ? T(L"主机和队友均限 F1–F6，F7 和扩展仅限单人", L"Hosts and guests · F1–F6 only. F7 and extras require solo play.")
                 : T(L"离线单人 · 开启 Num Lock 后使用小键盘 1–7", L"Offline solo · Enable Num Lock for Num 1–7"))
@@ -8274,11 +8547,16 @@ private:
     }
 
     void ShowCorePage(CoreSubTab tab) {
+        const bool core = activeTab_ == ActiveTab::Core;
+        if (rateDragIdx_ >= 0 && (!core || tab != CoreSubTab::Rates)) {
+            rateDragIdx_ = -1;
+            if (GetCapture() == hwnd_) ReleaseCapture();
+        }
         coreSubTab_ = tab;
         buttonMeta_[ID_CORE_BASIC].active    = (tab == CoreSubTab::Basic);
         buttonMeta_[ID_CORE_EXTRA].active    = (tab == CoreSubTab::Extra);
+        buttonMeta_[ID_CORE_RATES].active    = (tab == CoreSubTab::Rates);
         buttonMeta_[ID_CORE_LOADOUTS].active = (tab == CoreSubTab::Loadouts);
-        const bool core = activeTab_ == ActiveTab::Core;
         const bool showBasic = core && tab == CoreSubTab::Basic;
         const bool showExtra = core && tab == CoreSubTab::Extra;
         const bool showLoadouts = core && tab == CoreSubTab::Loadouts;
@@ -8298,6 +8576,7 @@ private:
         if (core) {
             if (hCoreBasic_)    InvalidateRect(hCoreBasic_, nullptr, FALSE);
             if (hCoreExtra_)    InvalidateRect(hCoreExtra_, nullptr, FALSE);
+            if (hCoreRates_)    InvalidateRect(hCoreRates_, nullptr, FALSE);
             if (hCoreLoadouts_) InvalidateRect(hCoreLoadouts_, nullptr, FALSE);
             InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
         }
@@ -8643,6 +8922,12 @@ private:
                            && moonknightEngine_.RequestRestockAllVendors(revision);
                 if (accepted) SetToast(T(L"已发送补货请求（芬利与全部商人）", L"Restock request sent for Finley & all vendors"), true);
                 break;
+            case FinleyWorldView::ActionKind::CleansePestilence:
+                accepted = snapshot_.realmWriteAllowed && snapshot_.pestilence.cleanseAvailable
+                           && moonknightEngine_.RequestCleansePestilence(revision);
+                if (accepted) SetToast(T(L"已请求消除灾地（仅消除灾地状态与词缀，已刷新怪物可能仍存在）",
+                                         L"Cleanse requested (clears outbreak status & affixes; spawned enemies may remain)"), true);
+                break;
             case FinleyWorldView::ActionKind::SetTimeNormalized:
                 accepted = timeReady && moonknightEngine_.RequestSetTimeOfDay(revision, ev.floatVal);
                 break;
@@ -8727,12 +9012,76 @@ private:
             cmds.push_back({
                 "unlock_cores", L"塞利姆核心", L"Cerim Cores",
                 L"解锁全部塞利姆核心", L"Unlock All Cerim Cores",
-                L"解锁商店/阵营/腐化全部核心", L"Unlock all vendor, faction & boss cores",
+                L"解锁公开商店(39)+Boss脓液(9)核心，排除隐藏/阵营核心并保留已装备与当前数",
+                L"Unlock 39 shop + 9 Boss Ichor cores (excludes hidden/faction; keeps equipped & currency)",
                 L"cerim core unlock all 核心 解锁", L"CORES",
                 forSession([this, revision = snapshot_.worldRevision]() { moonknightEngine_.RequestUnlockAllCerimCores(revision); })
             });
+            cmds.push_back({
+                "rate_exp_1x", L"倍率调节", L"Rates",
+                L"经验获取倍率 → 1× (还原)", L"XP Gain Multiplier → 1× (Default)",
+                L"个人有效（单人/联机）", L"Personal (Solo & Co-op)",
+                L"exp xp multiplier 经验 倍率 1x reset", L"1×",
+                forSession([this]() { CommitRateMultiplier(1, 1.0f, true); })
+            });
+            cmds.push_back({
+                "rate_exp_2x", L"倍率调节", L"Rates",
+                L"经验获取倍率 → 2×", L"XP Gain Multiplier → 2×",
+                L"个人有效（单人/联机）", L"Personal (Solo & Co-op)",
+                L"exp xp multiplier 经验 倍率 2x", L"2×",
+                forSession([this]() { CommitRateMultiplier(1, 2.0f, true); })
+            });
+            cmds.push_back({
+                "rate_exp_5x", L"倍率调节", L"Rates",
+                L"经验获取倍率 → 5×", L"XP Gain Multiplier → 5×",
+                L"个人有效（单人/联机）", L"Personal (Solo & Co-op)",
+                L"exp xp multiplier 经验 倍率 5x", L"5×",
+                forSession([this]() { CommitRateMultiplier(1, 5.0f, true); })
+            });
+            cmds.push_back({
+                "rate_ins_1x", L"倍率调节", L"Rates",
+                L"职业洞察倍率 → 1× (还原)", L"Insight Gain Multiplier → 1× (Default)",
+                L"个人有效（单人/联机）", L"Personal (Solo & Co-op)",
+                L"insight class multiplier 洞察 职业 倍率 1x reset", L"1×",
+                forSession([this]() { CommitRateMultiplier(2, 1.0f, true); })
+            });
+            cmds.push_back({
+                "rate_ins_2x", L"倍率调节", L"Rates",
+                L"职业洞察倍率 → 2×", L"Insight Gain Multiplier → 2×",
+                L"个人有效（单人/联机）", L"Personal (Solo & Co-op)",
+                L"insight class multiplier 洞察 职业 倍率 2x", L"2×",
+                forSession([this]() { CommitRateMultiplier(2, 2.0f, true); })
+            });
+            cmds.push_back({
+                "rate_ins_5x", L"倍率调节", L"Rates",
+                L"职业洞察倍率 → 5×", L"Insight Gain Multiplier → 5×",
+                L"个人有效（单人/联机）", L"Personal (Solo & Co-op)",
+                L"insight class multiplier 洞察 职业 倍率 5x", L"5×",
+                forSession([this]() { CommitRateMultiplier(2, 5.0f, true); })
+            });
         }
         if (snapshot_.realmWriteAllowed) {
+            cmds.push_back({
+                "rate_gather_1x", L"倍率调节", L"Rates",
+                L"采集掉落倍率 → 1× (还原)", L"Gather Drop Multiplier → 1× (Default)",
+                L"仅限单人王国", L"Solo realm only",
+                L"gather drop resource loot multiplier 采集 掉落 倍率 1x", L"1×",
+                forSession([this]() { CommitRateMultiplier(0, 1.0f, true); })
+            });
+            cmds.push_back({
+                "rate_gather_3x", L"倍率调节", L"Rates",
+                L"采集掉落倍率 → 3×", L"Gather Drop Multiplier → 3×",
+                L"仅限单人王国", L"Solo realm only",
+                L"gather drop resource loot multiplier 采集 掉落 倍率 3x", L"3×",
+                forSession([this]() { CommitRateMultiplier(0, 3.0f, true); })
+            });
+            cmds.push_back({
+                "rate_gather_5x", L"倍率调节", L"Rates",
+                L"采集掉落倍率 → 5×", L"Gather Drop Multiplier → 5×",
+                L"仅限单人王国", L"Solo realm only",
+                L"gather drop resource loot multiplier 采集 掉落 倍率 5x", L"5×",
+                forSession([this]() { CommitRateMultiplier(0, 5.0f, true); })
+            });
             // 3. QoL Toggles
             const auto qols = GetQolItems();
             for (int i = 0; i < static_cast<int>(kQolCount); ++i) {
@@ -8765,6 +9114,13 @@ private:
                 L"补货芬利与全部商人", L"Restock Finley & All Vendors",
                 L"刷新所有商店库存", L"Force restock vendors", L"finley restock vendor shop", L"CTA",
                 worldAction(WorldAction::RestockAll)
+            });
+            cmds.push_back({
+                "cleanse_pestilence", L"世界指令", L"World",
+                L"一键消除灾地", L"Cleanse Pestilence",
+                L"仅消除灾地状态与词缀，已刷新怪物可能仍存在", L"Clears outbreak status & affixes; spawned enemies may remain",
+                L"pestilence plague cleanse outbreak 灾地 瘟疫 消除 净化", L"PLAGUE",
+                worldAction(WorldAction::CleansePestilence)
             });
             cmds.push_back({ "tod_dawn",  L"时间", L"Time", L"切换至黎明 (06:00)", L"Time → Dawn",  L"06:00", L"06:00", L"time dawn morning",  L"06:00", worldAction(WorldAction::SetTimeNormalized, 6) });
             cmds.push_back({ "tod_noon",  L"时间", L"Time", L"切换至正午 (12:00)", L"Time → Noon",  L"12:00", L"12:00", L"time noon day",      L"12:00", worldAction(WorldAction::SetTimeNormalized, 12) });
@@ -9038,8 +9394,8 @@ private:
                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawInputWell(hdc, layout_.cerimEditFrame, S(5), GetFocus() == hEditCerimCore_, true);
 
-        DrawTextStyled(hdc, T(L"改级自动重算属性；改核心后重开核心界面刷新",
-                              L"Stats update next tick; reopen Core UI to refresh"),
+        DrawTextStyled(hdc, T(L"改级自动重算；全解锁=39商店+9Boss脓液核心(保已装备，重进重算核心数)",
+                              L"Stats update next tick; All = 39 shop + 9 Boss Ichor (keeps equipped; reload recomputes)"),
                        layout_.levelNoteRc, venompoolFonts_.small, kTextMuted,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
@@ -10144,6 +10500,9 @@ private:
                                 : (meta.active ? venompoolFonts_.smallBold : venompoolFonts_.small),
                            meta.active ? kAccentGold : (meta.hovered ? kTextPrimary : kTextSecondary),
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (meta.badgeDot) {
+                DrawCircle(hdc, w - S(7), S(7), S(3), kAccentGold);
+            }
         } else if (meta.style == ButtonStyle::ToggleTile) {
             // Sleek borderless toggle row with official Open Beta diamond emblem & smoothly animated capsule switch
             const float ht = std::clamp(meta.hoverProgress, 0.0f, 1.0f);
@@ -11738,6 +12097,17 @@ private:
                     InvalidateRect(hwnd_, &layout_.statusPill, FALSE);
                 }
                 if (activeTab_ == ActiveTab::Core && coreSubTab_ != CoreSubTab::Loadouts) {
+                    if (rateDragIdx_ >= 0 && coreSubTab_ == CoreSubTab::Rates) {
+                        ratePreviewVal_ = RateValFromClientX(rateDragIdx_, mx);
+                        const ULONGLONG now = GetTickCount64();
+                        if (now - lastRateDragCommitMs_ >= 60) {
+                            lastRateDragCommitMs_ = now;
+                            CommitRateMultiplier(rateDragIdx_, ratePreviewVal_, false);
+                        }
+                        InvalidateRect(hwnd_, &layout_.rateRows_[static_cast<size_t>(rateDragIdx_)].cardRc, FALSE);
+                        NotifyUiInteraction(0.4);
+                        return 0;
+                    }
                     if (parryDragging_) {
                         parryPreviewMult_ = ParryMultFromClientX(mx);
                         if (hEditParryMult_) {
@@ -11751,6 +12121,31 @@ private:
                         InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
                         NotifyUiInteraction(0.4);
                         return 0;
+                    }
+                    if (coreSubTab_ == CoreSubTab::Rates) {
+                        int nextHoverSl = -1;
+                        int nextChipRow = -1, nextChipIdx = -1;
+                        for (int ri = 0; ri < 3; ++ri) {
+                            const auto& rr = layout_.rateRows_[static_cast<size_t>(ri)];
+                            if (PtInRect(&rr.sliderRc, { mx, my })) {
+                                nextHoverSl = ri;
+                                break;
+                            }
+                            for (int ci = 0; ci < 5; ++ci) {
+                                if (PtInRect(&rr.chipRcs[static_cast<size_t>(ci)], { mx, my })) {
+                                    nextChipRow = ri;
+                                    nextChipIdx = ci;
+                                    break;
+                                }
+                            }
+                            if (nextChipRow >= 0) break;
+                        }
+                        if (nextHoverSl != rateHoverSlider_ || nextChipRow != rateHoverChipRow_ || nextChipIdx != rateHoverChipIdx_) {
+                            rateHoverSlider_ = nextHoverSl;
+                            rateHoverChipRow_ = nextChipRow;
+                            rateHoverChipIdx_ = nextChipIdx;
+                            InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
+                        }
                     }
                     const bool overSlider = PtInRect(&layout_.parrySliderRc, { mx, my }) != FALSE;
                     if (overSlider != parryHovered_) {
@@ -11798,9 +12193,12 @@ private:
                     statusPillHovered_ = false;
                     InvalidateRect(hwnd_, &layout_.statusPill, FALSE);
                 }
-                if (activeTab_ == ActiveTab::Core && parryHovered_) {
+                if (activeTab_ == ActiveTab::Core && (parryHovered_ || rateHoverSlider_ >= 0 || rateHoverChipRow_ >= 0)) {
                     parryHovered_ = false;
-                    InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
+                    rateHoverSlider_ = -1;
+                    rateHoverChipRow_ = -1;
+                    rateHoverChipIdx_ = -1;
+                    InvalidateRect(hwnd_, &layout_.togglesCard, FALSE);
                 }
                 if (IsWorldFinleyActive() && finleyWorldView_.OnMouseLeave()) {
                     InvalidateRect(hwnd_, &layout_.finleyAreaRc, FALSE);
@@ -11835,6 +12233,32 @@ private:
                 if (PtInRect(&layout_.statusPill, { mx, my })) {
                     ShowAccessModeMenu();
                     return 0;
+                }
+                if (activeTab_ == ActiveTab::Core && coreSubTab_ == CoreSubTab::Rates) {
+                    for (int ri = 0; ri < 3; ++ri) {
+                        const auto& rr = layout_.rateRows_[static_cast<size_t>(ri)];
+                        if (PtInRect(&rr.sliderRc, { mx, my })) {
+                            if (!IsRateRowAvailable(ri)) {
+                                CommitRateMultiplier(ri, GetLiveRateValue(ri), true);
+                                return 0;
+                            }
+                            rateDragIdx_ = ri;
+                            SetCapture(hwnd);
+                            ratePreviewVal_ = RateValFromClientX(ri, mx);
+                            lastRateDragCommitMs_ = GetTickCount64();
+                            CommitRateMultiplier(ri, ratePreviewVal_, false);
+                            InvalidateRect(hwnd_, &rr.cardRc, FALSE);
+                            NotifyUiInteraction(0.5);
+                            return 0;
+                        }
+                        for (int ci = 0; ci < 5; ++ci) {
+                            if (PtInRect(&rr.chipRcs[static_cast<size_t>(ci)], { mx, my })) {
+                                CommitRateMultiplier(ri, static_cast<float>(kRatePresets[static_cast<size_t>(ci)]), true);
+                                InvalidateRect(hwnd_, &rr.cardRc, FALSE);
+                                return 0;
+                            }
+                        }
+                    }
                 }
                 if (activeTab_ == ActiveTab::Core && coreSubTab_ != CoreSubTab::Loadouts &&
                     PtInRect(&layout_.parrySliderRc, { mx, my })) {
@@ -11950,6 +12374,11 @@ private:
 
             case WM_CAPTURECHANGED:
             case WM_CANCELMODE:
+                if (rateDragIdx_ >= 0) {
+                    const int prevIdx = rateDragIdx_;
+                    rateDragIdx_ = -1;
+                    InvalidateRect(hwnd_, &layout_.rateRows_[static_cast<size_t>(prevIdx)].cardRc, FALSE);
+                }
                 if (parryDragging_) {
                     parryDragging_ = false;
                     InvalidateRect(hwnd_, &layout_.parryRowRc, FALSE);
@@ -11958,6 +12387,15 @@ private:
                 return DefWindowProcW(hwnd, msg, wParam, lParam);
 
             case WM_LBUTTONUP: {
+                if (rateDragIdx_ >= 0) {
+                    const int idx = rateDragIdx_;
+                    rateDragIdx_ = -1;
+                    ratePreviewVal_ = RateValFromClientX(idx, GET_X_LPARAM(lParam));
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    CommitRateMultiplier(idx, ratePreviewVal_, true);
+                    InvalidateRect(hwnd_, &layout_.rateRows_[static_cast<size_t>(idx)].cardRc, FALSE);
+                    return 0;
+                }
                 if (parryDragging_) {
                     parryDragging_ = false;
                     parryPreviewMult_ = ParryMultFromClientX(GET_X_LPARAM(lParam));
@@ -12205,7 +12643,13 @@ private:
     std::vector<int64_t> favItemGuids_;
     bool favsLoaded_ = false;
     CoreSubTab coreSubTab_ = CoreSubTab::Basic;
-    HWND hCoreBasic_ = nullptr, hCoreExtra_ = nullptr, hCoreLoadouts_ = nullptr;
+    HWND hCoreBasic_ = nullptr, hCoreExtra_ = nullptr, hCoreRates_ = nullptr, hCoreLoadouts_ = nullptr;
+    int rateDragIdx_ = -1;
+    float ratePreviewVal_ = 1.0f;
+    ULONGLONG lastRateDragCommitMs_ = 0;
+    int rateHoverSlider_ = -1;
+    int rateHoverChipRow_ = -1;
+    int rateHoverChipIdx_ = -1;
     std::array<HWND, kQolCount> hQol_{};
     bool numpadActive_ = false;
 

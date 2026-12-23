@@ -374,6 +374,8 @@ NrfwToggleUpdateEnd:
 .globl NrfwQolToggleUpdateEnd
 .globl NrfwWeightlessUpdate
 .globl NrfwWeightlessUpdateEnd
+.globl NrfwMultiplierUpdate
+.globl NrfwMultiplierUpdateEnd
 NrfwQolToggleUpdate:
     push rbx
     push rsi
@@ -681,3 +683,247 @@ NrfwWeightlessUpdate:
     call .LqMarkDirty
     jmp .Lqreturn
 NrfwWeightlessUpdateEnd:
+
+// SimBridge v12 Personal Multipliers updater (self-contained, position-independent, no relocations).
+// Shares 0x00..0x37 header layout with BridgeQolToggles/BridgeWeightless to reuse .LqInitFrame/.LqResolveComp/.LqMarkDirty.
+// Win64: rcx = BridgeMultipliers*, rdx = live Frame*. Called under inHookCount.
+// Bit 0 (kMultExp):     HeroComponent.ExpMultiplier (int64_t Q16.16 FP)
+// Bit 1 (kMultInsight): StatsComponent._Stats_[0x81] IncomingClassInsight (PackedStatValue uint64_t)
+NrfwMultiplierUpdate:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    push rbp
+    sub rsp, 32                         // entry RSP%16==8; 7 pushes=56B -> RSP%16==0; 32B -> RSP%16==0
+    mov rbx, rcx
+    mov rsi, rdx
+    call .LqInitFrame
+    jc .Lmreturn
+    lea rbp, [rbx + 0x58]               // rbp = &savedVanillaExp[frameIdx] (0=Verified, 1=Predicted)
+    cmp byte ptr [rsi + 0x18], 0
+    jnz .LmFrameReady
+    add rbp, 8
+.LmFrameReady:
+
+    // ---- 1) HeroComponent.ExpMultiplier (bit 0) ----
+    mov al, [rdi]
+    or al, r11b
+    test al, 1
+    jz .LmInsight
+    mov eax, [rbx + 0x38]               // compHero
+    movzx ecx, word ptr [rbx + 0x40]    // offHeroExpMult
+    add ecx, 8
+    call .LqResolveComp
+    movzx ecx, word ptr [rbx + 0x40]
+    mov dl, 1
+    test r11b, 1
+    jnz .LmExpApply
+    call .LmRelease
+    jmp .LmInsight
+.LmExpApply:
+    test rax, rax
+    jz .LmInsight
+    add rcx, rax                        // rcx = &heroComp->ExpMultiplier
+    mov r8, [rcx]                       // r8 = curExpFp
+    mov r10, [rbx + 0x48]               // r10 = target expMultFp (Q16.16)
+    call .LmCheckState
+    jc .LmInsight
+    mov rax, r8
+    imul rax, r10
+    add rax, 0x8000
+    sar rax, 16
+    call .LmCommit
+
+.LmInsight:
+    // ---- 2) StatsComponent._Stats_[0x81] IncomingClassInsight (bit 1) ----
+    add rbp, 0x30                       // rbp = &savedVanillaInsight[frameIdx]
+    mov al, [rdi]
+    or al, r11b
+    test al, 2
+    jz .Lmreturn
+    movzx ecx, word ptr [rbx + 0x42]    // offStatsInsight (_Stats_ + 0x81*8)
+    add ecx, 8
+    movzx edx, word ptr [rbx + 0x44]    // offStatsUpdateReq (m_updateRequested)
+    inc edx
+    cmp edx, ecx
+    cmova ecx, edx
+    mov eax, [rbx + 0x3C]               // compStats
+    call .LqResolveComp
+    movzx ecx, word ptr [rbx + 0x42]
+    mov dl, 2
+    test r11b, 2
+    jnz .LmInsApply
+    mov [rsp], rax                      // preserve statsComp across .LmRelease/.LqMarkDirty
+    call .LmRelease
+    mov rax, [rsp]
+    test rax, rax
+    jz .Lmreturn
+    movzx ecx, word ptr [rbx + 0x44]
+    mov byte ptr [rax + rcx], 1         // StatsComponent.m_updateRequested = 1 (native self-heal)
+    call .LqMarkDirty
+    jmp .Lmreturn
+
+.LmInsApply:
+    test rax, rax
+    jz .Lmreturn
+    add rcx, rax                        // rcx = &statsComp->_Stats_[0x81]
+    mov [rsp], rcx                      // save slotPtr
+    mov r8, [rcx]                       // r8 = curPacked (uint64_t)
+    mov r10, [rbx + 0x50]               // r10 = target insightMultFp (Q16.16)
+    call .LmCheckState
+    jc .Lmreturn
+
+    // Unpack upper 16 bits (compoundingPercentage: sign:1, exp:4, mant:11, bias +0x10000)
+    // matching PackedStatValue::Unpack (GameAssembly.dll 0x90D8FA).
+    mov [rsp + 8], r8                   // preserve low 48 bits (baseValue + percentage)
+    mov rax, r8
+    shr rax, 48                         // eax = cp16
+    mov edx, eax
+    and edx, 0x7FF                      // edx = mant (0..2047)
+    mov ecx, eax
+    shr ecx, 11
+    and ecx, 0x0F                       // ecx = exp (0..15)
+    shl edx, cl                         // rdx = absDelta (zero-extended, <= 0x3FF8000)
+    test ax, ax                         // sign bit is bit 15 of ax
+    jns .LmInsUnpPos
+    neg rdx
+.LmInsUnpPos:
+    add rdx, 0x10000                    // rdx = vanilla compoundingPercentage Q16.16 FP
+
+    // Multiply by insightMultFp (matching StatValue::Combine rounding) and clamp to [-0x3FF8000, +0x3FF8000]
+    imul rdx, r10
+    add rdx, 0x8000
+    sar rdx, 16
+    sub rdx, 0x10000                    // rdx = newDelta
+    mov eax, 0x3FF8000                  // +kMaxDelta (2047 << 15 -> 1024.5x max)
+    cmp rdx, rax
+    cmovg rdx, rax
+    neg rax
+    cmp rdx, rax
+    cmovl rdx, rax
+
+    // Pack newDelta into 16 bits (sign:1, exp:4, mant:11) matching PackedStatValue::PackField (0x959FD8)
+    xor r8d, r8d                        // packed16 = 0
+    test edx, edx                       // clamped value fits in signed 32-bit edx
+    jz .LmInsCombine
+    jns .LmInsAbs
+    neg edx                             // edx = absVal (1..0x3FF8000)
+    bts r8d, 15                         // sign bit = 1
+.LmInsAbs:
+    bsr ecx, edx                        // ecx = msb (0..25)
+    sub ecx, 10                         // shift = (msb + 1) - 11
+    jle .LmInsShiftZero
+    // Round-half-to-even (matching 0x95AE88): rounded = (absVal + ((1 << (shift-1)) - 1) + lsb) >> shift
+    mov eax, 1
+    shl eax, cl
+    shr eax, 1
+    dec eax                             // eax = (1 << (shift-1)) - 1
+    add eax, edx                        // eax = absVal + halfMinus1
+    shr edx, cl
+    and edx, 1                          // edx = lsb
+    add edx, eax                        // edx = absVal + halfMinus1 + lsb
+    shr edx, cl                         // edx = rounded
+    cmp edx, 0x800
+    jb .LmInsPackBits
+    shr edx, 1
+    inc ecx
+    cmp ecx, 15
+    jbe .LmInsPackBits
+    mov ecx, 15
+    mov edx, 0x7FF
+.LmInsPackBits:
+    shl ecx, 11
+    or r8d, ecx
+.LmInsShiftZero:
+    or r8d, edx
+.LmInsCombine:
+    mov word ptr [rsp + 14], r8w        // overwrite bits [48..63] of preserved vanillaPacked
+    mov rax, [rsp + 8]                  // full 64-bit newPacked
+    mov rcx, [rsp]                      // slotPtr
+    mov dl, 2
+    call .LmCommit
+
+.Lmreturn:
+    add rsp, 32
+    pop rbp
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+
+// Shared multiplier state helpers (rbp=&savedVanilla[f], +0x10=lastWritten[f], +0x20=lastApplied[f]).
+// When frameIdx==1 (Predicted), [rbx+4]=owned[0], [rbp-0x08]=savedVanilla[0], [rbp+0x08]=lastWritten[0], [rbp+0x18]=lastApplied[0].
+// .LmCheckState: Inputs dl=bit, r8=cur, r10=targetMult. Output CF=1 steady-state skip; CF=0 r8=vanillaBase.
+// Clobbers: rax, flags. Preserves: rbx, rcx, rdx, rsi, rdi, rbp, r9, r10, r11, r12, r13, r14.
+.LmCheckState:
+    test [rdi], dl
+    jz .Lmcs_cap
+    cmp r8, [rbp + 0x10]
+    jne .Lmcs_cap
+    cmp r10, [rbp + 0x20]
+    je .Lmcs_skip
+    mov r8, [rbp + 0x00]
+    clc
+    ret
+.Lmcs_cap:
+    // On Predicted (frameIdx==1), Quantum sync copies Verified component blocks into Predicted.
+    // If Verified owns this bit and cur == lastWritten[0], adopt savedVanilla[0] instead of compounding cur.
+    cmp byte ptr [rsi + 0x18], 0
+    jne .Lmcs_fresh
+    test [rbx + 4], dl
+    jz .Lmcs_fresh
+    cmp r8, [rbp + 0x08]
+    jne .Lmcs_fresh
+    mov rax, [rbp - 0x08]
+    mov [rbp + 0x00], rax
+    cmp r10, [rbp + 0x18]
+    jne .Lmcs_rescale_ver
+    mov [rbp + 0x10], r8
+    mov [rbp + 0x20], r10
+    or [rdi], dl
+    stc
+    ret
+.Lmcs_rescale_ver:
+    mov r8, rax
+    clc
+    ret
+.Lmcs_fresh:
+    mov [rbp + 0x00], r8
+    clc
+    ret
+.Lmcs_skip:
+    stc
+    ret
+
+// .LmCommit: Inputs dl=bit, rax=newVal, rcx=slotPtr, r10=targetMult.
+.LmCommit:
+    mov [rcx], rax
+    mov [rbp + 0x10], rax
+    mov [rbp + 0x20], r10
+    or [rdi], dl
+    jmp .LqMarkDirty
+
+// .LmRelease: Inputs dl=bit, rax=compPtr(or 0), rcx=fieldOff.
+.LmRelease:
+    test rax, rax
+    jz .Lmr_ret
+    not dl
+    and [rdi], dl
+    mov r8, [rbp + 0x10]
+    mov r10, [rbp + 0x00]
+    xor edx, edx
+    mov [rbp + 0x10], rdx
+    mov [rbp + 0x20], rdx
+    cmp [rax + rcx], r8
+    jne .Lmr_ret
+    mov [rax + rcx], r10
+    jmp .LqMarkDirty
+.Lmr_ret:
+    ret
+NrfwMultiplierUpdateEnd:

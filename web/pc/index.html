@@ -304,6 +304,65 @@
                   <span class="mono speed-readout-unit">×</span>
                 </div>
               </div>
+              <div class="qol-multipliers-stack" id="qolMultipliersStack">
+                <div class="qol-mult-card" id="qolGatherRow">
+                  <div class="qol-mult-head">
+                    <span class="toggle-text" data-i18n="qolGatherDrop">采集掉落倍率 (1–10×)</span>
+                    <div class="qol-mult-meta">
+                      <span id="badgeGatherDropScope" class="badge badge-amber" data-i18n="scopeSoloOnly">仅单人</span>
+                      <strong id="valGatherDropMult" class="mono mult-readout">1×</strong>
+                    </div>
+                  </div>
+                  <div class="qol-mult-body">
+                    <input id="rangeGatherDropMult" type="range" min="1" max="10" step="1" value="1" class="range-input flex-1" aria-label="Gather drop multiplier" disabled />
+                    <div class="mult-presets" role="group" aria-label="Gather drop presets">
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="gatherDropMultiplier" data-val="1" disabled>1×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="gatherDropMultiplier" data-val="2" disabled>2×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="gatherDropMultiplier" data-val="3" disabled>3×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="gatherDropMultiplier" data-val="5" disabled>5×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="gatherDropMultiplier" data-val="10" disabled>10×</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="qol-mult-card" id="qolExpRow">
+                  <div class="qol-mult-head">
+                    <span class="toggle-text" data-i18n="qolExpMult">经验获取倍率 (1–10×)</span>
+                    <div class="qol-mult-meta">
+                      <span id="badgeExpScope" class="badge badge-green" data-i18n="scopePersonalCoop">个人 · 联机可用</span>
+                      <strong id="valExpMult" class="mono mult-readout">1×</strong>
+                    </div>
+                  </div>
+                  <div class="qol-mult-body">
+                    <input id="rangeExpMult" type="range" min="1.0" max="10.0" step="0.5" value="1.0" class="range-input flex-1" aria-label="XP gain multiplier" disabled />
+                    <div class="mult-presets" role="group" aria-label="XP gain presets">
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="expMultiplier" data-val="1" disabled>1×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="expMultiplier" data-val="2" disabled>2×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="expMultiplier" data-val="3" disabled>3×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="expMultiplier" data-val="5" disabled>5×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="expMultiplier" data-val="10" disabled>10×</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="qol-mult-card" id="qolInsightRow">
+                  <div class="qol-mult-head">
+                    <span class="toggle-text" data-i18n="qolInsightMult">职业洞察倍率 (1–10×)</span>
+                    <div class="qol-mult-meta">
+                      <span id="badgeInsightScope" class="badge badge-green" data-i18n="scopePersonalCoop">个人 · 联机可用</span>
+                      <strong id="valInsightMult" class="mono mult-readout">1×</strong>
+                    </div>
+                  </div>
+                  <div class="qol-mult-body">
+                    <input id="rangeInsightMult" type="range" min="1.0" max="10.0" step="0.5" value="1.0" class="range-input flex-1" aria-label="Class insight multiplier" disabled />
+                    <div class="mult-presets" role="group" aria-label="Class insight presets">
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="insightMultiplier" data-val="1" disabled>1×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="insightMultiplier" data-val="2" disabled>2×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="insightMultiplier" data-val="3" disabled>3×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="insightMultiplier" data-val="5" disabled>5×</button>
+                      <button type="button" class="btn btn-xs mult-chip" data-qol-mult="insightMultiplier" data-val="10" disabled>10×</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </section>
 
             <section class="card">
@@ -334,6 +393,7 @@
                     <button type="button" class="btn" data-cerim-delta="10">+10</button>
                     <button id="btnCerimUnlockAll" type="button" class="btn btn-primary" data-i18n="unlockAllCores">全部解锁</button>
                   </div>
+                  <div id="hintCerimUnlockAll" class="hint cerim-unlock-hint" data-i18n="cerimUnlockAllHint">仅解锁公开商店(39)+Boss脓液(9)核心，排除隐藏/阵营核心，保留已装备与当前核心数（重进游戏按已获取减去已花费重算）</div>
                 </div>
               </div>
             </section>
@@ -659,10 +719,17 @@
             <div class="ws-block ws-plague-block">
               <div class="ws-block-head">
                 <span class="ws-title"><img class="tiny-glyph" data-sprite="PlagueZoneIcon" alt="" aria-hidden="true" /><span data-i18n="secPlague">瘟疫蔓延度</span></span>
-                <strong id="valPlagueLevel" class="badge badge-plague mono">Lv.—</strong>
+                <div class="inline-controls">
+                  <strong id="valPlagueLevel" class="badge badge-plague mono">Lv.—</strong>
+                  <span id="badgePlagueOutbreak" class="badge badge-muted">—</span>
+                </div>
               </div>
               <div class="mini-bar mini-bar-lg"><div id="plagueGaugeFill" class="mini-bar-fill mini-bar-plague"></div></div>
-              <div id="valPlagueZone" class="hint truncate">—</div>
+              <div class="ws-plague-row">
+                <div id="valPlagueZone" class="hint truncate flex-1">—</div>
+                <button id="btnCleansePestilence" type="button" class="btn btn-xs btn-plague" data-i18n="cleansePestilence" disabled>一键消除灾地</button>
+              </div>
+              <div id="hintPlagueCleanse" class="hint ws-plague-note" data-i18n="cleansePestilenceHint">仅消除灾地状态与词缀，区域内已刷新怪物可能仍存在</div>
             </div>
 
             <!-- Danos Projects + All Vendors -->

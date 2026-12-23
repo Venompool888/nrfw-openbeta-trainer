@@ -2020,6 +2020,31 @@ struct EngineFixture {
         assert(back.worldRevision != risk.worldRevision);
         assert(back.accessMode == AccessMode::Default && !back.riskModeActive && !back.readOnlyForced);
         assert(!back.writeAllowed && !back.realmWriteAllowed);
+
+        // Unlike the unverified session above, this is a recognized co-op transport.
+        // Exercise the queued changes and check both frame images.
+        quantum.put(kOffQuantumMode, 0);
+        net.link(0, view);
+        const auto shared = tick();
+        assert(shared.coopAvailable && !shared.realmWriteAllowed);
+        engine.SetAccessMode(AccessMode::RiskAll);
+        const auto online = tick();
+        assert(worker.activeAccess == WorldAccess::Coop && online.riskModeActive && online.realmWriteAllowed);
+        assert(online.realmTime.writable && online.weather.writable && online.qol.ignoreTraitReqsAvailable);
+        assert(engine.RequestSetTimeOfDayHour(online.worldRevision, 12.0f));
+        assert(engine.RequestSetWeatherEnabled(online.worldRevision, true));
+        assert(engine.SetToggles(online.worldRevision, qolPatch));
+        assert(tick().lastActionSuccess);
+        for (auto* globals : {&globalsV, &globalsP}) {
+            assert(ReadSlot<int64_t>(globals->data, kOffGlobalsPersistentClock + kOffClockGameTimeBase)
+                   == 12 * kDotNetTicksPerHour);
+            assert(globals->data[kOffGlobalsWeatherState + kOffWeatherEnabled] == 1);
+            assert(globals->data[kOffGlobalsIgnoreTraitReqs] == 1);
+        }
+        engine.SetAccessMode(AccessMode::Default);
+        assert(!tick().realmWriteAllowed);
+        assert(!engine.RequestSetTimeOfDayHour(online.worldRevision, 8.0f));
+        assert(!globalsV.data[kOffGlobalsIgnoreTraitReqs] && !globalsP.data[kOffGlobalsIgnoreTraitReqs]);
         std::puts("PASS AccessMode ReadOnly/RiskAll/Default overrides and lifecycle");
     }
 };
@@ -2334,10 +2359,290 @@ void checkDemo() {
     std::puts("PASS demo controls and snapshot revisions work without a game session");
 }
 
+void CheckNewFeaturesRiskLockAndDemo() {
+    using namespace nrfw;
+    // 1) Solo vs Co-op vs ReadOnly vs RiskAll gating for CleansePestilence, gatherDropMultiplier,
+    //    expMultiplier, and insightMultiplier.
+    auto fx = std::make_unique<EngineFixture>();
+    auto solo = fx->tick();
+    assert(solo.inWorld && solo.writeAllowed && solo.realmWriteAllowed);
+    {
+        SrwExclusiveLock lk(fx->worker.snapshotLock);
+        fx->worker.snapshot.qol.gatherDropAvailable = true;
+        fx->worker.snapshot.qol.expMultiplierAvailable = true;
+        fx->worker.snapshot.qol.insightMultiplierAvailable = true;
+    }
+
+    // Stale revision rejected for all new controls
+    assert(!fx->engine.RequestCleansePestilence(solo.worldRevision + 1));
+    {
+        TogglePatch p{};
+        p.qol.emplace().gatherDropMultiplier = 3;
+        assert(!fx->engine.SetToggles(solo.worldRevision + 1, p));
+    }
+
+    // Solo accepts gatherDropMultiplier (clamped 1..10), expMultiplier & insightMultiplier (clamped 1..10), and CleansePestilence
+    {
+        TogglePatch p{};
+        auto& q = p.qol.emplace();
+        q.gatherDropMultiplier = 99;
+        q.expMultiplier = 25.0f;
+        q.insightMultiplier = 3.5f;
+        assert(fx->engine.SetToggles(solo.worldRevision, p));
+        assert(fx->worker.qolGatherDropMult.load() == kMaxGatherDropMultiplier);
+        assert(std::fabs(fx->worker.qolExpMult.load() - kMaxExpMultiplier) < 0.001f);
+        assert(std::fabs(fx->worker.qolInsightMult.load() - 3.5f) < 0.001f);
+    }
+    assert(fx->engine.RequestCleansePestilence(solo.worldRevision));
+    {
+        SrwExclusiveLock lk(fx->worker.commandLock);
+        fx->worker.commandQueue.clear();
+    }
+
+    // NaN rejected for expMultiplier / insightMultiplier
+    {
+        TogglePatch nanExp{};
+        nanExp.qol.emplace().expMultiplier = std::numeric_limits<float>::quiet_NaN();
+        assert(!fx->engine.SetToggles(solo.worldRevision, nanExp));
+        TogglePatch nanIns{};
+        nanIns.qol.emplace().insightMultiplier = std::numeric_limits<float>::quiet_NaN();
+        assert(!fx->engine.SetToggles(solo.worldRevision, nanIns));
+    }
+
+    // Switch to recognized co-op transport (Default mode):
+    //   - CleansePestilence & gatherDropMultiplier (realm-wide) are REJECTED
+    //   - expMultiplier & insightMultiplier (personal local hero) are ALLOWED
+    //   - Mixed realm + personal patch is atomically REJECTED without mutating personal multipliers
+    fx->session.put(0x2b4, 2); // shared realm
+    fx->quantum.put(0x90, 0);  // live online mode
+    fx->net.link(0, fx->view); // recognized co-op transport
+    fx->worker.localNetworkClass = fx->localClass.addr();
+    auto online = fx->tick();
+    assert(online.coopAvailable && online.writeAllowed && !online.realmWriteAllowed);
+    assert(!fx->engine.RequestCleansePestilence(online.worldRevision));
+    {
+        TogglePatch realmOnly{};
+        realmOnly.qol.emplace().gatherDropMultiplier = 2;
+        assert(!fx->engine.SetToggles(online.worldRevision, realmOnly));
+    }
+    {
+        {
+            SrwExclusiveLock lk(fx->worker.snapshotLock);
+            fx->worker.snapshot.qol.expMultiplierAvailable = true;
+            fx->worker.snapshot.qol.insightMultiplierAvailable = true;
+            fx->worker.snapshot.qol.gatherDropAvailable = false;
+        }
+        TogglePatch mixed{};
+        mixed.qol.emplace().gatherDropMultiplier = 3;
+        mixed.qol->expMultiplier = 4.0f;
+        assert(!fx->engine.SetToggles(online.worldRevision, mixed));
+        assert(std::fabs(fx->worker.qolExpMult.load() - 1.0f) < 0.001f);
+
+        TogglePatch personal{};
+        personal.qol.emplace().expMultiplier = 2.5f;
+        personal.qol->insightMultiplier = 5.0f;
+        assert(fx->engine.SetToggles(online.worldRevision, personal));
+        assert(std::fabs(fx->worker.qolExpMult.load() - 2.5f) < 0.001f);
+        assert(std::fabs(fx->worker.qolInsightMult.load() - 5.0f) < 0.001f);
+    }
+
+    // RiskAll unlocks realm-wide CleansePestilence & gatherDropMultiplier on shared realm
+    fx->engine.SetAccessMode(AccessMode::RiskAll);
+    auto risk = fx->tick();
+    assert(risk.realmWriteAllowed && risk.riskModeActive);
+    {
+        SrwExclusiveLock lk(fx->worker.snapshotLock);
+        fx->worker.snapshot.qol.gatherDropAvailable = true;
+    }
+    assert(fx->engine.RequestCleansePestilence(risk.worldRevision));
+    {
+        TogglePatch p{};
+        p.qol.emplace().gatherDropMultiplier = 5;
+        assert(fx->engine.SetToggles(risk.worldRevision, p));
+        assert(fx->worker.qolGatherDropMult.load() == 5);
+    }
+
+    // NIT 5: Leaving RiskAll -> Default on non-Local (Coop) IMMEDIATELY zeroes realmRevision before worker tick!
+    fx->engine.SetAccessMode(AccessMode::Default);
+    assert(!fx->engine.RequestCleansePestilence(risk.worldRevision));
+    {
+        TogglePatch realmPatch{};
+        realmPatch.qol.emplace().gatherDropMultiplier = 2;
+        assert(!fx->engine.SetToggles(risk.worldRevision, realmPatch));
+        // Personal multiplier on Coop stays allowed in Default.
+        TogglePatch personalPatch{};
+        personalPatch.qol.emplace().expMultiplier = 2.0f;
+        assert(fx->engine.SetToggles(risk.worldRevision, personalPatch));
+    }
+    fx->tick();
+
+    // M3: Unverified and Multiplayer sessions block personal multipliers in Default, UNLOCK them in RiskAll,
+    // and NIT 5 immediately revokes both realm + personal admission on RiskAll -> Default!
+    fx->session.put(kOffSessionDefinitionType, 0); // Unverified
+    fx->quantum.put(0x90, 1);
+    fx->net.link(0, fx->localClass);
+    fx->worker.compIds.stats = 12;
+    auto unvDef = fx->tick();
+    assert(fx->worker.activeAccess == WorldAccess::Unverified);
+    assert(!unvDef.writeAllowed && !unvDef.qol.expMultiplierAvailable && !unvDef.qol.insightMultiplierAvailable);
+    fx->engine.SetAccessMode(AccessMode::RiskAll);
+    auto unvRisk = fx->tick();
+    assert(unvRisk.writeAllowed && unvRisk.realmWriteAllowed);
+    assert(unvRisk.qol.expMultiplierAvailable && unvRisk.qol.insightMultiplierAvailable);
+    fx->engine.SetAccessMode(AccessMode::Default);
+    assert(!fx->engine.RequestCleansePestilence(unvRisk.worldRevision));
+    {
+        TogglePatch p{};
+        p.qol.emplace().expMultiplier = 3.0f;
+        assert(!fx->engine.SetToggles(unvRisk.worldRevision, p));
+    }
+    fx->tick();
+
+    // Also test WorldAccess::Multiplayer (type==2 with mode==1 local transport) in Default vs RiskAll!
+    fx->session.put(0x2b4, 2);
+    fx->quantum.put(0x90, 1);
+    fx->net.link(0, fx->localClass);
+    auto mp2Def = fx->tick();
+    assert(fx->worker.activeAccess == WorldAccess::Multiplayer);
+    assert(!mp2Def.writeAllowed && !mp2Def.qol.expMultiplierAvailable && !mp2Def.qol.insightMultiplierAvailable);
+    fx->engine.SetAccessMode(AccessMode::RiskAll);
+    auto mp2Risk = fx->tick();
+    assert(mp2Risk.writeAllowed && mp2Risk.realmWriteAllowed);
+    assert(mp2Risk.qol.expMultiplierAvailable && mp2Risk.qol.insightMultiplierAvailable);
+    fx->engine.SetAccessMode(AccessMode::Default);
+    assert(!fx->engine.RequestCleansePestilence(mp2Risk.worldRevision));
+    {
+        TogglePatch p{};
+        p.qol.emplace().insightMultiplier = 2.0f;
+        assert(!fx->engine.SetToggles(mp2Risk.worldRevision, p));
+    }
+    fx->quantum.put(0x90, 0);
+    fx->net.link(0, fx->view);
+    fx->tick();
+
+    // M2: ReadActiveOutbreakCount returns true with outCount==0 when ActivityAttachments sparse set count==0.
+    {
+        auto fxZero = std::make_unique<EngineFixture>();
+        constexpr int kActId = 13;
+        fxZero->verified.frame.put(kOffFrameSparseSetsLength, 14);
+        SparseSetRaw emptyAct{};
+        emptyAct.componentId = kActId;
+        emptyAct.componentStride = 0x70;
+        emptyAct.count = 0;
+        emptyAct.denseBlockArray = 0;
+        fxZero->verified.sets.put(kActId * kSparseSetStride, emptyAct);
+        fxZero->worker.compIds.activityAttachments = kActId;
+        bool ver = false, pred = false;
+        ActiveWorldContext w{};
+        assert(fxZero->worker.ResolveActiveWorld(w, ver, pred));
+        int32_t activeCount = 99;
+        assert(fxZero->worker.ReadActiveOutbreakCount(w, activeCount));
+        assert(activeCount == 0);
+    }
+
+    // C4: ApplyGatherDropMultiplier two-phase validation & mid-loop write-failure rollback + fail-closed/dedup checks.
+    {
+        auto fxG = std::make_unique<EngineFixture>();
+        auto soloW = fxG->tick();
+        (void)soloW;
+        ActiveWorldContext w{};
+        bool ver = false, pred = false;
+        assert(fxG->worker.ResolveActiveWorld(w, ver, pred));
+
+        struct IntPair { int32_t minVal; int32_t maxVal; };
+        IntPair t0{1, 2}, t1{2, 4}, t2{3, 5};
+        // 1) Pass 1 validation rejects mid-loop mismatch BEFORE mutating t0 or t1!
+        fxG->worker.gatherLootTargets = {
+            {reinterpret_cast<uintptr_t>(&t0), 1, 2, 1, 2},
+            {reinterpret_cast<uintptr_t>(&t1), 2, 4, 2, 4},
+            {reinterpret_cast<uintptr_t>(&t2), 3, 5, 3, 5},
+        };
+        fxG->worker.gatherLootTargetsResolved = true;
+        fxG->worker.gatherLootAppliedMult = 1;
+        t2.minVal = 9; // corrupted/reloaded target #2
+        fxG->worker.qolGatherDropMult.store(3);
+        fxG->worker.ApplyGatherDropMultiplier(w, true);
+        assert(t0.minVal == 1 && t0.maxVal == 2); // t0 MUST remain untouched!
+        assert(t1.minVal == 2 && t1.maxVal == 4); // t1 MUST remain untouched!
+        assert(!fxG->worker.gatherLootTargetsResolved && fxG->worker.gatherLootTargets.empty());
+        assert(fxG->worker.gatherLootAppliedMult == 1);
+
+        // 2) Pass 2 rollback when WriteProcessMemory fails mid-loop (target #2 on PAGE_READONLY page)!
+        auto* roPage = static_cast<IntPair*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        assert(roPage != nullptr);
+        roPage[0] = {3, 5};
+        DWORD oldProt = 0;
+        assert(VirtualProtect(roPage, 4096, PAGE_READONLY, &oldProt));
+        t0 = {1, 2};
+        t1 = {2, 4};
+        fxG->worker.gatherLootTargets = {
+            {reinterpret_cast<uintptr_t>(&t0), 1, 2, 1, 2},
+            {reinterpret_cast<uintptr_t>(&t1), 2, 4, 2, 4},
+            {reinterpret_cast<uintptr_t>(&roPage[0]), 3, 5, 3, 5},
+        };
+        fxG->worker.gatherLootTargetsResolved = true;
+        fxG->worker.gatherLootAppliedMult = 1;
+        fxG->worker.qolGatherDropMult.store(4);
+        fxG->worker.ApplyGatherDropMultiplier(w, true);
+        assert(t0.minVal == 1 && t0.maxVal == 2); // rolled back!
+        assert(t1.minVal == 2 && t1.maxVal == 4); // rolled back!
+        assert(!fxG->worker.gatherLootTargetsResolved && fxG->worker.gatherLootTargets.empty());
+        assert(fxG->worker.gatherLootAppliedMult == 1);
+        VirtualFree(roPage, 0, MEM_RELEASE);
+    }
+
+    // Restore recognized co-op transport before ReadOnly block
+    fx->net.link(0, fx->view);
+
+    // ReadOnly blocks EVERYTHING and resets all multipliers to 1x
+    fx->engine.SetAccessMode(AccessMode::ReadOnly);
+    auto ro = fx->tick();
+    assert(!ro.writeAllowed && !ro.realmWriteAllowed);
+    assert(fx->worker.qolGatherDropMult.load() == 1);
+    assert(std::fabs(fx->worker.qolExpMult.load() - 1.0f) < 0.001f);
+    assert(std::fabs(fx->worker.qolInsightMult.load() - 1.0f) < 0.001f);
+    assert(!fx->engine.RequestCleansePestilence(ro.worldRevision));
+    {
+        TogglePatch p{};
+        p.qol.emplace().expMultiplier = 2.0f;
+        assert(!fx->engine.SetToggles(ro.worldRevision, p));
+    }
+
+    // 2) Demo mode end-to-end check for CleansePestilence & all new multipliers
+    TrainerEngine demo;
+    demo.SetDemoMode(true);
+    demo.impl_->running = true;
+    demo.impl_->TickDemoOnce();
+    const auto d0 = demo.GetSnapshot();
+    assert(d0.pestilence.outbreakActive && d0.pestilence.activeOutbreakCount == 1 && d0.pestilence.cleanseAvailable);
+    assert(d0.qol.gatherDropAvailable && d0.qol.gatherDropMultiplier == 1);
+    assert(d0.qol.expMultiplierAvailable && std::fabs(d0.qol.expMultiplier - 1.0f) < 0.001f);
+    assert(d0.qol.insightMultiplierAvailable && std::fabs(d0.qol.insightMultiplier - 1.0f) < 0.001f);
+
+    assert(demo.RequestCleansePestilence(d0.worldRevision));
+    {
+        TogglePatch p{};
+        auto& q = p.qol.emplace();
+        q.gatherDropMultiplier = 3;
+        q.expMultiplier = 4.0f;
+        q.insightMultiplier = 5.0f;
+        assert(demo.SetToggles(d0.worldRevision, p));
+    }
+    demo.impl_->TickDemoOnce();
+    const auto d1 = demo.GetSnapshot();
+    assert(!d1.pestilence.outbreakActive && d1.pestilence.activeOutbreakCount == 0);
+    assert(d1.qol.gatherDropMultiplier == 3);
+    assert(std::fabs(d1.qol.expMultiplier - 4.0f) < 0.001f);
+    assert(std::fabs(d1.qol.insightMultiplier - 5.0f) < 0.001f);
+    demo.Stop();
+    std::puts("PASS CleansePestilence, gatherDropMultiplier, expMultiplier & insightMultiplier Risk-Lock and demo");
+}
+
 int main() {
     CheckCoopTrace();
     CheckSimBridgeRestockAndLoadoutStub();
     CheckLoadoutStoreMatchingAndDemo();
+    CheckNewFeaturesRiskLockAndDemo();
     std::make_unique<nrfw::EngineFixture>()->resolveTransientRetry();
     std::make_unique<nrfw::EngineFixture>()->potentialAffixCapAndSockets();
     std::make_unique<nrfw::EngineFixture>()->coreUnlockAndParry();

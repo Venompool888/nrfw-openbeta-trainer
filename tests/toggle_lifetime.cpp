@@ -4,8 +4,10 @@
 // The parent acts as the game. A disposable child runs the actual toggle writer
 // against this fixture only. No game installation, process search or UI input.
 #include "../src/memory_engine.cpp"
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 namespace {
 using namespace nrfw;
@@ -1372,6 +1374,820 @@ void RebuildSameVersionBridgeReplacement() {
     CHECK(t.game.slot == &OriginalUpdate);
     std::puts("PASS: same-version modified stub triggers drain-and-replace");
 }
+
+void SimBridgeV12BoundsAndHelpers() {
+    const auto stub = BuildSimBridgeStub();
+    const auto stubWithRec = BuildSimBridgeStub(UpgradeRecovery{1, 1, 1});
+    const size_t multAsmSize = static_cast<size_t>(NrfwMultiplierUpdateEnd - NrfwMultiplierUpdate);
+    std::printf("INFO: SimBridge v%u stub=%zu (withUpgradeRecovery=%zu) / %zu bytes, mailbox=%zu / %zu bytes, NrfwMultiplierUpdate=%zu bytes\n",
+                kSimBridgeVersion, stub.size(), stubWithRec.size(), kSimBridgeCodeSz,
+                sizeof(SimBridgeMailbox), kSimBridgeDataSz, multAsmSize);
+    CHECK(!stub.empty() && stub.size() <= kSimBridgeCodeSz);
+    CHECK(!stubWithRec.empty() && stubWithRec.size() <= kSimBridgeCodeSz);
+    CHECK(stubWithRec.size() > stub.size());
+    CHECK(sizeof(SimBridgeMailbox) <= kSimBridgeDataSz);
+    CHECK(multAsmSize > 0 && multAsmSize < 1024);
+
+    // 1) PackedStatValue round-trip & scaling with non-zero gear bonus across 1x..10x
+    const uint32_t base100 = 100u << 16; // base=100.0 (exp=0, mant=6553600 < 2^26)
+    const uint16_t pctPlus25 = PackStatOffsetField16(16384LL);  // +0.25 -> 1.25x
+    const uint16_t comp120   = PackStatOffsetField16(13107LL);  // +0.20 -> ~1.20x
+    const uint64_t vanillaZero = static_cast<uint64_t>(base100);
+    const uint64_t vanillaGear = static_cast<uint64_t>(base100) |
+        (static_cast<uint64_t>(pctPlus25) << 32) | (static_cast<uint64_t>(comp120) << 48);
+
+    const double baseDispZero = EvalPackedStatDisplay(vanillaZero);
+    const double baseDispGear = EvalPackedStatDisplay(vanillaGear);
+    CHECK(std::fabs(baseDispZero - 100.0) < 0.01);
+    CHECK(std::fabs(baseDispGear - 150.0) < 0.2);
+
+    for (double mult : {1.0, 1.5, 2.0, 3.0, 5.0, 10.0}) {
+        const int64_t multFp = static_cast<int64_t>(std::llround(mult * 65536.0));
+        const uint64_t sZero = ScalePackedStatCompounding(vanillaZero, multFp);
+        CHECK((sZero & 0x0000FFFFFFFFFFFFULL) == (vanillaZero & 0x0000FFFFFFFFFFFFULL));
+        const double dZero = EvalPackedStatDisplay(sZero);
+        CHECK(std::fabs(dZero - baseDispZero * mult) < 0.001);
+
+        const uint64_t sGear = ScalePackedStatCompounding(vanillaGear, multFp);
+        CHECK((sGear & 0x0000FFFFFFFFFFFFULL) == (vanillaGear & 0x0000FFFFFFFFFFFFULL));
+        const double dGear = EvalPackedStatDisplay(sGear);
+        CHECK(std::fabs(dGear - baseDispGear * mult) / (baseDispGear * mult) < 0.005);
+    }
+    // Verify negative delta & round-half-to-even carry promotion & clamping
+    CHECK(UnpackStatOffsetField16(PackStatOffsetField16(-32768LL)) == -32768LL);
+    CHECK(UnpackStatOffsetField16(PackStatOffsetField16(4095LL)) == 4096LL);
+    CHECK(UnpackStatOffsetField16(PackStatOffsetField16(kPackedStatOffsetMaxDeltaFp * 2)) == kPackedStatOffsetMaxDeltaFp);
+
+    // 2) Cerim Core Unlock-All strict filter rules (all 4 buckets verified from beta-all.jsonl)
+    CHECK(IsEligibleCerimCoreForUnlockAll({false, 1, 0, false}));                     // 39 public shop cores
+    CHECK(IsEligibleCerimCoreForUnlockAll({false, 0, 3072257246603617928LL, false})); // 6 visible boss ichor cores
+    CHECK(IsEligibleCerimCoreForUnlockAll({true,  0, 1342584519787673437LL, false})); // 3 hidden boss ichor cores (cost=0)
+    CHECK(!IsEligibleCerimCoreForUnlockAll({true,  1, 0, false}));                    // 15 unreleased hidden cores (cost=20!)
+    CHECK(!IsEligibleCerimCoreForUnlockAll({true,  2, 0, false}));
+    CHECK(!IsEligibleCerimCoreForUnlockAll({true,  0, 0, true}));                     // 19 ExtraConditions faction/chest cores
+    CHECK(!IsEligibleCerimCoreForUnlockAll({false, 1, 0, true}));                     // ExtraConditions always rejected
+    CHECK(!IsEligibleCerimCoreForUnlockAll({false, 0, 3072257246603617928LL, true}));
+    CHECK(!IsEligibleCerimCoreForUnlockAll({false, 0, 0, false}));                    // Zero-cost non-ichor rejected
+
+    // 3) Gather Drop catalog & LootItemFilter stackability rules
+    CHECK(kResourceLootSourceCount == 48u);
+    CHECK(!IsStackableGatherLootFilter(1));   // Weapon
+    CHECK(!IsStackableGatherLootFilter(25));  // Helm
+    CHECK(!IsStackableGatherLootFilter(27));  // Gloves
+    CHECK(!IsStackableGatherLootFilter(62));  // Tool
+    CHECK(!IsStackableGatherLootFilter(68));  // Ring
+    CHECK(!IsStackableGatherLootFilter(82));  // CraftingRecipe
+    CHECK(IsStackableGatherLootFilter(29));   // Potion
+    CHECK(IsStackableGatherLootFilter(32));   // Resources
+    CHECK(IsStackableGatherLootFilter(35));   // Seeds
+    CHECK(IsStackableGatherLootFilter(59));   // Rock
+    CHECK(IsStackableGatherLootFilter(71));   // Root
+    CHECK(IsStackableGatherLootFilter(103));  // Ember
+    CHECK(IsStackableGatherLootFilter(120));  // AmethystGem
+    CHECK(IsStackableGatherLootFilter(140));  // TopazGem
+    CHECK(IsStackableGatherLootFilter(141));  // Coal
+    std::puts("PASS: SimBridge v12 bounds, PackedStatValue math, Cerim Core filter, and gather loot rules");
+}
+
+void MultipliersLifecycle() {
+    Fixture game;
+    constexpr int kStatsId = 42;
+    auto initStats = [&](Frame& f) {
+        f.masks[4 + kStatsId / 64] |= 1ULL << (kStatsId % 64);
+        auto& ss = f.sets[kStatsId];
+        auto& blk = f.blocks[7];
+        ss.componentId = kStatsId;
+        ss.componentStride = sizeof(blk.bytes);
+        ss.denseBlockCapacity = 1;
+        ss.denseBlockOffset = 8;
+        ss.denseBlockSize = ss.denseBlockOffset + ss.componentStride;
+        ss.lookupPtr = uintptr_t(blk.lookup);
+        ss.denseBlockArray = uintptr_t(&blk.ptr);
+        ss.denseBlockArrayCount = 1;
+        ss.count = 1;
+        ss.trackChanges = 1;
+        ss.denseBlockChanged = uintptr_t(&blk.dirty);
+    };
+    initStats(game.verified);
+    initStats(game.predicted);
+
+    // Seed vanilla HeroComponent.ExpMultiplier = 1.0x and StatsComponent._Stats_[0x81] with gear bonus (+25% pct, 1.2x comp)
+    const int64_t vanillaExp = kFpOne;
+    const uint64_t vanillaInsight = (100ULL << 16) |
+        (static_cast<uint64_t>(PackStatOffsetField16(16384LL)) << 32) |
+        (static_cast<uint64_t>(PackStatOffsetField16(13107LL)) << 48);
+    auto seedVanilla = [&](Frame& f, int64_t expVal, uint64_t insVal) {
+        std::memcpy(f.blocks[9].bytes + kOffHeroExpMultiplier, &expVal, sizeof(expVal));
+        std::memcpy(f.blocks[7].bytes + kOffStatsIncomingClassInsight, &insVal, sizeof(insVal));
+        f.blocks[7].bytes[kOffStatsUpdateRequested] = 0;
+        f.blocks[7].dirty = f.blocks[9].dirty = 0;
+    };
+    seedVanilla(game.verified, vanillaExp, vanillaInsight);
+    seedVanilla(game.predicted, vanillaExp, vanillaInsight);
+
+    TrainerEngine::Impl engine;
+    HANDLE self = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+        PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId());
+    CHECK(self != nullptr);
+    auto world = Setup(engine, self, &game);
+    engine.compIds.stats = kStatsId;
+    engine.compIds.hero = ids[9];
+
+    // 1) Enable exp=2.5x, insight=5.0x -> exact write on both frames, bit-exact match to C++ helper.
+    CHECK(engine.PublishMultipliers(world, 2.5f, 5.0f));
+    game.tick();
+    auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(game.slot) + kSimBridgePageSz);
+    CHECK(mb.multipliers.requested == (kMultExp | kMultInsight));
+    CHECK(mb.multipliers.owned[0] == (kMultExp | kMultInsight));
+    CHECK(mb.multipliers.owned[1] == (kMultExp | kMultInsight));
+    const int64_t exp25 = static_cast<int64_t>(std::llround(2.5 * 65536.0));
+    const uint64_t ins50 = ScalePackedStatCompounding(vanillaInsight, 5LL * kFpOne);
+    for (const auto* f : {&game.verified, &game.predicted}) {
+        int64_t gotExp = 0;
+        uint64_t gotIns = 0;
+        std::memcpy(&gotExp, f->blocks[9].bytes + kOffHeroExpMultiplier, 8);
+        std::memcpy(&gotIns, f->blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+        CHECK(gotExp == exp25 && gotIns == ins50);
+        CHECK(f->blocks[9].dirty == 1 && f->blocks[7].dirty == 1);
+    }
+
+    // 2) 100 consecutive ticks -> ZERO compounding and ZERO spurious dirty marks.
+    game.verified.blocks[7].dirty = game.verified.blocks[9].dirty = 0;
+    game.predicted.blocks[7].dirty = game.predicted.blocks[9].dirty = 0;
+    for (int t = 0; t < 100; ++t) {
+        game.tick();
+    }
+    for (const auto* f : {&game.verified, &game.predicted}) {
+        int64_t gotExp = 0;
+        uint64_t gotIns = 0;
+        std::memcpy(&gotExp, f->blocks[9].bytes + kOffHeroExpMultiplier, 8);
+        std::memcpy(&gotIns, f->blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+        CHECK(gotExp == exp25 && gotIns == ins50);
+        CHECK(f->blocks[9].dirty == 0 && f->blocks[7].dirty == 0);
+    }
+
+    // 3) Live slider changes (2.5x -> 10.0x, 5.0x -> 10.0x -> 1.5x) rescale vanilla without compounding.
+    CHECK(engine.PublishMultipliers(world, 10.0f, 10.0f));
+    game.tick();
+    const uint64_t ins100 = ScalePackedStatCompounding(vanillaInsight, 10LL * kFpOne);
+    for (const auto* f : {&game.verified, &game.predicted}) {
+        int64_t gotExp = 0;
+        uint64_t gotIns = 0;
+        std::memcpy(&gotExp, f->blocks[9].bytes + kOffHeroExpMultiplier, 8);
+        std::memcpy(&gotIns, f->blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+        CHECK(gotExp == 10LL * kFpOne && gotIns == ins100);
+    }
+    CHECK(engine.PublishMultipliers(world, 3.0f, 1.5f));
+    game.tick();
+    const uint64_t ins15 = ScalePackedStatCompounding(vanillaInsight, static_cast<int64_t>(std::llround(1.5 * 65536.0)));
+    for (const auto* f : {&game.verified, &game.predicted}) {
+        int64_t gotExp = 0;
+        uint64_t gotIns = 0;
+        std::memcpy(&gotExp, f->blocks[9].bytes + kOffHeroExpMultiplier, 8);
+        std::memcpy(&gotIns, f->blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+        CHECK(gotExp == 3LL * kFpOne && gotIns == ins15);
+    }
+
+    // 4) Simulate StatsSystem recalc (new gear +50% pct, 1.1x comp) & DoubleExpEvent (2.0x vanilla):
+    //    stub detects fresh vanilla values and re-applies without compounding.
+    const int64_t doubleEventExp = 2LL * kFpOne;
+    const uint64_t recalcInsight = (100ULL << 16) |
+        (static_cast<uint64_t>(PackStatOffsetField16(32768LL)) << 32) | // +50%
+        (static_cast<uint64_t>(PackStatOffsetField16(6554LL)) << 48);   // +10%
+    seedVanilla(game.verified, doubleEventExp, recalcInsight);
+    seedVanilla(game.predicted, doubleEventExp, recalcInsight);
+    game.tick();
+    const uint64_t expectedRecalcIns = ScalePackedStatCompounding(recalcInsight, static_cast<int64_t>(std::llround(1.5 * 65536.0)));
+    for (const auto* f : {&game.verified, &game.predicted}) {
+        int64_t gotExp = 0;
+        uint64_t gotIns = 0;
+        std::memcpy(&gotExp, f->blocks[9].bytes + kOffHeroExpMultiplier, 8);
+        std::memcpy(&gotIns, f->blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+        CHECK(gotExp == 6LL * kFpOne && gotIns == expectedRecalcIns);
+    }
+
+    // 5) Toggle off (1.0x): clears owned, restores vanilla ExpMultiplier & Insight, sets m_updateRequested = 1.
+    game.verified.blocks[7].dirty = game.verified.blocks[9].dirty = 0;
+    game.predicted.blocks[7].dirty = game.predicted.blocks[9].dirty = 0;
+    CHECK(engine.PublishMultipliers(world, 1.0f, 1.0f));
+    game.tick();
+    CHECK(mb.multipliers.requested == 0u && mb.multipliers.owned[0] == 0 && mb.multipliers.owned[1] == 0);
+    for (const auto* f : {&game.verified, &game.predicted}) {
+        int64_t gotExp = 0;
+        uint64_t gotIns = 0;
+        std::memcpy(&gotExp, f->blocks[9].bytes + kOffHeroExpMultiplier, 8);
+        std::memcpy(&gotIns, f->blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+        CHECK(gotExp == doubleEventExp && gotIns == recalcInsight);
+        CHECK(f->blocks[7].bytes[kOffStatsUpdateRequested] == 1);
+        CHECK(f->blocks[9].dirty == 1 && f->blocks[7].dirty == 1);
+    }
+
+    // 5b) C2 Regression: Verified -> Predicted component memcpy MUST NOT compound 2x->4x or 2x->5x->25x!
+    {
+        seedVanilla(game.verified, vanillaExp, vanillaInsight);
+        seedVanilla(game.predicted, vanillaExp, vanillaInsight);
+        // Enable 2x on Verified only -> memcpy Verified component blocks into Predicted -> run Predicted.
+        CHECK(engine.PublishMultipliers(world, 2.0f, 2.0f));
+        game.slot(&game, game.verified.data, nullptr);
+        CHECK(mb.multipliers.owned[0] == (kMultExp | kMultInsight) && mb.multipliers.owned[1] == 0);
+        const int64_t exp2 = 2LL * kFpOne;
+        const uint64_t ins2 = ScalePackedStatCompounding(vanillaInsight, 2LL * kFpOne);
+        {
+            int64_t vExp = 0; uint64_t vIns = 0;
+            std::memcpy(&vExp, game.verified.blocks[9].bytes + kOffHeroExpMultiplier, 8);
+            std::memcpy(&vIns, game.verified.blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+            CHECK(vExp == exp2 && vIns == ins2);
+        }
+        // Quantum Verified -> Predicted sync copies HeroComponent and StatsComponent blocks.
+        std::memcpy(game.predicted.blocks[9].bytes, game.verified.blocks[9].bytes, sizeof(game.verified.blocks[9].bytes));
+        std::memcpy(game.predicted.blocks[7].bytes, game.verified.blocks[7].bytes, sizeof(game.verified.blocks[7].bytes));
+        game.predicted.blocks[9].dirty = game.predicted.blocks[7].dirty = 0;
+        game.slot(&game, game.predicted.data, nullptr);
+        {
+            int64_t pExp = 0; uint64_t pIns = 0;
+            std::memcpy(&pExp, game.predicted.blocks[9].bytes + kOffHeroExpMultiplier, 8);
+            std::memcpy(&pIns, game.predicted.blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+            CHECK(pExp == exp2 && pIns == ins2); // Must stay 2x, NOT 4x!
+            CHECK(mb.multipliers.binding.savedVanillaExp[1] == vanillaExp);
+            CHECK(mb.multipliers.binding.savedVanillaInsight[1] == vanillaInsight);
+            CHECK(mb.multipliers.owned[1] == (kMultExp | kMultInsight));
+            CHECK(game.predicted.blocks[9].dirty == 0 && game.predicted.blocks[7].dirty == 0);
+        }
+
+        // Live rescale 2x -> 5x on Verified -> memcpy Verified to Predicted -> run Predicted (must stay 5x, NOT 25x!).
+        CHECK(engine.PublishMultipliers(world, 5.0f, 5.0f));
+        game.slot(&game, game.verified.data, nullptr);
+        const int64_t exp5 = 5LL * kFpOne;
+        const uint64_t ins5 = ScalePackedStatCompounding(vanillaInsight, 5LL * kFpOne);
+        std::memcpy(game.predicted.blocks[9].bytes, game.verified.blocks[9].bytes, sizeof(game.verified.blocks[9].bytes));
+        std::memcpy(game.predicted.blocks[7].bytes, game.verified.blocks[7].bytes, sizeof(game.verified.blocks[7].bytes));
+        game.predicted.blocks[9].dirty = game.predicted.blocks[7].dirty = 0;
+        game.slot(&game, game.predicted.data, nullptr);
+        {
+            int64_t pExp = 0; uint64_t pIns = 0;
+            std::memcpy(&pExp, game.predicted.blocks[9].bytes + kOffHeroExpMultiplier, 8);
+            std::memcpy(&pIns, game.predicted.blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+            CHECK(pExp == exp5 && pIns == ins5); // Must stay 5x, NOT 25x!
+            CHECK(mb.multipliers.binding.savedVanillaExp[1] == vanillaExp);
+            CHECK(mb.multipliers.binding.savedVanillaInsight[1] == vanillaInsight);
+            CHECK(game.predicted.blocks[9].dirty == 0 && game.predicted.blocks[7].dirty == 0);
+        }
+
+        // Rescale target to 3x BEFORE Verified runs, right after Predicted got Verified's 5x copy (resetting Pred owned=0):
+        // Predicted must adopt savedVanilla[0] (1x) and rescale cleanly to 3x (NOT 15x!).
+        mb.multipliers.owned[1] = 0;
+        CHECK(engine.PublishMultipliers(world, 3.0f, 3.0f));
+        const int64_t exp3 = 3LL * kFpOne;
+        const uint64_t ins3 = ScalePackedStatCompounding(vanillaInsight, 3LL * kFpOne);
+        game.slot(&game, game.predicted.data, nullptr);
+        {
+            int64_t pExp = 0; uint64_t pIns = 0;
+            std::memcpy(&pExp, game.predicted.blocks[9].bytes + kOffHeroExpMultiplier, 8);
+            std::memcpy(&pIns, game.predicted.blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+            CHECK(pExp == exp3 && pIns == ins3);
+            CHECK(mb.multipliers.binding.savedVanillaExp[1] == vanillaExp);
+            CHECK(mb.multipliers.binding.savedVanillaInsight[1] == vanillaInsight);
+            CHECK(game.predicted.blocks[9].dirty == 1 && game.predicted.blocks[7].dirty == 1);
+        }
+        game.slot(&game, game.verified.data, nullptr);
+
+        // M4 Regression: transient .LqResolveComp failure on release MUST retain owned and retry on next tick!
+        CHECK(engine.PublishMultipliers(world, 1.0f, 1.0f));
+        game.verified.sets[ids[9]].count = 0;
+        game.verified.sets[kStatsId].count = 0;
+        game.verified.blocks[7].bytes[kOffStatsUpdateRequested] = 0;
+        game.slot(&game, game.verified.data, nullptr);
+        CHECK(mb.multipliers.owned[0] == (kMultExp | kMultInsight));
+        {
+            int64_t vExp = 0; uint64_t vIns = 0;
+            std::memcpy(&vExp, game.verified.blocks[9].bytes + kOffHeroExpMultiplier, 8);
+            std::memcpy(&vIns, game.verified.blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+            CHECK(vExp == exp3 && vIns == ins3);
+        }
+        game.verified.sets[ids[9]].count = 1;
+        game.verified.sets[kStatsId].count = 1;
+        game.tick();
+        CHECK(mb.multipliers.requested == 0u && mb.multipliers.owned[0] == 0 && mb.multipliers.owned[1] == 0);
+        for (const auto* f : {&game.verified, &game.predicted}) {
+            int64_t gotExp = 0; uint64_t gotIns = 0;
+            std::memcpy(&gotExp, f->blocks[9].bytes + kOffHeroExpMultiplier, 8);
+            std::memcpy(&gotIns, f->blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+            CHECK(gotExp == vanillaExp && gotIns == vanillaInsight);
+            CHECK(f->blocks[7].bytes[kOffStatsUpdateRequested] == 1);
+        }
+    }
+
+    // 6) Bounds guard (>4096 component table & undersized stride) + crash/window-loss self-heal restore.
+    seedVanilla(game.verified, vanillaExp, vanillaInsight);
+    seedVanilla(game.predicted, vanillaExp, vanillaInsight);
+    CHECK(engine.PublishMultipliers(world, 4.0f, 4.0f));
+    game.verified.field(0xD0, 4097);
+    game.tick();
+    {
+        int64_t untouchedExp = 0;
+        std::memcpy(&untouchedExp, game.verified.blocks[9].bytes + kOffHeroExpMultiplier, 8);
+        CHECK(untouchedExp == vanillaExp);
+    }
+    game.verified.field(0xD0, 176);
+    game.tick();
+    CHECK(mb.multipliers.owned[0] == (kMultExp | kMultInsight) && mb.multipliers.owned[1] == (kMultExp | kMultInsight));
+
+    game.verified.blocks[7].bytes[kOffStatsUpdateRequested] = 0;
+    game.predicted.blocks[7].bytes[kOffStatsUpdateRequested] = 0;
+    CHECK(DestroyWindow(HWND(engine.ownerWindow)));
+    engine.ownerWindow = 0;
+    game.tick();
+    CHECK(mb.multipliers.requested == 0u && mb.multipliers.owned[0] == 0 && mb.multipliers.owned[1] == 0);
+    for (const auto* f : {&game.verified, &game.predicted}) {
+        int64_t gotExp = 0;
+        uint64_t gotIns = 0;
+        std::memcpy(&gotExp, f->blocks[9].bytes + kOffHeroExpMultiplier, 8);
+        std::memcpy(&gotIns, f->blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+        CHECK(gotExp == vanillaExp && gotIns == vanillaInsight);
+        CHECK(f->blocks[7].bytes[kOffStatsUpdateRequested] == 1);
+    }
+
+    engine.UninstallSimBridge();
+    CHECK(game.slot == &OriginalUpdate);
+    std::puts("PASS: NrfwMultiplierUpdate 100-tick non-compounding, recalc, live rescale, self-heal & crash restore");
+}
+
+void CerimCoreFilterAndCleanseDispatch() {
+    struct MockBridgeState {
+        std::vector<int64_t> unlockedGuids;
+        int cleanseCalls = 0;
+        uintptr_t cleanseFrame = 0;
+        uintptr_t cleanseMi = 0;
+        alignas(8) uint8_t fakeCoresArr[0x20 + 3 * 0x20]{};
+    };
+    static MockBridgeState gMock{};
+    gMock = {};
+    // Build a fake AssetRef<ModifierData>[3] (max_length at +0x18, element stride 0x20, guid at +0x10 -> +0x30)
+    const int32_t arrLen = 3;
+    std::memcpy(gMock.fakeCoresArr + 0x18, &arrLen, 4);
+    const int64_t sampleGuids[3] = {108819785536767913LL, 254290341799829647LL, 15554496037088308LL};
+    for (int i = 0; i < 3; ++i) {
+        std::memcpy(gMock.fakeCoresArr + 0x20 + i * 0x20 + 0x10, &sampleGuids[i], 8);
+    }
+
+    auto fnGetCores = +[](uintptr_t /*frame*/, uintptr_t /*mi*/) -> uintptr_t {
+        return reinterpret_cast<uintptr_t>(gMock.fakeCoresArr);
+    };
+    auto fnFindAsset = +[](uintptr_t /*frame*/, int64_t guid, uintptr_t /*slot*/) -> uintptr_t {
+        return static_cast<uintptr_t>(guid ^ 0x1000LL);
+    };
+    auto fnTryUnlock = +[](uintptr_t /*frame*/, int64_t /*hero*/, int64_t guid, uintptr_t /*mi*/) -> uint8_t {
+        gMock.unlockedGuids.push_back(guid);
+        return 1u;
+    };
+    auto fnCleanse = +[](uintptr_t frame, uintptr_t mi) {
+        ++gMock.cleanseCalls;
+        gMock.cleanseFrame = frame;
+        gMock.cleanseMi = mi;
+    };
+    auto fnOrig = +[](void*, void*, void*) {};
+
+    const auto stub = BuildSimBridgeStub();
+    CHECK(!stub.empty() && stub.size() <= kSimBridgeCodeSz);
+    auto* page = static_cast<uint8_t*>(VirtualAlloc(
+        nullptr, kSimBridgeAllocSz, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    CHECK(page != nullptr);
+    std::memset(page, 0xCC, kSimBridgeCodeSz);
+    std::memcpy(page, stub.data(), stub.size());
+    std::memset(page + kSimBridgePageSz, 0, kSimBridgeDataSz);
+
+    auto& mb = *reinterpret_cast<SimBridgeMailbox*>(page + kSimBridgePageSz);
+    mb.magic = kSimBridgeMagic;
+    mb.stubVersion = kSimBridgeVersion;
+    mb.layoutTag = kSimBridgeLayout;
+    mb.origUpdate = reinterpret_cast<uintptr_t>(fnOrig);
+    mb.fnFindAsset = reinterpret_cast<uintptr_t>(fnFindAsset);
+    mb.findAssetSlot = 0x55AAULL;
+    mb.fnGetAttributeCores = reinterpret_cast<uintptr_t>(fnGetCores);
+    mb.fnTryUnlockCoreFromIchor = reinterpret_cast<uintptr_t>(fnTryUnlock);
+    mb.fnCleanseWorld = reinterpret_cast<uintptr_t>(fnCleanse);
+    mb.miCleanseWorld = 0xCAFEBABE12345678ULL;
+
+    alignas(8) uint8_t fakeFrame[0x400]{};
+    EntityRef info[4]{};
+    const EntityRef validHero{1, INT32_MIN + 5};
+    info[2] = validHero;
+    fakeFrame[kOffFrameVerified] = 1;
+    const int32_t cap = 2;
+    const uintptr_t pInfo = reinterpret_cast<uintptr_t>(info);
+    std::memcpy(fakeFrame + 0x94, &cap, sizeof(cap));
+    std::memcpy(fakeFrame + 0xA0, &pInfo, sizeof(pInfo));
+
+    using HookFn = void (*)(void*, void*, void*);
+    auto hook = reinterpret_cast<HookFn>(page);
+
+    // 1) Mode 1: Enumerate + FindAsset page
+    std::memcpy(&mb.heroEntity, &validHero, sizeof(validHero));
+    mb.op = kSimOpUnlockAllCores;
+    mb.recipeFlags = 1u;
+    mb.count = 0;
+    mb.pendingSeq = 1;
+    hook(nullptr, fakeFrame, nullptr);
+    CHECK(mb.handledSeq == 1 && mb.resultCode == kSimResOk);
+    CHECK(mb.recipeProcessedCount == 3u && mb.recipeLearnedCount == 3u);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(mb.recipeGuids[i * 2 + 0] == sampleGuids[i]);
+        CHECK(mb.recipeGuids[i * 2 + 1] == (sampleGuids[i] ^ 0x1000LL));
+    }
+
+    // 2) Mode 0: Filtered unlock batch passes ONLY the 2 eligible GUIDs (skips hidden core #2)
+    mb.recipeFlags = 0u;
+    mb.count = 2;
+    mb.recipeGuids[0] = sampleGuids[0];
+    mb.recipeGuids[1] = sampleGuids[1];
+    mb.recipeGuids[2] = sampleGuids[2]; // beyond count -> must NOT be called
+    mb.pendingSeq = 2;
+    hook(nullptr, fakeFrame, nullptr);
+    CHECK(mb.handledSeq == 2 && mb.resultCode == kSimResOk);
+    CHECK(mb.recipeProcessedCount == 2u && mb.recipeLearnedCount == 2u);
+    CHECK(gMock.unlockedGuids.size() == 2u &&
+          gMock.unlockedGuids[0] == sampleGuids[0] &&
+          gMock.unlockedGuids[1] == sampleGuids[1]);
+
+    // 3) kSimOpCleanseWorld (11): invokes RunnableAreaAPI::CleanseWorld(VerifiedFrame*, mi)
+    mb.op = kSimOpCleanseWorld;
+    mb.pendingSeq = 3;
+    hook(nullptr, fakeFrame, nullptr);
+    CHECK(mb.handledSeq == 3 && mb.resultCode == kSimResOk);
+    CHECK(gMock.cleanseCalls == 1 &&
+          gMock.cleanseFrame == reinterpret_cast<uintptr_t>(fakeFrame) &&
+          gMock.cleanseMi == 0xCAFEBABE12345678ULL);
+
+    // 4) Invalid heroEntity rejects kSimOpCleanseWorld safely
+    mb.heroEntity = 0;
+    mb.pendingSeq = 4;
+    hook(nullptr, fakeFrame, nullptr);
+    CHECK(mb.handledSeq == 4 && mb.resultCode == kSimResInvalidEnt && gMock.cleanseCalls == 1);
+
+    VirtualFree(page, 0, MEM_RELEASE);
+    std::puts("PASS: SimBridge v12 filtered Cerim Core enum/unlock and CleanseWorld dispatch");
+}
+
+void InvokeSimBridgeCoreAndCleanse() {
+    struct MockBridgeState {
+        std::vector<int64_t> unlockedGuids;
+        int cleanseCalls = 0;
+        uintptr_t cleanseFrame = 0;
+        uintptr_t cleanseMi = 0;
+        alignas(8) uint8_t fakeCoresArr[0x20 + 3 * 0x20]{};
+    };
+    static MockBridgeState gMock{};
+    gMock = {};
+    const int32_t arrLen = 3;
+    std::memcpy(gMock.fakeCoresArr + 0x18, &arrLen, 4);
+    const int64_t sampleGuids[3] = {108819785536767913LL, 254290341799829647LL, 15554496037088308LL};
+    for (int i = 0; i < 3; ++i) {
+        std::memcpy(gMock.fakeCoresArr + 0x20 + i * 0x20 + 0x10, &sampleGuids[i], 8);
+    }
+
+    auto fnGetCores = +[](uintptr_t /*frame*/, uintptr_t /*mi*/) -> uintptr_t {
+        return reinterpret_cast<uintptr_t>(gMock.fakeCoresArr);
+    };
+    auto fnFindAsset = +[](uintptr_t /*frame*/, int64_t guid, uintptr_t /*slot*/) -> uintptr_t {
+        return static_cast<uintptr_t>(guid ^ 0x2000LL);
+    };
+    auto fnTryUnlock = +[](uintptr_t /*frame*/, int64_t /*hero*/, int64_t guid, uintptr_t /*mi*/) -> uint8_t {
+        gMock.unlockedGuids.push_back(guid);
+        return 1u;
+    };
+    auto fnCleanse = +[](uintptr_t frame, uintptr_t mi) {
+        ++gMock.cleanseCalls;
+        gMock.cleanseFrame = frame;
+        gMock.cleanseMi = mi;
+    };
+
+    LocalTest t;
+    t.engine.running = true;
+    t.engine.stopRequested = false;
+    t.engine.lockHp = t.engine.lockStamina = t.engine.infiniteFocus = false;
+    t.engine.invincible = t.engine.invisible = t.engine.infiniteDurability = false;
+    t.engine.RestoreAllToggledFlags();
+    t.game.tick();
+
+    // Hook Fixture's lookupSlot so RefreshAssetLookupTarget() resolves our fnFindAsset.
+    t.game.lookup = reinterpret_cast<uintptr_t>(fnFindAsset);
+    t.engine.simTargets.fnGetAttributeCores = reinterpret_cast<uintptr_t>(fnGetCores);
+    t.engine.simTargets.miGetAttributeCores = 0x1111ULL;
+    t.engine.simTargets.fnTryUnlockCoreFromIchor = reinterpret_cast<uintptr_t>(fnTryUnlock);
+    t.engine.simTargets.miTryUnlockCoreFromIchor = 0x2222ULL;
+    t.engine.simTargets.fnCleanseWorld = reinterpret_cast<uintptr_t>(fnCleanse);
+    t.engine.simTargets.miCleanseWorld = 0xCAFEBABE12345678ULL;
+
+    // Seed remote mailbox with stale recipeFlags = 1, leftover garbage in recipeGuids[], and zero fnCleanseWorld.
+    auto& mb = t.mailbox();
+    mb.recipeFlags = 1u;
+    for (size_t i = 0; i < 8; ++i) {
+        mb.recipeGuids[i] = static_cast<int64_t>(0x0BADF00D00000001ULL + i);
+    }
+    mb.fnCleanseWorld = 0;
+    mb.miCleanseWorld = 0;
+
+    std::atomic<bool> stopTicker{false};
+    std::thread ticker([&] {
+        while (!stopTicker.load(std::memory_order_acquire)) {
+            t.game.slot(&t.game, t.game.verified.data, nullptr);
+            Sleep(2);
+        }
+    });
+
+    // 1) C1: Mode 1 enumeration through real InvokeSimBridge
+    {
+        SimBridgeMailbox req{}, out{};
+        req.op = kSimOpUnlockAllCores;
+        req.recipeFlags = 1u;
+        req.count = 0;
+        std::memcpy(&req.heroEntity, &t.world.hero, sizeof(t.world.hero));
+        CHECK(t.engine.InvokeSimBridge(req, out, 3000) == SimInvokeStatus::Completed);
+        CHECK(out.resultCode == kSimResOk);
+        CHECK(out.recipeProcessedCount == 3u && out.recipeLearnedCount == 3u);
+        for (int i = 0; i < 3; ++i) {
+            CHECK(out.recipeGuids[i * 2 + 0] == sampleGuids[i]);
+            CHECK(out.recipeGuids[i * 2 + 1] == (sampleGuids[i] ^ 0x2000LL));
+        }
+    }
+
+    // 1b) NIT 1: Mode 1 bounds guard with startIdx = INT32_MAX must NOT overflow into negative indexing
+    {
+        SimBridgeMailbox req{}, out{};
+        req.op = kSimOpUnlockAllCores;
+        req.recipeFlags = 1u;
+        req.count = INT32_MAX;
+        std::memcpy(&req.heroEntity, &t.world.hero, sizeof(t.world.hero));
+        CHECK(t.engine.InvokeSimBridge(req, out, 3000) == SimInvokeStatus::Completed);
+        CHECK(out.resultCode == kSimResOk);
+        CHECK(out.recipeProcessedCount == 3u && out.recipeLearnedCount == 0u);
+    }
+
+    // 2) C1: Mode 0 filtered unlock through InvokeSimBridge while remote still has stale recipeFlags=1 and garbage/Mode1 pairs in recipeGuids[]
+    {
+        SimBridgeMailbox req{}, out{};
+        req.op = kSimOpUnlockAllCores;
+        req.recipeFlags = 0u;
+        req.count = 2;
+        req.recipeGuids[0] = sampleGuids[0];
+        req.recipeGuids[1] = sampleGuids[2];
+        std::memcpy(&req.heroEntity, &t.world.hero, sizeof(t.world.hero));
+        CHECK(t.engine.InvokeSimBridge(req, out, 3000) == SimInvokeStatus::Completed);
+        CHECK(out.resultCode == kSimResOk);
+        CHECK(out.recipeProcessedCount == 2u && out.recipeLearnedCount == 2u);
+        CHECK(gMock.unlockedGuids.size() == 2u &&
+              gMock.unlockedGuids[0] == sampleGuids[0] &&
+              gMock.unlockedGuids[1] == sampleGuids[2]);
+    }
+
+    // 3) M1: kSimOpCleanseWorld through InvokeSimBridge writes fnCleanseWorld/miCleanseWorld to remote mailbox
+    {
+        SimBridgeMailbox req{}, out{};
+        req.op = kSimOpCleanseWorld;
+        std::memcpy(&req.heroEntity, &t.world.hero, sizeof(t.world.hero));
+        CHECK(t.engine.InvokeSimBridge(req, out, 3000) == SimInvokeStatus::Completed);
+        CHECK(out.resultCode == kSimResOk);
+        CHECK(gMock.cleanseCalls == 1 &&
+              gMock.cleanseFrame == reinterpret_cast<uintptr_t>(t.game.verified.data) &&
+              gMock.cleanseMi == 0xCAFEBABE12345678ULL);
+    }
+
+    stopTicker.store(true, std::memory_order_release);
+    ticker.join();
+    t.engine.UninstallSimBridge();
+    CHECK(t.game.slot == &OriginalUpdate);
+    std::puts("PASS: InvokeSimBridge Core Unlock (Mode 1 + Mode 0 + INT_MAX) and CleanseWorld end-to-end");
+}
+
+void MultipliersOnlyOwnerAndDrain() {
+    Fixture game;
+    constexpr int kStatsId = 42;
+    auto initStats = [&](Frame& f) {
+        f.masks[4 + kStatsId / 64] |= 1ULL << (kStatsId % 64);
+        auto& ss = f.sets[kStatsId];
+        auto& blk = f.blocks[7];
+        ss.componentId = kStatsId;
+        ss.componentStride = sizeof(blk.bytes);
+        ss.denseBlockCapacity = 1;
+        ss.denseBlockOffset = 8;
+        ss.denseBlockSize = ss.denseBlockOffset + ss.componentStride;
+        ss.lookupPtr = uintptr_t(blk.lookup);
+        ss.denseBlockArray = uintptr_t(&blk.ptr);
+        ss.denseBlockArrayCount = 1;
+        ss.count = 1;
+        ss.trackChanges = 1;
+        ss.denseBlockChanged = uintptr_t(&blk.dirty);
+    };
+    initStats(game.verified);
+    initStats(game.predicted);
+
+    const int64_t vanillaExp = kFpOne;
+    const uint64_t vanillaInsight = (100ULL << 16);
+    for (auto* f : {&game.verified, &game.predicted}) {
+        std::memcpy(f->blocks[9].bytes + kOffHeroExpMultiplier, &vanillaExp, 8);
+        std::memcpy(f->blocks[7].bytes + kOffStatsIncomingClassInsight, &vanillaInsight, 8);
+    }
+
+    // Install bridge WITHOUT enabling F1-F6 (toggles.binding.window stays 0!).
+    TrainerEngine::Impl engine;
+    engine.ownerWindow = uintptr_t(CreateWindowW(L"STATIC", L"Mult-only owner", WS_POPUP,
+        0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+    CHECK(engine.ownerWindow);
+    engine.proc.moonknightVenompoolProcessHandle_ = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+        PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId());
+    engine.proc.pid_ = GetCurrentProcessId();
+    engine.simTargets.targetsResolved = true;
+    engine.simTargets.assetOptClass = uintptr_t(game.assetClass);
+    engine.simTargets.vtableSlotAddr = uintptr_t(&game.slot);
+    CHECK(engine.proc.Read(uintptr_t(&game.original), engine.simTargets.origUpdate));
+    engine.compIds.health = ids[1];
+    engine.compIds.stamina = ids[2];
+    engine.compIds.focus = ids[3];
+    engine.compIds.specialState = ids[4];
+    engine.compIds.aiTargetable = ids[5];
+    engine.compIds.inventory = ids[6];
+    engine.compIds.hero = ids[9];
+    engine.compIds.playerController = ids[10];
+    engine.compIds.stats = kStatsId;
+    engine.runtimeResolved = true;
+    engine.viewFrameClass = uintptr_t(&game.klass);
+    engine.localNetworkClass = uintptr_t(&game.localClass);
+    bool ver = false, pred = false;
+    ActiveWorldContext world{};
+    CHECK(engine.ResolveActiveWorld(world, ver, pred));
+    engine.TransitionTo(world, world.access);
+    CHECK(engine.EnsureSimBridgeInstalled(&world));
+
+    CHECK(engine.PublishMultipliers(world, 3.0f, 2.0f));
+    game.tick();
+    auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(game.slot) + kSimBridgePageSz);
+    CHECK(mb.toggles.binding.window == 0);
+    CHECK(mb.multipliers.binding.window == engine.ownerWindow);
+    CHECK(mb.multipliers.requested == (kMultExp | kMultInsight));
+    CHECK(mb.multipliers.owned[0] == (kMultExp | kMultInsight) && mb.multipliers.owned[1] == (kMultExp | kMultInsight));
+
+    // 1) C5 OtherOwnerIsLive: another trainer instance MUST be blocked while multiplier owner window is alive.
+    TrainerEngine::Impl next;
+    next.proc.moonknightVenompoolProcessHandle_ = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
+        PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, GetCurrentProcessId());
+    next.proc.pid_ = GetCurrentProcessId();
+    next.simTargets = engine.simTargets;
+    const auto beforeSlot = game.slot;
+    CHECK(!RecoverFixture(next, &world));
+    CHECK(game.slot == beforeSlot);
+
+    // 2) C5 Drain check: owner window dies while paused, and bridge needs drain-and-replace (alternate v12 layoutTag).
+    //    Replacement MUST wait until multipliers drain, even though toggles.binding.window == 0!
+    CHECK(DestroyWindow(HWND(engine.ownerWindow)));
+    engine.ownerWindow = 0;
+    mb.layoutTag = (kSimBridgeLayout == 0x424C4754u) ? 0x434C4754u : 0x424C4754u;
+
+    CHECK(!RecoverFixture(next, &world)); // Must reject while multipliers.requested/owned != 0!
+    CHECK(game.slot == beforeSlot);
+
+    // Next simulation tick sees dead owner HWND -> clears multipliers.requested & owned and restores vanilla!
+    game.tick();
+    CHECK(mb.multipliers.requested == 0u && mb.multipliers.owned[0] == 0 && mb.multipliers.owned[1] == 0);
+    for (const auto* f : {&game.verified, &game.predicted}) {
+        int64_t gotExp = 0; uint64_t gotIns = 0;
+        std::memcpy(&gotExp, f->blocks[9].bytes + kOffHeroExpMultiplier, 8);
+        std::memcpy(&gotIns, f->blocks[7].bytes + kOffStatsIncomingClassInsight, 8);
+        CHECK(gotExp == vanillaExp && gotIns == vanillaInsight);
+    }
+
+    // Now drained -> RecoverFixture replaces the old bridge cleanly!
+    CHECK(RecoverFixture(next, &world));
+    CHECK(game.slot != beforeSlot);
+    next.UninstallSimBridge();
+    CHECK(game.slot == &OriginalUpdate);
+    std::puts("PASS: v12 multipliers-only bridge enforces OtherOwnerIsLive and drain with toggles.binding.window==0");
+}
+
+void GatherLootFailClosedAndDedup() {
+    // Find one real stackable item and one real non-stackable item from catalog.
+    size_t catCnt = 0;
+    const CatalogItem* catItems = GetCatalogItems(catCnt);
+    CHECK(catItems != nullptr && catCnt > 0);
+    int64_t stackableGuid = 0, nonStackableGuid = 0;
+    for (size_t i = 0; i < catCnt && (!stackableGuid || !nonStackableGuid); ++i) {
+        if (!stackableGuid && catItems[i].maxStack > 1) stackableGuid = catItems[i].guid;
+        if (!nonStackableGuid && catItems[i].maxStack <= 1) nonStackableGuid = catItems[i].guid;
+    }
+    CHECK(stackableGuid != 0 && nonStackableGuid != 0);
+
+    // Construct fake Il2Cpp objects for LootSourceData -> LootEntry[] -> WeightSelectionLoot[] -> LootProvider subclasses.
+    struct alignas(8) FakeObj { uint8_t data[0x60]{}; };
+    struct alignas(8) FakePtrArr {
+        uint64_t klass = 0, monitor = 0, bounds = 0, maxLen = 0;
+        uintptr_t items[16]{};
+    };
+
+    constexpr uintptr_t kClsSpecific = 0x11110000ULL;
+    constexpr uintptr_t kClsFiltered = 0x22220000ULL;
+    constexpr uintptr_t kClsGold     = 0x33330000ULL;
+    constexpr uintptr_t kClsUnknown  = 0x44440000ULL;
+
+    auto makeProvider = [&](FakeObj& obj, uintptr_t cls, int32_t minV, int32_t maxV, int64_t extra64) {
+        std::memcpy(obj.data + 0x00, &cls, 8);
+        std::memcpy(obj.data + 0x10, &minV, 4);
+        std::memcpy(obj.data + 0x14, &maxV, 4);
+        std::memcpy(obj.data + 0x18, &extra64, 8);
+    };
+
+    FakeObj lpSpecStack{}, lpSpecNonStack{}, lpSpecMissing{}, lpFiltStack{}, lpFiltGear{}, lpGold{}, lpUnknown{};
+    makeProvider(lpSpecStack,    kClsSpecific, 1, 2, stackableGuid);
+    makeProvider(lpSpecNonStack, kClsSpecific, 1, 1, nonStackableGuid);
+    makeProvider(lpSpecMissing,  kClsSpecific, 1, 3, 0x0F0F0F0F0F0F0F0FLL); // not in catalog -> fail-closed skip!
+    makeProvider(lpFiltStack,    kClsFiltered, 2, 4, 32); // Resources -> stackable
+    makeProvider(lpFiltGear,     kClsFiltered, 1, 1, 1);  // Weapon -> non-stackable
+    makeProvider(lpGold,         kClsGold,     5, 9, 0);  // GoldLoot -> allowed
+    makeProvider(lpUnknown,      kClsUnknown,  1, 5, 0);  // Unknown subclass -> fail-closed skip!
+
+    // Include duplicate pointers to lpSpecStack and lpGold to verify amtAddr dedup!
+    FakeObj wls[9]{};
+    FakeObj* providers[9] = {
+        &lpSpecStack, &lpSpecStack, // duplicate!
+        &lpSpecNonStack, &lpSpecMissing,
+        &lpFiltStack, &lpFiltGear,
+        &lpGold, &lpGold,           // duplicate!
+        &lpUnknown
+    };
+    FakePtrArr wlArr{};
+    wlArr.maxLen = 9;
+    for (int i = 0; i < 9; ++i) {
+        uintptr_t p = reinterpret_cast<uintptr_t>(providers[i]);
+        std::memcpy(wls[i].data + 0x28, &p, 8);
+        wlArr.items[i] = reinterpret_cast<uintptr_t>(&wls[i]);
+    }
+    FakeObj le{};
+    {
+        uintptr_t p = reinterpret_cast<uintptr_t>(&wlArr);
+        std::memcpy(le.data + 0x38, &p, 8);
+    }
+    FakePtrArr leArr{};
+    leArr.maxLen = 1;
+    leArr.items[0] = reinterpret_cast<uintptr_t>(&le);
+
+    static FakeObj gLootSrc{};
+    gLootSrc = {};
+    {
+        uintptr_t p = reinterpret_cast<uintptr_t>(&leArr);
+        std::memcpy(gLootSrc.data + 0x20, &p, 8);
+    }
+
+    auto fnFindAsset = +[](uintptr_t /*frame*/, int64_t guid, uintptr_t /*slot*/) -> uintptr_t {
+        // Return the same LootSourceData for two GUIDs to also verify cross-LootSource dedup.
+        return (guid == kResourceLootSources[0].guid || guid == kResourceLootSources[1].guid)
+            ? reinterpret_cast<uintptr_t>(&gLootSrc) : 0ULL;
+    };
+
+    LocalTest t;
+    t.engine.running = true;
+    t.engine.stopRequested = false;
+    t.engine.lockHp = t.engine.lockStamina = t.engine.infiniteFocus = false;
+    t.engine.invincible = t.engine.invisible = t.engine.infiniteDurability = false;
+    t.engine.RestoreAllToggledFlags();
+    t.game.tick();
+
+    t.game.lookup = reinterpret_cast<uintptr_t>(fnFindAsset);
+    CHECK(t.engine.RefreshAssetLookupTarget());
+
+    // Simulate pre-resolved class/field offsets (and verify M5 fails closed when clsGoldLoot==0!).
+    t.engine.clsSpecificItemLoot = kClsSpecific;
+    t.engine.clsFilteredItemLoot = kClsFiltered;
+    t.engine.clsGoldLoot = 0;
+    t.engine.gatherLootOffsetsResolved = true;
+    CHECK(!t.engine.ResolveGatherLootFieldOffsets()); // M5: requires clsGoldLoot != 0!
+
+    t.engine.clsGoldLoot = kClsGold;
+    t.engine.offLootSourceEntries = 0x20;
+    t.engine.offLootEntryLoots = 0x38;
+    t.engine.offWeightLoot = 0x28;
+    t.engine.offLootProviderAmount = 0x10;
+    t.engine.offSpecificLootItem = 0x18;
+    t.engine.offFilteredLootFilter = 0x18;
+    CHECK(t.engine.ResolveGatherLootFieldOffsets());
+
+    std::atomic<bool> stopTicker{false};
+    std::thread ticker([&] {
+        while (!stopTicker.load(std::memory_order_acquire)) {
+            t.game.slot(&t.game, t.game.verified.data, nullptr);
+            Sleep(2);
+        }
+    });
+
+    CHECK(t.engine.EnsureGatherLootTargetsResolved(t.world));
+    // Must contain EXACTLY 3 deduplicated whitelisted targets: lpSpecStack, lpFiltStack, lpGold.
+    CHECK(t.engine.gatherLootTargets.size() == 3u);
+    CHECK(t.engine.gatherLootTargets[0].amountAddr == reinterpret_cast<uintptr_t>(lpSpecStack.data + 0x10));
+    CHECK(t.engine.gatherLootTargets[1].amountAddr == reinterpret_cast<uintptr_t>(lpFiltStack.data + 0x10));
+    CHECK(t.engine.gatherLootTargets[2].amountAddr == reinterpret_cast<uintptr_t>(lpGold.data + 0x10));
+
+    stopTicker.store(true, std::memory_order_release);
+    ticker.join();
+    t.engine.UninstallSimBridge();
+    std::puts("PASS: GatherLoot fail-closed whitelist (Specific/Filtered/Gold only) and amtAddr deduplication");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1393,7 +2209,10 @@ int main(int argc, char** argv) {
         CASE(StoppedWriter), CASE(StopDuringWork), CASE(NoRestartAfterCrash), CASE(VanishedWindow),
         CASE(RollbackDuringRelease), CASE(PartialCopy), CASE(SustainedUpdates), CASE(WorkerExit),
         CASE(SceneTransitionExit), CASE(WeightlessLifecycle),
-        CASE(SoloNoPredictedUpdateDeadlock), CASE(RebuildSameVersionBridgeReplacement)
+        CASE(SoloNoPredictedUpdateDeadlock), CASE(RebuildSameVersionBridgeReplacement),
+        CASE(SimBridgeV12BoundsAndHelpers), CASE(MultipliersLifecycle),
+        CASE(CerimCoreFilterAndCleanseDispatch), CASE(InvokeSimBridgeCoreAndCleanse),
+        CASE(MultipliersOnlyOwnerAndDrain), CASE(GatherLootFailClosedAndDedup)
     };
 #undef CASE
     int ran = 0;

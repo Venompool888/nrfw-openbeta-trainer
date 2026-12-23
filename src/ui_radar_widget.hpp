@@ -18,6 +18,7 @@
 #include "theme.hpp"
 #include "trainer_api.hpp"
 #include "whisper_catalog.hpp"
+#include "active_map.hpp"
 #include "whisper_routing.hpp"
 
 #include <algorithm>
@@ -76,6 +77,7 @@ public:
         if (mapSrcDc_) DeleteDC(mapSrcDc_);
         mapSrcDc_ = nullptr;
         mapCached_ = false;
+        mapWasTrench_ = false;
 
         if (sweepDc_ && sweepOldBmp_) {
             SelectObject(sweepDc_, sweepOldBmp_);
@@ -259,7 +261,7 @@ public:
             route.via = w;
             route.x = w->x;
             route.z = w->z;
-        } else if (!surface && (!inside || distance(route.x, route.z) > 250)) return route;
+        } else if (!surface && (!inside || (nrfw::InBlackTrench(snap.heroPosX, snap.heroPosZ) ? !nrfw::InBlackTrench(route.x, route.z) : distance(route.x, route.z) > 250))) return route;
         route.distance = distance(route.x, route.z);
         route.canPoint = std::isfinite(route.distance);
         return route;
@@ -335,10 +337,11 @@ public:
         // North stays up. Use one scale and one interpolated origin for all layers.
         const float pxPerMeter = dialR / maxRad;
         float u = 0, v = 0;
-        nrfw::ProjectWorldToMapUv(pose_.x, pose_.z, u, v);
-        const bool onSurface = pose_.valid && nrfw::IsMapUvOnSurface(u, v);
-        const auto* terrain = showMap_ && onSurface
-            ? assets.GetSprite(nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::MapIsolaSacra), true) : nullptr;
+        const bool trench = pose_.valid && nrfw::InBlackTrench(pose_.x, pose_.z);
+        nrfw::ProjectActiveMap(trench, pose_.x, pose_.z, u, v);
+        const bool onMap = pose_.valid && nrfw::IsMapUvOnSurface(u, v);
+        const auto* terrain = showMap_ && onMap
+            ? assets.GetSprite(nrfw::GetUiSpriteAssetIndex(trench ? nrfw::UiSprite::MapBlackTrench : nrfw::UiSprite::MapIsolaSacra), true) : nullptr;
         // The map replaces only the inside of the cached dial. Restore the original
         // range rings and crosshairs on leaving the surface or hiding the layer.
         if ((!terrain && mapCached_) || staticBgFinley_ != bool(find) || staticBgMarkers_ != showShortcuts ||
@@ -352,7 +355,7 @@ public:
         const bool assetsReady = assets.IsLoaded();
         if (EnsureStaticBg(hdc, w, h, dpi, isEn, maxRadInt, assetsReady, fonts, assets)) {
             if (terrain) {
-                mapped = PaintTerrain(*terrain, cx - rc.left, cy - rc.top, dialR, u, v, pxPerMeter);
+                mapped = PaintTerrain(*terrain, cx - rc.left, cy - rc.top, dialR, u, v, pxPerMeter, trench);
                 if (!mapped) {
                     staticBgKeyValid_ = false;
                     EnsureStaticBg(hdc, w, h, dpi, isEn, maxRadInt, assetsReady, fonts, assets);
@@ -384,9 +387,9 @@ public:
                 DrawTextStyled(hdc, rLbl, rLblRc, fonts.smallBold, kAccentGoldHover, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             }
             if (!find || maxRad <= 120.0f) {
-                DrawMapPins(hdc, snap, assets, cx, cy, dialR, pxPerMeter, dpi);
+                DrawMapPins(hdc, snap, assets, cx, cy, dialR, pxPerMeter, dpi, trench);
             }
-        } else if (showMap_ && pose_.valid && !onSurface) {
+        } else if (showMap_ && pose_.valid && !onMap) {
             const int y = cy + dialR / 2;
             DrawPillBadge(hdc, {cx - S(46), y - S(9), cx + S(46), y + S(9)},
                           isEn ? L"Underground" : L"地下 / 室内", fonts.small, kBgPopover, kTextMutedLift);
@@ -730,10 +733,10 @@ private:
     // Scale only the visible source rectangle. Turning in place reuses the terrain
     // already in the card bitmap, even when the UI is repainting at monitor rate.
     bool PaintTerrain(const DecodedSprite& map, int cx, int cy, int radius,
-                      float u, float v, float pxPerMeter) {
-        const float side = pxPerMeter / nrfw::kIsolaMapScale;
+                      float u, float v, float pxPerMeter, bool trench) {
+        const float side = pxPerMeter / (trench ? nrfw::kTrenchScale : nrfw::kIsolaMapScale);
         const int left = cx - std::lround(u * side), top = cy - std::lround(v * side);
-        if (mapCached_ && mapLeft_ == left && mapTop_ == top && mapSide_ == side) return true;
+        if (mapCached_ && mapWasTrench_ == trench && mapLeft_ == left && mapTop_ == top && mapSide_ == side) return true;
         if (!mapSrcDc_) mapSrcDc_ = CreateCompatibleDC(staticBgDc_);
         if (!mapSrcDc_) return false;
 
@@ -769,12 +772,13 @@ private:
         mapLeft_ = left;
         mapTop_ = top;
         mapSide_ = side;
+        mapWasTrench_ = trench;
         mapCached_ = ok;
         return ok;
     }
 
     void DrawMapPins(HDC hdc, const nrfw::LiveSnapshot& snap, AssetLoader& assets, int cx, int cy,
-                     int radius, float pxPerMeter, UINT dpi) const {
+                     int radius, float pxPerMeter, UINT dpi, bool trench) const {
         auto drawPin = [&](float x, float z, nrfw::UiSprite icon, int half, COLORREF tint, BYTE alpha,
                            bool hasGlow, COLORREF glowCol, BYTE glowAlpha) {
             const float dx = (x - pose_.x) * pxPerMeter, dy = (pose_.z - z) * pxPerMeter;
@@ -802,7 +806,7 @@ private:
         const auto* catalog = nrfw::GetWhispers(&count);
         for (size_t i = 0; i < count; ++i) {
             const auto& w = catalog[i];
-            if (w.isUnderground || w.isInterior || !nrfw::IsMapUvOnSurface(w.mapU, w.mapV)) continue;
+            if (!nrfw::OnActiveMap(trench, w)) continue;
             bool unlocked = false;
             bool ftUnlocked = false;
             if (snap.whispers && i < snap.whispers->size()) {
@@ -828,6 +832,7 @@ private:
         }
 
         mapCached_ = false;
+        mapWasTrench_ = false;
         if (!staticBgDc_ || !staticBgBmp_ || staticBgW_ != w || staticBgH_ != h) {
             if (staticBgDc_ && staticBgOldBmp_) { SelectObject(staticBgDc_, staticBgOldBmp_); staticBgOldBmp_ = nullptr; }
             if (staticBgBmp_) { DeleteObject(staticBgBmp_); staticBgBmp_ = nullptr; }
@@ -1154,6 +1159,7 @@ private:
     bool hoverMapToggle_ = false;
     HDC mapSrcDc_ = nullptr;
     bool mapCached_ = false;
+    bool mapWasTrench_ = false;
     int mapLeft_ = 0, mapTop_ = 0;
     float mapSide_ = 0;
 

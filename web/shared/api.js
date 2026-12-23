@@ -18,6 +18,14 @@ const PIN_STORAGE_KEY = 'nrfw_pin';
 export const PERSONAL_TOGGLES = Object.freeze([
   'lockHp', 'lockStamina', 'infiniteFocus', 'invincible', 'invisible', 'infiniteDurability',
 ]);
+export const PERSONAL_QOL_FIELDS = Object.freeze([
+  'expMultiplier', 'insightMultiplier',
+]);
+export const MULTIPLIER_META = Object.freeze({
+  gatherDropMultiplier: Object.freeze({ min: 1, max: 10, step: 1, integer: true, scope: 'realm', availKey: 'gatherDropAvailable', presets: Object.freeze([1, 2, 3, 5, 10]) }),
+  expMultiplier: Object.freeze({ min: 1.0, max: 10.0, step: 0.5, integer: false, scope: 'personal', availKey: 'expMultiplierAvailable', presets: Object.freeze([1, 2, 3, 5, 10]) }),
+  insightMultiplier: Object.freeze({ min: 1.0, max: 10.0, step: 0.5, integer: false, scope: 'personal', availKey: 'insightMultiplierAvailable', presets: Object.freeze([1, 2, 3, 5, 10]) }),
+});
 
 const NON_GAME_ACTIONS = new Set([
   '/api/inventory/refresh', '/api/shortcuts/scan', '/api/shortcuts/refresh',
@@ -46,6 +54,72 @@ export function frameLabel(snap, fallback) {
 export function itemTarget(item) {
   return { refIndex: item.refIndex, refVersion: item.refVersion, expectedGuid: String(item.itemGuid),
     worldRevision: item.worldRevision };
+}
+
+// Black Trench / Wine Cellar map bounds & projection (matches src/active_map.hpp & Unity sewer_ortho)
+export const TRENCH_MAP_SCALE = 1 / 500;
+export const TRENCH_MAP_OFFSET_U = 288 / 500;
+export const TRENCH_MAP_CENTER_Z = -1111.0195;
+export const TRENCH_MAP_PROJECTION = Object.freeze({
+  scale: TRENCH_MAP_SCALE,
+  scaleU: TRENCH_MAP_SCALE,
+  offsetU: TRENCH_MAP_OFFSET_U,
+  scaleV: -TRENCH_MAP_SCALE,
+  offsetV: 0.5 + TRENCH_MAP_CENTER_Z * TRENCH_MAP_SCALE,
+});
+
+export function inBlackTrench(x, z) {
+  const fx = Number(x);
+  const fz = Number(z);
+  if (!Number.isFinite(fx) || !Number.isFinite(fz)) return false;
+  return (fx >= -171 && fx <= 105 && fz >= -1289 && fz <= -1023) ||
+         (fx >= 39 && fx <= 212 && fz >= -1165 && fz <= -1037);
+}
+
+export function projectActiveMap(trench, x, z, surfaceProj) {
+  const fx = Number(x) || 0;
+  const fz = Number(z) || 0;
+  if (trench) {
+    return {
+      u: TRENCH_MAP_OFFSET_U + fx * TRENCH_MAP_SCALE,
+      v: 0.5 - (fz - TRENCH_MAP_CENTER_Z) * TRENCH_MAP_SCALE,
+    };
+  }
+  const s = Number(surfaceProj?.scale ?? surfaceProj?.scaleU ?? 0.0011767578);
+  const ou = Number(surfaceProj?.offsetU ?? 0.267578125);
+  const ov = Number(surfaceProj?.offsetV ?? 0.689453125);
+  return {
+    u: s * fx + ou,
+    v: -s * fz + ov,
+  };
+}
+
+export function unprojectActiveMap(trench, u, v, surfaceProj) {
+  const fu = Number(u) || 0;
+  const fv = Number(v) || 0;
+  if (trench) {
+    return {
+      x: (fu - TRENCH_MAP_OFFSET_U) / TRENCH_MAP_SCALE,
+      z: TRENCH_MAP_CENTER_Z + (0.5 - fv) / TRENCH_MAP_SCALE,
+    };
+  }
+  const s = Number(surfaceProj?.scale ?? surfaceProj?.scaleU ?? 0.0011767578) || 0.0011767578;
+  const ou = Number(surfaceProj?.offsetU ?? 0.267578125);
+  const ov = Number(surfaceProj?.offsetV ?? 0.689453125);
+  return {
+    x: (fu - ou) / s,
+    z: (ov - fv) / s,
+  };
+}
+
+export function onActiveMap(trench, pin) {
+  if (!pin) return false;
+  if (trench) return inBlackTrench(pin.x, pin.z);
+  const u = Number(pin.mapU);
+  const v = Number(pin.mapV);
+  return !pin.isUnderground && !pin.isInterior &&
+         Number.isFinite(u) && Number.isFinite(v) &&
+         u >= -0.02 && u <= 1.02 && v >= -0.02 && v <= 1.02;
 }
 
 function invalidPreset(field, guid = false) {
@@ -461,12 +535,16 @@ export class TrainerApiClient {
           err.status = 409;
           throw err;
         }
-        const realmAction = path === '/api/qol' || path.startsWith('/api/world/') ||
+        const bodyKeys = Object.keys(body || {}).filter(key => key !== 'worldRevision');
+        const personalQolOnly = bodyKeys.length > 0 && bodyKeys.every(key => PERSONAL_QOL_FIELDS.includes(key));
+        const personalToggleOrQolOnly = bodyKeys.length > 0 && bodyKeys.every(key =>
+          PERSONAL_TOGGLES.includes(key) || PERSONAL_QOL_FIELDS.includes(key));
+        const realmAction = (path === '/api/qol' && !personalQolOnly) ||
+          path.startsWith('/api/world/') ||
           path.startsWith('/api/finley/') || path.startsWith('/api/whispers/') ||
           path === '/api/shortcuts/trigger' || path === '/api/shortcuts/close' ||
           path === '/api/loadouts/apply' ||
-          (path === '/api/toggles' && Object.keys(body).some(key =>
-            key !== 'worldRevision' && !PERSONAL_TOGGLES.includes(key)));
+          (path === '/api/toggles' && !personalToggleOrQolOnly);
         if (realmAction && !canEditRealm(snap)) {
           const err = new Error(t('会影响共享王国的操作仅限单人', 'World changes require a solo realm.'));
           err.status = 409;
@@ -490,6 +568,7 @@ export class TrainerApiClient {
         const messages = {
           free_upgrades_unavailable: t('F7 暂不可用，请进入受支持的离线单人王国', 'F7 unavailable. Enter a supported offline realm.'),
           qol_toggle_unavailable: t('该功能当前不可用，请进入离线单人王国', 'Unavailable in current realm state'),
+          cleanse_unavailable: t('一键消除灾地当前不可用，请进入单人王国并等待引擎就绪', 'Cleanse Pestilence unavailable in current realm state'),
           request_rejected: t('请求被引擎拒绝，请检查当前角色与王国状态', 'Request rejected. Check the current character and realm.'),
         };
         const message = messages[err.message] || err.message || 'Request failed';
@@ -1339,6 +1418,11 @@ export class TrainerApiClient {
 
   finishDanos() {
     return this._postAction('/api/world/danos-finish', {});
+  }
+
+  cleansePestilence(worldRevision) {
+    const body = worldRevision !== undefined ? { worldRevision } : {};
+    return this._postAction('/api/world/cleanse-pestilence', body);
   }
 
   setWorldTime(payload) {

@@ -282,6 +282,63 @@
               <input type="number" class="m3-num-input m3-num-parry" id="input-qol-parry" min="1.0" max="3.0" step="0.05" inputmode="decimal" value="1.00" aria-label="Parry multiplier value">
             </div>
           </div>
+          <div class="qol-extra-row qol-mult-row" id="qol-gather-row">
+            <div class="qol-speed-head">
+              <span id="lbl-qol-gather">采集掉落倍率 (1–10×)</span>
+              <span class="qol-mult-right">
+                <span class="qol-scope-pill is-realm" id="badge-qol-gather-scope">仅单人</span>
+                <span class="mono-val" id="val-qol-gather">1×</span>
+              </span>
+            </div>
+            <div class="qol-speed-ctrls">
+              <input type="range" class="m3-slider" id="slider-qol-gather" min="1" max="10" step="1" value="1" aria-label="Gather drop multiplier" disabled>
+            </div>
+            <div class="m3-mult-chips" role="group" aria-label="Gather drop presets">
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="gatherDropMultiplier" data-val="1" disabled>1×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="gatherDropMultiplier" data-val="2" disabled>2×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="gatherDropMultiplier" data-val="3" disabled>3×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="gatherDropMultiplier" data-val="5" disabled>5×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="gatherDropMultiplier" data-val="10" disabled>10×</button>
+            </div>
+          </div>
+          <div class="qol-extra-row qol-mult-row" id="qol-exp-row">
+            <div class="qol-speed-head">
+              <span id="lbl-qol-exp">经验获取倍率 (1–10×)</span>
+              <span class="qol-mult-right">
+                <span class="qol-scope-pill is-personal" id="badge-qol-exp-scope">个人 · 联机可用</span>
+                <span class="mono-val" id="val-qol-exp">1×</span>
+              </span>
+            </div>
+            <div class="qol-speed-ctrls">
+              <input type="range" class="m3-slider" id="slider-qol-exp" min="1.0" max="10.0" step="0.5" value="1.0" aria-label="XP gain multiplier" disabled>
+            </div>
+            <div class="m3-mult-chips" role="group" aria-label="XP gain presets">
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="expMultiplier" data-val="1" disabled>1×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="expMultiplier" data-val="2" disabled>2×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="expMultiplier" data-val="3" disabled>3×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="expMultiplier" data-val="5" disabled>5×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="expMultiplier" data-val="10" disabled>10×</button>
+            </div>
+          </div>
+          <div class="qol-extra-row qol-mult-row" id="qol-insight-row">
+            <div class="qol-speed-head">
+              <span id="lbl-qol-insight">职业洞察倍率 (1–10×)</span>
+              <span class="qol-mult-right">
+                <span class="qol-scope-pill is-personal" id="badge-qol-insight-scope">个人 · 联机可用</span>
+                <span class="mono-val" id="val-qol-insight">1×</span>
+              </span>
+            </div>
+            <div class="qol-speed-ctrls">
+              <input type="range" class="m3-slider" id="slider-qol-insight" min="1.0" max="10.0" step="0.5" value="1.0" aria-label="Class insight multiplier" disabled>
+            </div>
+            <div class="m3-mult-chips" role="group" aria-label="Class insight presets">
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="insightMultiplier" data-val="1" disabled>1×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="insightMultiplier" data-val="2" disabled>2×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="insightMultiplier" data-val="3" disabled>3×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="insightMultiplier" data-val="5" disabled>5×</button>
+              <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="insightMultiplier" data-val="10" disabled>10×</button>
+            </div>
+          </div>
         </article>
 
         <!-- Level & Cerim Core Steppers -->
@@ -326,6 +383,7 @@
               <button type="button" class="m3-quick-pill pill-gold" data-cerim-set="999">999</button>
               <button type="button" class="m3-quick-pill pill-gold" id="btn-cerim-unlock-all">全部解锁</button>
             </div>
+            <div class="cerim-unlock-note" id="hint-cerim-unlock-all">仅解锁公开商店(39)+Boss脓液(9)核心，排除隐藏/阵营核心，保留已装备与当前核心数（重进游戏按已获取减去已花费重算）</div>
           </article>
         </div>
 
@@ -543,12 +601,18 @@
 
           <!-- Global Plague / Pestilence Pill -->
           <div class="plague-banner" id="plague-banner">
-            <img class="plague-icon" id="img-plague-icon" alt="" aria-hidden="true">
-            <div class="plague-meta">
-              <div class="plague-title" id="plague-title">全球瘟疫等级 --</div>
-              <div class="plague-sub" id="plague-sub">等待游戏世界数据…</div>
+            <div class="plague-top">
+              <img class="plague-icon" id="img-plague-icon" alt="" aria-hidden="true">
+              <div class="plague-meta">
+                <div class="plague-title" id="plague-title">全球瘟疫等级 --</div>
+                <div class="plague-sub" id="plague-sub">等待游戏世界数据…</div>
+              </div>
+              <span class="plague-badge" id="plague-badge">--</span>
             </div>
-            <span class="plague-badge" id="plague-badge">--</span>
+            <div class="plague-actions">
+              <button type="button" class="m3-mini-btn mini-plague" id="btn-cleanse-pestilence" disabled>一键消除灾地</button>
+              <span class="plague-cleanse-note" id="plague-cleanse-note">仅消除灾地状态与词缀，已刷新怪物可能仍存在</span>
+            </div>
           </div>
 
           <!-- Danos Construction Progress Card -->

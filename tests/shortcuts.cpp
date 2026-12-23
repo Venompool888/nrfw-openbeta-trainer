@@ -2,6 +2,7 @@
 // Non-commercial attribution license. 100% FREE / NOT FOR SALE. See LICENSE and NOTICE.
 // Exercise the actual radar, worker and bridge against an in-process Quantum fixture.
 #include "../src/remote_server.cpp"
+#include "../src/active_map.hpp"
 #include "../src/memory_engine.cpp"
 #include <cstdio>
 #include <cstdlib>
@@ -237,6 +238,14 @@ struct Fixture {
     bool dispatch(const TrainerCommand& cmd) {
         triggers.clear();
         resets.clear();
+        const auto seq = engine.snapshot.lastActionSeq;
+        withTicks([&] { engine.ExecuteTriggerShortcut(world, cmd); });
+        CHECK(engine.snapshot.lastActionSeq == seq + 1);
+        return engine.snapshot.lastActionSuccess;
+    }
+
+    template<class Action>
+    void withTicks(Action action) {
         std::atomic<bool> stop{false};
         std::thread tick([&] {
             while (!stop.load()) {
@@ -255,13 +264,10 @@ struct Fixture {
                 Sleep(1);
             }
         });
-        auto seq = engine.snapshot.lastActionSeq;
-        engine.ExecuteTriggerShortcut(world, cmd);
+        action();
         stop.store(true);
         tick.join();
         CHECK(!beforeTick);
-        CHECK(engine.snapshot.lastActionSeq == seq + 1);
-        return engine.snapshot.lastActionSuccess;
     }
 
     ShortcutSnapshot scan() {
@@ -273,6 +279,132 @@ struct Fixture {
         std::abort();
     }
 };
+
+void CoopRiskActions() {
+    Fixture f;
+    auto& e = f.engine;
+    e.running = true;
+    // A shared realm with one connected player must still exercise the co-op policy.
+    f.session.put(kOffSessionDefinitionType, 2);
+    f.quantum.put(kOffQuantumMode, 0);
+    f.net.put(0, &f.view);
+    bool verified = false, predicted = false;
+    CHECK(e.ResolveActiveWorld(f.world, verified, predicted) && f.world.access == WorldAccess::Coop);
+    auto switchMode = [&](AccessMode mode) {
+        f.api.SetAccessMode(mode);
+        e.TransitionTo(f.world, f.world.access);
+        e.BindShortcutWorld(&f.world);
+        LiveSnapshot snap{};
+        snap.inWorld = true;
+        e.CommitSnapshot(snap);
+        CHECK(e.activeAccess == WorldAccess::Coop);
+        CHECK(e.snapshot.realmWriteAllowed == (mode == AccessMode::RiskAll));
+    };
+    constexpr int ladder = -2042505619; // SW Lower Keep
+    f.entity(0, ladder, "LadderStaticInstanceData");
+    f.objects[0].put(kOffLadderStaticType, 1);
+    f.blocks[2].comps[0].put(kOffLadderInstKickedDown, uint8_t{1});
+    auto request = [&](ShortcutAction action) {
+        const auto row = f.scan();
+        return f.api.RequestTriggerShortcut(e.worldRevision, row.instanceGuid, row.entityIndex,
+                                            row.entityVersion, action, row.worldId);
+    };
+    auto execute = [&] {
+        const auto seq = e.snapshot.lastActionSeq;
+        f.withTicks([&] { CHECK(e.ExecutePendingCommands(f.world)); });
+        CHECK(e.snapshot.lastActionSeq == seq + 1 && e.snapshot.lastActionSuccess);
+    };
+    switchMode(AccessMode::Default);
+    CHECK(!request(ShortcutAction::Close) && !f.api.RequestRestockAllVendors(e.worldRevision));
+    CHECK(!e.LocalUpgradeSession(f.world));
+    SimBridgeMailbox req{}, out{};
+    std::memcpy(&req.heroEntity, &f.world.hero, sizeof(f.world.hero));
+    for (auto op : {kSimOpTriggerShortcut, kSimOpUntriggerShortcut, kSimOpForceRestockAllVendors,
+                    kSimOpLoadoutBatch, kSimOpResolveAssets}) {
+        req.op = op;
+        CHECK(e.InvokeSimBridge(req, out, 1) == SimInvokeStatus::Cancelled);
+    }
+    switchMode(AccessMode::RiskAll);
+    CHECK(e.LocalUpgradeSession(f.world));
+    CHECK(e.EnsureSimBridgeInstalled());
+    // Even in RiskAll, a personal grant cannot spill over into distributed loot.
+    req.op = kSimOpGiveItem;
+    req.fallback = kFallbackAllOrNothing;
+    req.flags = 0;
+    CHECK(e.InvokeSimBridge(req, out, 1) == SimInvokeStatus::Cancelled);
+    req.flags = kTransferFlagsSkipDistributedLoot;
+    req.fallback = kFallbackDropBag;
+    CHECK(e.InvokeSimBridge(req, out, 1) == SimInvokeStatus::Cancelled);
+    req.op = kSimOpTriggerShortcut;
+    std::memcpy(&req.heroEntity, &f.info[2], sizeof(EntityRef)); // not the local hero
+    CHECK(e.InvokeSimBridge(req, out, 1) == SimInvokeStatus::Cancelled);
+    CHECK(f.scan().canClose && request(ShortcutAction::Close));
+    execute();
+    CHECK(f.resets == std::vector<int64_t>{ladder} && !f.scan().isOpen);
+    CHECK(request(ShortcutAction::Open));
+    execute();
+    CHECK(f.triggers == std::vector<int64_t>{ladder});
+
+    static int restocks, swaps;
+    restocks = swaps = 0;
+    auto& targets = e.simTargets;
+    targets.vendorRestockReady = true;
+    targets.fnForceRestockVendors = uintptr_t(+[](void* frame, void*) {
+        CHECK(frame == &Fixture::current->frame);
+        ++restocks;
+    });
+    CHECK(f.api.RequestRestockAllVendors(e.worldRevision));
+    execute();
+    CHECK(restocks == 1);
+
+    targets.loadoutReady = true;
+    auto swap = +[](void* frame, uint64_t, uint64_t slot, uint64_t core) {
+        CHECK(frame == &Fixture::current->frame && slot == 0 && core == 123);
+        ++swaps;
+    };
+    targets.loadoutFns[kLoadoutFnChangeEquipment] = uintptr_t(swap);
+    targets.loadoutFns[kLoadoutFnSetAttributeCoreAtSlot] = uintptr_t(swap);
+    LoadoutPreset preset{};
+    preset.cores[0] = 123;
+    CHECK(f.api.RequestApplyLoadout(e.worldRevision, preset));
+    execute();
+    CHECK(swaps == 1);
+
+    // Parry uses the same dispatch path for asset resolution, without a queued command.
+    static Bytes<0x80> plugin;
+    plugin.put(e.offParryPluginStart, int64_t{100});
+    plugin.put(e.offParryPluginEnd, int64_t{200});
+    f.lookup = uintptr_t(+[](void*, int64_t guid, void*) -> uintptr_t {
+        return guid == 2649344157635976578LL ? uintptr_t(&plugin) : 0;
+    });
+    e.qolParryWindowMult = 2.0f;
+    f.withTicks([&] { e.ApplyRealTimeToggles(f.world); });
+    CHECK(ReadSlot<int64_t>(plugin.data, e.offParryPluginEnd) == 300);
+
+    CHECK(f.api.RequestRestockAllVendors(e.worldRevision));
+    switchMode(AccessMode::ReadOnly);
+    CHECK(e.commandQueue.empty() && !request(ShortcutAction::Open));
+    CHECK(ReadSlot<int64_t>(plugin.data, e.offParryPluginEnd) == 200);
+    switchMode(AccessMode::Default);
+    CHECK(!f.api.RequestApplyLoadout(e.worldRevision, preset) && !request(ShortcutAction::Open));
+    e.running = false;
+    std::puts("PASS co-op RiskAll ladder close/open, restock, loadout, parry and mode reset");
+}
+
+void ShortcutFailureFeedback() {
+    Fixture f;
+    f.entity(0, -5, "LadderStaticInstanceData");
+    f.objects[0].put(kOffLadderStaticType, 1);
+    f.engine.simTargets.fnTriggerEntity = 0;
+    CHECK(!f.run(ShortcutAction::Open, -5) && f.triggers.empty());
+    const auto notReady = f.engine.snapshot.lastActionMessage;
+    // A switch after admission but before dispatch cancels the action.
+    f.engine.simTargets.fnTriggerEntity = uintptr_t(&Fixture::Trigger);
+    f.api.SetAccessMode(AccessMode::ReadOnly);
+    CHECK(!f.run(ShortcutAction::Open, -5) && f.triggers.empty());
+    const auto& cancelled = f.engine.snapshot.lastActionMessage;
+    CHECK(!notReady.empty() && !cancelled.empty() && notReady != cancelled);
+}
 
 void PreOpened() {
     Fixture f;
@@ -870,8 +1002,32 @@ void Overload() {
 } // namespace
 
 int main() {
+    {
+        using namespace nrfw;
+        CHECK(!InBlackTrench(74.f, 178.f)); // surface trapdoor
+        CHECK(InBlackTrench(116.75f, -1059.89f)); // Wine Cellar
+        CHECK(!InBlackTrench(116.75f, -1220.f));
+        size_t count = 0;
+        const auto* spots = GetFinleySpots(&count);
+        CHECK(count > 6 && OnActiveMap(true, spots[6]) && !OnActiveMap(false, spots[6]));
+        const auto* whispers = GetWhispers(&count);
+        int trenchPins = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const auto& w = whispers[i];
+            if (!OnActiveMap(true, w)) continue;
+            ++trenchPins;
+            float u, v;
+            ProjectActiveMap(true, w.x, w.z, u, v);
+            CHECK(IsMapUvOnSurface(u, v) && !OnActiveMap(false, w));
+            ProjectActiveMap(false, w.x, w.z, u, v);
+            CHECK(!IsMapUvOnSurface(u, v));
+        }
+        CHECK(trenchPins == 4);
+    }
     Catalog();
     Overload();
+    CoopRiskActions();
+    ShortcutFailureFeedback();
     PreOpened();
     MissingOrMovingCoordinates();
     ChangedRealm();

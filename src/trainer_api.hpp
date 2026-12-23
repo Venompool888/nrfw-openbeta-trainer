@@ -30,6 +30,12 @@ inline constexpr int32_t kMinLevel = 1;
 inline constexpr int32_t kMaxLevel = 60;
 inline constexpr int32_t kMaxInsightPoints = 60000;
 inline constexpr int32_t kMaxCerimCoreCurrency = 99999; // Safe clamp (native AttributeComponent.CerimCoreCurrency is unscaled int32_t)
+inline constexpr int32_t kMinGatherDropMultiplier = 1;
+inline constexpr int32_t kMaxGatherDropMultiplier = 10;
+inline constexpr float   kMinExpMultiplier = 1.0f;
+inline constexpr float   kMaxExpMultiplier = 10.0f;
+inline constexpr float   kMinInsightMultiplier = 1.0f;
+inline constexpr float   kMaxInsightMultiplier = 10.0f;
 
 inline constexpr size_t kMaxItemAffixes = 6;
 inline constexpr size_t kMaxItemGems = 4;
@@ -313,9 +319,12 @@ using SharedDanosList = std::shared_ptr<const std::vector<DanosProjectEntry>>;
 struct PestilenceSnapshot {
     bool available = false;
     bool active = false;
-    int32_t globalPlagueLevel = 0;       // _globals_+0xAD8 FP >> 16
-    float globalPlagueLevelExact = 0.0f; // _globals_+0xAD8 FP / 65536.0f
-    int64_t lastSpreadTickTime = 0;      // _globals_+0xAE0
+    bool outbreakActive = false;         // Live RunnableArea (type=90) active outbreak detected
+    bool cleanseAvailable = false;       // True when solo/RiskAll + SimBridge + RunnableAreaAPI::CleanseWorld ready
+    int32_t activeOutbreakCount = 0;     // Number of currently active RunnableArea outbreaks
+    int32_t globalPlagueLevel = 0;       // _globals_+0xB38 FP >> 16
+    float globalPlagueLevelExact = 0.0f; // _globals_+0xB38 FP / 65536.0f
+    int64_t lastSpreadTickTime = 0;      // _globals_+0xB40
     std::wstring zoneZh, zoneEn;
     int32_t stage = 0;
     float corruptionPct = 0.0f;          // 0..100
@@ -401,6 +410,14 @@ struct QolToggles {
     bool noFallDamage = false;      bool noFallDamageAvailable = false;
     float parryWindowMultiplier = 1.0f;
     bool parryWindowAvailable = false;
+    // Realm-wide gather/resource node drop quantity multiplier (1..10, presets 1x/2x/3x/5x)
+    int32_t gatherDropMultiplier = 1;
+    bool gatherDropAvailable = false;
+    // Personal local-hero progression multipliers (1.0f..10.0f, crash-safe SimBridge auto-restore)
+    float expMultiplier = 1.0f;
+    bool expMultiplierAvailable = false;
+    float insightMultiplier = 1.0f;
+    bool insightMultiplierAvailable = false;
 };
 
 struct TransformItemRequest {
@@ -556,6 +573,22 @@ struct QolPatch {
     std::optional<bool> weightless, speedMultEnabled, noFallDamage;
     std::optional<float> speedMultiplier;
     std::optional<float> parryWindowMultiplier;
+    std::optional<int32_t> gatherDropMultiplier;
+    std::optional<float> expMultiplier;
+    std::optional<float> insightMultiplier;
+
+    bool HasRealmFields() const noexcept {
+        return infinitePoise || ignoreItemReqs || ignoreTraitReqs || keepItemsOnDeath ||
+               forceTornDrops || losslessFishing || rareOnlyFishing || instagib ||
+               weightless || speedMultEnabled || noFallDamage ||
+               speedMultiplier || parryWindowMultiplier || gatherDropMultiplier;
+    }
+    bool HasPersonalFields() const noexcept {
+        return expMultiplier || insightMultiplier;
+    }
+    bool HasAnyField() const noexcept {
+        return HasRealmFields() || HasPersonalFields();
+    }
 };
 
 // One admission check for F1 through F7 and QoL. Omitted controls keep their current value.
@@ -838,8 +871,9 @@ public:
     bool RequestUnlockAllWhispers(uint64_t revision);
     bool RequestTeleportToWhisper(uint64_t revision, int32_t catalogIndex);
 
-    // Wave 2: World Systems (Danos, Time-of-Day, Dynamic Weather)
+    // Wave 2: World Systems (Danos, Time-of-Day, Dynamic Weather, Pestilence)
     bool RequestFinishDanosProjects(uint64_t revision);
+    bool RequestCleansePestilence(uint64_t revision);
     bool RequestSetTimeOfDay(uint64_t revision, float normalizedTime); // 0.0..1.0
     bool RequestSetTimeOfDayHour(uint64_t revision, float hourOfDay);  // 0.0..24.0
     bool RequestSetClockPaused(uint64_t revision, bool paused);

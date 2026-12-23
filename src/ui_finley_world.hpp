@@ -20,6 +20,7 @@
 #include "theme.hpp"
 #include "trainer_api.hpp"
 #include "whisper_catalog.hpp"
+#include "active_map.hpp"
 #include "whisper_routing.hpp"
 
 #include <algorithm>
@@ -36,6 +37,7 @@ public:
     enum class ActionKind : uint8_t {
         None = 0,
         RestockAll,
+        CleansePestilence,
         SetTimeNormalized,
         ToggleClockPause,
         SetWeatherPreset,
@@ -64,6 +66,7 @@ public:
             LayerWhispers,
             LayerFinley,
             LayerPlague,
+            MapToggleTrench,
             MapZoomIn,
             MapZoomOut,
             MapZoomReset,
@@ -77,6 +80,7 @@ public:
             WeatherAuto,
             WeatherChip,
             StripRestock,
+            StripCleansePestilence,
         };
         Kind kind = None;
         RECT rc{};
@@ -126,6 +130,7 @@ public:
         }
         mapCacheW_ = mapCacheH_ = 0;
         mapCacheValid_ = false;
+        mapCacheTrench_ = false;
     }
 
     void SetBounds(const RECT& areaRc) noexcept {
@@ -134,6 +139,11 @@ public:
     }
     const RECT& GetMapCanvasRect() const noexcept { return mapCanvasRc_; }
     const RECT& GetOffersListRect() const noexcept { return offersListRc_; }
+    const RECT& GetCleansePestilenceRect() const noexcept { return cleanseBtnRc_; }
+    const RECT& GetPlagueCardRect() const noexcept { return plagueBoxRc_; }
+    const RECT& GetPlagueOutbreakBadgeRect() const noexcept { return plagueOutbreakRc_; }
+    const RECT& GetDanosBoxRect() const noexcept { return danosBoxRc_; }
+    const RECT& GetTrenchToggleRect() const noexcept { return trenchBtnRc_; }
     void SelectFinleySpot(int32_t idx) noexcept { inspectedSpot_ = std::clamp(idx, -1, 6); }
     void SelectWhisperId(int32_t id) noexcept { selectedWhisperId_ = id; }
     void ResetMapView() noexcept {
@@ -145,6 +155,28 @@ public:
         ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
     }
 
+    enum class MapOverride : uint8_t { Auto = 0, Surface = 1, Trench = 2 };
+
+    void SwitchActiveMap(bool nextTrench, bool keepFollow) noexcept {
+        trench_ = nextTrench;
+        InvalidateCache();
+        draggingMap_ = false;
+        hoveredPinIdx_ = -1;
+        hoveredHit_ = {};
+        pins_.clear();
+        mapZoom_ = targetZoom_ = 1.0f;
+        mapPanX_ = mapPanY_ = targetPanX_ = targetPanY_ = 0.0f;
+        if (keepFollow) {
+            followAutoZoomPending_ = true;
+            followSnapNext_ = followHero_;
+        } else {
+            followHero_ = false;
+            followAutoZoomPending_ = false;
+            followSnapNext_ = false;
+        }
+    }
+
+    bool trench_ = false;
     void UpdateHeroPose(const nrfw::LiveSnapshot& snap) noexcept {
         const float x = snap.heroPosX;
         const float z = snap.heroPosZ;
@@ -153,14 +185,33 @@ public:
             heroHasYaw_ = false;
             heroWorldRev_ = 0;
             followAutoZoomPending_ = true;
+            if (!snap.inWorld) {
+                lastHeroInTrench_ = false;
+                mapOverride_ = MapOverride::Auto;
+                if (trench_) {
+                    SwitchActiveMap(false, true);
+                }
+            }
             return;
         }
 
+        const bool heroInTrench = nrfw::InBlackTrench(x, z);
+        if (heroPoseValid_ && heroInTrench != lastHeroInTrench_) {
+            mapOverride_ = MapOverride::Auto;
+        }
+        lastHeroInTrench_ = heroInTrench;
+        const bool desiredTrench = (mapOverride_ == MapOverride::Auto)
+            ? heroInTrench
+            : (mapOverride_ == MapOverride::Trench);
+        const bool changedMap = (trench_ != desiredTrench);
+        if (changedMap) {
+            SwitchActiveMap(desiredTrench, true);
+        }
         const float dx = x - heroSampleX_;
         const float dz = z - heroSampleZ_;
         const float moved = std::hypot(dx, dz);
         const bool worldChanged = (heroWorldRev_ != snap.worldRevision);
-        const bool reset = !heroPoseValid_ || worldChanged || moved > 15.0f;
+        const bool reset = changedMap || !heroPoseValid_ || worldChanged || moved > 15.0f;
         if (worldChanged) {
             followAutoZoomPending_ = true;
         }
@@ -197,7 +248,7 @@ public:
 
     void FocusWorldPoint(float wx, float wz, float zoom = 1.9f) noexcept {
         float u = 0.5f, v = 0.5f;
-        nrfw::ProjectWorldToMapUv(wx, wz, u, v);
+        nrfw::ProjectActiveMap(trench_, wx, wz, u, v);
         if (!nrfw::IsMapUvOnSurface(u, v)) return;
         followHero_ = false;
         followSnapNext_ = false;
@@ -246,7 +297,7 @@ public:
         const bool followingActive = followHero_ && heroPoseValid_ && !draggingMap_;
         if (followingActive) {
             float hu = 0.0f, hv = 0.0f;
-            nrfw::ProjectWorldToMapUv(heroSmoothX_, heroSmoothZ_, hu, hv);
+            nrfw::ProjectActiveMap(trench_, heroSmoothX_, heroSmoothZ_, hu, hv);
             if (nrfw::IsMapUvOnSurface(hu, hv)) {
                 if (followAutoZoomPending_) {
                     followAutoZoomPending_ = false;
@@ -440,6 +491,19 @@ public:
                 case HitRect::StripRestock:
                     ev.kind = ActionKind::RestockAll;
                     return ev;
+                case HitRect::StripCleansePestilence:
+                    // Defensive Paint-to-Click race guard: AddHit is omitted when disabled,
+                    // but snapshot state may change before click dispatch.
+                    if (snap.realmWriteAllowed && snap.pestilence.cleanseAvailable) {
+                        ev.kind = ActionKind::CleansePestilence;
+                    } else {
+                        ev.kind = ActionKind::ShowInfoToast;
+                        ev.toastOk = false;
+                        ev.toastMsg = isEn
+                            ? L"Cleanse Pestilence requires Solo or Co-op Risk-All mode with SimBridge ready"
+                            : L"一键消除灾地需要单人王国或联机风险模式且引擎就绪";
+                    }
+                    return ev;
                 case HitRect::BtnRelocateInfo:
                     ev.kind = ActionKind::ShowInfoToast;
                     ev.toastOk = true;
@@ -457,8 +521,19 @@ public:
                 case HitRect::SpotChip:
                     inspectedSpot_ = h.id;
                     if (const auto* spots = nrfw::GetFinleySpots(); spots && h.id >= 0 && h.id < 7) {
-                        if (!spots[h.id].isUnderground && !spots[h.id].isInterior) {
-                            FocusWorldPoint(spots[h.id].x, spots[h.id].z, std::max(1.5f, targetZoom_));
+                        const auto& sp = spots[h.id];
+                        if (nrfw::InBlackTrench(sp.x, sp.z)) {
+                            if (!trench_) {
+                                mapOverride_ = MapOverride::Trench;
+                                SwitchActiveMap(true, false);
+                            }
+                            FocusWorldPoint(sp.x, sp.z, std::max(1.5f, targetZoom_));
+                        } else if (nrfw::OnActiveMap(false, sp)) {
+                            if (trench_) {
+                                mapOverride_ = MapOverride::Surface;
+                                SwitchActiveMap(false, false);
+                            }
+                            FocusWorldPoint(sp.x, sp.z, std::max(1.5f, targetZoom_));
                         }
                     }
                     return ev;
@@ -486,6 +561,13 @@ public:
                 case HitRect::LayerPlague:
                     showPlague_ = !showPlague_;
                     return ev;
+                case HitRect::MapToggleTrench: {
+                    const bool nextTrench = !trench_;
+                    mapOverride_ = nextTrench ? MapOverride::Trench : MapOverride::Surface;
+                    const bool heroOnNext = heroPoseValid_ && (nextTrench ? lastHeroInTrench_ : !lastHeroInTrench_);
+                    SwitchActiveMap(nextTrench, heroOnNext);
+                    return ev;
+                }
                 case HitRect::MapZoomIn:
                     targetZoom_ = std::clamp(targetZoom_ * 1.28f, 1.0f, 4.5f);
                     followAutoZoomPending_ = false;
@@ -502,6 +584,10 @@ public:
                 case HitRect::MapFollow:
                     followHero_ = !followHero_;
                     if (followHero_) {
+                        mapOverride_ = MapOverride::Auto;
+                        if (heroPoseValid_ && trench_ != lastHeroInTrench_) {
+                            SwitchActiveMap(lastHeroInTrench_, true);
+                        }
                         followAutoZoomPending_ = false;
                         followSnapNext_ = true;
                         if (targetZoom_ < 1.4f) {
@@ -513,11 +599,25 @@ public:
                     }
                     return ev;
                 case HitRect::InsetChip: {
-                    const bool isFinleyInset = (h.id < 0);
+                    // Finley inset chips encode -(spotIndex + 1) in [-9, -1]; Whisper IDs are int32 hashes.
+                    const bool isFinleyInset = (h.id < 0 && h.id >= -9);
                     if (isFinleyInset) {
                         inspectedSpot_ = (-h.id - 1);
+                        if (const auto* spots = nrfw::GetFinleySpots(); spots && inspectedSpot_ >= 0 && inspectedSpot_ < 7) {
+                            const auto& sp = spots[inspectedSpot_];
+                            if (nrfw::InBlackTrench(sp.x, sp.z)) {
+                                mapOverride_ = MapOverride::Trench;
+                                SwitchActiveMap(true, false);
+                                FocusWorldPoint(sp.x, sp.z, 1.8f);
+                            }
+                        }
                     } else {
                         selectedWhisperId_ = h.id;
+                        if (const auto* w = nrfw::FindWhisperById(h.id); w && nrfw::InBlackTrench(w->x, w->z)) {
+                            mapOverride_ = MapOverride::Trench;
+                            SwitchActiveMap(true, false);
+                            FocusWorldPoint(w->x, w->z, 1.8f);
+                        }
                     }
                     return ev;
                 }
@@ -591,11 +691,19 @@ public:
         pins_.clear();
         rightHits_.clear();
         timeSliderRc_ = {};
+        cleanseBtnRc_ = {};
         leftHits_.clear();
         stripHits_.clear();
         heroPoseValid_ = false;
         heroHasYaw_ = false;
         heroWorldRev_ = 0;
+        lastHeroInTrench_ = false;
+        mapOverride_ = MapOverride::Auto;
+        if (trench_) {
+            SwitchActiveMap(false, true);
+        } else {
+            InvalidateCache();
+        }
         followAutoZoomPending_ = true;
         followSnapNext_ = false;
     }
@@ -722,7 +830,8 @@ private:
         viewH = std::max(1.0f, static_cast<float>(mapCanvasRc_.bottom - mapCanvasRc_.top));
     }
 
-    static float ComputeBaseMapSize(float viewW, float viewH) noexcept {
+    float ComputeBaseMapSize(float viewW, float viewH) const noexcept {
+        if (trench_) return std::max(1.f, std::min(viewW, viewH));
         return std::max(std::max(1.0f, viewW), std::max(1.0f, viewH));
     }
 
@@ -742,7 +851,7 @@ private:
     bool ComputeFollowTarget(float& outPanX, float& outPanY, float zoom) const noexcept {
         if (!followHero_ || !heroPoseValid_ || draggingMap_) return false;
         float hu = 0.0f, hv = 0.0f;
-        nrfw::ProjectWorldToMapUv(heroSmoothX_, heroSmoothZ_, hu, hv);
+        nrfw::ProjectActiveMap(trench_, heroSmoothX_, heroSmoothZ_, hu, hv);
         if (!nrfw::IsMapUvOnSurface(hu, hv)) return false;
 
         float viewW = 1.0f, viewH = 1.0f;
@@ -825,7 +934,7 @@ private:
 
     void WorldToMapScreen(float wx, float wz, int& outX, int& outY) const noexcept {
         float u = 0.0f, v = 0.0f;
-        nrfw::ProjectWorldToMapUv(wx, wz, u, v);
+        nrfw::ProjectActiveMap(trench_, wx, wz, u, v);
         float viewW = 1.0f, viewH = 1.0f;
         GetMapViewDims(viewW, viewH);
         // Compute cover-fit square image rect inside mapCanvasRc_ (must match PaintWorldMap!)
@@ -988,8 +1097,15 @@ private:
             const float dz = curSpot->z - snap.heroPosZ;
             const float dy = curSpot->y - snap.heroPosY;
             const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const bool heroInTrench = nrfw::InBlackTrench(snap.heroPosX, snap.heroPosZ);
+            float heroSurfU = 0.0f, heroSurfV = 0.0f;
+            nrfw::ProjectWorldToMapUv(snap.heroPosX, snap.heroPosZ, heroSurfU, heroSurfV);
+            const bool heroOnSurface = !heroInTrench && nrfw::IsMapUvOnSurface(heroSurfU, heroSurfV);
+            const bool spotInTrench = nrfw::InBlackTrench(curSpot->x, curSpot->z);
+            const bool spotOnSurface = !curSpot->isUnderground && !curSpot->isInterior;
+            const bool sameScene = (heroInTrench && spotInTrench) || (heroOnSurface && spotOnSurface);
             wchar_t distBuf[96]{};
-            if (curSpot->isUnderground || curSpot->isInterior) {
+            if (!sameScene) {
                 std::swprintf(distBuf, 96, L"%ls", isEn ? L"Underground / Interior" : L"地下 / 室内场景");
             } else {
                 std::swprintf(distBuf, 96, L"%.0fm  %ls",
@@ -1251,7 +1367,7 @@ private:
 
         const int padX = S(12);
         const int hdrH = S(32);
-        const int insetH = S(56);
+        const int insetH = trench_ ? 0 : S(56);
         mapCanvasRc_ = { rc.left + S(6), rc.top + hdrH, rc.right - S(6), rc.bottom - insetH - S(6) };
         ClampPanForZoom(targetPanX_, targetPanY_, targetZoom_);
         ClampMapPan();
@@ -1275,6 +1391,7 @@ private:
                 DrawTextStyled(hdc, lbl, bRc, fonts.smallBold, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
             AddHit(k, bRc);
+            if (k == HitRect::MapToggleTrench) trenchBtnRc_ = bRc;
             rx -= w + S(4);
         };
         drawMiniBtn(HitRect::MapZoomReset, isEn ? L"⟲" : L"重置", S(36), false, false);
@@ -1286,9 +1403,10 @@ private:
         drawMiniBtn(HitRect::LayerPlague,   isEn ? L"Plague"   : L"瘟疫", isEn ? S(64) : S(50), true, showPlague_,   kAccentPlague);
         drawMiniBtn(HitRect::LayerFinley,   isEn ? L"Finley"   : L"芬利", isEn ? S(62) : S(50), true, showFinley_,   kAccentGold);
         drawMiniBtn(HitRect::LayerWhispers, isEn ? L"Whispers" : L"低语", isEn ? S(76) : S(50), true, showWhispers_, RGB(0xF6, 0xDF, 0x1E));
+        drawMiniBtn(HitRect::MapToggleTrench, isEn ? L"Trench" : L"黑沟渠", isEn ? S(64) : S(58), true, trench_, kAccentCyan);
 
         // Map top toolbar title (clamped so it never overlaps buttons)
-        DrawTextStyled(hdc, isEn ? L"ISOLA SACRA WORLD MAP" : L"圣地岛交互式世界地图",
+        DrawTextStyled(hdc, trench_ ? (isEn ? L"THE BLACK TRENCH" : L"黑沟渠 · 酒窖") : isEn ? L"ISOLA SACRA WORLD MAP" : L"圣地岛交互式世界地图",
                        { rc.left + padX, rc.top + S(6), std::max<LONG>(rc.left + padX, rx - S(6)), rc.top + hdrH },
                        fonts.section, kTextSection, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -1315,7 +1433,7 @@ private:
         const int dstH = dstB - dstT;
 
         if (assets.IsLoaded()) {
-            const auto* mapSp = assets.GetSprite(nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::MapIsolaSacra), true);
+            const auto* mapSp = assets.GetSprite(nrfw::GetUiSpriteAssetIndex(trench_ ? nrfw::UiSprite::MapBlackTrench : nrfw::UiSprite::MapIsolaSacra), true);
             if (mapSp && mapSp->hBitmap && mapSp->width > 0 && mapSp->height > 0) {
                 const int mapW = std::max(1, static_cast<int>(mapCanvasRc_.right - mapCanvasRc_.left));
                 const int mapH = std::max(1, static_cast<int>(mapCanvasRc_.bottom - mapCanvasRc_.top));
@@ -1326,6 +1444,7 @@ private:
                 if (!interactiveMotion) {
                     // Static or settled view: cache crisp HALFTONE-scaled map canvas so pulsing beacons do 1 fast BitBlt!
                     const bool cacheHit = mapCacheDc_ && mapCacheBmp_ && mapCacheValid_ &&
+                                          mapCacheTrench_ == trench_ &&
                                           mapCacheW_ == mapW && mapCacheH_ == mapH &&
                                           mapCacheRelL_ == relL && mapCacheRelT_ == relT &&
                                           mapCacheDstW_ == dstW && mapCacheDstH_ == dstH;
@@ -1358,6 +1477,7 @@ private:
                             mapCacheRelT_ = relT;
                             mapCacheDstW_ = dstW;
                             mapCacheDstH_ = dstH;
+                            mapCacheTrench_ = trench_;
                             mapCacheValid_ = true;
                         }
                     }
@@ -1379,12 +1499,14 @@ private:
                 }
             }
         } else {
-            DrawTextStyled(hdc, isEn ? L"MapIsolaSacra loading..." : L"圣地岛地图资源未加载",
+            DrawTextStyled(hdc,
+                           trench_ ? (isEn ? L"MapBlackTrench loading..." : L"黑沟渠地图资源未加载")
+                                   : (isEn ? L"MapIsolaSacra loading..." : L"圣地岛地图资源未加载"),
                            mapCanvasRc_, fonts.body, kTextMutedLift, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
 
         // Plague outbreak bloom overlay (soft amethyst halo at Nameless Pass / Orban Glades)
-        if (showPlague_ && snap.pestilence.active) {
+        if (!trench_ && showPlague_ && snap.pestilence.active) {
             float px = 29.0f, pz = 139.0f;
             if (snap.pestilence.zoneEn == L"Nameless Pass") { px = 460.0f; pz = 300.0f; }
             else if (snap.pestilence.zoneEn == L"Lowland Meadows") { px = 215.0f; pz = 20.0f; }
@@ -1411,8 +1533,8 @@ private:
         if (showWhispers_ && whispers) {
             for (size_t i = 0; i < wCount; ++i) {
                 const auto& w = whispers[i];
-                if (w.isUnderground || w.isInterior || !nrfw::IsMapUvOnSurface(w.mapU, w.mapV)) {
-                    undergroundWhispers.push_back(&w);
+                if (!nrfw::OnActiveMap(trench_, w)) {
+                    if (!trench_) undergroundWhispers.push_back(&w);
                     continue;
                 }
                 bool unlocked = false;
@@ -1478,8 +1600,8 @@ private:
         } else if (whispers) {
             for (size_t i = 0; i < wCount; ++i) {
                 const auto& w = whispers[i];
-                if (w.isUnderground || w.isInterior || !nrfw::IsMapUvOnSurface(w.mapU, w.mapV)) {
-                    undergroundWhispers.push_back(&w);
+                if (!nrfw::OnActiveMap(trench_, w)) {
+                    if (!trench_) undergroundWhispers.push_back(&w);
                 }
             }
         }
@@ -1492,10 +1614,10 @@ private:
             : snap.finley.LocationIndex();
         if (showFinley_ && spots && routeSpotIdx >= 0 && static_cast<size_t>(routeSpotIdx) < fCount) {
             const auto& rsp = spots[static_cast<size_t>(routeSpotIdx)];
-            if (!rsp.isUnderground && !rsp.isInterior) {
+            if (nrfw::OnActiveMap(trench_, rsp)) {
                 const auto nearest = nrfw::ResolveNearestFastTravelWhisper(&rsp, snap);
                 const auto* nw = nearest.whisper;
-                if (nw && !nw->isUnderground && !nw->isInterior && nrfw::IsMapUvOnSurface(nw->mapU, nw->mapV)) {
+                if (nw && nrfw::OnActiveMap(trench_, *nw)) {
                     int fx = 0, fy = 0, wx = 0, wy = 0;
                     WorldToMapScreen(rsp.x, rsp.z, fx, fy);
                     WorldToMapScreen(nw->x, nw->z, wx, wy);
@@ -1518,8 +1640,8 @@ private:
             for (size_t i = 0; i < fCount; ++i) {
                 const auto& sp = spots[i];
                 if (sp.kind != nrfw::FinleySpotKind::Roaming && snap.finley.LocationIndex() != sp.index) continue;
-                if (sp.isUnderground || sp.isInterior || !nrfw::IsMapUvOnSurface(sp.mapU, sp.mapV)) {
-                    undergroundFinley.push_back(&sp);
+                if (!nrfw::OnActiveMap(trench_, sp)) {
+                    if (!trench_) undergroundFinley.push_back(&sp);
                     continue;
                 }
                 if (!showFinley_) continue;
@@ -1581,7 +1703,8 @@ private:
                     std::wstring callout;
                     if (isActive) {
                         const wchar_t* sName = isEn ? sp.nameEn : sp.nameZh;
-                        if (snap.heroPosValid) {
+                        const bool heroSameMap = snap.heroPosValid && (trench_ ? nrfw::InBlackTrench(snap.heroPosX, snap.heroPosZ) : !nrfw::InBlackTrench(snap.heroPosX, snap.heroPosZ));
+                        if (heroSameMap) {
                             const float distM = std::hypot(sp.x - snap.heroPosX, sp.z - snap.heroPosZ);
                             wchar_t dBuf[128]{};
                             std::swprintf(dBuf, 128, L"%ls #%d %ls · %.0fm",
@@ -1628,9 +1751,10 @@ private:
             const float hyaw = heroPoseValid_
                 ? (heroHasYaw_ ? heroSmoothYaw_ : 0.0f)
                 : ((snap.heroYawValid && std::isfinite(snap.heroYaw)) ? snap.heroYaw : 0.0f);
+            const bool heroMatchesMap = trench_ ? nrfw::InBlackTrench(hxWorld, hzWorld) : !nrfw::InBlackTrench(hxWorld, hzWorld);
             float hu = 0.0f, hv = 0.0f;
-            nrfw::ProjectWorldToMapUv(hxWorld, hzWorld, hu, hv);
-            if (nrfw::IsMapUvOnSurface(hu, hv)) {
+            nrfw::ProjectActiveMap(trench_, hxWorld, hzWorld, hu, hv);
+            if (heroMatchesMap && nrfw::IsMapUvOnSurface(hu, hv)) {
                 int hx = 0, hy = 0;
                 WorldToMapScreen(hxWorld, hzWorld, hx, hy);
                 const float hPulse = 0.5f + 0.5f * static_cast<float>(std::sin(animSeconds * 3.2));
@@ -1653,7 +1777,8 @@ private:
         if (hoveredPinIdx_ >= 0 && static_cast<size_t>(hoveredPinIdx_) < pins_.size()) {
             const auto& p = pins_[static_cast<size_t>(hoveredPinIdx_)];
             wchar_t coordBuf[128]{};
-            if (snap.heroPosValid) {
+            const bool heroSameMap = snap.heroPosValid && (trench_ ? nrfw::InBlackTrench(snap.heroPosX, snap.heroPosZ) : !nrfw::InBlackTrench(snap.heroPosX, snap.heroPosZ));
+            if (heroSameMap) {
                 const float dx = p.wx - snap.heroPosX;
                 const float dz = p.wz - snap.heroPosZ;
                 const float dist = std::sqrt(dx * dx + dz * dz);
@@ -1692,6 +1817,7 @@ private:
 
         RestoreDC(hdc, saved);
         if (mapClip) DeleteObject(mapClip);
+        if (trench_) return; // The underground pins are already on the map.
 
         // Underground / Interior Inset Chip Strip (2 clean wrapped rows so ALL 8+ chips fit with ZERO cutoff!)
         RECT insetBar = { rc.left + S(6), mapCanvasRc_.bottom + S(3), rc.right - S(6), rc.bottom - S(4) };
@@ -1763,16 +1889,20 @@ private:
         }
 
         const int padX = S(12);
+        const int stripW = std::max(S(320), static_cast<int>(rc.right - rc.left));
         const int innerY0 = rc.top + S(8);
         const int innerY1 = rc.bottom - S(8);
         const int midY = (innerY0 + innerY1) / 2;
         int x = rc.left + padX;
+        plagueBoxRc_ = {};
+        plagueOutbreakRc_ = {};
+        danosBoxRc_ = {};
 
         const bool canSetTime = snap.realmWriteAllowed && snap.realmTime.writable;
         const bool canSetWeather = snap.realmWriteAllowed && snap.weather.writable;
         // 1. Time-of-Day Block (Dawn/Noon/Dusk/Night + 24h slider + Pause)
         {
-            const int todW = std::min(S(266), static_cast<int>((rc.right - rc.left) * 26 / 100));
+            const int todW = std::min(S(266), stripW * 255 / 1000);
             const int row0Y = innerY0;
             const int chipH = S(24);
             const wchar_t* namesZh[4] = { L"黎明", L"正午", L"黄昏", L"深夜" };
@@ -1788,7 +1918,7 @@ private:
             else if (hourNow >= 10 && hourNow < 16) activeTod = 1;
             else if (hourNow >= 16 && hourNow < 20) activeTod = 2;
 
-            const int cGap = S(4);
+            const int cGap = S(3);
             const int pauseW = S(46);
             const int cW = (todW - pauseW - 4 * cGap) / 4;
             for (int i = 0; i < 4; ++i) {
@@ -1799,10 +1929,10 @@ private:
                               act ? kBorderGold : CLR_INVALID, act ? 1 : 0);
                 if (assets.IsLoaded()) {
                     assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(icons[i]),
-                                      { cRc.left + S(4), cRc.top + S(4), cRc.left + S(18), cRc.bottom - S(4) },
+                                      { cRc.left + S(3), cRc.top + S(5), cRc.left + S(16), cRc.bottom - S(5) },
                                       act ? 255 : 170, true, true);
                     DrawTextStyled(hdc, isEn ? namesEn[i] : namesZh[i],
-                                   { cRc.left + S(18), cRc.top, cRc.right - S(2), cRc.bottom },
+                                   { cRc.left + S(16), cRc.top, cRc.right - S(2), cRc.bottom },
                                    fonts.smallBold, act ? kAccentGold : kTextSecondary,
                                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 } else {
@@ -1839,13 +1969,13 @@ private:
             }
             if (canSetTime) DrawCircle(hdc, fillX, (timeSliderRc_.top + timeSliderRc_.bottom) / 2, S(5), kSwitchKnob, kBorderGold);
 
-            x += todW + S(14);
-            FillSolidRect(hdc, { x - S(7), innerY0 + S(4), x - S(6), innerY1 - S(4) }, RGB(0x2B, 0x26, 0x20));
+            x += todW + S(12);
+            FillSolidRect(hdc, { x - S(6), innerY0 + S(4), x - S(5), innerY1 - S(4) }, RGB(0x2B, 0x26, 0x20));
         }
 
         // 2. Dynamic Weather Block (clear unabbreviated labels!)
         {
-            const int wW = std::min(S(292), static_cast<int>((rc.right - rc.left) * 28 / 100));
+            const int wW = std::min(S(292), stripW * 25 / 100);
             const int chipH = S(24);
             RECT hdrRc = { x, innerY0, x + S(96), innerY0 + chipH };
             DrawTextStyled(hdc, canSetWeather ? (isEn ? L"WEATHER" : L"动态天气") : (isEn ? L"View only" : L"天气 · 只读"), hdrRc, fonts.smallBold, kTextSection,
@@ -1861,7 +1991,7 @@ private:
 
             const wchar_t* wZh[5] = { L"晴朗", L"小雨", L"雷暴", L"浓雾", L"瘟疫" };
             const wchar_t* wEn[5] = { L"Clear", L"Rain", L"Storm", L"Fog", L"Plague" };
-            const int pGap = S(4);
+            const int pGap = S(3);
             const int pW = (wW - 4 * pGap) / 5;
             const int pY = innerY0 + chipH + S(6);
             for (int i = 0; i < 5; ++i) {
@@ -1874,37 +2004,75 @@ private:
                               hov ? kBorderHover : CLR_INVALID, S(5));
                 if (canSetWeather) AddHit(HitRect::WeatherChip, cRc, presetId);
             }
-            x += wW + S(12);
-            FillSolidRect(hdc, { x - S(6), innerY0 + S(4), x - S(5), innerY1 - S(4) }, RGB(0x2B, 0x26, 0x20));
+            x += wW + S(10);
+            FillSolidRect(hdc, { x - S(5), innerY0 + S(4), x - S(4), innerY1 - S(4) }, RGB(0x2B, 0x26, 0x20));
         }
 
-        // 3. Global Plague Level Badge
+        // 3. Global Plague & Pestilence Cleanse Card (adaptive width so Danos stays roomy at 1020x720)
         {
-            const int pW = S(82);
+            const int pW = std::clamp(stripW * 165 / 1000, isEn ? S(162) : S(150), S(178));
             RECT pBox = { x, innerY0 + S(2), x + pW, innerY1 - S(2) };
-            DrawRoundRect(hdc, pBox, S(7), kBgPlagueTint, RGB(0x55, 0x36, 0x6A), 1);
+            plagueBoxRc_ = pBox;
+            const bool outbreak = snap.pestilence.outbreakActive;
+            const bool canCleanse = snap.realmWriteAllowed && snap.pestilence.cleanseAvailable;
+            DrawRoundRect(hdc, pBox, S(7), kBgPlagueTint,
+                          outbreak ? kAccentPlague : RGB(0x55, 0x36, 0x6A), 1);
+
+            const int topH = S(22);
+            const int topY = pBox.top + S(3);
+            int lx = pBox.left + S(6);
             if (assets.IsLoaded()) {
                 assets.DrawSprite(hdc, nrfw::GetUiSpriteAssetIndex(nrfw::UiSprite::PlagueZoneIcon),
-                                  { pBox.left + S(7), midY - S(16), pBox.left + S(25), midY + S(2) }, 235, true, true);
+                                  { lx, topY + S(3), lx + S(16), topY + S(19) }, 235, true, true);
+                lx += S(19);
             }
-            DrawTextStyled(hdc, isEn ? L"PLAGUE" : L"瘟疫", { pBox.left + S(27), pBox.top + S(4), pBox.right - S(5), pBox.top + S(22) },
-                           fonts.smallBold, kAccentPlague, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            wchar_t lvBuf[24]{};
+            wchar_t lvBuf[32]{};
             if (snap.pestilence.available) {
-                std::swprintf(lvBuf, 24, L"Lv.%d", snap.pestilence.globalPlagueLevel);
+                std::swprintf(lvBuf, 32, L"Lv.%d", snap.pestilence.globalPlagueLevel);
             } else {
-                std::swprintf(lvBuf, 24, L"—");
+                std::swprintf(lvBuf, 32, L"Lv.—");
             }
-            DrawTextStyled(hdc, lvBuf, { pBox.left + S(5), midY + S(2), pBox.right - S(5), pBox.bottom - S(4) },
-                           fonts.monoBold, kTextPrimary, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            x += pW + S(10);
+            std::wstring obText;
+            if (outbreak) {
+                const int cnt = std::max<int>(1, snap.pestilence.activeOutbreakCount);
+                obText = (isEn ? L"Outbreak ×" : L"灾地中 ×") + std::to_wstring(cnt);
+            } else {
+                obText = isEn ? L"Clear" : L"无灾地";
+            }
+            const int measuredObW = MeasureTextWidth(hdc, obText.c_str(), fonts.smallBold) + S(12);
+            const int minBadgeW = isEn ? (outbreak ? S(82) : S(48)) : (outbreak ? S(68) : S(48));
+            const int maxBadgeW = std::max(minBadgeW, pW - S(64));
+            const int badgeW = std::clamp(measuredObW, minBadgeW, maxBadgeW);
+            RECT lvRc = { lx, topY, std::max<LONG>(lx + S(28), pBox.right - badgeW - S(6)), topY + topH };
+            DrawTextStyled(hdc, lvBuf, lvRc, fonts.monoBold, kAccentPlague,
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            RECT obRc = { pBox.right - badgeW - S(4), topY + S(2), pBox.right - S(4), topY + topH - S(2) };
+            plagueOutbreakRc_ = obRc;
+            DrawPillBadge(hdc, obRc, obText.c_str(), fonts.smallBold,
+                          outbreak ? RGB(0x3D, 0x20, 0x4E) : RGB(0x18, 0x26, 0x1C),
+                          outbreak ? kAccentPlague : kAccentSage,
+                          outbreak ? kAccentPlague : CLR_INVALID, S(4));
+
+            cleanseBtnRc_ = { pBox.left + S(6), topY + topH + S(3), pBox.right - S(6), pBox.bottom - S(4) };
+            const bool hovCleanse = IsHitHovered(HitRect::StripCleansePestilence);
+            DrawRoundRect(hdc, cleanseBtnRc_, S(5),
+                          !canCleanse ? kBgInput : (hovCleanse ? RGB(0x52, 0x2E, 0x69) : RGB(0x39, 0x21, 0x4A)),
+                          !canCleanse ? RGB(0x36, 0x2E, 0x3D) : (hovCleanse ? kAccentGold : kAccentPlague), 1);
+            DrawTextStyled(hdc, isEn ? L"Cleanse Pestilence" : L"一键消除灾地",
+                           cleanseBtnRc_, fonts.smallBold,
+                           canCleanse ? kTextPrimary : kTextMuted,
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (canCleanse) AddHit(HitRect::StripCleansePestilence, cleanseBtnRc_);
+            x += pW + S(8);
         }
 
         // 4. Danos Projects Mini Strip (with DanosPortrait!)
-        const int restockBtnW = S(92);
-        const int danosRight = rc.right - padX - restockBtnW - S(10);
-        if (danosRight - x > S(110)) {
+        const int restockBtnW = S(86);
+        const int danosRight = rc.right - padX - restockBtnW - S(8);
+        if (danosRight - x > S(100)) {
             RECT dBox = { x, innerY0 + S(2), danosRight, innerY1 - S(2) };
+            danosBoxRc_ = dBox;
             DrawRoundRect(hdc, dBox, S(7), kBgCardElevated, CLR_INVALID, 0);
             int dx = dBox.left + S(6);
             if (assets.IsLoaded()) {
@@ -1947,6 +2115,11 @@ private:
     RECT mapCanvasRc_{};
     RECT offersListRc_{};
     RECT timeSliderRc_{};
+    RECT cleanseBtnRc_{};
+    RECT plagueBoxRc_{};
+    RECT plagueOutbreakRc_{};
+    RECT danosBoxRc_{};
+    RECT trenchBtnRc_{};
 
     std::vector<HitRect> leftHits_;
     std::vector<HitRect> rightHits_;
@@ -1996,6 +2169,8 @@ private:
     uint64_t heroWorldRev_ = 0;
     bool heroPoseValid_ = false;
     bool heroHasYaw_ = false;
+    bool lastHeroInTrench_ = false;
+    MapOverride mapOverride_ = MapOverride::Auto;
 
     bool draggingTimeSlider_ = false;
     float hoverTimePreview_ = 0.0f;
@@ -2009,6 +2184,7 @@ private:
     int mapCacheW_ = 0, mapCacheH_ = 0;
     int mapCacheRelL_ = 0, mapCacheRelT_ = 0;
     int mapCacheDstW_ = 0, mapCacheDstH_ = 0;
+    bool mapCacheTrench_ = false;
     bool mapCacheValid_ = false;
 };
 

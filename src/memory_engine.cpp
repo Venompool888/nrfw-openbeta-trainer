@@ -16,6 +16,7 @@
 #include "item_catalog.hpp"
 #include "loadout_store.hpp"
 #include "moonknight_venompool_provenance.hpp"
+#include "resource_loot_catalog.hpp"
 #include "scribe_recipe_catalog.hpp"
 #include "shortcut_catalog.hpp"
 #include "trainer_api.hpp"
@@ -40,6 +41,7 @@ static_assert(moonknight_venompool::provenance::VerifyMoonKnightVenompoolCompile
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace nrfw {
@@ -286,6 +288,7 @@ constexpr uint8_t kHeroDebugForceTornDrops     = 0x40;
 // Wave 2: StatsComponent._Stats_ (155 x 8B PackedStatValue)
 constexpr size_t kStatsArrayCount              = 155;
 constexpr size_t kStatsArrayBytes              = kStatsArrayCount * 8; // 0x4D8
+constexpr size_t kOffStatsIncomingClassInsight = 0x81 * 8; // StatType::IncomingClassInsight (129) -> 0x408
 
 // Wave 2: .NET tick constants for PersistentClock / Finley daily 07:00 reset
 constexpr int64_t kDotNetTicksPerSecond        = 10000000LL;
@@ -311,6 +314,87 @@ inline double EvalPackedStatDisplay(uint64_t raw8) noexcept {
     v *= static_cast<double>(kFpOne + pct) / 65536.0;
     v *= static_cast<double>(kFpOne + comp) / 65536.0;
     return v;
+}
+
+// Disassembly-verified PackedStatValue::PackField (GameAssembly.dll 0x959FD8 / 0x3B06A44):
+// 16-bit offset field (sign:1, exp:4, mant:11), max magnitude = 2047 << 15 = 67,076,096 (+1023.5 -> 1024.5x).
+inline constexpr int64_t kPackedStatOffsetMaxDeltaFp = (2047LL << 15); // 0x3FF8000
+
+inline int64_t UnpackStatOffsetField16(uint16_t bits) noexcept {
+    const uint64_t mant = bits & 0x07FFu;
+    const uint32_t exp = (bits >> 11) & 0x0Fu;
+    int64_t delta = static_cast<int64_t>(mant << exp);
+    if (bits & 0x8000u) delta = -delta;
+    return delta;
+}
+
+inline uint16_t PackStatOffsetField16(int64_t deltaFp) noexcept {
+    if (deltaFp > kPackedStatOffsetMaxDeltaFp) deltaFp = kPackedStatOffsetMaxDeltaFp;
+    if (deltaFp < -kPackedStatOffsetMaxDeltaFp) deltaFp = -kPackedStatOffsetMaxDeltaFp;
+    if (deltaFp == 0) return 0;
+    const uint16_t signBit = (deltaFp < 0) ? 0x8000u : 0u;
+    const uint64_t absVal = static_cast<uint64_t>(deltaFp < 0 ? -deltaFp : deltaFp);
+    const int msb = 63 - std::countl_zero(absVal);
+    int shift = msb - 10; // (msb + 1) - 11
+    if (shift <= 0) {
+        return static_cast<uint16_t>(signBit | (absVal & 0x07FFu));
+    }
+    const uint64_t halfMinus1 = (1ULL << (shift - 1)) - 1ULL;
+    const uint64_t lsb = (absVal >> shift) & 1ULL;
+    uint64_t rounded = (absVal + halfMinus1 + lsb) >> shift;
+    if (rounded >= 0x800ULL) {
+        rounded >>= 1;
+        ++shift;
+        if (shift > 15) {
+            shift = 15;
+            rounded = 0x7FFULL;
+        }
+    }
+    return static_cast<uint16_t>(signBit | (static_cast<uint16_t>(shift) << 11) | static_cast<uint16_t>(rounded & 0x07FFu));
+}
+
+// Scales ONLY the upper 16-bit compoundingPercentage field of PackedStatValue by multFp (Q16.16),
+// preserving baseValue[0..31] and percentage[32..47] untouched (matches NrfwMultiplierUpdate in toggle_update.S).
+inline uint64_t ScalePackedStatCompounding(uint64_t packed, int64_t multFp) noexcept {
+    const uint16_t cp16 = static_cast<uint16_t>((packed >> 48) & 0xFFFFu);
+    const int64_t vanillaCompFp = kFpOne + UnpackStatOffsetField16(cp16);
+    const int64_t scaledCompFp = (vanillaCompFp * multFp + 0x8000LL) >> 16;
+    const uint16_t newCp16 = PackStatOffsetField16(scaledCompFp - kFpOne);
+    return (packed & 0x0000FFFFFFFFFFFFULL) | (static_cast<uint64_t>(newCp16) << 48);
+}
+
+// Strict eligibility predicate for Cerim Core Unlock-All (verified across all 82 Open Beta AttributeCoreMeta assets):
+//   - Allows 39 public shop cores (!HideFromShop && UnlockCurrencyCosts > 0 && UnlockIchorItem == 0; sumCost = 39)
+//   - Allows 9 Boss Ichor cores (UnlockIchorItem != 0 && UnlockCurrencyCosts == 0; sumCost = 0)
+//   - Rejects 15 unreleased hidden cores (HideFromShop && UnlockIchorItem == 0; phantom cost = 20 that wipes currency)
+//   - Rejects 19 ExtraConditions faction/world-event cores (must never be in PurchasedCores)
+struct AttributeCoreFilterInfo {
+    bool hideFromShop = false;
+    int32_t unlockCurrencyCosts = 0;
+    int64_t unlockIchorItem = 0;
+    bool hasExtraConditions = false;
+};
+
+inline bool IsEligibleCerimCoreForUnlockAll(const AttributeCoreFilterInfo& c) noexcept {
+    if (c.hasExtraConditions) return false;
+    const bool isPublicShopCore = !c.hideFromShop && c.unlockCurrencyCosts > 0 && c.unlockIchorItem == 0;
+    const bool isBossIchorCore = c.unlockIchorItem != 0 && c.unlockCurrencyCosts == 0;
+    return isPublicShopCore || isBossIchorCore;
+}
+
+// Positive whitelist of stackable Quantum.LootItemFilter enum values (verified from global-metadata.dat v39).
+// Excludes Weapons (1..22, 92..99, 106..112, 143), Armor (23..27), Tools (62..66, 83..84, 144),
+// Rings/Trinkets (67..69), Recipes (81..82), Runes (34, 113), Quest/Keys (28, 33), Furniture (114..117).
+inline bool IsStackableGatherLootFilter(int32_t filter) noexcept {
+    if (filter >= 29 && filter <= 32) return true;  // Potion, WeaponOil, Bomb, Resources
+    if (filter >= 35 && filter <= 40) return true;  // Seeds, Consumable, Usable, Food, Ingredient, Component
+    if (filter >= 47 && filter <= 60) return true;  // Meat..Foraged, Meals, Wood, Ore, Rock, Gem
+    if (filter >= 71 && filter <= 80) return true;  // Root..Brick
+    if (filter >= 85 && filter <= 90) return true;  // Cooking, Crafting, Cloth/Leather/Mesh/PlateMaterial
+    if (filter == 103) return true;                 // Ember
+    if (filter >= 119 && filter <= 142) return true;// EndgameCurrency, all 21 Gems (120..140), Coal, Sap
+    if (filter == 145 || filter == 146) return true;// Farming, FarmCure
+    return false;
 }
 
 inline int32_t FloatToQ16(float v) noexcept {
@@ -1813,24 +1897,26 @@ bool LoadRuntimeItemTables(
 // ============================================================================
 
 constexpr uint64_t kSimBridgeMagic   = 0x314E52545746524EULL; // "NRFWTRN1"
-constexpr uint32_t kSimBridgeVersion = 11u;
+constexpr uint32_t kSimBridgeVersion = 12u;
 #ifdef NRFW_COOP_SYNC_PROTO
-constexpr uint32_t kSimBridgeLayout  = 0x414C4754u; // "TGLA": v11 weightless + loadout batch + in-band Photon 0x17 sync proto
-constexpr size_t   kSimBridgeCodeSz  = 0x2000;      // 8 KB RX code page
+constexpr uint32_t kSimBridgeLayout  = 0x434C4754u; // "TGLC": v12 multipliers + cleanse world + filtered core unlock + coop sync
+constexpr size_t   kSimBridgeCodeSz  = 0x3000;      // 12 KB RX code page (proto ASM + 9-site UpgradeRecovery table)
 constexpr size_t   kSimBridgeDataSz  = 0x1000;      // 4 KB RW mailbox page
 constexpr size_t   kSimBridgePageSz  = kSimBridgeCodeSz; // offset of RW mailbox from remoteBase
-constexpr size_t   kSimBridgeAllocSz = kSimBridgeCodeSz + kSimBridgeDataSz; // 0x3000
+constexpr size_t   kSimBridgeAllocSz = kSimBridgeCodeSz + kSimBridgeDataSz; // 0x4000
 constexpr uint32_t kSimOpCoopSend    = 7;
 constexpr uint32_t kCoopSyncOpPing       = 1;
 constexpr uint32_t kCoopSyncOpSetToggles = 2;
 constexpr uint32_t kCoopSyncOpGiveItem   = 3;
 #else
-constexpr uint32_t kSimBridgeLayout  = 0x394C4754u; // "TGL9": v11 weightless + loadout batch + core unlock + asset resolver + QoL/restock
+constexpr uint32_t kSimBridgeLayout  = 0x424C4754u; // "TGLB": v12 multipliers + cleanse world + filtered core unlock + weightless/loadout
 constexpr size_t   kSimBridgeCodeSz  = 0x2000;      // 8 KB RX code page
 constexpr size_t   kSimBridgeDataSz  = 0x1000;      // 4 KB RW mailbox page
 constexpr size_t   kSimBridgePageSz  = kSimBridgeCodeSz;
 constexpr size_t   kSimBridgeAllocSz = kSimBridgeCodeSz + kSimBridgeDataSz; // 0x3000
 #endif
+static_assert((kSimBridgeCodeSz % 0x1000u) == 0 && kSimBridgeDataSz == 0x1000u &&
+              kSimBridgePageSz == kSimBridgeCodeSz && kSimBridgePageSz - 7 <= 0x7FFFFFFFu);
 constexpr size_t   kSimBridgeMaxRecipeBatch = 64u;
 constexpr size_t   kSimBridgeMaxLoadoutFns  = 8u;
 constexpr size_t   kSimBridgeMaxLoadoutOps  = 8u;
@@ -1844,6 +1930,7 @@ constexpr uint32_t kSimOpForceRestockAllVendors  = 6;
 constexpr uint32_t kSimOpUnlockAllCores          = 8;
 constexpr uint32_t kSimOpResolveAssets           = 9;
 constexpr uint32_t kSimOpLoadoutBatch            = 10;
+constexpr uint32_t kSimOpCleanseWorld            = 11;
 
 constexpr uint32_t kLoadoutFnChangeEquipment       = 0;
 constexpr uint32_t kLoadoutFnSetAttributeCoreAtSlot = 1;
@@ -2199,6 +2286,54 @@ static_assert(offsetof(WeightlessBinding, offStatsEquippedWeight) == 60 &&
               offsetof(WeightlessBinding, targetStaminaRegen) == 80);
 static_assert(sizeof(WeightlessBinding) == 88 && sizeof(BridgeWeightless) == 96);
 
+// SimBridge v12 Personal Multipliers block (184B, shares 0x00..0x37 header layout with BridgeQolToggles/BridgeWeightless).
+enum MultiplierBit : uint8_t {
+    kMultExp     = 1 << 0, // HeroComponent.ExpMultiplier (int64_t Q16.16 FP)
+    kMultInsight = 1 << 1, // StatsComponent._Stats_[0x81] IncomingClassInsight (PackedStatValue uint64_t)
+};
+
+struct MultiplierBinding {
+    uintptr_t getWindowThreadProcessId; // +0x00 (Bridge +0x08)
+    uintptr_t window;                   // +0x08 (+0x10)
+    DWORD pid;                          // +0x10 (+0x18)
+    DWORD tid;                          // +0x14 (+0x1C)
+    EntityRef hero;                     // +0x18 (+0x20)
+    uintptr_t frames[2];                // +0x20 (+0x28..0x37)
+    int32_t compHero;                   // +0x30 (+0x38)
+    int32_t compStats;                  // +0x34 (+0x3C)
+    uint16_t offHeroExpMult;            // +0x38 (+0x40)
+    uint16_t offStatsInsight;           // +0x3A (+0x42)
+    uint16_t offStatsUpdateRequested;   // +0x3C (+0x44)
+    uint16_t reserved46;                // +0x3E (+0x46)
+    int64_t expMultFp;                  // +0x40 (+0x48)
+    int64_t insightMultFp;              // +0x48 (+0x50)
+    int64_t savedVanillaExp[2];         // +0x50 (+0x58..0x67)
+    int64_t lastWrittenExp[2];          // +0x60 (+0x68..0x77)
+    int64_t lastAppliedExpMult[2];      // +0x70 (+0x78..0x87)
+    uint64_t savedVanillaInsight[2];    // +0x80 (+0x88..0x97)
+    uint64_t lastWrittenInsight[2];     // +0x90 (+0x98..0xA7)
+    int64_t lastAppliedInsightMult[2];  // +0xA0 (+0xA8..0xB7)
+};
+
+struct alignas(8) BridgeMultipliers {
+    uint32_t requested;                 // +0x00: bit 0=exp, bit 1=insight
+    uint8_t owned[2];                   // +0x04: per-frame owned bitmask (0=Ver, 1=Pred)
+    uint16_t reserved;                  // +0x06
+    MultiplierBinding binding;          // +0x08..0xB7
+};
+static_assert(offsetof(BridgeMultipliers, owned) == 4 && offsetof(BridgeMultipliers, binding) == 8);
+static_assert(offsetof(MultiplierBinding, window) == 8 && offsetof(MultiplierBinding, pid) == 16);
+static_assert(offsetof(MultiplierBinding, hero) == 24 && offsetof(MultiplierBinding, frames) == 32);
+static_assert(offsetof(MultiplierBinding, compHero) == 0x30 && offsetof(MultiplierBinding, compStats) == 0x34);
+static_assert(offsetof(MultiplierBinding, offHeroExpMult) == 0x38 && offsetof(MultiplierBinding, offStatsInsight) == 0x3A &&
+              offsetof(MultiplierBinding, offStatsUpdateRequested) == 0x3C);
+static_assert(offsetof(MultiplierBinding, expMultFp) == 0x40 && offsetof(MultiplierBinding, insightMultFp) == 0x48);
+static_assert(offsetof(MultiplierBinding, savedVanillaExp) == 0x50 && offsetof(MultiplierBinding, lastWrittenExp) == 0x60 &&
+              offsetof(MultiplierBinding, lastAppliedExpMult) == 0x70);
+static_assert(offsetof(MultiplierBinding, savedVanillaInsight) == 0x80 && offsetof(MultiplierBinding, lastWrittenInsight) == 0x90 &&
+              offsetof(MultiplierBinding, lastAppliedInsightMult) == 0xA0);
+static_assert(sizeof(MultiplierBinding) == 0xB0 && sizeof(BridgeMultipliers) == 0xB8);
+
 struct alignas(8) SimBridgeMailbox {
     uint64_t magic;                  // +0x00
     uint32_t stubVersion;            // +0x08
@@ -2273,6 +2408,10 @@ struct alignas(8) SimBridgeMailbox {
     BridgeQolToggles qolToggles;     // v8, independent crash-safe QoL toggles (uint16_t offsets)
     BridgeWeightless weightless;     // v11, 5-field featherweight override + StatsSystem self-heal restore
     uint64_t loadoutFns[kSimBridgeMaxLoadoutFns]; // v11, whitelisted Quantum.*API loadout methods
+    // v12 additions: Pestilence cleanse + crash-safe personal EXP & Class Insight multipliers
+    uint64_t fnCleanseWorld;         // Quantum.RunnableAreaAPI::CleanseWorld(Frame*, MethodInfo*)
+    uint64_t miCleanseWorld;         // matching MethodInfo*
+    BridgeMultipliers multipliers;   // v12, non-compounding HeroComponent.ExpMultiplier + Stats._Stats_[0x81]
 #ifdef NRFW_COOP_SYNC_PROTO
     struct alignas(8) CoopSyncProto {
         uint32_t enabled;                // +0x00
@@ -2409,9 +2548,11 @@ struct X64Emit {
     struct Label {
         size_t bound = static_cast<size_t>(-1);
         std::vector<size_t> fixups;
+        std::vector<size_t> fixups8;
     };
 
     std::vector<uint8_t> code;
+    bool overflow = false;
 
     void Emit8(uint8_t b) { code.push_back(b); }
     void Emit32(uint32_t v) {
@@ -2435,6 +2576,15 @@ struct X64Emit {
             std::memcpy(code.data() + patchPos, &rel, 4);
         }
         lbl.fixups.clear();
+        for (size_t patchPos : lbl.fixups8) {
+            const int64_t rel = static_cast<int64_t>(lbl.bound) - static_cast<int64_t>(patchPos + 1);
+            if (rel < -128 || rel > 127) {
+                overflow = true;
+            } else {
+                code[patchPos] = static_cast<uint8_t>(static_cast<int8_t>(rel));
+            }
+        }
+        lbl.fixups8.clear();
     }
     void EmitRel32Ref(Label& lbl) {
         const size_t patchPos = code.size();
@@ -2447,6 +2597,20 @@ struct X64Emit {
             lbl.fixups.push_back(patchPos);
         }
     }
+    void EmitRel8Ref(Label& lbl) {
+        const size_t patchPos = code.size();
+        Emit8(0);
+        if (lbl.bound != static_cast<size_t>(-1)) {
+            const int64_t rel = static_cast<int64_t>(lbl.bound) - static_cast<int64_t>(patchPos + 1);
+            if (rel < -128 || rel > 127) {
+                overflow = true;
+            } else {
+                code[patchPos] = static_cast<uint8_t>(static_cast<int8_t>(rel));
+            }
+        } else {
+            lbl.fixups8.push_back(patchPos);
+        }
+    }
     void Jmp(Label& lbl)  { Emit8(0xE9); EmitRel32Ref(lbl); }
     void Jb(Label& lbl)   { EmitBytes({0x0F, 0x82}); EmitRel32Ref(lbl); }
     void Jae(Label& lbl)  { EmitBytes({0x0F, 0x83}); EmitRel32Ref(lbl); }
@@ -2456,11 +2620,21 @@ struct X64Emit {
     void Jns(Label& lbl)  { EmitBytes({0x0F, 0x89}); EmitRel32Ref(lbl); }
     void Jle(Label& lbl)  { EmitBytes({0x0F, 0x8E}); EmitRel32Ref(lbl); }
     void Jg(Label& lbl)   { EmitBytes({0x0F, 0x8F}); EmitRel32Ref(lbl); }
+    void Jmp8(Label& lbl) { Emit8(0xEB); EmitRel8Ref(lbl); }
+    void Jb8(Label& lbl)  { Emit8(0x72); EmitRel8Ref(lbl); }
+    void Jae8(Label& lbl) { Emit8(0x73); EmitRel8Ref(lbl); }
+    void Jz8(Label& lbl)  { Emit8(0x74); EmitRel8Ref(lbl); }
+    void Jne8(Label& lbl) { Emit8(0x75); EmitRel8Ref(lbl); }
+    void Js8(Label& lbl)  { Emit8(0x78); EmitRel8Ref(lbl); }
+    void Jge8(Label& lbl) { Emit8(0x7D); EmitRel8Ref(lbl); }
+    void Jle8(Label& lbl) { Emit8(0x7E); EmitRel8Ref(lbl); }
+    void Jg8(Label& lbl)  { Emit8(0x7F); EmitRel8Ref(lbl); }
 };
 
 extern "C" const uint8_t NrfwToggleUpdate[], NrfwToggleUpdateEnd[];
 extern "C" const uint8_t NrfwQolToggleUpdate[], NrfwQolToggleUpdateEnd[];
 extern "C" const uint8_t NrfwWeightlessUpdate[], NrfwWeightlessUpdateEnd[];
+extern "C" const uint8_t NrfwMultiplierUpdate[], NrfwMultiplierUpdateEnd[];
 extern "C" const uint8_t NrfwShortcutCheck[], NrfwShortcutCheckEnd[];
 #ifdef NRFW_COOP_SYNC_PROTO
 extern "C" const uint8_t NrfwCoopSyncProtoStart[], NrfwCoopSyncSelfTest[], NrfwCoopSyncSend[], NrfwCoopSyncRx[], NrfwCoopSyncProtoEnd[];
@@ -2499,15 +2673,18 @@ struct UpgradeRecovery {
 
 std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     X64Emit e;
-    X64Emit::Label lToggleUpdate, lQolToggleUpdate, lWeightlessUpdate, lCheckCommand, lCheckQolToggle, lCheckWeightless, lShortcutCheck;
+    X64Emit::Label lToggleUpdate, lQolToggleUpdate, lWeightlessUpdate, lMultiplierUpdate;
+    X64Emit::Label lCheckCommand, lCheckQolToggle, lCheckWeightless, lCheckMultipliers, lShortcutCheck;
     constexpr auto toggleOff = static_cast<uint32_t>(offsetof(SimBridgeMailbox, toggles));
     constexpr auto qolToggleOff = static_cast<uint32_t>(offsetof(SimBridgeMailbox, qolToggles));
     constexpr auto weightlessOff = static_cast<uint32_t>(offsetof(SimBridgeMailbox, weightless));
-    X64Emit::Label lTail, lSlow, lBail, lReleaseAndBail, lCheckGold, lCheckShortcut, lValidateShortcut, lCheckRecipe, lCheckRestock, lCheckUnlockCores, lCheckResolveAssets, lCheckLoadoutBatch, lUnknownOp;
+    constexpr auto multipliersOff = static_cast<uint32_t>(offsetof(SimBridgeMailbox, multipliers));
+    X64Emit::Label lTail, lSlow, lBail, lReleaseAndBail, lCheckGold, lCheckShortcut, lValidateShortcut, lCheckRecipe, lCheckRestock, lCheckUnlockCores, lCheckResolveAssets, lCheckLoadoutBatch, lCheckCleanseWorld, lUnknownOp;
     X64Emit::Label lErrCancelled, lErrInvalidEnt, lErrNotFound, lErrNotHeroItem, lErrGuid;
     X64Emit::Label lCountPos, lCountReady, lClampRarityMagic, lClampRarityWhite, lRarityOk;
     X64Emit::Label lDoAddGold, lRecipeCntOk, lRecipeLoop, lRecipeNext, lRecipeDone;
-    X64Emit::Label lCoreCntOk, lCoreLoop, lCoreNext, lCoreDone, lResolveCntOk, lResolveLoop, lResolveNext, lResolveDone;
+    X64Emit::Label lCoreEnumMode, lCoreEnumCntOk, lCoreEnumLoop, lCoreEnumStore, lCoreBatchCntOk, lCoreLoop, lCoreNext, lCoreDone, lCallFrameMi;
+    X64Emit::Label lResolveCntOk, lResolveLoop, lResolveNext, lResolveDone;
     X64Emit::Label lLoadoutCntOk, lLoadoutLoop, lLoadoutNext, lLoadoutDone, lOk, lSetResult, lDone;
 #ifdef NRFW_COOP_SYNC_PROTO
     constexpr auto coopSyncOff = static_cast<uint32_t>(offsetof(SimBridgeMailbox, coopSync));
@@ -2515,31 +2692,32 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
 #endif
 
     // Entry: Hook_Update(rcx=this, rdx=frame, r8=methodInfo); RSP % 16 == 8.
-    // lea rax, [rip + (0x1000 - 7)]  -> rax = remoteBase + 0x1000 = &mailbox
+    // lea rax, [rip + (kSimBridgePageSz - 7)]  -> rax = remoteBase + kSimBridgePageSz = &mailbox
     e.EmitBytes({0x48, 0x8D, 0x05});
     e.Emit32(static_cast<uint32_t>(kSimBridgePageSz - 7));
 
     // test rdx, rdx ; jz lTail
     e.EmitBytes({0x48, 0x85, 0xD2});
-    e.Jz(lTail);
+    e.Jz8(lTail);
 
     // Both live frames service the toggles. Only Verified can consume commands.
     e.EmitBytes({0x44, 0x8B, 0x48, 0x40}); // mov r9d, [rax + pendingSeq]
-    e.EmitBytes({0x4C, 0x8B, 0x90}); e.Emit32(toggleOff);     // mov r10, [rax + toggleOff]
-    e.EmitBytes({0x4C, 0x0B, 0x90}); e.Emit32(qolToggleOff);  // or  r10, [rax + qolToggleOff]
-    e.EmitBytes({0x4C, 0x0B, 0x90}); e.Emit32(weightlessOff); // or  r10, [rax + weightlessOff]
-    e.Jne(lSlow);
+    e.EmitBytes({0x4C, 0x8B, 0x90}); e.Emit32(toggleOff);      // mov r10, [rax + toggleOff]
+    e.EmitBytes({0x4C, 0x0B, 0x90}); e.Emit32(qolToggleOff);   // or  r10, [rax + qolToggleOff]
+    e.EmitBytes({0x4C, 0x0B, 0x90}); e.Emit32(weightlessOff);  // or  r10, [rax + weightlessOff]
+    e.EmitBytes({0x4C, 0x0B, 0x90}); e.Emit32(multipliersOff); // or  r10, [rax + multipliersOff]
+    e.Jne8(lSlow);
     e.EmitBytes({0x80, 0x7A, static_cast<uint8_t>(kOffFrameVerified), 0x00});
-    e.Jz(lTail);
+    e.Jz8(lTail);
 
     // cmp r9d, dword ptr [rax + 0x44] (handledSeq) ; jne lSlow
     e.EmitBytes({0x44, 0x3B, 0x48, 0x44});
-    e.Jne(lSlow);
+    e.Jne8(lSlow);
 #ifdef NRFW_COOP_SYNC_PROTO
     // When in-band Photon 0x17 sync proto is enabled, Verified frames also enter lSlow
     // to run the 1-shot self-test (if pending) and post-origUpdate RX dispatcher.
     e.EmitBytes({0x83, 0xB8}); e.Emit32(coopSyncOff); e.Emit8(0); // cmp dword ptr [rax + coopSync.enabled], 0
-    e.Jne(lSlow);
+    e.Jne8(lSlow);
 #endif
 
     // lTail: jmp qword ptr [rax + 0x10] (origUpdate)
@@ -2568,28 +2746,34 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.Jne(lBail);
     e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(toggleOff); // rcx = &mailbox.toggles
     e.EmitBytes({0x48, 0x83, 0x39, 0x00});                // recheck under claim
-    e.Jz(lCheckQolToggle);
+    e.Jz8(lCheckQolToggle);
     e.EmitBytes({0x48, 0x89, 0xFA});                      // rdx = live frame
     e.Emit8(0xE8); e.EmitRel32Ref(lToggleUpdate);
     // A lost owner cannot cancel a pending command from the worker. Latch
     // cancellation even if Predicted discovers the exit before Verified.
     e.EmitBytes({0x85, 0xC0});                            // test eax, eax
-    e.Jz(lCheckQolToggle);
+    e.Jz8(lCheckQolToggle);
     e.EmitBytes({0xC7, 0x83});
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, cancelled)));
     e.Emit32(1);
     e.Bind(lCheckQolToggle);
     e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(qolToggleOff); // rcx = &mailbox.qolToggles
     e.EmitBytes({0x48, 0x83, 0x39, 0x00});                   // recheck under claim
-    e.Jz(lCheckWeightless);
+    e.Jz8(lCheckWeightless);
     e.EmitBytes({0x48, 0x89, 0xFA});                         // rdx = live frame
     e.Emit8(0xE8); e.EmitRel32Ref(lQolToggleUpdate);
     e.Bind(lCheckWeightless);
     e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(weightlessOff); // rcx = &mailbox.weightless
     e.EmitBytes({0x48, 0x83, 0x39, 0x00});                    // recheck under claim
-    e.Jz(lCheckCommand);
+    e.Jz8(lCheckMultipliers);
     e.EmitBytes({0x48, 0x89, 0xFA});                          // rdx = live frame
     e.Emit8(0xE8); e.EmitRel32Ref(lWeightlessUpdate);
+    e.Bind(lCheckMultipliers);
+    e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(multipliersOff);// rcx = &mailbox.multipliers
+    e.EmitBytes({0x48, 0x83, 0x39, 0x00});                    // recheck under claim
+    e.Jz8(lCheckCommand);
+    e.EmitBytes({0x48, 0x89, 0xFA});                          // rdx = live frame
+    e.Emit8(0xE8); e.EmitRel32Ref(lMultiplierUpdate);
     e.Bind(lCheckCommand);
     e.EmitBytes({0x80, 0x7F, static_cast<uint8_t>(kOffFrameVerified), 0x00});
     e.Jz(lReleaseAndBail);
@@ -2625,7 +2809,7 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
 #ifdef NRFW_COOP_SYNC_PROTO
     // kSimOpCoopSend (7) uses coopSync.localPlayerRef + SendCommand; no heroEntity gate needed.
     e.EmitBytes({0x83, 0x7B, 0x48, static_cast<uint8_t>(kSimOpCoopSend)});
-    e.Jne(lCheckCoopSend);
+    e.Jne8(lCheckCoopSend);
     e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(coopSyncOff); // lea rcx, [rbx + coopSync]
     e.EmitBytes({0x48, 0x89, 0xFA});                         // mov rdx, rdi (Verified Frame*)
     e.Emit8(0xE8); e.EmitRel32Ref(lCoopSend);
@@ -2705,13 +2889,13 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     // clamp count to <= 50 to prevent multi-thousand single-frame CreateInto loops.
     e.EmitBytes({0x8B, 0x43, 0x4C});       // mov eax, [rbx + 0x4C] (count, zero-extended to rax)
     e.EmitBytes({0x85, 0xC0});             // test eax, eax
-    e.Jg(lCountPos);
+    e.Jg8(lCountPos);
     e.EmitBytes({0xB8, 0x01, 0x00, 0x00, 0x00}); // mov eax, 1
     e.Bind(lCountPos);
     e.EmitBytes({0x41, 0x83, 0xB9, 0x80, 0x00, 0x00, 0x00, 0x01}); // cmp dword ptr [r9 + 0x80], 1
-    e.Jg(lCountReady);
+    e.Jg8(lCountReady);
     e.EmitBytes({0x83, 0xF8, 0x32});       // cmp eax, 50
-    e.Jle(lCountReady);
+    e.Jle8(lCountReady);
     e.EmitBytes({0xB8, 0x32, 0x00, 0x00, 0x00}); // mov eax, 50
     e.Bind(lCountReady);
     e.EmitBytes({0x48, 0x89, 0x44, 0x24, 0x20}); // mov qword ptr [rsp + 0x20], rax
@@ -2721,26 +2905,26 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     //   - Non-Potential offhands (WeaponType 32/33/41) -> 0 (White safe fallback)
     //   - Rings (+0x4C != 0) & Quivers (+0x44 != 0) -> clamp Rarity >= 2 down to 1 (Magic)
     e.EmitBytes({0x80, 0x7B, 0x70, 0x00}); // cmp byte ptr [rbx + 0x70], 0 (createParams.HasValue)
-    e.Jz(lRarityOk);
+    e.Jz8(lRarityOk);
     e.EmitBytes({0x80, 0x7B, 0x7E, 0x00}); // cmp byte ptr [rbx + 0x7E], 0 (createParams.Rarity)
-    e.Jz(lRarityOk);
+    e.Jz8(lRarityOk);
     e.EmitBytes({0x41, 0x80, 0xB9, 0xB0, 0x00, 0x00, 0x00, 0x00}); // cmp byte ptr [r9 + 0xB0], 0 (IsUnique)
-    e.Jne(lRarityOk);
+    e.Jne8(lRarityOk);
     e.EmitBytes({0x41, 0x8B, 0x41, 0x3C}); // mov eax, [r9 + 0x3C] (WeaponType)
-    e.EmitBytes({0x83, 0xF8, 0x27}); e.Jz(lClampRarityWhite); // 39 (Pipe)
-    e.EmitBytes({0x83, 0xF8, 0x20}); e.Jz(lClampRarityWhite); // 32 (Orb/frigidSkull)
-    e.EmitBytes({0x83, 0xF8, 0x21}); e.Jz(lClampRarityWhite); // 33 (Light/torch)
-    e.EmitBytes({0x83, 0xF8, 0x29}); e.Jz(lClampRarityWhite); // 41 (Offhand trinket)
+    e.EmitBytes({0x83, 0xF8, 0x27}); e.Jz8(lClampRarityWhite); // 39 (Pipe)
+    e.EmitBytes({0x83, 0xF8, 0x20}); e.Jz8(lClampRarityWhite); // 32 (Orb/frigidSkull)
+    e.EmitBytes({0x83, 0xF8, 0x21}); e.Jz8(lClampRarityWhite); // 33 (Light/torch)
+    e.EmitBytes({0x83, 0xF8, 0x29}); e.Jz8(lClampRarityWhite); // 41 (Offhand trinket)
     e.EmitBytes({0x80, 0x7B, 0x7E, 0x02}); // cmp byte ptr [rbx + 0x7E], 2
-    e.Jb(lRarityOk);
+    e.Jb8(lRarityOk);
     e.EmitBytes({0x41, 0x83, 0x79, 0x4C, 0x00}); // cmp dword ptr [r9 + 0x4C], 0 (TrinketType != 0 -> Ring)
-    e.Jne(lClampRarityMagic);
+    e.Jne8(lClampRarityMagic);
     e.EmitBytes({0x41, 0x83, 0x79, 0x44, 0x00}); // cmp dword ptr [r9 + 0x44], 0 (QuiverType != 0 -> Quiver)
-    e.Jne(lClampRarityMagic);
-    e.Jmp(lRarityOk);
+    e.Jne8(lClampRarityMagic);
+    e.Jmp8(lRarityOk);
     e.Bind(lClampRarityWhite);
     e.EmitBytes({0xC6, 0x43, 0x7E, 0x00}); // mov byte ptr [rbx + 0x7E], 0 (White)
-    e.Jmp(lRarityOk);
+    e.Jmp8(lRarityOk);
     e.Bind(lClampRarityMagic);
     e.EmitBytes({0xC6, 0x43, 0x7E, 0x01}); // mov byte ptr [rbx + 0x7E], 1 (Magic)
     e.Bind(lRarityOk);
@@ -2894,9 +3078,9 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     // Clamp batch count [rbx + 0x4C] to [0, kSimBridgeMaxRecipeBatch (64)]
     e.EmitBytes({0x44, 0x8B, 0x73, 0x4C}); // mov r14d, dword ptr [rbx + 0x4C]
     e.EmitBytes({0x45, 0x85, 0xF6});       // test r14d, r14d
-    e.Jle(lRecipeDone);
+    e.Jle8(lRecipeDone);
     e.EmitBytes({0x41, 0x83, 0xFE, static_cast<uint8_t>(kSimBridgeMaxRecipeBatch)}); // cmp r14d, 64
-    e.Jle(lRecipeCntOk);
+    e.Jle8(lRecipeCntOk);
     e.EmitBytes({0x41, 0xBE});
     e.Emit32(static_cast<uint32_t>(kSimBridgeMaxRecipeBatch)); // mov r14d, 64
     e.Bind(lRecipeCntOk);
@@ -2904,14 +3088,14 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.EmitBytes({0x45, 0x31, 0xFF});       // xor r15d, r15d (i = 0)
     e.Bind(lRecipeLoop);
     e.EmitBytes({0x45, 0x39, 0xF7});       // cmp r15d, r14d
-    e.EmitBytes({0x0F, 0x8D}); e.EmitRel32Ref(lRecipeDone); // jge lRecipeDone
+    e.Jge8(lRecipeDone);
 
     // Load recipeGuids[i]; skip zero GUIDs safely.
     e.EmitBytes({0x4D, 0x63, 0xC7});       // movsxd r8, r15d
     e.EmitBytes({0x4E, 0x8B, 0x84, 0xC3}); // mov r8, qword ptr [rbx + r8*8 + 0x128]
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeGuids)));
     e.EmitBytes({0x4D, 0x85, 0xC0});       // test r8, r8
-    e.Jz(lRecipeNext);
+    e.Jz8(lRecipeNext);
 
     // Call RuntimeCharacterDataAPI::MarkItemKnown(rcx=frame, rdx=heroEntity, r8=itemGuid,
     //                                             r9b=recipeFlags, [rsp+0x20]=nullptr)
@@ -2926,13 +3110,13 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.EmitBytes({0xFF, 0x83});             // inc dword ptr [rbx + 0x120] (recipeProcessedCount)
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeProcessedCount)));
     e.EmitBytes({0x84, 0xC0});             // test al, al
-    e.Jz(lRecipeNext);
+    e.Jz8(lRecipeNext);
     e.EmitBytes({0xFF, 0x83});             // inc dword ptr [rbx + 0x11C] (recipeLearnedCount)
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeLearnedCount)));
 
     e.Bind(lRecipeNext);
     e.EmitBytes({0x41, 0xFF, 0xC7});       // inc r15d
-    e.Jmp(lRecipeLoop);
+    e.Jmp8(lRecipeLoop);
 
     e.Bind(lRecipeDone);
     e.Jmp(lOk);
@@ -2946,13 +3130,9 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     // Calls Quantum.VendorAPI::ForceRestockAllVendorInventories(rcx=frame, rdx=MethodInfo*)
     e.EmitBytes({0x4C, 0x8B, 0x93}); // mov r10, qword ptr [rbx + fnForceRestockVendors]
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnForceRestockVendors)));
-    e.EmitBytes({0x4D, 0x85, 0xD2}); // test r10, r10
-    e.Jz(lUnknownOp);
-    e.EmitBytes({0x48, 0x89, 0xF9}); // mov rcx, rdi (Verified Frame*)
     e.EmitBytes({0x48, 0x8B, 0x93}); // mov rdx, qword ptr [rbx + miForceRestockVendors]
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, miForceRestockVendors)));
-    e.EmitBytes({0x41, 0xFF, 0xD2}); // call r10
-    e.Jmp(lOk);
+    e.Jmp(lCallFrameMi);
 
     // lCheckUnlockCores:
     e.Bind(lCheckUnlockCores);
@@ -2960,23 +3140,76 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.Jne(lCheckResolveAssets);
 
     // ---- OP_UNLOCK_ALL_CORES (8) ----
-    // Calls SelectionAPI::GetAttributeCores(frame, mi) -> AssetRef<ModifierData>[] (32B stride, guid at +0x10),
-    // then calls AttributesAPI::TryUnlockCoreFromIchor(frame, heroEntity, guid, mi) for each non-zero entry.
-    e.EmitBytes({0x48, 0x8B, 0x83});
-    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnGetAttributeCores)));
-    e.EmitBytes({0x48, 0x85, 0xC0});       // test rax, rax
-    e.Jz(lUnknownOp);
-    e.EmitBytes({0x48, 0x83, 0xBB});       // cmp qword ptr [rbx + fnTryUnlockCoreFromIchor], 0
-    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnTryUnlockCoreFromIchor)));
-    e.Emit8(0x00);
-    e.Jz(lUnknownOp);
-
+    // Two modes controlled by mailbox.recipeFlags:
+    //   recipeFlags == 1 (Enumerate + Resolve page):
+    //     Calls SelectionAPI::GetAttributeCores(frame, mi) -> AssetRef<ModifierData>[], stores totalLen in
+    //     recipeProcessedCount, and for up to 32 entries starting at mailbox.count writes pairs into recipeGuids[64]:
+    //       recipeGuids[2*k + 0] = guid
+    //       recipeGuids[2*k + 1] = Frame::FindAsset(frame, guid, findAssetSlot) (ModifierData*)
+    //     Stores pairs written in recipeLearnedCount.
+    //   recipeFlags == 0 (Filtered Unlock batch):
+    //     Loops i = 0..min(mailbox.count, 64)-1 and calls AttributesAPI::TryUnlockCoreFromIchor(frame, hero, recipeGuids[i], mi).
+    //     Counts non-zero GUIDs in recipeProcessedCount and successful calls in recipeLearnedCount.
     // Clear recipeLearnedCount / recipeProcessedCount (contiguous 8 bytes at +0x11C)
     e.EmitBytes({0x48, 0xC7, 0x83});
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeLearnedCount)));
     e.Emit32(0);
 
-    // rax = fnGetAttributeCores(rcx=rdi [Frame*], rdx=[rbx + miGetAttributeCores])
+    e.EmitBytes({0x83, 0xBB}); // cmp dword ptr [rbx + recipeFlags], 1
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeFlags)));
+    e.Emit8(0x01);
+    e.Jz8(lCoreEnumMode);
+
+    // Mode 0: Filtered unlock batch from recipeGuids[0..count-1]
+    e.EmitBytes({0x48, 0x83, 0xBB});       // cmp qword ptr [rbx + fnTryUnlockCoreFromIchor], 0
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnTryUnlockCoreFromIchor)));
+    e.Emit8(0x00);
+    e.Jz(lUnknownOp);
+    e.EmitBytes({0x44, 0x8B, 0x73, 0x4C}); // mov r14d, dword ptr [rbx + 0x4C] (count)
+    e.EmitBytes({0x45, 0x85, 0xF6});       // test r14d, r14d
+    e.Jle(lCoreDone);
+    e.EmitBytes({0x41, 0x83, 0xFE, static_cast<uint8_t>(kSimBridgeMaxRecipeBatch)});
+    e.Jle8(lCoreBatchCntOk);
+    e.EmitBytes({0x41, 0xBE});
+    e.Emit32(static_cast<uint32_t>(kSimBridgeMaxRecipeBatch));
+    e.Bind(lCoreBatchCntOk);
+
+    e.EmitBytes({0x45, 0x31, 0xFF});       // xor r15d, r15d (i = 0)
+    e.Bind(lCoreLoop);
+    e.EmitBytes({0x45, 0x39, 0xF7});       // cmp r15d, r14d
+    e.EmitBytes({0x0F, 0x8D}); e.EmitRel32Ref(lCoreDone); // jge lCoreDone
+
+    e.EmitBytes({0x4D, 0x63, 0xC7});       // movsxd r8, r15d
+    e.EmitBytes({0x4E, 0x8B, 0x84, 0xC3}); // mov r8, qword ptr [rbx + r8*8 + recipeGuids]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeGuids)));
+    e.EmitBytes({0x4D, 0x85, 0xC0});       // test r8, r8
+    e.Jz8(lCoreNext);
+    e.EmitBytes({0xFF, 0x83});             // inc dword ptr [rbx + recipeProcessedCount]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeProcessedCount)));
+
+    e.EmitBytes({0x48, 0x89, 0xF9});       // mov rcx, rdi (Verified Frame*)
+    e.EmitBytes({0x48, 0x8B, 0x53, 0x50}); // mov rdx, qword ptr [rbx + 0x50] (heroEntity)
+    e.EmitBytes({0x4C, 0x8B, 0x8B});       // mov r9, qword ptr [rbx + miTryUnlockCoreFromIchor]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, miTryUnlockCoreFromIchor)));
+    e.EmitBytes({0xFF, 0x93});             // call qword ptr [rbx + fnTryUnlockCoreFromIchor]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnTryUnlockCoreFromIchor)));
+    e.EmitBytes({0x84, 0xC0});             // test al, al
+    e.Jz8(lCoreNext);
+    e.EmitBytes({0xFF, 0x83});             // inc dword ptr [rbx + recipeLearnedCount]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeLearnedCount)));
+
+    e.Bind(lCoreNext);
+    e.EmitBytes({0x41, 0xFF, 0xC7});       // inc r15d
+    e.Jmp8(lCoreLoop);
+
+    // Mode 1: Enumerate + FindAsset page (up to 32 pairs starting at mailbox.count)
+    e.Bind(lCoreEnumMode);
+    e.EmitBytes({0x48, 0x8B, 0x83});       // mov rax, qword ptr [rbx + fnGetAttributeCores]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnGetAttributeCores)));
+    e.EmitBytes({0x48, 0x85, 0xC0});       // test rax, rax
+    e.Jz(lUnknownOp);
+    e.EmitBytes({0x48, 0x83, 0x7B, 0x18, 0x00}); // cmp qword ptr [rbx + fnFindAsset], 0
+    e.Jz(lUnknownOp);
     e.EmitBytes({0x48, 0x89, 0xF9});       // mov rcx, rdi
     e.EmitBytes({0x48, 0x8B, 0x93});       // mov rdx, qword ptr [rbx + miGetAttributeCores]
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, miGetAttributeCores)));
@@ -2987,41 +3220,53 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.EmitBytes({0x49, 0x89, 0xC6});       // mov r14, rax (Il2CppArray*)
     e.EmitBytes({0x41, 0x8B, 0x46, 0x18}); // mov eax, dword ptr [r14 + 0x18] (max_length)
     e.EmitBytes({0x85, 0xC0});             // test eax, eax
-    e.Jle(lCoreDone);
+    e.Jle8(lCoreDone);
     e.Emit8(0x3D); e.Emit32(1024u);        // cmp eax, 1024
-    e.Jle(lCoreCntOk);
+    e.Jle8(lCoreEnumCntOk);
     e.Emit8(0xB8); e.Emit32(1024u);        // mov eax, 1024
-    e.Bind(lCoreCntOk);
-    e.EmitBytes({0x89, 0x83});             // mov dword ptr [rbx + recipeProcessedCount], eax
+    e.Bind(lCoreEnumCntOk);
+    e.EmitBytes({0x89, 0x83});             // mov dword ptr [rbx + recipeProcessedCount], eax (totalLen)
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeProcessedCount)));
 
-    e.EmitBytes({0x45, 0x31, 0xFF});       // xor r15d, r15d (i = 0)
-    e.Bind(lCoreLoop);
-    e.EmitBytes({0x44, 0x3B, 0xBB});       // cmp r15d, dword ptr [rbx + recipeProcessedCount]
+    e.EmitBytes({0x45, 0x31, 0xFF});       // xor r15d, r15d (k = 0..31)
+    e.Bind(lCoreEnumLoop);
+    e.EmitBytes({0x41, 0x83, 0xFF, 32});   // cmp r15d, 32
+    e.Jge8(lCoreDone);
+    e.EmitBytes({0x8B, 0x43, 0x4C});       // mov eax, dword ptr [rbx + 0x4C] (startIdx)
+    e.EmitBytes({0x85, 0xC0});             // test eax, eax
+    e.Js8(lCoreDone);
+    e.EmitBytes({0x44, 0x01, 0xF8});       // add eax, r15d (idx = startIdx + k)
+    e.EmitBytes({0x3B, 0x83});             // cmp eax, dword ptr [rbx + recipeProcessedCount]
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeProcessedCount)));
-    e.EmitBytes({0x0F, 0x8D}); e.EmitRel32Ref(lCoreDone); // jge lCoreDone
+    e.Jae8(lCoreDone);
 
-    // AssetRef<ModifierData>[] element stride is 0x20 (32B); AssetGuid is at +0x10 -> arr + i*32 + 0x30.
-    e.EmitBytes({0x44, 0x89, 0xF8});       // mov eax, r15d
+    // AssetRef<ModifierData>[] element stride is 0x20 (32B); AssetGuid is at +0x10 -> arr + idx*32 + 0x30.
+    e.EmitBytes({0x48, 0x63, 0xC0});       // movsxd rax, eax
     e.EmitBytes({0x48, 0xC1, 0xE0, 0x05}); // shl rax, 5
-    e.EmitBytes({0x4D, 0x8B, 0x44, 0x06, 0x30}); // mov r8, qword ptr [r14 + rax + 0x30]
-    e.EmitBytes({0x4D, 0x85, 0xC0});       // test r8, r8
-    e.Jz(lCoreNext);
+    e.EmitBytes({0x49, 0x8B, 0x54, 0x06, 0x30}); // mov rdx, qword ptr [r14 + rax + 0x30] (guid)
+    // Store guid at recipeGuids[2*k + 0], resolve ModifierData* (or 0) into recipeGuids[2*k + 1]
+    e.EmitBytes({0x45, 0x89, 0xF8});       // mov r8d, r15d
+    e.EmitBytes({0x49, 0xC1, 0xE0, 0x04}); // shl r8, 4 (k * 16 bytes = 2 qwords)
+    e.EmitBytes({0x4A, 0x89, 0x94, 0x03}); // mov qword ptr [rbx + r8 + recipeGuids], rdx
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeGuids)));
+    e.EmitBytes({0x31, 0xC0});             // xor eax, eax (default ModifierData* = 0)
+    e.EmitBytes({0x48, 0x85, 0xD2});       // test rdx, rdx
+    e.Jz8(lCoreEnumStore);
 
-    e.EmitBytes({0x48, 0x89, 0xF9});       // mov rcx, rdi (Verified Frame*)
-    e.EmitBytes({0x48, 0x8B, 0x53, 0x50}); // mov rdx, qword ptr [rbx + 0x50] (heroEntity)
-    e.EmitBytes({0x4C, 0x8B, 0x8B});       // mov r9, qword ptr [rbx + miTryUnlockCoreFromIchor]
-    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, miTryUnlockCoreFromIchor)));
-    e.EmitBytes({0xFF, 0x93});             // call qword ptr [rbx + fnTryUnlockCoreFromIchor]
-    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnTryUnlockCoreFromIchor)));
-    e.EmitBytes({0x84, 0xC0});             // test al, al
-    e.Jz(lCoreNext);
+    // Call fnFindAsset(rcx=rdi [Frame*], rdx=guid, r8=[rbx+0x20] findAssetSlot) -> ModifierData*
+    e.EmitBytes({0x48, 0x89, 0xF9});       // mov rcx, rdi
+    e.EmitBytes({0x4C, 0x8B, 0x43, 0x20}); // mov r8, qword ptr [rbx + 0x20]
+    e.EmitBytes({0xFF, 0x53, 0x18});       // call qword ptr [rbx + 0x18]
+
+    e.Bind(lCoreEnumStore);
+    e.EmitBytes({0x45, 0x89, 0xF8});       // mov r8d, r15d
+    e.EmitBytes({0x49, 0xC1, 0xE0, 0x04}); // shl r8, 4
+    e.EmitBytes({0x4A, 0x89, 0x84, 0x03}); // mov qword ptr [rbx + r8 + recipeGuids + 8], rax
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeGuids) + 8));
     e.EmitBytes({0xFF, 0x83});             // inc dword ptr [rbx + recipeLearnedCount]
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeLearnedCount)));
-
-    e.Bind(lCoreNext);
     e.EmitBytes({0x41, 0xFF, 0xC7});       // inc r15d
-    e.Jmp(lCoreLoop);
+    e.Jmp8(lCoreEnumLoop);
 
     e.Bind(lCoreDone);
     e.Jmp(lOk);
@@ -3029,7 +3274,7 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     // lCheckResolveAssets:
     e.Bind(lCheckResolveAssets);
     e.EmitBytes({0x83, 0x7B, 0x48, static_cast<uint8_t>(kSimOpResolveAssets)});
-    e.Jne(lCheckLoadoutBatch);
+    e.Jne8(lCheckLoadoutBatch);
 
     // ---- OP_RESOLVE_ASSETS (9) ----
     // Resolves recipeGuids[0..count-1] in place via Frame::FindAsset(frame, guid, findAssetSlot).
@@ -3037,9 +3282,9 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.Jz(lUnknownOp);
     e.EmitBytes({0x44, 0x8B, 0x73, 0x4C}); // mov r14d, dword ptr [rbx + 0x4C]
     e.EmitBytes({0x45, 0x85, 0xF6});       // test r14d, r14d
-    e.Jle(lResolveDone);
+    e.Jle8(lResolveDone);
     e.EmitBytes({0x41, 0x83, 0xFE, static_cast<uint8_t>(kSimBridgeMaxRecipeBatch)});
-    e.Jle(lResolveCntOk);
+    e.Jle8(lResolveCntOk);
     e.EmitBytes({0x41, 0xBE});
     e.Emit32(static_cast<uint32_t>(kSimBridgeMaxRecipeBatch));
     e.Bind(lResolveCntOk);
@@ -3047,13 +3292,13 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.EmitBytes({0x45, 0x31, 0xFF});       // xor r15d, r15d (i = 0)
     e.Bind(lResolveLoop);
     e.EmitBytes({0x45, 0x39, 0xF7});       // cmp r15d, r14d
-    e.EmitBytes({0x0F, 0x8D}); e.EmitRel32Ref(lResolveDone); // jge lResolveDone
+    e.Jge8(lResolveDone);
 
     e.EmitBytes({0x4D, 0x63, 0xC7});       // movsxd r8, r15d
     e.EmitBytes({0x4A, 0x8B, 0x94, 0xC3}); // mov rdx, qword ptr [rbx + r8*8 + recipeGuids]
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeGuids)));
     e.EmitBytes({0x48, 0x85, 0xD2});       // test rdx, rdx
-    e.Jz(lResolveNext);
+    e.Jz8(lResolveNext);
 
     e.EmitBytes({0x48, 0x89, 0xF9});       // mov rcx, rdi (Verified Frame*)
     e.EmitBytes({0x4C, 0x8B, 0x43, 0x20}); // mov r8, qword ptr [rbx + 0x20] (findAssetSlot)
@@ -3064,7 +3309,7 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
 
     e.Bind(lResolveNext);
     e.EmitBytes({0x41, 0xFF, 0xC7});       // inc r15d
-    e.Jmp(lResolveLoop);
+    e.Jmp8(lResolveLoop);
 
     e.Bind(lResolveDone);
     e.Jmp(lOk);
@@ -3072,7 +3317,7 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     // lCheckLoadoutBatch:
     e.Bind(lCheckLoadoutBatch);
     e.EmitBytes({0x83, 0x7B, 0x48, static_cast<uint8_t>(kSimOpLoadoutBatch)});
-    e.Jne(lUnknownOp);
+    e.Jne(lCheckCleanseWorld);
 
     // ---- OP_LOADOUT_BATCH (10) ----
     // Executes up to 8 whitelisted Quantum.*API calls packed into recipeGuids[64] (8 x 8 QWORDs):
@@ -3082,9 +3327,9 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.Emit32(0);
     e.EmitBytes({0x44, 0x8B, 0x73, 0x4C}); // mov r14d, dword ptr [rbx + 0x4C]
     e.EmitBytes({0x45, 0x85, 0xF6});       // test r14d, r14d
-    e.Jle(lLoadoutDone);
+    e.Jle8(lLoadoutDone);
     e.EmitBytes({0x41, 0x83, 0xFE, static_cast<uint8_t>(kSimBridgeMaxLoadoutOps)});
-    e.Jle(lLoadoutCntOk);
+    e.Jle8(lLoadoutCntOk);
     e.EmitBytes({0x41, 0xBE});
     e.Emit32(static_cast<uint32_t>(kSimBridgeMaxLoadoutOps));
     e.Bind(lLoadoutCntOk);
@@ -3092,7 +3337,7 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.EmitBytes({0x45, 0x31, 0xFF});       // xor r15d, r15d (i = 0)
     e.Bind(lLoadoutLoop);
     e.EmitBytes({0x45, 0x39, 0xF7});       // cmp r15d, r14d
-    e.EmitBytes({0x0F, 0x8D}); e.EmitRel32Ref(lLoadoutDone); // jge lLoadoutDone
+    e.Jge8(lLoadoutDone);
 
     e.EmitBytes({0x44, 0x89, 0xF8});       // mov eax, r15d
     e.EmitBytes({0x48, 0xC1, 0xE0, 0x06}); // shl rax, 6 (i * 64)
@@ -3100,11 +3345,11 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, recipeGuids)));
     e.EmitBytes({0x49, 0x8B, 0x02});       // mov rax, qword ptr [r10] (fnIdx)
     e.EmitBytes({0x48, 0x83, 0xF8, static_cast<uint8_t>(kSimBridgeMaxLoadoutFns)});
-    e.Jae(lLoadoutNext);
+    e.Jae8(lLoadoutNext);
     e.EmitBytes({0x48, 0x8B, 0x84, 0xC3}); // mov rax, qword ptr [rbx + rax*8 + loadoutFns]
     e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, loadoutFns)));
     e.EmitBytes({0x48, 0x85, 0xC0});       // test rax, rax
-    e.Jz(lLoadoutNext);
+    e.Jz8(lLoadoutNext);
 
     // Copy a4..a7 ([r10+0x20..0x38]) -> [rsp+0x20..0x38] in a compact 4-iteration loop
     e.EmitBytes({0xB9, 0x04, 0x00, 0x00, 0x00});                   // mov ecx, 4
@@ -3121,15 +3366,35 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
 
     e.Bind(lLoadoutNext);
     e.EmitBytes({0x41, 0xFF, 0xC7});       // inc r15d
-    e.Jmp(lLoadoutLoop);
+    e.Jmp8(lLoadoutLoop);
 
     e.Bind(lLoadoutDone);
-    e.Jmp(lOk);
+    e.Jmp8(lOk);
+
+    // lCheckCleanseWorld:
+    e.Bind(lCheckCleanseWorld);
+    e.EmitBytes({0x83, 0x7B, 0x48, static_cast<uint8_t>(kSimOpCleanseWorld)});
+    e.Jne8(lUnknownOp);
+
+    // ---- OP_CLEANSE_WORLD (11) ----
+    // Calls Quantum.RunnableAreaAPI::CleanseWorld(Verified Frame*, MethodInfo*)
+    e.EmitBytes({0x4C, 0x8B, 0x93}); // mov r10, qword ptr [rbx + fnCleanseWorld]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, fnCleanseWorld)));
+    e.EmitBytes({0x48, 0x8B, 0x93}); // mov rdx, qword ptr [rbx + miCleanseWorld]
+    e.Emit32(static_cast<uint32_t>(offsetof(SimBridgeMailbox, miCleanseWorld)));
+
+    // Shared 2-arg (Frame*, MethodInfo*) call tail for op 6 & op 11
+    e.Bind(lCallFrameMi);
+    e.EmitBytes({0x4D, 0x85, 0xD2}); // test r10, r10
+    e.Jz8(lUnknownOp);
+    e.EmitBytes({0x48, 0x89, 0xF9}); // mov rcx, rdi (Verified Frame*)
+    e.EmitBytes({0x41, 0xFF, 0xD2}); // call r10
+    e.Jmp8(lOk);
 
     // lUnknownOp:
     e.Bind(lUnknownOp);
     e.Emit8(0xB8); e.Emit32(static_cast<uint32_t>(kSimResUnknownOp));
-    e.Jmp(lSetResult);
+    e.Jmp8(lSetResult);
 
     // lOk:
     e.Bind(lOk);
@@ -3148,10 +3413,10 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.Bind(lCoopPost);
     // If coopSync.enabled == 0, fall through to normal release + tail-call origUpdate.
     e.EmitBytes({0x83, 0xBB}); e.Emit32(coopSyncOff); e.Emit8(0);
-    e.Jz(lReleaseAndBail);
+    e.Jz8(lReleaseAndBail);
     // 1-shot startup self-test (runs once on first Verified frame, zero network send).
     e.EmitBytes({0x83, 0xBB}); e.Emit32(coopSyncOff + 4); e.Emit8(0); // selfTestState == 0?
-    e.Jne(lCoopAfterSelfTest);
+    e.Jne8(lCoopAfterSelfTest);
     e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(coopSyncOff);
     e.EmitBytes({0x48, 0x89, 0xFA});
     e.Emit8(0xE8); e.EmitRel32Ref(lCoopSelfTest);
@@ -3163,7 +3428,7 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     e.EmitBytes({0xFF, 0x53, 0x10});       // call qword ptr [rbx + 0x10] (origUpdate)
     // Run RX dispatcher AFTER origUpdate returns (only when selfTestState == 1).
     e.EmitBytes({0x83, 0xBB}); e.Emit32(coopSyncOff + 4); e.Emit8(1);
-    e.Jne(lCoopAfterRx);
+    e.Jne8(lCoopAfterRx);
     e.EmitBytes({0x48, 0x8D, 0x8B}); e.Emit32(coopSyncOff);
     e.EmitBytes({0x48, 0x89, 0xFA});
     e.Emit8(0xE8); e.EmitRel32Ref(lCoopRx);
@@ -3195,14 +3460,21 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
     {
         const size_t qolBase = e.code.size();
         const size_t offWeightless = static_cast<size_t>(NrfwWeightlessUpdate - NrfwQolToggleUpdate);
+        const size_t offMultipliers = static_cast<size_t>(NrfwMultiplierUpdate - NrfwQolToggleUpdate);
         e.Bind(lQolToggleUpdate);
-        e.code.insert(e.code.end(), NrfwQolToggleUpdate, NrfwWeightlessUpdateEnd);
+        e.code.insert(e.code.end(), NrfwQolToggleUpdate, NrfwMultiplierUpdateEnd);
         lWeightlessUpdate.bound = qolBase + offWeightless;
         for (size_t pos : lWeightlessUpdate.fixups) {
             const int32_t rel = static_cast<int32_t>(lWeightlessUpdate.bound) - static_cast<int32_t>(pos + 4);
             std::memcpy(e.code.data() + pos, &rel, 4);
         }
         lWeightlessUpdate.fixups.clear();
+        lMultiplierUpdate.bound = qolBase + offMultipliers;
+        for (size_t pos : lMultiplierUpdate.fixups) {
+            const int32_t rel = static_cast<int32_t>(lMultiplierUpdate.bound) - static_cast<int32_t>(pos + 4);
+            std::memcpy(e.code.data() + pos, &rel, 4);
+        }
+        lMultiplierUpdate.fixups.clear();
     }
     e.Bind(lShortcutCheck);
     e.code.insert(e.code.end(), NrfwShortcutCheck, NrfwShortcutCheckEnd);
@@ -3230,6 +3502,7 @@ std::vector<uint8_t> BuildSimBridgeStub(const UpgradeRecovery& recovery = {}) {
         }
     }
 #endif
+    if (e.overflow) return {};
     return e.code;
 }
 
@@ -4279,6 +4552,7 @@ struct TrainerCommand {
         UnlockAllWhispers,
         TeleportToWhisper,
         FinishDanosProjects,
+        CleansePestilence,
         SetTimeOfDayHour,
         SetClockPaused,
         SetWeather,
@@ -4325,6 +4599,7 @@ struct TrainerEngine::Impl {
     std::deque<TrainerCommand> commandQueue;
     uint64_t writableRevision = 0; // protected by commandLock; zero closes admission
     uint64_t realmRevision = 0; // commandLock, solo-only operations
+    WorldAccess admittedAccess = WorldAccess::Unavailable; // protected by commandLock
     uint64_t worldRevision = GetTickCount64(); // worker only
     WorldIdentity activeWorld{};
     struct FinleyLocation {
@@ -4398,6 +4673,40 @@ struct TrainerEngine::Impl {
     std::atomic<float> qolSpeedMultiplier{1.0f};
     std::atomic<bool> qolNoFallDamage{false};
     std::atomic<float> qolParryWindowMult{1.0f};
+    std::atomic<int32_t> qolGatherDropMult{1};
+    std::atomic<float> qolExpMult{1.0f};
+    std::atomic<float> qolInsightMult{1.0f};
+
+    struct GatherLootTarget {
+        uintptr_t amountAddr = 0;
+        int32_t origMin = 1;
+        int32_t origMax = 1;
+        int32_t lastMin = 1;
+        int32_t lastMax = 1;
+    };
+    std::vector<GatherLootTarget> gatherLootTargets;
+    bool gatherLootTargetsResolved = false;
+    int32_t gatherLootAppliedMult = 1;
+    ULONGLONG lastGatherLootResolveAttemptMs = 0;
+    bool gatherLootOffsetsResolved = false;
+    uintptr_t clsSpecificItemLoot = 0;
+    uintptr_t clsFilteredItemLoot = 0;
+    uintptr_t clsGoldLoot = 0;
+    int32_t offLootSourceEntries = 0x20;
+    int32_t offLootEntryLoots = 0x38;
+    int32_t offWeightLoot = 0x28;
+    int32_t offLootProviderAmount = 0x10;
+    int32_t offSpecificLootItem = 0x18;
+    int32_t offFilteredLootFilter = 0x18;
+
+    bool attrCoreMetaOffsetsResolved = false;
+    uintptr_t clsAttributeCoreMeta = 0;
+    int32_t offModifierMeta = 0x38;
+    int32_t offMetaCollectionList = 0x00;
+    int32_t offCoreUnlockCost = 0x28;
+    int32_t offCoreHideFromShop = 0x2C;
+    int32_t offCoreUnlockIchor = 0x30;
+    int32_t offCoreExtraConds = 0x38;
 
     struct ParryPatchTarget {
         uintptr_t startAddr = 0;
@@ -4434,6 +4743,14 @@ struct TrainerEngine::Impl {
     uint32_t publishedQolToggles = 0;
     WeightlessBinding weightlessBinding{};
     uint32_t publishedWeightless = 0;
+    MultiplierBinding multipliersBinding{};
+    uint32_t publishedMultipliers = 0;
+    int64_t publishedExpMultFp = kFpOne;
+    int64_t publishedInsightMultFp = kFpOne;
+    uint16_t offHeroExpMultDyn = static_cast<uint16_t>(kOffHeroExpMultiplier);
+    uint16_t offStatsInsightDyn = static_cast<uint16_t>(kOffStatsIncomingClassInsight);
+    int32_t cachedActiveOutbreakCount = 0;
+    ULONGLONG nextOutbreakReadMs = 0;
     int32_t offEnchDataType = -1;
     int32_t offSmallRefHeroRunes = -1;
     uint16_t offStatsEquippedWeightDyn = static_cast<uint16_t>(kOffStatsEquippedWeight);
@@ -4579,23 +4896,39 @@ struct TrainerEngine::Impl {
         const uint8_t nextRaw = static_cast<uint8_t>(mode);
         const uint8_t prevRaw = accessMode.exchange(nextRaw, std::memory_order_acq_rel);
         if (prevRaw == nextRaw) return;
-        const char* prevName = AccessModeName(static_cast<AccessMode>(prevRaw));
+        const AccessMode prevMode = static_cast<AccessMode>(prevRaw);
+        const char* prevName = AccessModeName(prevMode);
         const char* nextName = AccessModeName(mode);
         AppendDiag("ACCESS", "INFO",
                    L"AccessMode changed: " + std::wstring(prevName, prevName + std::strlen(prevName)) +
                    L" -> " + std::wstring(nextName, nextName + std::strlen(nextName)));
+        bool revokeRealm = false;
+        bool revokeHero = false;
         {
             SrwExclusiveLock guard(commandLock);
             CancelSoloResume();
-            if (mode == AccessMode::ReadOnly) writableRevision = realmRevision = 0;
+            if (mode == AccessMode::ReadOnly) {
+                writableRevision = realmRevision = 0;
+                revokeRealm = revokeHero = true;
+            } else if (mode == AccessMode::Default && prevMode == AccessMode::RiskAll &&
+                       admittedAccess != WorldAccess::Local) {
+                realmRevision = 0;
+                revokeRealm = true;
+                if (!CanEditHero(admittedAccess)) {
+                    writableRevision = 0;
+                    revokeHero = true;
+                }
+            }
         }
         {
             SrwExclusiveLock guard(snapshotLock);
             snapshot.accessMode = mode;
             snapshot.riskModeActive = (mode == AccessMode::RiskAll);
             snapshot.readOnlyForced = (mode == AccessMode::ReadOnly);
-            if (mode == AccessMode::ReadOnly) {
+            if (revokeHero) {
                 snapshot.writeAllowed = false;
+            }
+            if (revokeRealm) {
                 snapshot.realmWriteAllowed = false;
                 snapshot.isSoloRealm = false;
             }
@@ -5000,11 +5333,15 @@ struct TrainerEngine::Impl {
         uintptr_t equipmentApiClass = 0;
         uintptr_t classApiClass = 0;
         uint64_t loadoutFns[kSimBridgeMaxLoadoutFns]{};
+        uintptr_t runnableAreaApiClass = 0;
+        uintptr_t fnCleanseWorld = 0;
+        uintptr_t miCleanseWorld = 0;
         bool targetsResolved = false;
         bool shortcutReady = false;
         bool vendorRestockReady = false;
         bool coreUnlockReady = false;
         bool loadoutReady = false;
+        bool cleanseWorldReady = false;
 #ifdef NRFW_COOP_SYNC_PROTO
         uintptr_t moonCmdClass = 0;
         uintptr_t fnObjectNew = 0;
@@ -5195,7 +5532,10 @@ struct TrainerEngine::Impl {
             (patch.noFallDamage.value_or(false) && !q.noFallDamageAvailable) ||
             (patch.speedMultEnabled.value_or(false) && !q.speedMultAvailable) ||
             (patch.speedMultiplier && (!q.speedMultAvailable || !std::isfinite(*patch.speedMultiplier))) ||
-            (patch.parryWindowMultiplier && (!q.parryWindowAvailable || !std::isfinite(*patch.parryWindowMultiplier)))) return false;
+            (patch.parryWindowMultiplier && (!q.parryWindowAvailable || !std::isfinite(*patch.parryWindowMultiplier))) ||
+            (patch.gatherDropMultiplier && !q.gatherDropAvailable) ||
+            (patch.expMultiplier && (!q.expMultiplierAvailable || !std::isfinite(*patch.expMultiplier))) ||
+            (patch.insightMultiplier && (!q.insightMultiplierAvailable || !std::isfinite(*patch.insightMultiplier)))) return false;
         auto set = [&](std::atomic<bool>& target, std::optional<bool> value) {
             if (value && target.exchange(*value) != *value) changed = true;
         };
@@ -5219,6 +5559,20 @@ struct TrainerEngine::Impl {
             if (m < 1.005f) m = 1.0f;
             if (qolParryWindowMult.exchange(m) != m) changed = true;
         }
+        if (patch.gatherDropMultiplier) {
+            const int32_t m = std::clamp(*patch.gatherDropMultiplier, kMinGatherDropMultiplier, kMaxGatherDropMultiplier);
+            if (qolGatherDropMult.exchange(m) != m) changed = true;
+        }
+        if (patch.expMultiplier) {
+            float m = std::clamp(*patch.expMultiplier, kMinExpMultiplier, kMaxExpMultiplier);
+            if (m < 1.005f) m = 1.0f;
+            if (qolExpMult.exchange(m) != m) changed = true;
+        }
+        if (patch.insightMultiplier) {
+            float m = std::clamp(*patch.insightMultiplier, kMinInsightMultiplier, kMaxInsightMultiplier);
+            if (m < 1.005f) m = 1.0f;
+            if (qolInsightMult.exchange(m) != m) changed = true;
+        }
         return true;
     }
 
@@ -5236,6 +5590,9 @@ struct TrainerEngine::Impl {
         q.speedMultEnabled = qolSpeedMultEnabled.load();
         q.speedMultiplier = qolSpeedMultiplier.load();
         q.parryWindowMultiplier = std::clamp(qolParryWindowMult.load(), 1.0f, 3.0f);
+        q.gatherDropMultiplier = std::clamp(qolGatherDropMult.load(), kMinGatherDropMultiplier, kMaxGatherDropMultiplier);
+        q.expMultiplier = std::clamp(qolExpMult.load(), kMinExpMultiplier, kMaxExpMultiplier);
+        q.insightMultiplier = std::clamp(qolInsightMult.load(), kMinInsightMultiplier, kMaxInsightMultiplier);
     }
     bool SetToggles(uint64_t revision, const TogglePatch& patch) {
         SrwExclusiveLock guard(commandLock);
@@ -5245,7 +5602,7 @@ struct TrainerEngine::Impl {
             PublishActionFeedback(false, CannotEdit());
             return false;
         }
-        if (patch.qol && revision != realmRevision) {
+        if (patch.qol && patch.qol->HasRealmFields() && revision != realmRevision) {
             AppendDiag("INPUT", "WARN", L"SetToggles(qol) rejected: requires solo realm");
             PublishActionFeedback(false, Tr(L"额外开关仅限单人王国", L"Extra toggles require a solo realm."));
             return false;
@@ -5256,9 +5613,11 @@ struct TrainerEngine::Impl {
             return false;
         }
         if (!patch.lockHp && !patch.lockStamina && !patch.infiniteFocus && !patch.invincible &&
-            !patch.invisible && !patch.infiniteDurability && !patch.freeUpgrades && !patch.qol) return false;
+            !patch.invisible && !patch.infiniteDurability && !patch.freeUpgrades &&
+            !(patch.qol && patch.qol->HasAnyField())) return false;
         bool qolChanged = false;
-        if (patch.qol && (revision != realmRevision || !ApplyQolPatch(*patch.qol, qolChanged))) {
+        if (patch.qol && patch.qol->HasAnyField() &&
+            ((patch.qol->HasRealmFields() && revision != realmRevision) || !ApplyQolPatch(*patch.qol, qolChanged))) {
             AppendDiag("INPUT", "WARN", L"SetToggles(qol) rejected: toggle unavailable in this session");
             PublishActionFeedback(false, Tr(L"当前王国暂不支持此开关", L"Toggle unavailable in this realm."));
             return false;
@@ -5374,6 +5733,8 @@ struct TrainerEngine::Impl {
                qolRareOnlyFishing.load() || qolInstagib.load() ||
                qolWeightless.load() || publishedWeightless != 0 ||
                qolParryWindowMult.load() > 1.005f || parryAppliedMult > 1.005f ||
+               qolGatherDropMult.load() > 1 || gatherLootAppliedMult > 1 ||
+               qolExpMult.load() > 1.005f || qolInsightMult.load() > 1.005f || publishedMultipliers != 0 ||
                bakIgnoreTraitReqs.saved || bakLosslessFishing.saved || bakRareOnlyFishing.saved ||
                publishedQolToggles != 0 || toggleRequestPublished;
     }
@@ -5437,6 +5798,9 @@ struct TrainerEngine::Impl {
         qolSpeedMultEnabled = q.speedMultEnabled;
         qolSpeedMultiplier = q.speedMultiplier;
         qolParryWindowMult = q.parryWindowMultiplier;
+        qolGatherDropMult = std::clamp(q.gatherDropMultiplier, kMinGatherDropMultiplier, kMaxGatherDropMultiplier);
+        qolExpMult = std::clamp(q.expMultiplier, kMinExpMultiplier, kMaxExpMultiplier);
+        qolInsightMult = std::clamp(q.insightMultiplier, kMinInsightMultiplier, kMaxInsightMultiplier);
     }
 
     void TransitionTo(const WorldIdentity& identity, WorldAccess access, const ActiveWorldContext* loading = nullptr) {
@@ -5469,12 +5833,14 @@ struct TrainerEngine::Impl {
         {
             SrwExclusiveLock guard(commandLock);
             writableRevision = realmRevision = 0;
+            admittedAccess = WorldAccess::Unavailable;
             costRequest.store(CostRequest::None);
             const bool togglesOn = RequestedControls() != 0 ||
                 qolInfinitePoise || qolIgnoreItemReqs || qolIgnoreTraitReqs ||
                 qolKeepItemsOnDeath || qolForceTornDrops || qolLosslessFishing ||
                 qolRareOnlyFishing || qolInstagib || qolWeightless ||
-                qolNoFallDamage || qolSpeedMultEnabled || qolParryWindowMult.load() > 1.005f;
+                qolNoFallDamage || qolSpeedMultEnabled || qolParryWindowMult.load() > 1.005f ||
+                qolGatherDropMult.load() > 1 || qolExpMult.load() > 1.005f || qolInsightMult.load() > 1.005f;
             const bool automatic = mode == AccessMode::Default && activeAccessMode == mode &&
                                    CurrentAccessMode() == mode && !stopRequested.load();
             if (automatic && loading && pausedSolo && GetTickCount64() < pausedSolo->expiresMs &&
@@ -5525,6 +5891,10 @@ struct TrainerEngine::Impl {
         parryTargets.clear();
         parryTargetsResolved = false;
         lastParryResolveAttemptMs = 0;
+        RestoreGatherDropTargets();
+        gatherLootTargets.clear();
+        gatherLootTargetsResolved = false;
+        lastGatherLootResolveAttemptMs = 0;
         RestoreGlobalsByteToggle(kOffGlobalsIgnoreTraitReqs, bakIgnoreTraitReqs);
         RestoreGlobalsByteToggle(kOffGlobalsLosslessFishing, bakLosslessFishing);
         RestoreGlobalsByteToggle(kOffGlobalsRareOnlyFishing, bakRareOnlyFishing);
@@ -5532,12 +5902,19 @@ struct TrainerEngine::Impl {
             ReleaseToggleRequest();
             ReleaseQolToggleRequest();
             ReleaseWeightlessRequest();
+            ReleaseMultipliersRequest();
             UninstallSimBridge();
         }
         qolToggleBinding = {};
         publishedQolToggles = 0;
         weightlessBinding = {};
         publishedWeightless = 0;
+        multipliersBinding = {};
+        publishedMultipliers = 0;
+        publishedExpMultFp = kFpOne;
+        publishedInsightMultFp = kFpOne;
+        cachedActiveOutbreakCount = 0;
+        nextOutbreakReadMs = 0;
         consecutiveTransientMisses = 0;
         lastSimBridgeAttemptMs = 0;
 
@@ -5611,6 +5988,14 @@ struct TrainerEngine::Impl {
         publishedQolToggles = 0;
         weightlessBinding = {};
         publishedWeightless = 0;
+        multipliersBinding = {};
+        publishedMultipliers = 0;
+        publishedExpMultFp = kFpOne;
+        publishedInsightMultFp = kFpOne;
+        offHeroExpMultDyn = static_cast<uint16_t>(kOffHeroExpMultiplier);
+        offStatsInsightDyn = static_cast<uint16_t>(kOffStatsIncomingClassInsight);
+        cachedActiveOutbreakCount = 0;
+        nextOutbreakReadMs = 0;
         offEnchDataType = -1;
         offSmallRefHeroRunes = -1;
         offStatsEquippedWeightDyn = static_cast<uint16_t>(kOffStatsEquippedWeight);
@@ -5637,6 +6022,16 @@ struct TrainerEngine::Impl {
         parryAppliedMult = 1.0f;
         lastParryResolveAttemptMs = 0;
         parryFieldOffsetsResolved = false;
+        gatherLootTargets.clear();
+        gatherLootTargetsResolved = false;
+        gatherLootAppliedMult = 1;
+        lastGatherLootResolveAttemptMs = 0;
+        gatherLootOffsetsResolved = false;
+        clsSpecificItemLoot = 0;
+        clsFilteredItemLoot = 0;
+        clsGoldLoot = 0;
+        attrCoreMetaOffsetsResolved = false;
+        clsAttributeCoreMeta = 0;
         staggerCfgClass = 0;
         cachedMaxPoise = 0.0f;
         staggerCfgTried = false;
@@ -5801,13 +6196,18 @@ struct TrainerEngine::Impl {
         }
         if (uintptr_t statsCls = findQClass("StatsComponent")) {
             if (il2cpp.GetFieldOffset(proc, statsCls, "_Stats_", dynOff, false) && dynOff >= 0x10 && dynOff < 0x400) {
-                offStatsEquippedWeightDyn = static_cast<uint16_t>((dynOff - 0x10) + 53 * 8);
+                const uint16_t statsBase = static_cast<uint16_t>(dynOff - 0x10);
+                offStatsEquippedWeightDyn = static_cast<uint16_t>(statsBase + 53 * 8);
+                offStatsInsightDyn = static_cast<uint16_t>(statsBase + 0x81 * 8);
             }
             if (il2cpp.GetFieldOffset(proc, statsCls, "m_updateRequested", dynOff, false) && dynOff >= 0x10 && dynOff < 0x1000) {
                 offStatsUpdateRequestedDyn = static_cast<uint16_t>(dynOff - 0x10);
             }
         }
         if (uintptr_t heroCls = findQClass("HeroComponent")) {
+            if (il2cpp.GetFieldOffset(proc, heroCls, "ExpMultiplier", dynOff, false) && dynOff >= 0x10 && dynOff < 0x2000) {
+                offHeroExpMultDyn = static_cast<uint16_t>(dynOff - 0x10);
+            }
             if (il2cpp.GetFieldOffset(proc, heroCls, "LoadRatio", dynOff, false) && dynOff >= 0x10 && dynOff < 0x2000) {
                 offHeroLoadRatioDyn = static_cast<uint16_t>(dynOff - 0x10);
             }
@@ -6130,12 +6530,178 @@ struct TrainerEngine::Impl {
         parryFieldOffsetsResolved = true;
     }
 
+    bool ResolveCleanseWorldTarget() {
+        if (simTargets.cleanseWorldReady) {
+            return true;
+        }
+        if (!il2cpp.IsInitialized() || gameAssembly.base == 0 || gameAssembly.size == 0) {
+            return false;
+        }
+        if (simTargets.runnableAreaApiClass == 0) {
+            simTargets.runnableAreaApiClass = il2cpp.FindClass(
+                proc, "moon.quantum.forsaken.dll", "Quantum", "RunnableAreaAPI");
+            if (simTargets.runnableAreaApiClass == 0) {
+                simTargets.runnableAreaApiClass = il2cpp.FindClass(proc, "", "Quantum", "RunnableAreaAPI");
+            }
+        }
+        if (simTargets.runnableAreaApiClass == 0) {
+            return false;
+        }
+        Il2CppMethodDesc cleanse{};
+        if (il2cpp.FindMethod(proc, simTargets.runnableAreaApiClass, "CleanseWorld", 1, cleanse) &&
+            cleanse.methodPointer >= gameAssembly.base &&
+            cleanse.methodPointer < gameAssembly.base + gameAssembly.size) {
+            simTargets.fnCleanseWorld = cleanse.methodPointer;
+            simTargets.miCleanseWorld = cleanse.methodInfo;
+            simTargets.cleanseWorldReady = true;
+            return true;
+        }
+        return false;
+    }
+
+    bool ResolveAttrCoreMetaOffsets() {
+        if (attrCoreMetaOffsetsResolved) {
+            return clsAttributeCoreMeta != 0;
+        }
+        if (!il2cpp.IsInitialized()) {
+            return false;
+        }
+        auto findQClass = [&](const char* name) -> uintptr_t {
+            uintptr_t c = il2cpp.FindClass(proc, "moon.quantum.forsaken.dll", "Quantum", name);
+            if (c == 0) c = il2cpp.FindClass(proc, "", "Quantum", name);
+            return c;
+        };
+        int32_t off = 0;
+        int32_t tmpOffModifierMeta = 0;
+        int32_t tmpOffMetaCollectionList = 0;
+        int32_t tmpOffCoreUnlockCost = 0;
+        int32_t tmpOffCoreHideFromShop = 0;
+        int32_t tmpOffCoreUnlockIchor = 0;
+        int32_t tmpOffCoreExtraConds = 0;
+
+        const uintptr_t modCls = findQClass("ModifierData");
+        const bool okModMeta = modCls != 0 &&
+            il2cpp.GetFieldOffset(proc, modCls, "Meta", off, true) && off >= 0x10 && off < 0x200;
+        if (okModMeta) tmpOffModifierMeta = off;
+
+        const uintptr_t collCls = findQClass("ModifierMetaCollection");
+        // ModifierMetaCollection is an inline ValueType inside ModifierData -> subtract 0x10 boxed header
+        const bool okMetaList = collCls != 0 &&
+            il2cpp.GetFieldOffset(proc, collCls, "MetaCollection", off, false) && off >= 0x10 && off < 0x100;
+        if (okMetaList) tmpOffMetaCollectionList = off - 0x10;
+
+        const uintptr_t coreMetaCls = findQClass("AttributeCoreMeta");
+        const bool okUnlockCost = coreMetaCls != 0 &&
+            il2cpp.GetFieldOffset(proc, coreMetaCls, "UnlockCurrencyCosts", off, true) && off >= 0x10 && off < 0x200;
+        if (okUnlockCost) tmpOffCoreUnlockCost = off;
+
+        const bool okHideFromShop = coreMetaCls != 0 &&
+            il2cpp.GetFieldOffset(proc, coreMetaCls, "HideFromShop", off, true) && off >= 0x10 && off < 0x200;
+        if (okHideFromShop) tmpOffCoreHideFromShop = off;
+
+        const bool okUnlockIchor = coreMetaCls != 0 &&
+            il2cpp.GetFieldOffset(proc, coreMetaCls, "UnlockIchorItem", off, true) && off >= 0x10 && off < 0x200;
+        if (okUnlockIchor) tmpOffCoreUnlockIchor = off;
+
+        const bool okExtraConds = coreMetaCls != 0 &&
+            il2cpp.GetFieldOffset(proc, coreMetaCls, "ExtraConditions", off, true) && off >= 0x10 && off < 0x200;
+        if (okExtraConds) tmpOffCoreExtraConds = off;
+
+        if (!okModMeta || !okMetaList || !okUnlockCost || !okHideFromShop || !okUnlockIchor || !okExtraConds) {
+            clsAttributeCoreMeta = 0;
+            attrCoreMetaOffsetsResolved = false;
+            return false;
+        }
+        clsAttributeCoreMeta = coreMetaCls;
+        offModifierMeta = tmpOffModifierMeta;
+        offMetaCollectionList = tmpOffMetaCollectionList;
+        offCoreUnlockCost = tmpOffCoreUnlockCost;
+        offCoreHideFromShop = tmpOffCoreHideFromShop;
+        offCoreUnlockIchor = tmpOffCoreUnlockIchor;
+        offCoreExtraConds = tmpOffCoreExtraConds;
+        attrCoreMetaOffsetsResolved = true;
+        return true;
+    }
+
+    bool ResolveGatherLootFieldOffsets() {
+        if (gatherLootOffsetsResolved) {
+            return clsSpecificItemLoot != 0 && clsFilteredItemLoot != 0 && clsGoldLoot != 0;
+        }
+        if (!il2cpp.IsInitialized()) {
+            return false;
+        }
+        auto findQClass = [&](const char* name) -> uintptr_t {
+            uintptr_t c = il2cpp.FindClass(proc, "moon.quantum.forsaken.dll", "Quantum", name);
+            if (c == 0) c = il2cpp.FindClass(proc, "", "Quantum", name);
+            return c;
+        };
+        int32_t off = 0;
+        int32_t tmpOffLootSourceEntries = 0;
+        int32_t tmpOffLootEntryLoots = 0;
+        int32_t tmpOffWeightLoot = 0;
+        int32_t tmpOffLootProviderAmount = 0;
+        int32_t tmpOffSpecificLootItem = 0;
+        int32_t tmpOffFilteredLootFilter = 0;
+
+        const uintptr_t lsCls = findQClass("LootSourceData");
+        const bool okEntries = lsCls != 0 &&
+            il2cpp.GetFieldOffset(proc, lsCls, "LootEntries", off, true) && off >= 0x10 && off < 0x200;
+        if (okEntries) tmpOffLootSourceEntries = off;
+
+        const uintptr_t leCls = findQClass("LootEntry");
+        const bool okLoots = leCls != 0 &&
+            il2cpp.GetFieldOffset(proc, leCls, "Loots", off, true) && off >= 0x10 && off < 0x200;
+        if (okLoots) tmpOffLootEntryLoots = off;
+
+        const uintptr_t wlCls = findQClass("WeightSelectionLoot");
+        const bool okWeightLoot = wlCls != 0 &&
+            il2cpp.GetFieldOffset(proc, wlCls, "Loot", off, true) && off >= 0x10 && off < 0x200;
+        if (okWeightLoot) tmpOffWeightLoot = off;
+
+        const uintptr_t lpCls = findQClass("LootProvider");
+        const bool okAmount = lpCls != 0 &&
+            il2cpp.GetFieldOffset(proc, lpCls, "Amount", off, true) && off >= 0x10 && off < 0x100;
+        if (okAmount) tmpOffLootProviderAmount = off;
+
+        const uintptr_t specCls = findQClass("SpecificItemLoot");
+        const bool okSpecificItem = specCls != 0 &&
+            il2cpp.GetFieldOffset(proc, specCls, "SpecificItem", off, true) && off >= 0x10 && off < 0x100;
+        if (okSpecificItem) tmpOffSpecificLootItem = off;
+
+        const uintptr_t filtCls = findQClass("FilteredItemLoot");
+        const bool okFilteredFilter = filtCls != 0 &&
+            il2cpp.GetFieldOffset(proc, filtCls, "Filter", off, true) && off >= 0x10 && off < 0x100;
+        if (okFilteredFilter) tmpOffFilteredLootFilter = off;
+
+        const uintptr_t goldCls = findQClass("GoldLoot");
+
+        if (!okEntries || !okLoots || !okWeightLoot || !okAmount || !okSpecificItem || !okFilteredFilter || goldCls == 0) {
+            clsSpecificItemLoot = 0;
+            clsFilteredItemLoot = 0;
+            clsGoldLoot = 0;
+            gatherLootOffsetsResolved = false;
+            return false;
+        }
+        offLootSourceEntries = tmpOffLootSourceEntries;
+        offLootEntryLoots = tmpOffLootEntryLoots;
+        offWeightLoot = tmpOffWeightLoot;
+        offLootProviderAmount = tmpOffLootProviderAmount;
+        offSpecificLootItem = tmpOffSpecificLootItem;
+        offFilteredLootFilter = tmpOffFilteredLootFilter;
+        clsSpecificItemLoot = specCls;
+        clsFilteredItemLoot = filtCls;
+        clsGoldLoot = goldCls;
+        gatherLootOffsetsResolved = true;
+        return true;
+    }
+
     bool ResolveSimTargets() {
         if (simTargets.targetsResolved) {
             ResolveShortcutTriggerTarget();
             ResolveVendorRestockTarget();
             ResolveCoreUnlockTargets();
             ResolveLoadoutTargets();
+            ResolveCleanseWorldTarget();
             return true;
         }
         if (!il2cpp.IsInitialized()) {
@@ -6205,6 +6771,7 @@ struct TrainerEngine::Impl {
             ResolveVendorRestockTarget();
             ResolveCoreUnlockTargets();
             ResolveLoadoutTargets();
+            ResolveCleanseWorldTarget();
 #ifdef NRFW_COOP_SYNC_PROTO
             ResolveCoopSyncTargets();
 #endif
@@ -6371,13 +6938,17 @@ struct TrainerEngine::Impl {
         if (!toggleBinding.window) {
             // We may have adopted an idle bridge but never bound a toggle.
             // Another window could have taken it over in the meantime.
-            return !OtherOwnerIsLive(owner);
+            return !OtherOwnerIsLive(owner) &&
+                   !OtherOwnerIsLive(mb.qolToggles.binding) &&
+                   !OtherOwnerIsLive(mb.weightless.binding) &&
+                   !OtherOwnerIsLive(mb.multipliers.binding);
         }
         return owner.window == toggleBinding.window && owner.pid == toggleBinding.pid &&
                owner.tid == toggleBinding.tid;
     }
 
-    bool OtherOwnerIsLive(const ToggleBinding& binding) const {
+    template<class BindingT>
+    bool OtherOwnerIsLive(const BindingT& binding) const {
         if (!binding.window || !binding.tid || !binding.pid) {
             return false;
         }
@@ -6387,7 +6958,8 @@ struct TrainerEngine::Impl {
                (binding.window != ownerWindow || pid != GetCurrentProcessId());
     }
 
-    bool ToggleFrameRetired(const ToggleBinding& old, size_t i, const ActiveWorldContext& world) const {
+    template<class BindingT>
+    bool ToggleFrameRetired(const BindingT& old, size_t i, const ActiveWorldContext& world) const {
         const auto& ecs = i == 0 ? world.verEcs : world.predEcs;
         const auto frame = i == 0 ? world.verifiedFrame : world.predictedFrame;
         if (!ecs.heroValid || ecs.frame != frame || ecs.hero != world.hero) {
@@ -6452,6 +7024,14 @@ struct TrainerEngine::Impl {
         simTargets.recovery = ResolveUpgradeRecovery();
         toggleBinding = {};
         toggleRequestPublished = false;
+        qolToggleBinding = {};
+        publishedQolToggles = 0;
+        weightlessBinding = {};
+        publishedWeightless = 0;
+        multipliersBinding = {};
+        publishedMultipliers = 0;
+        publishedExpMultFp = kFpOne;
+        publishedInsightMultFp = kFpOne;
         if (!proc.ReadPointer(simTargets.vtableSlotAddr, curVtablePtr) ||
             !ProcessMemory::IsValidUserAddress(curVtablePtr)) {
             SetBridgeDiag(L"InstallBridge: failed reading vtableSlotAddr");
@@ -6469,18 +7049,24 @@ struct TrainerEngine::Impl {
             SimBridgeMailbox old{};
             bool matched = proc.Read(mbAddr, old) && old.magic == kSimBridgeMagic &&
                            old.origUpdate == simTargets.origUpdate;
-            if (!matched && kSimBridgePageSz != 0x1000u) {
-                const uintptr_t legacyMbAddr = curVtablePtr + 0x1000u;
-                SimBridgeMailbox legacyMb{};
-                if (proc.Read(legacyMbAddr, legacyMb) &&
-                    legacyMb.magic == kSimBridgeMagic &&
-                    legacyMb.origUpdate == simTargets.origUpdate &&
-                    legacyMb.stubVersion >= 3 && legacyMb.stubVersion <= 9) {
-                    mbAddr = legacyMbAddr;
-                    old = legacyMb;
+            auto tryProbe = [&](size_t off, uint32_t minVer, uint32_t maxVer, uint32_t reqLayout) {
+                if (matched || off == kSimBridgePageSz) return;
+                const uintptr_t candAddr = curVtablePtr + off;
+                SimBridgeMailbox cand{};
+                if (proc.Read(candAddr, cand) &&
+                    cand.magic == kSimBridgeMagic &&
+                    cand.origUpdate == simTargets.origUpdate &&
+                    cand.stubVersion >= minVer && cand.stubVersion <= maxVer &&
+                    (reqLayout == 0u || cand.layoutTag == reqLayout)) {
+                    mbAddr = candAddr;
+                    old = cand;
                     matched = true;
                 }
-            }
+            };
+            // Drain compatibility across v3-v9 (+0x1000), v10-v12 standard (+0x2000), and v12 proto (+0x3000).
+            tryProbe(0x1000u, 3u, 9u, 0u);
+            tryProbe(0x2000u, 10u, kSimBridgeVersion, 0u);
+            tryProbe(0x3000u, 12u, kSimBridgeVersion, 0x434C4754u);
             if (!matched || old.inHookCount != 0) {
                 SetBridgeDiag(matched ? (L"InstallBridge: old bridge busy inHookCount=" + std::to_wstring(old.inHookCount))
                                       : L"InstallBridge: unknown vtable hook (magic/origUpdate mismatch)");
@@ -6491,7 +7077,8 @@ struct TrainerEngine::Impl {
                                 (old.stubVersion == 8 && (old.layoutTag == 0x334C4754u || old.layoutTag == 0x344C4754u)) ||
                                 (old.stubVersion == 9 && (old.layoutTag == 0x354C4754u || old.layoutTag == 0x364C4754u)) ||
                                 (old.stubVersion == 10 && (old.layoutTag == 0x374C4754u || old.layoutTag == 0x384C4754u)) ||
-                                (old.stubVersion == 11 && (old.layoutTag == 0x394C4754u || old.layoutTag == 0x414C4754u));
+                                (old.stubVersion == 11 && (old.layoutTag == 0x394C4754u || old.layoutTag == 0x414C4754u)) ||
+                                (old.stubVersion == 12 && (old.layoutTag == 0x424C4754u || old.layoutTag == 0x434C4754u));
             if (!current && !legacy) {
                 SetBridgeDiag(L"InstallBridge: rejected unknown stubVersion=" + std::to_wstring(old.stubVersion) +
                               L" layoutTag=" + std::to_wstring(old.layoutTag));
@@ -6499,8 +7086,29 @@ struct TrainerEngine::Impl {
             }
             // In the alternate v6 layout the first 16 bytes at +0x328 hold
             // two shortcut pointers. It has no bound window or toggle state.
-            const bool hasBinding = old.stubVersion >= 6 && old.toggles.binding.window != 0;
-            if (hasBinding && OtherOwnerIsLive(old.toggles.binding)) {
+            const bool hasToggleBinding = old.stubVersion >= 6 && old.toggles.binding.window != 0;
+            BridgeQolToggles oldQol{};
+            const bool hasQolBlock = old.stubVersion >= 8 && old.stubVersion <= kSimBridgeVersion;
+            if (hasQolBlock) {
+                if (old.stubVersion == 8 || old.stubVersion == 9) {
+                    // v8/v9 predated fnGetAttributeCores..miTryUnlockCoreFromIchor (32B before qolToggles).
+                    std::memcpy(&oldQol,
+                                reinterpret_cast<const uint8_t*>(&old) + offsetof(SimBridgeMailbox, fnGetAttributeCores),
+                                sizeof(oldQol));
+                } else {
+                    oldQol = old.qolToggles;
+                }
+            }
+            const bool hasQolBinding = hasQolBlock && oldQol.binding.window != 0;
+            const bool hasWeightlessBinding = (old.stubVersion == 11 || old.stubVersion == 12) &&
+                                              old.weightless.binding.window != 0;
+            const bool hasMultipliersBinding = old.stubVersion == 12 &&
+                                               (old.layoutTag == 0x424C4754u || old.layoutTag == 0x434C4754u) &&
+                                               old.multipliers.binding.window != 0;
+            if ((hasToggleBinding && OtherOwnerIsLive(old.toggles.binding)) ||
+                (hasQolBinding && OtherOwnerIsLive(oldQol.binding)) ||
+                (hasWeightlessBinding && OtherOwnerIsLive(old.weightless.binding)) ||
+                (hasMultipliersBinding && OtherOwnerIsLive(old.multipliers.binding))) {
                 SetBridgeDiag(L"InstallBridge: another live owner window holds the bridge");
                 return false;
             }
@@ -6531,6 +7139,7 @@ struct TrainerEngine::Impl {
                 if (actual == expected) {
                     proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, qolToggles), 0);
                     proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, weightless), 0);
+                    proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, multipliers), 0);
                     proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnForceRestockVendors), simTargets.fnForceRestockVendors);
                     proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miForceRestockVendors), simTargets.miForceRestockVendors);
                     proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnGetAttributeCores), simTargets.fnGetAttributeCores);
@@ -6538,6 +7147,8 @@ struct TrainerEngine::Impl {
                     proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnTryUnlockCoreFromIchor), simTargets.fnTryUnlockCoreFromIchor);
                     proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miTryUnlockCoreFromIchor), simTargets.miTryUnlockCoreFromIchor);
                     proc.WriteBytes(mbAddr + offsetof(SimBridgeMailbox, loadoutFns), simTargets.loadoutFns, sizeof(simTargets.loadoutFns));
+                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnCleanseWorld), simTargets.fnCleanseWorld);
+                    proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miCleanseWorld), simTargets.miCleanseWorld);
                     // Preserve owned bits and deferred copies until each live
                     // frame has acknowledged the release. BindToggles enforces it.
                     if (!proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, toggles), 0) ||
@@ -6567,9 +7178,9 @@ struct TrainerEngine::Impl {
                            L"InstallBridge: current v" + std::to_wstring(old.stubVersion) +
                            L" stub bytes differ from expected; draining and replacing");
             }
-            // The v6/v7 owner check clears requests itself. Neither overlay
-            // the old toggle storage nor disconnect it before that happens.
-            if (hasBinding) {
+            // The v6/v7+ owner checks clear requests themselves. Neither overlay
+            // the old toggle storage nor disconnect it before every active block drains.
+            if (hasToggleBinding) {
                 if (old.toggles.requested) {
                     SetBridgeDiag(L"InstallBridge: old bridge still has toggles.requested=" +
                                   std::to_wstring(old.toggles.requested));
@@ -6594,6 +7205,51 @@ struct TrainerEngine::Impl {
                     if (remaining != 0 && !ToggleFrameRetired(old.toggles.binding, 1, *liveWorld)) {
                         SetBridgeDiag(L"InstallBridge: old bridge pendingCopy=" +
                                       std::to_wstring(remaining) + L" still dirty and frame not retired");
+                        return false;
+                    }
+                }
+            }
+            if (hasQolBinding) {
+                if (oldQol.requested) {
+                    SetBridgeDiag(L"InstallBridge: old bridge still has qolToggles.requested=" +
+                                  std::to_wstring(oldQol.requested));
+                    return false;
+                }
+                for (size_t i = 0; i < 2; ++i) {
+                    if (oldQol.owned[i] &&
+                        (!liveWorld || !ToggleFrameRetired(oldQol.binding, i, *liveWorld))) {
+                        SetBridgeDiag(L"InstallBridge: old bridge qolToggles.owned[" + std::to_wstring(i) + L"]=" +
+                                      std::to_wstring(oldQol.owned[i]) + L" not yet retired");
+                        return false;
+                    }
+                }
+            }
+            if (hasWeightlessBinding) {
+                if (old.weightless.requested) {
+                    SetBridgeDiag(L"InstallBridge: old bridge still has weightless.requested=" +
+                                  std::to_wstring(old.weightless.requested));
+                    return false;
+                }
+                for (size_t i = 0; i < 2; ++i) {
+                    if (old.weightless.owned[i] &&
+                        (!liveWorld || !ToggleFrameRetired(old.weightless.binding, i, *liveWorld))) {
+                        SetBridgeDiag(L"InstallBridge: old bridge weightless.owned[" + std::to_wstring(i) + L"]=" +
+                                      std::to_wstring(old.weightless.owned[i]) + L" not yet retired");
+                        return false;
+                    }
+                }
+            }
+            if (hasMultipliersBinding) {
+                if (old.multipliers.requested) {
+                    SetBridgeDiag(L"InstallBridge: old bridge still has multipliers.requested=" +
+                                  std::to_wstring(old.multipliers.requested));
+                    return false;
+                }
+                for (size_t i = 0; i < 2; ++i) {
+                    if (old.multipliers.owned[i] &&
+                        (!liveWorld || !ToggleFrameRetired(old.multipliers.binding, i, *liveWorld))) {
+                        SetBridgeDiag(L"InstallBridge: old bridge multipliers.owned[" + std::to_wstring(i) + L"]=" +
+                                      std::to_wstring(old.multipliers.owned[i]) + L" not yet retired");
                         return false;
                     }
                 }
@@ -6642,6 +7298,8 @@ struct TrainerEngine::Impl {
         mb.fnTryUnlockCoreFromIchor = simTargets.fnTryUnlockCoreFromIchor;
         mb.miTryUnlockCoreFromIchor = simTargets.miTryUnlockCoreFromIchor;
         std::memcpy(mb.loadoutFns, simTargets.loadoutFns, sizeof(mb.loadoutFns));
+        mb.fnCleanseWorld = simTargets.fnCleanseWorld;
+        mb.miCleanseWorld = simTargets.miCleanseWorld;
         mb.cancelled = 0;
 #ifdef NRFW_COOP_SYNC_PROTO
         FillCoopSyncConfig(mb.coopSync, liveWorld);
@@ -6688,6 +7346,7 @@ struct TrainerEngine::Impl {
         proc.Write<uint32_t>(ToggleAddress() + offsetof(BridgeToggles, upgradeBudget), 0);
         proc.Write<uint32_t>(QolToggleAddress(), 0);
         proc.Write<uint32_t>(WeightlessAddress(), 0);
+        proc.Write<uint32_t>(MultipliersAddress(), 0);
         bool restored = false;
         SimBridgeMailbox lastMb{};
         const ULONGLONG start = GetTickCount64();
@@ -6714,7 +7373,8 @@ struct TrainerEngine::Impl {
             lastMb = mb;
             if (!mb.inHookCount && !mb.toggles.requested && !mb.toggles.NeedsRelease() &&
                 !mb.qolToggles.requested && !mb.qolToggles.owned[0] && !mb.qolToggles.owned[1] &&
-                !mb.weightless.requested && !mb.weightless.owned[0] && !mb.weightless.owned[1]) {
+                !mb.weightless.requested && !mb.weightless.owned[0] && !mb.weightless.owned[1] &&
+                !mb.multipliers.requested && !mb.multipliers.owned[0] && !mb.multipliers.owned[1]) {
                 if (SlotStillPointsTo(simRemoteBase)) {
                     restored = proc.Write(simTargets.vtableSlotAddr, simTargets.origUpdate);
                 }
@@ -6733,7 +7393,8 @@ struct TrainerEngine::Impl {
                        L"] pendingCopy=" + std::to_wstring(lastMb.toggles.pendingCopy) +
                        L" upg=" + std::to_wstring(lastMb.toggles.upgradeActive) + L"/" + std::to_wstring(lastMb.toggles.upgradeMask) +
                        L" qol=" + std::to_wstring(lastMb.qolToggles.requested) + L"/" + std::to_wstring(lastMb.qolToggles.owned[0]) + L"," + std::to_wstring(lastMb.qolToggles.owned[1]) +
-                       L" wl=" + std::to_wstring(lastMb.weightless.requested) + L"/" + std::to_wstring(lastMb.weightless.owned[0]) + L"," + std::to_wstring(lastMb.weightless.owned[1]) + L")");
+                       L" wl=" + std::to_wstring(lastMb.weightless.requested) + L"/" + std::to_wstring(lastMb.weightless.owned[0]) + L"," + std::to_wstring(lastMb.weightless.owned[1]) +
+                       L" mult=" + std::to_wstring(lastMb.multipliers.requested) + L"/" + std::to_wstring(lastMb.multipliers.owned[0]) + L"," + std::to_wstring(lastMb.multipliers.owned[1]) + L")");
         }
 
         // A paused thread may still be in the fast path or epilogue with
@@ -6743,25 +7404,38 @@ struct TrainerEngine::Impl {
         pendingCopyCleanupArmed = false;
     }
 
-    SimInvokeStatus InvokeSimBridge(const SimBridgeMailbox& prepared, SimBridgeMailbox& outMb, DWORD timeoutMs = 1500) {
-        if (!CanWork()) return SimInvokeStatus::Cancelled;
-        if (activeAccess == WorldAccess::Coop) {
-            EntityRef target{};
-            std::memcpy(&target, &prepared.heroEntity, sizeof(target));
-            // In co-op the original personal operations may only name our own hero.
+    bool AllowsCoopBridgeRequest(const SimBridgeMailbox& request) const noexcept {
 #ifdef NRFW_COOP_SYNC_PROTO
-            if (prepared.op != kSimOpCoopSend &&
-                (target != activeWorld.hero || (prepared.op != kSimOpLearnRecipe && prepared.op != kSimOpGold &&
-                prepared.op != kSimOpUnlockAllCores &&
-                !(prepared.op == kSimOpGiveItem && prepared.fallback == kFallbackAllOrNothing &&
-                  (prepared.flags & kTransferFlagsSkipDistributedLoot))))) return SimInvokeStatus::Cancelled;
-#else
-            if (target != activeWorld.hero || (prepared.op != kSimOpLearnRecipe && prepared.op != kSimOpGold &&
-                prepared.op != kSimOpUnlockAllCores &&
-                !(prepared.op == kSimOpGiveItem && prepared.fallback == kFallbackAllOrNothing &&
-                  (prepared.flags & kTransferFlagsSkipDistributedLoot)))) return SimInvokeStatus::Cancelled;
+        if (request.op == kSimOpCoopSend) return true;
 #endif
+        // RiskAll grants realm actions. The local hero and inventory constraints
+        // still apply in a shared realm, even if the UI hides the co-op badge.
+        EntityRef target{};
+        std::memcpy(&target, &request.heroEntity, sizeof(target));
+        if (target != activeWorld.hero) return false;
+        switch (request.op) {
+            case kSimOpLearnRecipe:
+            case kSimOpGold:
+            case kSimOpUnlockAllCores:
+                return true;
+            case kSimOpGiveItem:
+                return request.fallback == kFallbackAllOrNothing &&
+                       (request.flags & kTransferFlagsSkipDistributedLoot);
+            case kSimOpTriggerShortcut:
+            case kSimOpUntriggerShortcut:
+            case kSimOpForceRestockAllVendors:
+            case kSimOpLoadoutBatch:
+            case kSimOpResolveAssets: // Parry window & resource node drop multiplier
+            case kSimOpCleanseWorld:  // Realm-wide Pestilence outbreak cleanse
+                return EffectiveCanEditRealm(activeAccess, activeAccessMode);
+            default:
+                return false;
         }
+    }
+
+    SimInvokeStatus InvokeSimBridge(const SimBridgeMailbox& prepared, SimBridgeMailbox& outMb, DWORD timeoutMs = 1500) {
+        if (!CanWork() || (activeAccess == WorldAccess::Coop && !AllowsCoopBridgeRequest(prepared)))
+            return SimInvokeStatus::Cancelled;
         if (!EnsureSimBridgeInstalled()) {
             const SimInvokeStatus st = writeInvalidated ? SimInvokeStatus::Cancelled : SimInvokeStatus::NotReady;
             AppendDiag("BRIDGE", "WARN", L"InvokeSimBridge op=" + std::to_wstring(prepared.op) +
@@ -6880,7 +7554,28 @@ struct TrainerEngine::Impl {
             if (!proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnGetAttributeCores), simTargets.fnGetAttributeCores) ||
                 !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miGetAttributeCores), simTargets.miGetAttributeCores) ||
                 !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnTryUnlockCoreFromIchor), simTargets.fnTryUnlockCoreFromIchor) ||
-                !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miTryUnlockCoreFromIchor), simTargets.miTryUnlockCoreFromIchor)) {
+                !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miTryUnlockCoreFromIchor), simTargets.miTryUnlockCoreFromIchor) ||
+                !proc.Write<uint32_t>(mbAddr + offsetof(SimBridgeMailbox, recipeFlags), prepared.recipeFlags)) {
+                return SimInvokeStatus::NotReady;
+            }
+            if (prepared.recipeFlags == 0u) {
+                const uint32_t safeCnt = static_cast<uint32_t>(
+                    std::clamp<int32_t>(prepared.count, 0, static_cast<int32_t>(kSimBridgeMaxRecipeBatch)));
+                if (safeCnt > 0 &&
+                    !proc.WriteBytes(
+                        mbAddr + offsetof(SimBridgeMailbox, recipeGuids),
+                        prepared.recipeGuids,
+                        static_cast<size_t>(safeCnt) * sizeof(int64_t))) {
+                    return SimInvokeStatus::NotReady;
+                }
+            }
+        }
+        if (prepared.op == kSimOpCleanseWorld) {
+            if (!simTargets.fnCleanseWorld) {
+                return SimInvokeStatus::NotReady;
+            }
+            if (!proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, fnCleanseWorld), simTargets.fnCleanseWorld) ||
+                !proc.Write<uint64_t>(mbAddr + offsetof(SimBridgeMailbox, miCleanseWorld), simTargets.miCleanseWorld)) {
                 return SimInvokeStatus::NotReady;
             }
         }
@@ -8133,6 +8828,135 @@ struct TrainerEngine::Impl {
         return true;
     }
 
+    uintptr_t MultipliersAddress() const {
+        return simRemoteBase + kSimBridgePageSz + offsetof(SimBridgeMailbox, multipliers);
+    }
+
+    bool ReleaseMultipliersRequest() {
+        if (!publishedMultipliers) {
+            return true;
+        }
+        if (!simBridgeInstalled || !proc.Write<uint32_t>(MultipliersAddress(), 0)) {
+            return false;
+        }
+        publishedMultipliers = 0;
+        publishedExpMultFp = kFpOne;
+        publishedInsightMultFp = kFpOne;
+        return true;
+    }
+
+    bool BindMultipliers(const ActiveWorldContext& world) {
+        if (multipliersBinding.hero == world.hero &&
+            multipliersBinding.frames[0] == world.verifiedFrame &&
+            multipliersBinding.frames[1] == world.predictedFrame) {
+            return true;
+        }
+        if (!ReleaseMultipliersRequest()) {
+            return false;
+        }
+        SimBridgeMailbox mb{};
+        if (!proc.Read(simRemoteBase + kSimBridgePageSz, mb) ||
+            mb.magic != kSimBridgeMagic || mb.stubVersion != kSimBridgeVersion ||
+            mb.inHookCount != 0 || mb.multipliers.requested != 0) {
+            return false;
+        }
+        if (mb.multipliers.owned[0] || mb.multipliers.owned[1]) {
+            for (size_t i = 0; i < 2; ++i) {
+                if (!mb.multipliers.owned[i]) continue;
+                const auto& ecs = i == 0 ? world.verEcs : world.predEcs;
+                const auto frame = i == 0 ? world.verifiedFrame : world.predictedFrame;
+                const auto oldHero = mb.multipliers.binding.hero;
+                bool retired = mb.multipliers.binding.frames[i] != frame;
+                if (!retired && oldHero != world.hero) {
+                    EntityRef live{};
+                    retired = !oldHero.IsActive() || oldHero.index >= ecs.capacity ||
+                        (proc.Read(ecs.pInfo + size_t(oldHero.index) * kEntityInfoStride, live) &&
+                         live.version != oldHero.version);
+                }
+                if (retired) {
+                    proc.Write<uint8_t>(MultipliersAddress() + offsetof(BridgeMultipliers, owned) + i, 0);
+                }
+            }
+            return false;
+        }
+        MultiplierBinding next{};
+        next.window = ownerWindow;
+        next.tid = GetWindowThreadProcessId(reinterpret_cast<HWND>(ownerWindow), &next.pid);
+        if (!next.tid || next.pid != GetCurrentProcessId()) {
+            return false;
+        }
+        ModuleInfo remote{};
+        uint32_t rva = 0;
+        if (!proc.GetModuleInfo(L"user32.dll", remote) ||
+            !il2cpp.FindExportRva(proc, remote.base, "GetWindowThreadProcessId", rva) ||
+            rva >= remote.size) {
+            return false;
+        }
+        next.getWindowThreadProcessId = remote.base + rva;
+        next.hero = world.hero;
+        next.frames[0] = world.verifiedFrame;
+        next.frames[1] = world.predictedFrame;
+        next.compHero = compIds.hero;
+        next.compStats = compIds.stats;
+        next.offHeroExpMult = offHeroExpMultDyn;
+        next.offStatsInsight = offStatsInsightDyn;
+        next.offStatsUpdateRequested = offStatsUpdateRequestedDyn;
+        next.expMultFp = kFpOne;
+        next.insightMultFp = kFpOne;
+        if (!proc.Write(MultipliersAddress() + offsetof(BridgeMultipliers, binding), next)) {
+            return false;
+        }
+        multipliersBinding = next;
+        publishedExpMultFp = kFpOne;
+        publishedInsightMultFp = kFpOne;
+        return true;
+    }
+
+    bool PublishMultipliers(const ActiveWorldContext& world, float expMult, float insightMult) {
+        const float clampedExp = std::clamp(expMult, kMinExpMultiplier, kMaxExpMultiplier);
+        const float clampedIns = std::clamp(insightMult, kMinInsightMultiplier, kMaxInsightMultiplier);
+        const bool wantExp = clampedExp > 1.005f && compIds.hero > 0;
+        const bool wantIns = clampedIns > 1.005f && compIds.stats > 0;
+        const uint32_t wanted = (wantExp ? kMultExp : 0u) | (wantIns ? kMultInsight : 0u);
+        if (!wanted) {
+            return ReleaseMultipliersRequest();
+        }
+        if (!simBridgeInstalled && !EnsureSimBridgeInstalled(&world)) {
+            return false;
+        }
+        if (!BindMultipliers(world)) {
+            return false;
+        }
+        const int64_t expFp = wantExp
+            ? std::clamp<int64_t>(static_cast<int64_t>(std::llround(static_cast<double>(clampedExp) * 65536.0)),
+                                  kFpOne, static_cast<int64_t>(kMaxExpMultiplier) * kFpOne)
+            : kFpOne;
+        const int64_t insFp = wantIns
+            ? std::clamp<int64_t>(static_cast<int64_t>(std::llround(static_cast<double>(clampedIns) * 65536.0)),
+                                  kFpOne, static_cast<int64_t>(kMaxInsightMultiplier) * kFpOne)
+            : kFpOne;
+        const uintptr_t bindBase = MultipliersAddress() + offsetof(BridgeMultipliers, binding);
+        if (publishedExpMultFp != expFp) {
+            if (!proc.Write<int64_t>(bindBase + offsetof(MultiplierBinding, expMultFp), expFp)) {
+                return false;
+            }
+            publishedExpMultFp = expFp;
+        }
+        if (publishedInsightMultFp != insFp) {
+            if (!proc.Write<int64_t>(bindBase + offsetof(MultiplierBinding, insightMultFp), insFp)) {
+                return false;
+            }
+            publishedInsightMultFp = insFp;
+        }
+        if (publishedMultipliers != wanted) {
+            if (!proc.Write<uint32_t>(MultipliersAddress(), wanted)) {
+                return false;
+            }
+            publishedMultipliers = wanted;
+        }
+        return true;
+    }
+
     void ApplyOneGlobalsByteToggle(
         uintptr_t verGlobals,
         uintptr_t predGlobals,
@@ -8191,6 +9015,7 @@ struct TrainerEngine::Impl {
             ReleaseToggleRequest();
             ReleaseQolToggleRequest();
             ReleaseWeightlessRequest();
+            ReleaseMultipliersRequest();
             if (lastCoopSyncState.selfTestState == 1) {
                 if (coopSyncLastWorldRev != worldRevision) {
                     coopSyncLastWorldRev = worldRevision;
@@ -8253,6 +9078,10 @@ struct TrainerEngine::Impl {
             (qolInstagib.load() ? kQolInstagib : 0u)) : 0u;
         PublishQolToggles(world, qolWanted);
         PublishWeightless(world, isSolo && qolWeightless.load());
+        // Personal local-hero progression multipliers (solo & local-hero co-op; unlocked in RiskAll; blocked in ReadOnly)
+        const bool canEditPersonal = EffectiveCanEditHero(world.access, activeAccessMode);
+        PublishMultipliers(world, canEditPersonal ? qolExpMult.load() : 1.0f,
+                           canEditPersonal ? qolInsightMult.load() : 1.0f);
 
         // Wave 2: Verified _globals_ byte toggles with original-value backup & restore
         uintptr_t verGlobals = 0, predGlobals = 0;
@@ -8265,6 +9094,7 @@ struct TrainerEngine::Impl {
         ApplyOneGlobalsByteToggle(verGlobals, predGlobals, kOffGlobalsLosslessFishing, qolLosslessFishing.load(), isSolo && hasGlobals, bakLosslessFishing);
         ApplyOneGlobalsByteToggle(verGlobals, predGlobals, kOffGlobalsRareOnlyFishing, qolRareOnlyFishing.load(), isSolo && hasGlobals, bakRareOnlyFishing);
         ApplyParryWindowMultiplier(world, isSolo);
+        ApplyGatherDropMultiplier(world, isSolo);
 
         uint32_t confirmed = ApplyRefills(world, controls);
         auto flag = [&](const ComponentLoc& loc, size_t offset, uint8_t mask) {
@@ -8480,13 +9310,18 @@ struct TrainerEngine::Impl {
         qolSpeedMultEnabled.store(false);
         qolSpeedMultiplier.store(1.0f);
         qolParryWindowMult.store(1.0f);
+        qolGatherDropMult.store(1);
+        qolExpMult.store(1.0f);
+        qolInsightMult.store(1.0f);
         RestoreParryWindowTargets();
+        RestoreGatherDropTargets();
         RestoreGlobalsByteToggle(kOffGlobalsIgnoreTraitReqs, bakIgnoreTraitReqs);
         RestoreGlobalsByteToggle(kOffGlobalsLosslessFishing, bakLosslessFishing);
         RestoreGlobalsByteToggle(kOffGlobalsRareOnlyFishing, bakRareOnlyFishing);
         ReleaseToggleRequest();
         ReleaseQolToggleRequest();
         ReleaseWeightlessRequest();
+        ReleaseMultipliersRequest();
     }
 
     void FinalizeItemMutation(
@@ -10935,6 +11770,10 @@ struct TrainerEngine::Impl {
                         L"达诺斯立即完工暂为待验证状态 (DEFER)；F7 免费建造已支持",
                         L"Instant-finish Danos project is deferred (DEFER); F7 free materials is live"));
                     break;
+
+                case TrainerCommand::Type::CleansePestilence:
+                    ExecuteCleansePestilence(world);
+                    break;
             }
         }
         // A bridge operation can span many frames.
@@ -10992,6 +11831,43 @@ struct TrainerEngine::Impl {
             PublishActionFeedback(false, (IsEnglish()
                 ? L"Vendor restock call did not complete; ensure you are in-world"
                 : L"商人补货调用未完成，请确认已在游戏世界内") + diag);
+        }
+    }
+
+    void ExecuteCleansePestilence(const ActiveWorldContext& world) {
+        if (!CanEditRealmWorld(world)) {
+            PublishActionFeedback(false, Tr(
+                L"仅限单人本地王国或风险模式清除瘟疫爆发",
+                L"Cleansing Pestilence outbreaks requires a solo realm or Risk mode"));
+            return;
+        }
+        if (!simBridgeInstalled && !EnsureSimBridgeInstalled(&world)) {
+            PublishActionFeedback(false, Tr(
+                L"模拟桥尚未就绪，无法清除瘟疫爆发",
+                L"Simulation bridge not ready to cleanse Pestilence outbreaks"));
+            return;
+        }
+        if (!simTargets.cleanseWorldReady && !ResolveCleanseWorldTarget()) {
+            PublishActionFeedback(false, Tr(
+                L"未能动态解析 RunnableAreaAPI::CleanseWorld",
+                L"Could not resolve RunnableAreaAPI::CleanseWorld"));
+            return;
+        }
+        SimBridgeMailbox req{}, out{};
+        req.op = kSimOpCleanseWorld;
+        std::memcpy(&req.heroEntity, &world.hero, sizeof(world.hero));
+        const SimInvokeStatus st = InvokeSimBridge(req, out, 2500);
+        nextOutbreakReadMs = 0; // force immediate outbreak count refresh
+        if (st == SimInvokeStatus::Completed && out.resultCode == kSimResOk) {
+            PublishActionFeedback(true, Tr(
+                L"已清除所有活跃瘟疫爆发（已生成的瘟疫怪物可能保留至击杀或重进区域）",
+                L"Cleansed all active Pestilence outbreaks (already-spawned enemies may persist until defeated or area reload)"));
+        } else {
+            const std::wstring diag = L" (st=" + std::to_wstring(static_cast<int>(st)) +
+                L", res=" + std::to_wstring(out.resultCode) + L")";
+            PublishActionFeedback(false, (IsEnglish()
+                ? L"Cleanse Pestilence did not complete; ensure you are in-world"
+                : L"清除瘟疫爆发未完成，请确认已在游戏世界内") + diag);
         }
     }
 
@@ -11299,8 +12175,98 @@ struct TrainerEngine::Impl {
         return true;
     }
 
+    // Reads a managed List<T> (items@+0x10, size@+0x18) OR raw T[] (bounds@+0x10==0, max_length@+0x18, data@+0x20)
+    // of reference-type object pointers safely, capped at maxItems.
+    bool ReadManagedRefListOrArray(uintptr_t containerObj, std::vector<uintptr_t>& outPtrs, int32_t maxItems = 512) const {
+        outPtrs.clear();
+        if (!ProcessMemory::IsValidUserAddress(containerObj) || maxItems <= 0) {
+            return false;
+        }
+        uintptr_t field10 = 0;
+        int32_t field18 = 0;
+        if (!proc.ReadPointer(containerObj + 0x10, field10) ||
+            !proc.Read<int32_t>(containerObj + 0x18, field18)) {
+            return false;
+        }
+        uintptr_t arrObj = 0;
+        int32_t count = 0;
+        if (field10 == 0) {
+            // 1D Il2CppArray: bounds == nullptr, max_length at +0x18, elements at +0x20
+            if (field18 < 0 || field18 > 4096) return false;
+            arrObj = containerObj;
+            count = std::min(field18, maxItems);
+        } else if (ProcessMemory::IsValidUserAddress(field10)) {
+            // System.Collections.Generic.List<T>: _items at +0x10, _size at +0x18
+            if (field18 < 0 || field18 > 4096) return false;
+            int32_t arrLen = 0;
+            if (!proc.Read<int32_t>(field10 + 0x18, arrLen) || arrLen < field18 || arrLen > 8192) {
+                return false;
+            }
+            arrObj = field10;
+            count = std::min(field18, maxItems);
+        } else {
+            return false;
+        }
+        if (count == 0) {
+            return true;
+        }
+        outPtrs.resize(static_cast<size_t>(count), 0);
+        return proc.ReadBytes(arrObj + kOffIl2CppArrData, outPtrs.data(), outPtrs.size() * sizeof(uintptr_t));
+    }
+
+    bool ReadAttributeCoreMetaFromModifier(uintptr_t modifierObj, AttributeCoreFilterInfo& outInfo) const {
+        outInfo = {};
+        if (!ProcessMemory::IsValidUserAddress(modifierObj) || clsAttributeCoreMeta == 0) {
+            return false;
+        }
+        uintptr_t metaListObj = 0;
+        if (!proc.ReadPointer(modifierObj + static_cast<size_t>(offModifierMeta + offMetaCollectionList), metaListObj) ||
+            !ProcessMemory::IsValidUserAddress(metaListObj)) {
+            return false;
+        }
+        std::vector<uintptr_t> metas;
+        if (!ReadManagedRefListOrArray(metaListObj, metas, 32)) {
+            return false;
+        }
+        for (uintptr_t metaObj : metas) {
+            if (!ProcessMemory::IsValidUserAddress(metaObj)) continue;
+            uintptr_t klass = 0;
+            if (!proc.ReadPointer(metaObj, klass) || klass != clsAttributeCoreMeta) continue;
+            int32_t cost = 0;
+            uint8_t hide = 0;
+            int64_t ichorGuid = 0;
+            uintptr_t extraPtr = 0;
+            if (!proc.Read<int32_t>(metaObj + static_cast<size_t>(offCoreUnlockCost), cost) ||
+                !proc.Read<uint8_t>(metaObj + static_cast<size_t>(offCoreHideFromShop), hide) ||
+                !proc.Read<int64_t>(metaObj + static_cast<size_t>(offCoreUnlockIchor), ichorGuid) ||
+                !proc.ReadPointer(metaObj + static_cast<size_t>(offCoreExtraConds), extraPtr)) {
+                return false;
+            }
+            bool hasExtra = false;
+            if (ProcessMemory::IsValidUserAddress(extraPtr)) {
+                // Both List<T> (_size) and T[] (max_length) store element count at +0x18
+                // (verified in AttributeCoreMeta::get_HasExtraConditions @ 0x08552C7).
+                int32_t extraCount = 0;
+                if (proc.Read<int32_t>(extraPtr + 0x18, extraCount) && extraCount > 0) {
+                    hasExtra = true;
+                }
+            }
+            outInfo.hideFromShop = (hide != 0);
+            outInfo.unlockCurrencyCosts = cost;
+            outInfo.unlockIchorItem = ichorGuid;
+            outInfo.hasExtraConditions = hasExtra;
+            return true;
+        }
+        return false;
+    }
+
+    // NOTE on previously-injected invalid cores: Quantum.AttributesAPI exposes no single-core
+    // remove API (only Reset(), which wipes all cores and equipped slots). Mutating the Quantum
+    // Frame BlockHeap QList<AssetRef<ModifierData>> externally via WPM risks racing Verified->Predicted
+    // heap copies and leaving equipped _Cores_ slots dangling, so we strictly prevent invalid
+    // injections here rather than mutating QList internals externally.
     void ExecuteUnlockAllCerimCores(const ActiveWorldContext& world) {
-        if (!simBridgeInstalled && !EnsureSimBridgeInstalled()) {
+        if (!simBridgeInstalled && !EnsureSimBridgeInstalled(&world)) {
             PublishActionFeedback(false, Tr(
                 L"模拟桥尚未就绪，无法解锁塞利姆核心",
                 L"Simulation bridge not ready for unlocking Cerim Cores"));
@@ -11312,41 +12278,218 @@ struct TrainerEngine::Impl {
                 L"Could not resolve core unlock APIs (SelectionAPI / AttributesAPI)"));
             return;
         }
+        if (!ResolveAttrCoreMetaOffsets()) {
+            PublishActionFeedback(false, Tr(
+                L"未能动态解析 AttributeCoreMeta 元数据布局，已中止以防注入未发布核心",
+                L"Could not resolve AttributeCoreMeta layout; aborted to avoid injecting unreleased cores"));
+            return;
+        }
+
+        // Step 1: Enumerate all cores from SelectionAPI::GetAttributeCores(frame) + Frame::FindAsset in 32-pair pages,
+        // and filter strictly via live AttributeCoreMeta fields (zero hardcoded core GUIDs).
+        std::vector<int64_t> eligibleGuids;
+        eligibleGuids.reserve(64);
+        int32_t totalFromGame = 0;
+        int32_t eligibleShopCount = 0;
+        int32_t eligibleIchorCount = 0;
+        int32_t eligibleShopCostSum = 0;
+        int32_t skippedCount = 0;
+
+        for (int32_t startIdx = 0; ; startIdx += 32) {
+            SimBridgeMailbox enumReq{}, enumOut{};
+            enumReq.op = kSimOpUnlockAllCores;
+            enumReq.recipeFlags = 1u; // Enumerate + FindAsset mode
+            enumReq.count = startIdx;
+            std::memcpy(&enumReq.heroEntity, &world.hero, sizeof(world.hero));
+            const SimInvokeStatus st = InvokeSimBridge(enumReq, enumOut, 3000);
+            if (st != SimInvokeStatus::Completed || enumOut.resultCode != kSimResOk) {
+                PublishActionFeedback(false, Tr(
+                    L"读取游戏核心目录失败，请确认已在游戏世界内",
+                    L"Failed enumerating Cerim Core catalog; ensure you are in-world"));
+                return;
+            }
+            totalFromGame = static_cast<int32_t>(enumOut.recipeProcessedCount);
+            const int32_t gotPairs = std::clamp<int32_t>(static_cast<int32_t>(enumOut.recipeLearnedCount), 0, 32);
+            for (int32_t k = 0; k < gotPairs; ++k) {
+                const int64_t guid = enumOut.recipeGuids[static_cast<size_t>(k) * 2u + 0u];
+                const uintptr_t modObj = static_cast<uintptr_t>(enumOut.recipeGuids[static_cast<size_t>(k) * 2u + 1u]);
+                if (guid == 0 || !ProcessMemory::IsValidUserAddress(modObj)) {
+                    ++skippedCount;
+                    continue;
+                }
+                AttributeCoreFilterInfo info{};
+                if (ReadAttributeCoreMetaFromModifier(modObj, info) && IsEligibleCerimCoreForUnlockAll(info)) {
+                    eligibleGuids.push_back(guid);
+                    if (info.unlockIchorItem != 0) {
+                        ++eligibleIchorCount;
+                    } else {
+                        ++eligibleShopCount;
+                        eligibleShopCostSum += info.unlockCurrencyCosts;
+                    }
+                } else {
+                    ++skippedCount;
+                }
+            }
+            if (gotPairs == 0 || startIdx + gotPairs >= totalFromGame || startIdx >= 1024) {
+                break;
+            }
+        }
+
+        if (eligibleGuids.empty()) {
+            PublishActionFeedback(false, Tr(
+                L"未筛选到可安全解锁的塞利姆核心（已中止）",
+                L"No eligible Cerim Cores matched safe filter rules (aborted)"));
+            return;
+        }
+
+        // Step 2: Snapshot CerimCoreCurrency and all 6 equipped _Cores_ slots on BOTH frames before unlock.
+        EnsureAttributeFieldResolved();
+        struct AttrFrameBackup {
+            bool hasCurrency = false;
+            int32_t currency = 0;
+            bool hasCores = false;
+            std::array<int64_t, kMaxLoadoutCores> cores{};
+        };
+        AttrFrameBackup beforeBackup[2]{};
+        const FrameEcsCache* beforeFrames[2] = {&world.verEcs, &world.predEcs};
+        if (compIds.attribute > 0 && attrFieldResolved) {
+            for (size_t fi = 0; fi < 2; ++fi) {
+                const ComponentLoc attr = GetHeroComponentLoc(proc, *beforeFrames[fi], compIds.attribute, minAttrCompStride);
+                if (!attr.Valid()) continue;
+                beforeBackup[fi].hasCurrency =
+                    proc.Read<int32_t>(attr.addr + static_cast<size_t>(offAttrCerimCoreCurrency), beforeBackup[fi].currency);
+                if (offAttrCoresDyn >= 0) {
+                    beforeBackup[fi].hasCores =
+                        proc.ReadBytes(attr.addr + static_cast<size_t>(offAttrCoresDyn),
+                                       beforeBackup[fi].cores.data(), sizeof(beforeBackup[fi].cores));
+                }
+            }
+        }
+
         int32_t beforeCount = 0;
         const bool hadBefore = ReadPurchasedCoresCount(world, beforeCount);
 
-        SimBridgeMailbox req{}, out{};
-        req.op = kSimOpUnlockAllCores;
-        std::memcpy(&req.heroEntity, &world.hero, sizeof(world.hero));
-        const SimInvokeStatus st = InvokeSimBridge(req, out, 3000);
-        if (st != SimInvokeStatus::Completed || out.resultCode != kSimResOk) {
+        // Step 3: Unlock ONLY the filtered eligible GUIDs (<= 64 per batch; 39 shop + 9 ichor = 48 fits in 1 batch).
+        uint32_t totalProcessedOk = 0;
+        bool batchFailed = false;
+        for (size_t offset = 0; offset < eligibleGuids.size(); offset += kSimBridgeMaxRecipeBatch) {
+            const size_t chunk = std::min<size_t>(kSimBridgeMaxRecipeBatch, eligibleGuids.size() - offset);
+            SimBridgeMailbox req{}, out{};
+            req.op = kSimOpUnlockAllCores;
+            req.recipeFlags = 0u; // Filtered unlock batch mode
+            req.count = static_cast<int32_t>(chunk);
+            std::memcpy(&req.heroEntity, &world.hero, sizeof(world.hero));
+            for (size_t i = 0; i < chunk; ++i) {
+                req.recipeGuids[i] = eligibleGuids[offset + i];
+            }
+            const SimInvokeStatus st = InvokeSimBridge(req, out, 3000);
+            if (st != SimInvokeStatus::Completed || out.resultCode != kSimResOk) {
+                batchFailed = true;
+                break;
+            }
+            totalProcessedOk += out.recipeLearnedCount;
+        }
+
+        // Step 4: Verify equipped _Cores_ and in-session CerimCoreCurrency preservation on both frames
+        // (always runs even on partial-batch failure, falling back to Verified backup if Predicted wasn't readable).
+        int32_t afterCount = 0;
+        int32_t heroLevel = 0;
+        ActiveWorldContext postWorld{};
+        const bool refreshed = RefreshCommandWorld(postWorld);
+        const bool hadAfter = refreshed && ReadPurchasedCoresCount(postWorld, afterCount);
+        if (refreshed) {
+            if (compIds.level > 0) {
+                const ComponentLoc lv = GetHeroComponentLoc(proc, postWorld.verEcs, compIds.level, kLevelComponentSize);
+                if (lv.Valid()) {
+                    proc.Read<int32_t>(lv.addr + kOffLevelValue, heroLevel);
+                }
+            }
+            if (compIds.attribute > 0 && attrFieldResolved) {
+                const FrameEcsCache* postFrames[2] = {&postWorld.verEcs, &postWorld.predEcs};
+                bool restoredSlot = false;
+                for (size_t fi = 0; fi < 2; ++fi) {
+                    const ComponentLoc attr = GetHeroComponentLoc(proc, *postFrames[fi], compIds.attribute, minAttrCompStride);
+                    if (!attr.Valid()) continue;
+                    const AttrFrameBackup& coresBak = beforeBackup[fi].hasCores ? beforeBackup[fi] : beforeBackup[0];
+                    if (coresBak.hasCores && offAttrCoresDyn >= 0) {
+                        std::array<int64_t, kMaxLoadoutCores> curCores{};
+                        if (proc.ReadBytes(attr.addr + static_cast<size_t>(offAttrCoresDyn), curCores.data(), sizeof(curCores))) {
+                            bool needRestore = false;
+                            for (size_t s = 0; s < kMaxLoadoutCores; ++s) {
+                                if (coresBak.cores[s] != 0 && curCores[s] == 0) {
+                                    curCores[s] = coresBak.cores[s];
+                                    needRestore = true;
+                                }
+                            }
+                            if (needRestore) {
+                                WriteComponentField(proc, attr, static_cast<size_t>(offAttrCoresDyn), curCores);
+                                restoredSlot = true;
+                            }
+                        }
+                    }
+                    const AttrFrameBackup& currBak = beforeBackup[fi].hasCurrency ? beforeBackup[fi] : beforeBackup[0];
+                    if (currBak.hasCurrency) {
+                        int32_t curCurrency = 0;
+                        if (proc.Read<int32_t>(attr.addr + static_cast<size_t>(offAttrCerimCoreCurrency), curCurrency) &&
+                            curCurrency != currBak.currency) {
+                            WriteComponentField<int32_t>(proc, attr, static_cast<size_t>(offAttrCerimCoreCurrency), currBak.currency);
+                        }
+                    }
+                }
+                if (restoredSlot) {
+                    AppendDiag("CORE", "WARN", L"ExecuteUnlockAllCerimCores: restored equipped _Cores_ slot cleared during unlock");
+                }
+            }
+        }
+        if (batchFailed) {
             PublishActionFeedback(false, Tr(
                 L"核心一键解锁未完成，请确认已在游戏世界内",
                 L"Unlock all Cerim Cores failed; ensure you are in-world"));
             return;
         }
 
-        int32_t afterCount = 0;
-        ActiveWorldContext postWorld{};
-        const bool hadAfter = RefreshCommandWorld(postWorld) && ReadPurchasedCoresCount(postWorld, afterCount);
-        const uint32_t processedOk = out.recipeLearnedCount;
+        // Warn when unlocked shop core cost exceeds level-earned currency (GetCerimCoreCurrencyForLevel = max(0, level - 1)).
+        const int32_t earnedForLevel = (heroLevel > 0) ? std::max(0, heroLevel - 1) : -1;
+        std::wstring reloadWarn;
+        if (earnedForLevel >= 0 && eligibleShopCostSum > earnedForLevel) {
+            reloadWarn = IsEnglish()
+                ? (L" [Note: shop core cost " + std::to_wstring(eligibleShopCostSum) +
+                   L" > Lv" + std::to_wstring(heroLevel) + L" earned " + std::to_wstring(earnedForLevel) +
+                   L"; currency recomputes to 0 on next reload until Lv" + std::to_wstring(eligibleShopCostSum + 1) + L"+]")
+                : (L"（提示：商店核心总耗 " + std::to_wstring(eligibleShopCostSum) +
+                   L" > 当前 " + std::to_wstring(heroLevel) + L" 级可获 " + std::to_wstring(earnedForLevel) +
+                   L" 点，下次重载存档后货币将按等级重算为 0，升至 " + std::to_wstring(eligibleShopCostSum + 1) + L" 级后恢复余额）");
+        }
+
+        AppendDiag("CORE", "INFO",
+                   L"UnlockAllCerimCores: total=" + std::to_wstring(totalFromGame) +
+                   L" eligible=" + std::to_wstring(eligibleGuids.size()) +
+                   L" (shop=" + std::to_wstring(eligibleShopCount) +
+                   L" ichor=" + std::to_wstring(eligibleIchorCount) +
+                   L" shopCost=" + std::to_wstring(eligibleShopCostSum) +
+                   L") skipped=" + std::to_wstring(skippedCount));
+
         if (hadBefore && hadAfter && afterCount >= beforeCount) {
             const int32_t added = afterCount - beforeCount;
             if (added > 0) {
-                PublishActionFeedback(true, IsEnglish()
-                    ? (L"Unlocked all Cerim Cores (+" + std::to_wstring(added) + L" new, " +
-                       std::to_wstring(afterCount) + L" total; reopen Core UI)")
-                    : (L"已解锁全部塞利姆核心（新增 " + std::to_wstring(added) + L" 个，共 " +
-                       std::to_wstring(afterCount) + L" 个；重开核心界面生效）"));
+                PublishActionFeedback(true, (IsEnglish()
+                    ? (L"Unlocked " + std::to_wstring(added) + L" safe Cerim Cores (" +
+                       std::to_wstring(eligibleShopCount) + L" shop + " + std::to_wstring(eligibleIchorCount) +
+                       L" ichor; " + std::to_wstring(skippedCount) + L" hidden/faction skipped; reopen Core UI)")
+                    : (L"已安全解锁 " + std::to_wstring(added) + L" 个塞利姆核心（" +
+                       std::to_wstring(eligibleShopCount) + L" 商店 + " + std::to_wstring(eligibleIchorCount) +
+                       L" Boss脓液；跳过 " + std::to_wstring(skippedCount) + L" 个未发布/条件核心；重开核心界面生效）")) + reloadWarn);
             } else {
-                PublishActionFeedback(true, IsEnglish()
-                    ? (L"All " + std::to_wstring(afterCount) + L" Cerim Cores are already unlocked")
-                    : (L"全部 " + std::to_wstring(afterCount) + L" 个塞利姆核心均已解锁"));
+                PublishActionFeedback(true, (IsEnglish()
+                    ? (L"All " + std::to_wstring(eligibleGuids.size()) + L" safe Cerim Cores are already unlocked")
+                    : (L"全部 " + std::to_wstring(eligibleGuids.size()) + L" 个合法塞利姆核心均已解锁")) + reloadWarn);
             }
         } else {
-            PublishActionFeedback(true, IsEnglish()
-                ? (L"Unlocked all Cerim Cores (" + std::to_wstring(processedOk) + L" processed; reopen Core UI)")
-                : (L"已解锁全部塞利姆核心（处理 " + std::to_wstring(processedOk) + L" 个；重开核心界面生效）"));
+            PublishActionFeedback(true, (IsEnglish()
+                ? (L"Unlocked safe Cerim Cores (" + std::to_wstring(totalProcessedOk) + L"/" +
+                   std::to_wstring(eligibleGuids.size()) + L" processed; reopen Core UI)")
+                : (L"已安全解锁塞利姆核心（处理 " + std::to_wstring(totalProcessedOk) + L"/" +
+                   std::to_wstring(eligibleGuids.size()) + L" 个；重开核心界面生效）")) + reloadWarn);
         }
     }
 
@@ -11514,6 +12657,231 @@ struct TrainerEngine::Impl {
             proc.Write<int64_t>(tgt.endAddr, newEnd);
         }
         parryAppliedMult = effective;
+    }
+
+    void RestoreGatherDropTargets() {
+        if (!proc.IsAttached() || !proc.IsProcessAlive()) {
+            gatherLootTargets.clear();
+            gatherLootTargetsResolved = false;
+            gatherLootAppliedMult = 1;
+            return;
+        }
+        struct IntPair { int32_t minVal; int32_t maxVal; };
+        for (auto& tgt : gatherLootTargets) {
+            IntPair cur{};
+            if (proc.Read<IntPair>(tgt.amountAddr, cur) &&
+                ((cur.minVal == tgt.lastMin && cur.maxVal == tgt.lastMax) ||
+                 (cur.minVal == tgt.origMin && cur.maxVal == tgt.origMax))) {
+                if (cur.minVal != tgt.origMin || cur.maxVal != tgt.origMax) {
+                    const IntPair orig{tgt.origMin, tgt.origMax};
+                    proc.Write<IntPair>(tgt.amountAddr, orig);
+                }
+                tgt.lastMin = tgt.origMin;
+                tgt.lastMax = tgt.origMax;
+            }
+        }
+        gatherLootAppliedMult = 1;
+    }
+
+    bool EnsureGatherLootTargetsResolved(const ActiveWorldContext& world) {
+        if (gatherLootTargetsResolved) {
+            return !gatherLootTargets.empty();
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (lastGatherLootResolveAttemptMs != 0 && now - lastGatherLootResolveAttemptMs < 500) {
+            return false;
+        }
+        lastGatherLootResolveAttemptMs = now;
+        if (!simBridgeInstalled || simTargets.fnFindAsset == 0 || simTargets.findAssetSlot == 0) {
+            return false;
+        }
+        if (!ResolveGatherLootFieldOffsets()) {
+            return false;
+        }
+
+        std::vector<uintptr_t> lootSourceObjs;
+        lootSourceObjs.reserve(kResourceLootSourceCount);
+        for (size_t offset = 0; offset < kResourceLootSourceCount; offset += kSimBridgeMaxRecipeBatch) {
+            const size_t chunk = std::min<size_t>(kSimBridgeMaxRecipeBatch, kResourceLootSourceCount - offset);
+            SimBridgeMailbox req{}, out{};
+            req.op = kSimOpResolveAssets;
+            req.count = static_cast<int32_t>(chunk);
+            std::memcpy(&req.heroEntity, &world.hero, sizeof(world.hero));
+            for (size_t i = 0; i < chunk; ++i) {
+                req.recipeGuids[i] = kResourceLootSources[offset + i].guid;
+            }
+            if (InvokeSimBridge(req, out, 1500) != SimInvokeStatus::Completed || out.resultCode != kSimResOk) {
+                return false;
+            }
+            for (size_t i = 0; i < chunk; ++i) {
+                const uintptr_t ptr = static_cast<uintptr_t>(out.recipeGuids[i]);
+                if (ProcessMemory::IsValidUserAddress(ptr)) {
+                    lootSourceObjs.push_back(ptr);
+                }
+            }
+        }
+
+        struct IntPair { int32_t minVal; int32_t maxVal; };
+        std::vector<GatherLootTarget> found;
+        found.reserve(1024);
+        std::unordered_set<uintptr_t> seenAmtAddrs;
+        seenAmtAddrs.reserve(1024);
+        std::vector<uintptr_t> entries, weightLoots;
+
+        for (uintptr_t lsObj : lootSourceObjs) {
+            uintptr_t entriesContainer = 0;
+            if (!proc.ReadPointer(lsObj + static_cast<size_t>(offLootSourceEntries), entriesContainer) ||
+                !ReadManagedRefListOrArray(entriesContainer, entries, 256)) {
+                continue;
+            }
+            for (uintptr_t leObj : entries) {
+                if (!ProcessMemory::IsValidUserAddress(leObj)) continue;
+                uintptr_t lootsContainer = 0;
+                if (!proc.ReadPointer(leObj + static_cast<size_t>(offLootEntryLoots), lootsContainer) ||
+                    !ReadManagedRefListOrArray(lootsContainer, weightLoots, 256)) {
+                    continue;
+                }
+                for (uintptr_t wlObj : weightLoots) {
+                    if (!ProcessMemory::IsValidUserAddress(wlObj)) continue;
+                    uintptr_t lpObj = 0;
+                    if (!proc.ReadPointer(wlObj + static_cast<size_t>(offWeightLoot), lpObj) ||
+                        !ProcessMemory::IsValidUserAddress(lpObj)) {
+                        continue;
+                    }
+                    // Fail-closed whitelist: ONLY SpecificItemLoot (known stackable catalog item),
+                    // FilteredItemLoot (stackable LootItemFilter), and GoldLoot are eligible.
+                    uintptr_t lpClass = 0;
+                    if (!proc.ReadPointer(lpObj, lpClass) || lpClass == 0) {
+                        continue;
+                    }
+                    if (lpClass == clsSpecificItemLoot) {
+                        int64_t itemGuid = 0;
+                        if (!proc.Read<int64_t>(lpObj + static_cast<size_t>(offSpecificLootItem), itemGuid) || itemGuid == 0) {
+                            continue;
+                        }
+                        const CatalogItem* catItem = FindCatalogItemByGuid(itemGuid);
+                        if (catItem == nullptr || !IsItemStackable(catItem, catItem->cat)) {
+                            continue;
+                        }
+                    } else if (lpClass == clsFilteredItemLoot) {
+                        int32_t filterVal = 0;
+                        if (!proc.Read<int32_t>(lpObj + static_cast<size_t>(offFilteredLootFilter), filterVal) ||
+                            !IsStackableGatherLootFilter(filterVal)) {
+                            continue;
+                        }
+                    } else if (lpClass == clsGoldLoot) {
+                        // Gold drops are always stackable currency.
+                    } else {
+                        continue;
+                    }
+                    const uintptr_t amtAddr = lpObj + static_cast<size_t>(offLootProviderAmount);
+                    if (!seenAmtAddrs.insert(amtAddr).second) {
+                        continue;
+                    }
+                    IntPair amt{};
+                    if (proc.Read<IntPair>(amtAddr, amt) &&
+                        amt.minVal >= 1 && amt.maxVal >= amt.minVal && amt.maxVal <= 999) {
+                        found.push_back({amtAddr, amt.minVal, amt.maxVal, amt.minVal, amt.maxVal});
+                    }
+                }
+            }
+        }
+
+        if (found.empty()) {
+            return false;
+        }
+        gatherLootTargets = std::move(found);
+        gatherLootTargetsResolved = true;
+        AppendDiag("GATHER", "INFO",
+                   L"GatherLootTargets resolved: " + std::to_wstring(gatherLootTargets.size()) +
+                   L" stackable providers across " + std::to_wstring(lootSourceObjs.size()) + L" resource LootSources");
+        return true;
+    }
+
+    void ApplyGatherDropMultiplier(const ActiveWorldContext& world, bool isSolo) {
+        const int32_t requested = isSolo
+            ? std::clamp(qolGatherDropMult.load(), kMinGatherDropMultiplier, kMaxGatherDropMultiplier)
+            : 1;
+        if (requested <= 1) {
+            if (gatherLootAppliedMult > 1) {
+                RestoreGatherDropTargets();
+            }
+            return;
+        }
+        if (!gatherLootTargetsResolved && !EnsureGatherLootTargetsResolved(world)) {
+            return;
+        }
+        if (gatherLootTargets.empty()) {
+            return;
+        }
+
+        struct IntPair { int32_t minVal; int32_t maxVal; };
+        bool needsWrite = (gatherLootAppliedMult != requested);
+        if (!needsWrite) {
+            const auto& first = gatherLootTargets.front();
+            IntPair cur{};
+            if (!proc.Read<IntPair>(first.amountAddr, cur) ||
+                cur.minVal != first.lastMin || cur.maxVal != first.lastMax) {
+                needsWrite = true;
+            }
+        }
+        if (!needsWrite) {
+            return;
+        }
+
+        // Pass 1 (read-only validation): verify EVERY target matches orig or lastWritten before mutating any.
+        std::vector<IntPair> currentVals(gatherLootTargets.size());
+        for (size_t i = 0; i < gatherLootTargets.size(); ++i) {
+            const auto& tgt = gatherLootTargets[i];
+            IntPair cur{};
+            if (!proc.Read<IntPair>(tgt.amountAddr, cur) ||
+                !((cur.minVal == tgt.origMin && cur.maxVal == tgt.origMax) ||
+                  (cur.minVal == tgt.lastMin && cur.maxVal == tgt.lastMax))) {
+                // Asset reloaded or moved; restore any previously scaled siblings and invalidate cache cleanly.
+                if (gatherLootAppliedMult > 1) {
+                    RestoreGatherDropTargets();
+                }
+                gatherLootTargets.clear();
+                gatherLootTargetsResolved = false;
+                gatherLootAppliedMult = 1;
+                return;
+            }
+            currentVals[i] = cur;
+        }
+
+        // Pass 2 (apply with full rollback on mid-loop write failure):
+        for (size_t i = 0; i < gatherLootTargets.size(); ++i) {
+            auto& tgt = gatherLootTargets[i];
+            const int32_t newMin = std::clamp(tgt.origMin * requested, 1, 99);
+            const int32_t newMax = std::clamp(std::max(newMin, tgt.origMax * requested), 1, 99);
+            if (currentVals[i].minVal != newMin || currentVals[i].maxVal != newMax) {
+                const IntPair scaled{newMin, newMax};
+                if (!proc.Write<IntPair>(tgt.amountAddr, scaled)) {
+                    for (size_t j = 0; j < i; ++j) {
+                        const IntPair orig{gatherLootTargets[j].origMin, gatherLootTargets[j].origMax};
+                        proc.Write<IntPair>(gatherLootTargets[j].amountAddr, orig);
+                        gatherLootTargets[j].lastMin = gatherLootTargets[j].origMin;
+                        gatherLootTargets[j].lastMax = gatherLootTargets[j].origMax;
+                    }
+                    for (size_t j = i + 1; j < gatherLootTargets.size(); ++j) {
+                        if (currentVals[j].minVal != gatherLootTargets[j].origMin ||
+                            currentVals[j].maxVal != gatherLootTargets[j].origMax) {
+                            const IntPair orig{gatherLootTargets[j].origMin, gatherLootTargets[j].origMax};
+                            proc.Write<IntPair>(gatherLootTargets[j].amountAddr, orig);
+                            gatherLootTargets[j].lastMin = gatherLootTargets[j].origMin;
+                            gatherLootTargets[j].lastMax = gatherLootTargets[j].origMax;
+                        }
+                    }
+                    gatherLootTargets.clear();
+                    gatherLootTargetsResolved = false;
+                    gatherLootAppliedMult = 1;
+                    return;
+                }
+            }
+            tgt.lastMin = newMin;
+            tgt.lastMax = newMax;
+        }
+        gatherLootAppliedMult = requested;
     }
 
     void ExecuteSetTimeOfDayHour(const ActiveWorldContext& world, float targetHour) {
@@ -12219,6 +13587,11 @@ struct TrainerEngine::Impl {
                                              L"Shortcut timed out. Check for pause or loading."));
         } else if (status == SimInvokeStatus::Busy) {
             PublishActionFeedback(false, Tr(L"模拟桥忙碌，请稍后重试", L"Simulation bridge busy. Retry shortly."));
+        } else if (status == SimInvokeStatus::NotReady) {
+            PublishActionFeedback(false, Tr(L"捷径开关桥尚未就绪", L"Shortcut bridge not ready."));
+        } else if (status == SimInvokeStatus::Cancelled || result.resultCode == kSimResCancelled) {
+            PublishActionFeedback(false, Tr(L"捷径操作已取消，请检查当前王国、角色和操作权限",
+                                             L"Shortcut cancelled. Check the current realm, hero and access mode."));
         } else if (status == SimInvokeStatus::Completed && result.resultCode == kSimResInvalidEnt) {
             PublishActionFeedback(false, Tr(L"捷径或联动状态已变化，已停止操作，请刷新检查",
                                              L"Shortcut state changed. Action stopped. Refresh and check."));
@@ -12920,6 +14293,63 @@ struct TrainerEngine::Impl {
         return {FinleyState::Trapped, cell};
     }
 
+    // Read-only scan of Quantum.ActivityAttachments for active RunnableArea (Pestilence) outbreaks.
+    // Verified in RunnableAreaAPI::AreAnyRunsActive (0x3BECAF0): type == 0x5A (90), status == 2 (Active).
+    bool ReadActiveOutbreakCount(const ActiveWorldContext& world, int32_t& outCount) const {
+        outCount = 0;
+        const auto& ecs = world.verEcs;
+        const int id = compIds.activityAttachments;
+        struct Activity {
+            uint8_t attachment[0x60];
+            int64_t guid;
+            int32_t status, type;
+        };
+        static_assert(sizeof(Activity) == 0x70);
+        SparseSetRaw ss{};
+        if (!ecs.valid || ecs.frame != world.verifiedFrame || id <= 0 || id >= ecs.ssLen ||
+            !proc.Read(ecs.pSparseSets + size_t(id) * kSparseSetStride, ss) ||
+            ss.componentId != id || ss.componentStride != sizeof(Activity)) {
+            return false;
+        }
+        if (ss.count == 0) {
+            outCount = 0;
+            return true;
+        }
+        if (ss.count < 0 || ss.count > 4096 || ss.count > ecs.capacity ||
+            ss.denseBlockCapacity <= 0 || ss.denseBlockCapacity > 4096 ||
+            ss.denseBlockOffset < 0 || ss.denseBlockOffset > 0x10000 ||
+            !ProcessMemory::IsValidUserAddress(ss.denseBlockArray)) {
+            return false;
+        }
+        const int blocks = (ss.count + ss.denseBlockCapacity - 1) / ss.denseBlockCapacity;
+        if (blocks > ss.denseBlockArrayCount || blocks > 256) return false;
+        std::vector<uintptr_t> pointers(static_cast<size_t>(blocks));
+        if (!proc.ReadBytes(ss.denseBlockArray, pointers.data(), pointers.size() * sizeof(uintptr_t))) {
+            return false;
+        }
+        constexpr int32_t kRunnableAreaType = 0x5A; // 90
+        constexpr int32_t kActiveStatus = 2;
+        std::vector<Activity> rows(static_cast<size_t>(std::min(ss.count, ss.denseBlockCapacity)));
+        int remaining = ss.count;
+        int32_t activeRuns = 0;
+        for (uintptr_t block : pointers) {
+            const int count = std::min(remaining, ss.denseBlockCapacity);
+            if (!ProcessMemory::IsValidUserAddress(block) ||
+                !proc.ReadBytes(block + ss.denseBlockOffset, rows.data(), static_cast<size_t>(count) * sizeof(Activity))) {
+                return false;
+            }
+            remaining -= count;
+            for (int i = 0; i < count; ++i) {
+                if (rows[static_cast<size_t>(i)].type == kRunnableAreaType &&
+                    rows[static_cast<size_t>(i)].status == kActiveStatus) {
+                    ++activeRuns;
+                }
+            }
+        }
+        outCount = activeRuns;
+        return true;
+    }
+
     bool ReadWhispersState(const ActiveWorldContext& world, std::vector<WhisperStateEntry>& outList) const {
         outList.clear();
         size_t wCount = 0;
@@ -13186,7 +14616,7 @@ struct TrainerEngine::Impl {
                 out.combat.realmDifficulty = diff;
             }
 
-            // Pestilence / Global Plague Level (_globals_+0xB38)
+            // Pestilence / Global Plague Level (_globals_+0xB38) + live RunnableArea outbreaks
             struct RawPlagueState { int64_t globalPlagueFp; int64_t lastSpreadTick; } plague{};
             if (proc.Read<RawPlagueState>(globals + kOffGlobalsPlagueState, plague)) {
                 out.pestilence.available = true;
@@ -13194,6 +14624,23 @@ struct TrainerEngine::Impl {
                 out.pestilence.globalPlagueLevelExact = FpRawToFloat(plague.globalPlagueFp);
                 out.pestilence.lastSpreadTickTime = plague.lastSpreadTick;
                 out.pestilence.active = (out.pestilence.globalPlagueLevel > 0);
+            }
+            {
+                const ULONGLONG now = GetTickCount64();
+                if (now >= nextOutbreakReadMs) {
+                    int32_t runs = 0;
+                    if (ReadActiveOutbreakCount(world, runs)) {
+                        cachedActiveOutbreakCount = runs;
+                    }
+                    nextOutbreakReadMs = now + 400;
+                }
+                out.pestilence.activeOutbreakCount = cachedActiveOutbreakCount;
+                out.pestilence.outbreakActive = (cachedActiveOutbreakCount > 0);
+                out.pestilence.cleanseAvailable = isSolo && simBridgeInstalled && simTargets.cleanseWorldReady;
+                if (out.pestilence.outbreakActive) {
+                    out.pestilence.available = true;
+                    out.pestilence.active = true;
+                }
             }
 
             // Realm Time-of-Day (_globals_+0xAE0 PersistentClockData)
@@ -13314,7 +14761,7 @@ struct TrainerEngine::Impl {
         if (heroLoc.Valid()) {
             int64_t expMultFp = kFpOne, loadRatioFp = 0, moveMultFp = kFpOne;
             int32_t weightCls = 0;
-            if (proc.Read<int64_t>(heroLoc.addr + kOffHeroExpMultiplier, expMultFp) &&
+            if (proc.Read<int64_t>(heroLoc.addr + offHeroExpMultDyn, expMultFp) &&
                 proc.Read<int64_t>(heroLoc.addr + offHeroLoadRatioDyn, loadRatioFp) &&
                 proc.Read<int64_t>(heroLoc.addr + offHeroMoveSpeedMultDyn, moveMultFp) &&
                 proc.Read<int32_t>(heroLoc.addr + offHeroWeightClassDyn, weightCls)) {
@@ -13412,6 +14859,13 @@ struct TrainerEngine::Impl {
         out.qol.noFallDamageAvailable = false;
         out.qol.parryWindowMultiplier = std::clamp(qolParryWindowMult.load(), 1.0f, 3.0f);
         out.qol.parryWindowAvailable = qolBridgeOk && simTargets.fnFindAsset != 0 && simTargets.findAssetSlot != 0;
+        out.qol.gatherDropMultiplier = std::clamp(qolGatherDropMult.load(), kMinGatherDropMultiplier, kMaxGatherDropMultiplier);
+        out.qol.gatherDropAvailable = qolBridgeOk && simTargets.fnFindAsset != 0 && simTargets.findAssetSlot != 0;
+        const bool canEditPersonal = EffectiveCanEditHero(world.access, activeAccessMode);
+        out.qol.expMultiplier = std::clamp(qolExpMult.load(), kMinExpMultiplier, kMaxExpMultiplier);
+        out.qol.expMultiplierAvailable = canEditPersonal && compIds.hero > 0;
+        out.qol.insightMultiplier = std::clamp(qolInsightMult.load(), kMinInsightMultiplier, kMaxInsightMultiplier);
+        out.qol.insightMultiplierAvailable = canEditPersonal && compIds.stats > 0;
         out.loadoutsAvailable = isSolo && simBridgeInstalled && simTargets.loadoutReady;
     }
 
@@ -13458,7 +14912,16 @@ struct TrainerEngine::Impl {
                     PublishActionFeedback(true, Tr(L"[演示] 已模拟补货芬利及全部商人", L"[DEMO] Simulated restock of Finley & all vendors"));
                     break;
                 case TrainerCommand::Type::UnlockAllCerimCores:
-                    PublishActionFeedback(true, Tr(L"[演示] 已模拟解锁全部塞利姆核心", L"[DEMO] Simulated unlocking all Cerim Cores"));
+                    PublishActionFeedback(true, Tr(
+                        L"[演示] 已模拟安全解锁 48 个合法塞利姆核心（39 商店 + 9 Boss脓液）",
+                        L"[DEMO] Simulated safe unlock of 48 Cerim Cores (39 shop + 9 boss ichor)"));
+                    break;
+                case TrainerCommand::Type::CleansePestilence:
+                    demoSnap.pestilence.outbreakActive = false;
+                    demoSnap.pestilence.activeOutbreakCount = 0;
+                    PublishActionFeedback(true, Tr(
+                        L"[演示] 已模拟清除所有活跃瘟疫爆发",
+                        L"[DEMO] Simulated cleansing all active Pestilence outbreaks"));
                     break;
                 case TrainerCommand::Type::SetBagItemRunes: {
                     auto updatedBag = std::make_shared<std::vector<BagItemSnapshot>>(
@@ -13785,6 +15248,9 @@ struct TrainerEngine::Impl {
                     qolWeightless = qolNoFallDamage = qolSpeedMultEnabled = false;
                     qolSpeedMultiplier = 1.0f;
                     qolParryWindowMult = 1.0f;
+                    qolGatherDropMult = 1;
+                    qolExpMult = 1.0f;
+                    qolInsightMult = 1.0f;
                     demoSnap.freeUpgrades = false;
                     writableRevision = realmRevision = 0;
                 }
@@ -13825,6 +15291,9 @@ struct TrainerEngine::Impl {
         next.cerimCoreCurrency = demoSnap.cerimCoreCurrency;
         next.realmTime = demoSnap.realmTime;
         next.weather = demoSnap.weather;
+        next.pestilence.outbreakActive = demoSnap.pestilence.outbreakActive;
+        next.pestilence.activeOutbreakCount = demoSnap.pestilence.activeOutbreakCount;
+        next.pestilence.cleanseAvailable = (activeAccessMode != AccessMode::ReadOnly);
         if (demoSnap.shortcuts) {
             next.shortcuts = demoSnap.shortcuts;
         }
@@ -13868,6 +15337,15 @@ struct TrainerEngine::Impl {
         next.qol.noFallDamage = qolNoFallDamage.load();
         next.qol.parryWindowMultiplier = qolParryWindowMult.load();
         next.qol.parryWindowAvailable = true;
+        next.qol.gatherDropMultiplier = qolGatherDropMult.load();
+        next.qol.gatherDropAvailable = true;
+        next.qol.expMultiplier = qolExpMult.load();
+        next.qol.expMultiplierAvailable = true;
+        next.qol.insightMultiplier = qolInsightMult.load();
+        next.qol.insightMultiplierAvailable = true;
+        if (next.qol.expMultiplier > 1.005f) {
+            next.combat.expMult *= next.qol.expMultiplier;
+        }
         CommitSnapshot(next);
     }
 
@@ -14225,7 +15703,8 @@ struct TrainerEngine::Impl {
         const bool needsBridge = true;
 #else
         const bool needsBridge = canEditRealm || lockHp || lockStamina ||
-                                 infiniteFocus || invincible || invisible;
+                                 infiniteFocus || invincible || invisible ||
+                                 qolExpMult.load() > 1.005f || qolInsightMult.load() > 1.005f;
 #endif
         bool didSlowBridgeWork = false;
         if (needsBridge && !simBridgeInstalled) {
@@ -14237,7 +15716,8 @@ struct TrainerEngine::Impl {
             }
         } else if (canEditRealm &&
                    (!simTargets.shortcutReady || !simTargets.vendorRestockReady ||
-                    !simTargets.coreUnlockReady || !simTargets.loadoutReady)) {
+                    !simTargets.coreUnlockReady || !simTargets.loadoutReady ||
+                    !simTargets.cleanseWorldReady)) {
             const ULONGLONG now = GetTickCount64();
             if (lastSimBridgeAttemptMs == 0 || now - lastSimBridgeAttemptMs >= 1000) {
                 lastSimBridgeAttemptMs = now;
@@ -14245,6 +15725,7 @@ struct TrainerEngine::Impl {
                 if (!simTargets.vendorRestockReady) ResolveVendorRestockTarget();
                 if (!simTargets.coreUnlockReady) ResolveCoreUnlockTargets();
                 if (!simTargets.loadoutReady) ResolveLoadoutTargets();
+                if (!simTargets.cleanseWorldReady) ResolveCleanseWorldTarget();
                 didSlowBridgeWork = true;
             }
         }
@@ -14362,6 +15843,7 @@ struct TrainerEngine::Impl {
             next.isSoloRealm = next.inWorld && (simulated ? (mode != AccessMode::ReadOnly) : EffectiveCanEditRealm(activeAccess, activeAccessMode));
             writableRevision = next.writeAllowed ? worldRevision : 0;
             realmRevision = next.realmWriteAllowed ? worldRevision : 0;
+            admittedAccess = simulated ? WorldAccess::Local : activeAccess;
             const auto requested = RequestedControls();
             CopyControlState(next, requested, simulated ? requested : confirmedControls & ~unobservedControls);
             CopyQolState(next.qol);
@@ -14872,6 +16354,15 @@ bool TrainerEngine::RequestFinishDanosProjects(uint64_t revision) {
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::FinishDanosProjects;
+    return impl_->EnqueueWorldCommand(revision, std::move(cmd));
+}
+
+bool TrainerEngine::RequestCleansePestilence(uint64_t revision) {
+    if (!impl_->running.load()) {
+        return false;
+    }
+    TrainerCommand cmd{};
+    cmd.type = TrainerCommand::Type::CleansePestilence;
     return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 

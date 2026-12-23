@@ -421,7 +421,15 @@ void TestStubSize() {
     const auto stub = nrfw::BuildSimBridgeStub();
     assert(!stub.empty());
     assert(stub.size() <= nrfw::kSimBridgeCodeSz);
-    std::printf("PASS BuildSimBridgeStub (TGL6) size: %zu / %zu bytes\n", stub.size(), nrfw::kSimBridgeCodeSz);
+    const auto stubWithRec = nrfw::BuildSimBridgeStub(nrfw::UpgradeRecovery{1, 1, 1});
+    assert(!stubWithRec.empty());
+    assert(stubWithRec.size() <= nrfw::kSimBridgeCodeSz);
+    assert(stubWithRec.size() > stub.size());
+    assert(sizeof(nrfw::SimBridgeMailbox) <= nrfw::kSimBridgeDataSz);
+    std::printf("PASS BuildSimBridgeStub (TGLC) empty=%zu / %zu B, withUpgradeRecovery=%zu / %zu B, mailbox=%zu / %zu B\n",
+                stub.size(), nrfw::kSimBridgeCodeSz,
+                stubWithRec.size(), nrfw::kSimBridgeCodeSz,
+                sizeof(nrfw::SimBridgeMailbox), nrfw::kSimBridgeDataSz);
 }
 
 void TestSelfTest() {

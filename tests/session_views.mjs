@@ -27,7 +27,14 @@ w.HTMLDialogElement.prototype.showModal = function() { this.open = true; };
 w.HTMLDialogElement.prototype.close = function() { this.open = false; };
 globalThis.fetch = () => { throw new Error('Unexpected network request'); };
 
-const { TrainerApiClient } = await import('../web/shared/api.js');
+const {
+  TrainerApiClient,
+  TRENCH_MAP_SCALE,
+  inBlackTrench,
+  projectActiveMap,
+  unprojectActiveMap,
+  onActiveMap,
+} = await import('../web/shared/api.js');
 let api;
 const errors = [], sent = [];
 w.addEventListener('error', ev => errors.push(ev.message));
@@ -222,6 +229,21 @@ stale[0].click();
 stale[1].click();
 assert.equal(sent.length, length);
 assert.ok(actions().every(el => el.disabled) && nearest.disabled);
+const ladder = { ...crank, kind: 1, instanceGuid: -2042505619, worldId: 77, isOpen: true,
+  canOpen: false, isReusable: false, descZh: '踢落梯子', descEn: 'Kick-down Ladder' };
+api._handleSnapshot({ ...coop, coopAvailable: false, accessMode: 'risk', riskModeActive: true,
+  realmWriteAllowed: true, worldRevision: 244, shortcutBridgeReady: true, shortcutsRevision: 86, shortcuts: [ladder] });
+const [openLadder, closeLadder] = actions();
+assert.ok(openLadder.disabled && !closeLadder.disabled && nearest.disabled);
+closeLadder.click();
+assert.equal(sent.at(-1)[0], '/api/shortcuts/close');
+assert.equal(sent.at(-1)[1].worldRevision, 244);
+assert.equal(sent.at(-1)[1].instanceGuid, ladder.instanceGuid);
+api._handleSnapshot({ ...coop, worldRevision: 245, shortcutsRevision: 87, shortcuts: [ladder] });
+const afterRisk = sent.length;
+closeLadder.click();
+assert.equal(sent.length, afterRisk);
+assert.ok(actions().every(el => el.disabled));
 api.disconnect();
 assert.ok(tiles.every(el => button(el).disabled));
 api._stopped = false;
@@ -401,6 +423,233 @@ if (!mobile) {
   search('F7').click();
   assert.deepEqual(sent.at(-1), ['/api/toggles', { freeUpgrades: false, worldRevision: 3004 }]);
 }
+// Verify shared Black Trench projection/bounds helpers and live UI map switching.
+assert.equal(TRENCH_MAP_SCALE, 1 / 500);
+assert.equal(inBlackTrench(-142.52, -1045.08), true); // Finley #6 Water Room B Pipe
+assert.equal(inBlackTrench(116.75, -1059.89), true);  // Wine Cellar Whisper
+assert.equal(inBlackTrench(11.12, -1197.82), true);   // Central Chamber Whisper
+assert.equal(inBlackTrench(-86.69, -1103.85), true);  // Fungal Shrine Whisper
+assert.equal(inBlackTrench(-153.04, -1048.98), true); // The Depths Whisper
+assert.equal(inBlackTrench(74.018, 178.461), false);  // Orban Glades surface trapdoor
+assert.equal(inBlackTrench(543.066, 393.312), false); // Nameless Pass surface trapdoor
+assert.equal(inBlackTrench(116.75, -1220), false);
+assert.equal(inBlackTrench(225, -1100), false);
+assert.equal(inBlackTrench(NaN, -1100), false);
+{
+  const c = projectActiveMap(true, -38, -1111.0195);
+  assert.ok(Math.abs(c.u - 0.5) < 1e-6 && Math.abs(c.v - 0.5) < 1e-6);
+  const nw = projectActiveMap(true, -288, -911.0195);
+  assert.ok(Math.abs(nw.u - 0.0) < 1e-6 && Math.abs(nw.v - 0.1) < 1e-6);
+  const se = projectActiveMap(true, 212, -1311.0195);
+  assert.ok(Math.abs(se.u - 1.0) < 1e-6 && Math.abs(se.v - 0.9) < 1e-6);
+  const rt = unprojectActiveMap(true, c.u, c.v);
+  assert.ok(Math.abs(rt.x - (-38)) < 1e-4 && Math.abs(rt.z - (-1111.0195)) < 1e-4);
+  const winePin = { x: 116.75, z: -1059.89, mapU: 0.405, mapV: 1.937, isUnderground: true, isInterior: true };
+  const sacPin = { x: 225.59, z: 150.72, mapU: 0.533, mapV: 0.512, isUnderground: false, isInterior: false };
+  assert.equal(onActiveMap(true, winePin), true);
+  assert.equal(onActiveMap(false, winePin), false);
+  assert.equal(onActiveMap(false, sacPin), true);
+  assert.equal(onActiveMap(true, sacPin), false);
+}
+document.querySelector('[data-tab="finley"]').click();
+if (!mobile) document.getElementById('btnWorldModeFinley')?.click();
+api._handleSnapshot({ ...world, worldRevision: 3005, heroPosValid: true, heroPos: { x: -142.52, y: 46.85, z: -1045.08 } });
+const mapTitleEl = mobile
+  ? document.getElementById('title-world-map')
+  : document.querySelector('#worldRightMap [data-i18n="secWorldMap"]');
+const trenchToggleBtn = document.getElementById(mobile ? 'chip-layer-trench' : 'btnMapSwitchTrench');
+const insetContainer = mobile
+  ? document.getElementById('map-inset-chips')?.closest('.map-inset-wrap')
+  : document.getElementById('mapInsetStrip');
+assert.match(mapTitleEl.textContent, /黑沟渠|Black Trench/i);
+assert.equal(trenchToggleBtn.getAttribute('aria-pressed'), 'true');
+if (mobile) {
+  assert.equal(insetContainer.hidden, true);
+} else {
+  const insetLabel = document.querySelector('#worldRightMap .map-inset-label');
+  assert.equal(insetLabel.hidden, false);
+  assert.match(insetLabel.textContent, /其他地下 \/ 室内|Other Underground \/ Interiors/);
+  assert.equal(insetContainer.hidden, false);
+  assert.equal(document.getElementById('btnUnlockAllWhispers').hidden, false);
+}
+// Reset view on Black Trench runs cleanly
+document.getElementById(mobile ? 'btn-map-reset' : 'btnMapReset')?.click();
+// Manual toggle back to Isola Sacra restores title & underground inset strip
+trenchToggleBtn.click();
+assert.match(mapTitleEl.textContent, /圣地岛|Isola Sacra/i);
+assert.equal(trenchToggleBtn.getAttribute('aria-pressed'), 'false');
+assert.equal(insetContainer.hidden, false);
+if (!mobile) {
+  const insetLabel = document.querySelector('#worldRightMap .map-inset-label');
+  assert.match(insetLabel.textContent, /地下 \/ 室内点位|Underground \/ Interiors/);
+}
+// Returning hero to surface re-syncs auto-follow cleanly
+api._handleSnapshot({ ...world, worldRevision: 3005, heroPosValid: true, heroPos: { x: 225.59, y: 47, z: 150.72 } });
+assert.match(mapTitleEl.textContent, /圣地岛|Isola Sacra/i);
+assert.equal(insetContainer.hidden, false);
+
+// ---- Gather Drop (realm), XP Gain (personal), Class Insight (personal) & Pestilence Cleanse ----
+{
+  const gatherRange = id('slider-qol-gather', 'rangeGatherDropMult');
+  const expRange = id('slider-qol-exp', 'rangeExpMult');
+  const insightRange = id('slider-qol-insight', 'rangeInsightMult');
+  const cleanseBtn = id('btn-cleanse-pestilence', 'btnCleansePestilence');
+  const gatherChip5 = document.querySelector('[data-qol-mult="gatherDropMultiplier"][data-val="5"]');
+  const expChip3 = document.querySelector('[data-qol-mult="expMultiplier"][data-val="3"]');
+  const insightChip5 = document.querySelector('[data-qol-mult="insightMultiplier"][data-val="5"]');
+  assert.ok(gatherRange && expRange && insightRange && cleanseBtn && gatherChip5 && expChip3 && insightChip5);
+
+  const multPayload = {
+    qol: {
+      gatherDropMultiplier: 1, gatherDropAvailable: true,
+      expMultiplier: 1.0, expMultiplierAvailable: true,
+      insightMultiplier: 1.0, insightMultiplierAvailable: true,
+    },
+    pestilence: {
+      available: true, active: true, outbreakActive: true,
+      cleanseAvailable: true, activeOutbreakCount: 2,
+      globalPlagueLevel: 3, globalPlagueLevelExact: 3.2,
+      zoneZh: '欧尔班沼泽地', zoneEn: 'Orban Glades', stage: 2, corruptionPct: 65,
+    },
+  };
+
+  // 1) Co-op Default mode: Gather Drop + Cleanse disabled; personal XP + Insight enabled!
+  const coopMultRev = 4001;
+  api._handleSnapshot({
+    ...coop,
+    ...multPayload,
+    worldRevision: coopMultRev,
+    writeAllowed: true,
+    realmWriteAllowed: false,
+    coopAvailable: true,
+    accessMode: 'default',
+    riskModeActive: false,
+    readOnlyForced: false,
+  });
+  assert.equal(gatherRange.disabled, true, 'gatherDropMultiplier slider must be disabled in default co-op');
+  assert.equal(gatherChip5.disabled, true, 'gatherDropMultiplier chip must be disabled in default co-op');
+  assert.equal(cleanseBtn.disabled, true, 'cleansePestilence must be disabled in default co-op');
+  assert.equal(expRange.disabled, false, 'personal expMultiplier slider must be enabled in default co-op');
+  assert.equal(expChip3.disabled, false, 'personal expMultiplier chip must be enabled in default co-op');
+  assert.equal(insightRange.disabled, false, 'personal insightMultiplier slider must be enabled in default co-op');
+  assert.equal(insightChip5.disabled, false, 'personal insightMultiplier chip must be enabled in default co-op');
+
+  const beforeCoopBlocked = sent.length;
+  gatherChip5.click();
+  cleanseBtn.click();
+  assert.equal(sent.length, beforeCoopBlocked, 'blocked realm controls must send nothing in default co-op');
+
+  expChip3.click();
+  assert.deepEqual(sent.at(-1), ['/api/qol', { expMultiplier: 3, worldRevision: coopMultRev }]);
+  insightChip5.click();
+  assert.deepEqual(sent.at(-1), ['/api/qol', { insightMultiplier: 5, worldRevision: coopMultRev }]);
+
+  // 2) Co-op RiskAll mode: Gather Drop + Cleanse become enabled and send exact worldRevision!
+  const riskRev = 4002;
+  api._handleSnapshot({
+    ...coop,
+    ...multPayload,
+    worldRevision: riskRev,
+    writeAllowed: true,
+    realmWriteAllowed: true,
+    coopAvailable: true,
+    accessMode: 'risk',
+    riskModeActive: true,
+    readOnlyForced: false,
+  });
+  assert.equal(gatherRange.disabled, false, 'gatherDropMultiplier slider must be enabled in RiskAll');
+  assert.equal(gatherChip5.disabled, false, 'gatherDropMultiplier chip must be enabled in RiskAll');
+  assert.equal(cleanseBtn.disabled, false, 'cleansePestilence must be enabled in RiskAll');
+  gatherChip5.click();
+  assert.deepEqual(sent.at(-1), ['/api/qol', { gatherDropMultiplier: 5, worldRevision: riskRev }]);
+  cleanseBtn.click();
+  assert.deepEqual(sent.at(-1), ['/api/world/cleanse-pestilence', { worldRevision: riskRev }]);
+
+  // 3) Stale-revision clicks send nothing!
+  const nextRev = 4003;
+  api._handleSnapshot({
+    ...coop,
+    ...multPayload,
+    worldRevision: nextRev,
+    writeAllowed: true,
+    realmWriteAllowed: true,
+    coopAvailable: true,
+    accessMode: 'risk',
+    riskModeActive: true,
+  });
+  const beforeStale = sent.length;
+  cleanseBtn.dataset.worldRev = String(riskRev);
+  gatherChip5.dataset.worldRev = String(riskRev);
+  expChip3.dataset.worldRev = String(riskRev);
+  insightChip5.dataset.worldRev = String(riskRev);
+  cleanseBtn.click();
+  gatherChip5.click();
+  expChip3.click();
+  insightChip5.click();
+  await api.cleansePestilence(riskRev).catch(() => {});
+  await api.setQol({ expMultiplier: 2, worldRevision: riskRev }).catch(() => {});
+  assert.equal(sent.length, beforeStale, 'stale-revision clicks must send nothing');
+
+  // 4) ReadOnly mode: ALL 4 controls disabled and clicks send nothing!
+  const roRev = 4004;
+  api._handleSnapshot({
+    ...coop,
+    ...multPayload,
+    worldRevision: roRev,
+    writeAllowed: false,
+    realmWriteAllowed: false,
+    coopAvailable: false,
+    accessMode: 'readonly',
+    riskModeActive: false,
+    readOnlyForced: true,
+  });
+  for (const ctrl of [gatherRange, gatherChip5, expRange, expChip3, insightRange, insightChip5, cleanseBtn]) {
+    assert.equal(ctrl.disabled, true, (ctrl.id || ctrl.dataset.qolMult) + ' must be disabled in ReadOnly');
+  }
+  const beforeRo = sent.length;
+  gatherChip5.click();
+  expChip3.click();
+  insightChip5.click();
+  cleanseBtn.click();
+  assert.equal(sent.length, beforeRo, 'ReadOnly clicks must send nothing');
+
+  // 5) Cleansed pestilence (outbreakActive: false, active: true, stage: 2, globalPlagueLevel: 3):
+  //    BOTH PC and Mobile badge must show 无灾地 / Clear (never 阶段 2 / Stage 2), while keeping Lv.3!
+  api._handleSnapshot({
+    ...world,
+    ...multPayload,
+    worldRevision: 4005,
+    pestilence: {
+      available: true, active: true, outbreakActive: false,
+      cleanseAvailable: true, activeOutbreakCount: 0,
+      globalPlagueLevel: 3, globalPlagueLevelExact: 3.0,
+      zoneZh: '', zoneEn: '', stage: 2, corruptionPct: 0,
+    },
+  });
+  const plagueBadge = id('plague-badge', 'badgePlagueOutbreak');
+  assert.match(plagueBadge.textContent, /无灾地|Clear/, 'cleansed pestilence badge must show Clear / 无灾地 even when active=true stage=2');
+  assert.doesNotMatch(plagueBadge.textContent, /阶段|Stage/i);
+  if (mobile) {
+    assert.match(document.getElementById('plague-title').textContent, /Lv\.3/);
+  } else {
+    // Web PC language toggle must dismiss stale opposite-language toast and footer status
+    api._handleSnapshot({
+      ...world,
+      worldRevision: 4005,
+      lastActionSeq: 901,
+      lastActionSuccess: true,
+      lastActionMessage: '测试旧语言提示',
+    });
+    assert.equal(document.getElementById('toast').hidden, false);
+    assert.equal(document.getElementById('lastActionStatus').textContent, '测试旧语言提示');
+    document.getElementById('btnLang').click();
+    assert.equal(document.getElementById('toast').hidden, true);
+    assert.equal(document.getElementById('lastActionStatus').textContent, '');
+    document.getElementById('btnLang').click(); // restore initial language
+  }
+  await flush();
+}
+
 assert.deepEqual(errors, []);
 dom.window.close();
 console.log(kind + ' co-op UI events passed');

@@ -1149,6 +1149,7 @@ inline constexpr SpriteNamePair kAllUiSprites[static_cast<size_t>(UiSprite::Coun
     { "EnchantGroupK",            UiSprite::EnchantGroupK },
     { "EnchantGroupL",            UiSprite::EnchantGroupL },
     { "EnchantGroupNone",         UiSprite::EnchantGroupNone },
+    { "MapBlackTrench",           UiSprite::MapBlackTrench },
 };
 
 constexpr bool ValidateAllUiSpritesTable() noexcept {
@@ -1839,6 +1840,12 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.qol.noFallDamage);
     out += ",\"parryWindowMultiplier\":";
     AppendJsonFloatExact(out, snap.qol.parryWindowMultiplier);
+    out += ",\"gatherDropMultiplier\":";
+    AppendJsonI64(out, snap.qol.gatherDropMultiplier);
+    out += ",\"expMultiplier\":";
+    AppendJsonFloatExact(out, snap.qol.expMultiplier);
+    out += ",\"insightMultiplier\":";
+    AppendJsonFloatExact(out, snap.qol.insightMultiplier);
     out += "}";
     out += ",\"freeUpgradesAvailable\":";
     AppendJsonBool(out, snap.freeUpgradesAvailable);
@@ -2004,6 +2011,12 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
         AppendJsonBool(out, p.available);
         out += ",\"active\":";
         AppendJsonBool(out, p.active);
+        out += ",\"outbreakActive\":";
+        AppendJsonBool(out, p.outbreakActive);
+        out += ",\"cleanseAvailable\":";
+        AppendJsonBool(out, p.cleanseAvailable);
+        out += ",\"activeOutbreakCount\":";
+        AppendJsonI64(out, p.activeOutbreakCount);
         out += ",\"globalPlagueLevel\":";
         AppendJsonI64(out, p.globalPlagueLevel);
         out += ",\"globalPlagueLevelExact\":";
@@ -2118,6 +2131,8 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
         AppendJsonBool(out, snap.whispersCanTeleport);
         out += ",\"danosCanInstantFinish\":";
         AppendJsonBool(out, snap.danosCanInstantFinish);
+        out += ",\"pestilenceCanCleanse\":";
+        AppendJsonBool(out, snap.pestilence.cleanseAvailable);
         out += ",\"vendorsCanRestock\":";
         AppendJsonBool(out, snap.vendorsCanRestock);
         out.push_back('}');
@@ -2244,6 +2259,18 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
         AppendJsonFloatExact(out, q.parryWindowMultiplier);
         out += ",\"parryWindowAvailable\":";
         AppendJsonBool(out, q.parryWindowAvailable);
+        out += ",\"gatherDropMultiplier\":";
+        AppendJsonI64(out, q.gatherDropMultiplier);
+        out += ",\"gatherDropAvailable\":";
+        AppendJsonBool(out, q.gatherDropAvailable);
+        out += ",\"expMultiplier\":";
+        AppendJsonFloatExact(out, q.expMultiplier);
+        out += ",\"expMultiplierAvailable\":";
+        AppendJsonBool(out, q.expMultiplierAvailable);
+        out += ",\"insightMultiplier\":";
+        AppendJsonFloatExact(out, q.insightMultiplier);
+        out += ",\"insightMultiplierAvailable\":";
+        AppendJsonBool(out, q.insightMultiplierAvailable);
         out.push_back('}');
     }
 
@@ -3959,6 +3986,8 @@ struct RemoteServer::Impl {
         AppendJsonBool(out, snap.whispersCanTeleport);
         out += ",\"danosCanInstantFinish\":";
         AppendJsonBool(out, snap.danosCanInstantFinish);
+        out += ",\"pestilenceCanCleanse\":";
+        AppendJsonBool(out, snap.pestilence.cleanseAvailable);
         out += ",\"vendorsCanRestock\":";
         AppendJsonBool(out, snap.vendorsCanRestock);
         out += ",\"realmTimeWritable\":";
@@ -3996,6 +4025,12 @@ struct RemoteServer::Impl {
         AppendJsonBool(out, snap.qol.noFallDamageAvailable);
         out += ",\"parryWindow\":";
         AppendJsonBool(out, snap.qol.parryWindowAvailable);
+        out += ",\"gatherDrop\":";
+        AppendJsonBool(out, snap.qol.gatherDropAvailable);
+        out += ",\"expMultiplier\":";
+        AppendJsonBool(out, snap.qol.expMultiplierAvailable);
+        out += ",\"insightMultiplier\":";
+        AppendJsonBool(out, snap.qol.insightMultiplierAvailable);
         out += "}}";
     }
 
@@ -4091,6 +4126,34 @@ struct RemoteServer::Impl {
             patch.parryWindowMultiplier = clamped;
             return true;
         }
+        if (key == "gatherDropMultiplier") {
+            int64_t mult = 1;
+            if (patch.gatherDropMultiplier || (value.type != JsonValue::Type::Number && value.type != JsonValue::Type::String) ||
+                !ParseInt64Token(value.strVal, mult)) return false;
+            patch.gatherDropMultiplier = static_cast<int32_t>(std::clamp<int64_t>(
+                mult, kMinGatherDropMultiplier, kMaxGatherDropMultiplier));
+            return true;
+        }
+        if (key == "expMultiplier") {
+            double mult = 1.0;
+            if (patch.expMultiplier || (value.type != JsonValue::Type::Number && value.type != JsonValue::Type::String) ||
+                !ParseDoubleToken(value.strVal, mult)) return false;
+            float clamped = static_cast<float>(std::clamp(
+                mult, static_cast<double>(kMinExpMultiplier), static_cast<double>(kMaxExpMultiplier)));
+            if (clamped < 1.005f) clamped = 1.0f;
+            patch.expMultiplier = clamped;
+            return true;
+        }
+        if (key == "insightMultiplier") {
+            double mult = 1.0;
+            if (patch.insightMultiplier || (value.type != JsonValue::Type::Number && value.type != JsonValue::Type::String) ||
+                !ParseDoubleToken(value.strVal, mult)) return false;
+            float clamped = static_cast<float>(std::clamp(
+                mult, static_cast<double>(kMinInsightMultiplier), static_cast<double>(kMaxInsightMultiplier)));
+            if (clamped < 1.005f) clamped = 1.0f;
+            patch.insightMultiplier = clamped;
+            return true;
+        }
         if (value.type != JsonValue::Type::Bool) return false;
         std::optional<bool>* field = nullptr;
         if (key == "infinitePoise") field = &patch.infinitePoise;
@@ -4142,18 +4205,35 @@ struct RemoteServer::Impl {
         }
 
         uint64_t revision = 0;
+        LiveSnapshot postSnap{};
         const bool editsGame = needsEngine && path != "/api/inventory/refresh" && path != "/api/shortcuts/scan" &&
             path != "/api/shortcuts/refresh" && path != "/api/whispers/refresh" &&
             path != "/api/loadouts/save" && path != "/api/loadouts/delete" &&
             path != "/api/access-mode";
         if (editsGame) {
-            const LiveSnapshot snap = engine->GetSnapshot();
+            postSnap = engine->GetSnapshot();
+            const LiveSnapshot& snap = postSnap;
             if (!snap.writeAllowed) {
                 SendJsonError(s, 409, "Conflict", WideToUtf8(snap.statusMessage));
                 return;
             }
+            auto isPersonalQolRequest = [](const JsonValue& obj) -> bool {
+                bool hasPersonal = false;
+                for (const auto& [k, v] : obj.objVal) {
+                    (void)v;
+                    if (k == "worldRevision") continue;
+                    if (k == "expMultiplier" || k == "insightMultiplier") {
+                        hasPersonal = true;
+                        continue;
+                    }
+                    return false;
+                }
+                return hasPersonal;
+            };
             if (!snap.realmWriteAllowed && (path.starts_with("/api/world/") || path.starts_with("/api/finley/") ||
-                path.starts_with("/api/whispers/") || path == "/api/qol" || path == "/api/shortcuts/trigger" ||
+                path.starts_with("/api/whispers/") ||
+                (path == "/api/qol" && !isPersonalQolRequest(root)) ||
+                path == "/api/shortcuts/trigger" ||
                 path == "/api/shortcuts/close" || path == "/api/loadouts/apply" ||
                 (path == "/api/toggles" && root.Find("freeUpgrades")))) {
                 SendJsonError(s, 409, "Conflict", englishUi.load() ? "Solo realm only" : "此操作会影响王国，仅限单人");
@@ -4217,7 +4297,9 @@ struct RemoteServer::Impl {
             if (hasQol) patch.qol = qol;
             if (!fields && !hasQol) {
                 SendJsonError(s, 400, "Bad Request", "missing_toggle");
-            } else if (patch.freeUpgrades.value_or(false) && !engine->GetSnapshot().freeUpgradesAvailable) {
+            } else if (!postSnap.realmWriteAllowed && (patch.freeUpgrades.has_value() || (hasQol && qol.HasRealmFields()))) {
+                SendJsonError(s, 409, "Conflict", englishUi.load() ? "Solo realm only" : "此操作会影响王国，仅限单人");
+            } else if (patch.freeUpgrades.value_or(false) && !postSnap.freeUpgradesAvailable) {
                 SendJsonError(s, 409, "Conflict", "free_upgrades_unavailable");
             } else if (!engine->SetToggles(revision, patch)) {
                 SendJsonError(s, 409, "Conflict", "request_rejected");
@@ -5003,9 +5085,19 @@ struct RemoteServer::Impl {
             return;
         }
 
-        // ---- Wave 2: World Systems (Danos, Time-of-Day, Dynamic Weather) ----
+        // ---- Wave 2: World Systems (Danos, Pestilence, Time-of-Day, Dynamic Weather) ----
         if (path == "/api/world/danos-finish") {
             if (engine->RequestFinishDanosProjects(revision)) SendJsonOk(s);
+            else SendJsonError(s, 409, "Conflict", "request_rejected");
+            return;
+        }
+
+        if (path == "/api/world/cleanse-pestilence") {
+            if (!postSnap.pestilence.cleanseAvailable) {
+                SendJsonError(s, 409, "Conflict", "cleanse_unavailable");
+                return;
+            }
+            if (engine->RequestCleansePestilence(revision)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
             return;
         }

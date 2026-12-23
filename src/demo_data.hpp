@@ -165,6 +165,9 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
     // Pestilence: Active in Orban Glades + Global Plague Lv3
     s.pestilence.available = true;
     s.pestilence.active = true;
+    s.pestilence.outbreakActive = true;
+    s.pestilence.cleanseAvailable = true;
+    s.pestilence.activeOutbreakCount = 1;
     s.pestilence.globalPlagueLevel = 3;
     s.pestilence.globalPlagueLevelExact = 3.42f;
     s.pestilence.lastSpreadTickTime = 638900000000000000LL;
@@ -547,6 +550,12 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
     s.qol.noFallDamageAvailable = true;
     s.qol.parryWindowAvailable = true;
     s.qol.parryWindowMultiplier = 1.0f;
+    s.qol.gatherDropAvailable = true;
+    s.qol.gatherDropMultiplier = 1;
+    s.qol.expMultiplierAvailable = true;
+    s.qol.expMultiplier = 1.0f;
+    s.qol.insightMultiplierAvailable = true;
+    s.qol.insightMultiplier = 1.0f;
     s.freeUpgradesAvailable = true;
 
     // P2: Loadout MVP demo snapshot state

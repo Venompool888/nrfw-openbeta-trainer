@@ -271,7 +271,8 @@ enum class UiSprite : uint16_t {
     EnchantGroupK                = 226u, // 28x28 - Enchantment exclusion group glyph: K (Crit/Execute)
     EnchantGroupL                = 227u, // 28x28 - Enchantment exclusion group glyph: L (Defense/Shield)
     EnchantGroupNone             = 228u, // 28x28 - Enchantment exclusion group glyph: None (Unrestricted)
-    Count                        = 229u
+    MapBlackTrench               = 229u, // 2048x2048 - Black Trench and Wine Cellar
+    Count                        = 230u
 };
 
 // Returns the NPAK directory entry index for a UI kit sprite.
@@ -287,14 +288,14 @@ int32_t FindClassBadgeAssetIndex(int32_t classId) noexcept;
 int32_t FindClassPortraitAssetIndex(int32_t classId) noexcept;
 
 namespace class_art {
-inline constexpr uint32_t BornGod = 1890u;
-inline constexpr uint32_t Hunters = 1891u;
-inline constexpr uint32_t Guards = 1892u;
-inline constexpr uint32_t Scuttlers = 1893u;
-inline constexpr uint32_t SeveredHand = 1894u;
-inline constexpr uint32_t Unspoken = 1895u;
-inline constexpr uint32_t Board = 1896u;
-inline constexpr uint32_t Selection = 1897u;
+inline constexpr uint32_t BornGod = 1891u;
+inline constexpr uint32_t Hunters = 1892u;
+inline constexpr uint32_t Guards = 1893u;
+inline constexpr uint32_t Scuttlers = 1894u;
+inline constexpr uint32_t SeveredHand = 1895u;
+inline constexpr uint32_t Unspoken = 1896u;
+inline constexpr uint32_t Board = 1897u;
+inline constexpr uint32_t Selection = 1898u;
 } // namespace class_art
 
 inline constexpr const char* kMoonKnightVenompoolManifestOwner = moonknight_venompool::provenance::kAuthorDisplayA;

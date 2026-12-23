@@ -334,6 +334,7 @@ const UI_SPRITES = [
   { name: 'EnchantGroupK',            rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupK.png',      w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: K (Crit/Execute)' },
   { name: 'EnchantGroupL',            rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupL.png',      w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: L (Defense/Shield)' },
   { name: 'EnchantGroupNone',         rel: '06-icons-skills-runes-status/属性与技能标记/uiEnchantmentGroupNone.png',   w: 28, h: 28, mode: 'iconPad', pad: 2, rgba: true, desc: 'Enchantment exclusion group glyph: None (Unrestricted)' },
+  { name: 'MapBlackTrench', rel: '../../experimental/textures/maps/sewer_ortho-0.jpg', w: 2048, h: 2048, mode: 'contain', rgba: false, quality: 94, desc: 'Black Trench and Wine Cellar' },
 ];
 
 // Fallback icon files for items whose icon column in items.tsv is blank (or added in Build 27503322) but a real texture exists.
