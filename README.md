@@ -6,7 +6,7 @@
 > - **★ 允许免费传播与非商业二次开发（须完整保留原作者 `MoonKnight / Venompool888` 署名并保持同等免费无偿）。严禁任何形式的盈利、倒卖、收费整合打包及去除作者署名！若您花钱买到本工具，请立刻申请退款并举报倒卖商！**
 > - **★ 100% FREEWARE · Non-commercial sharing & forks permitted ONLY with full author attribution & free terms · NO MONETIZATION / NO RESALE / NO ATTRIBUTION REMOVAL. If you paid for this tool, demand a refund immediately!**
 > - **许可协议 / License**: Non-Commercial Attribution License（非商业署名许可协议，保留所有权利，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。未经作者明确书面授权，严禁使用人工或 AI 工具移除、篡改作者署名与免费声明。
-> - **官方唯一免费渠道**: [GitHub Releases](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) · [夸克网盘（永久免提取码）](https://pan.quark.cn/s/f2975fac53da)
+> - **官方免费下载渠道**: [GitHub Releases](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) · [夸克网盘（永久免提取码）](https://pan.quark.cn/s/f2975fac53da) · [百度网盘](https://pan.baidu.com/s/1Lumh8FP1W9fK_2gofd68bA?pwd=3068)（提取码 `3068`）
 
 A standalone, zero-dependency, pure-external Windows desktop trainer for **No Rest for the Wicked — Open Beta** (Unity 6 / IL2CPP / Photon Quantum), with automatic **Chinese / English** OS language detection and instant 1-click live UI switching.
 
@@ -58,11 +58,11 @@ The filenames below match this source revision. Check the download page for the 
 
 下表文件名对应当前源码，已发布的版本以下载页为准。
 
-| Package | International (GitHub Releases) | China Mainland (Quark Drive · No Passcode) |
-| --- | --- | --- |
-| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.4.4.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
-| **Android Companion App (`NRFW_OpenBeta_Companion_v0.4.4.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
-| **Companion Chinese Patch (`nrfw_zh`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/41f4b68413eb) |
+| Package | GitHub Releases | Quark Drive · 免提取码 | Baidu Netdisk · 永久链接 |
+| --- | --- | --- | --- |
+| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.4.4.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) | [百度网盘](https://pan.baidu.com/s/1Lumh8FP1W9fK_2gofd68bA?pwd=3068)（提取码 `3068`） |
+| **Android Companion App (`NRFW_OpenBeta_Companion_v0.4.4.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) | [百度网盘](https://pan.baidu.com/s/1Lumh8FP1W9fK_2gofd68bA?pwd=3068)（提取码 `3068`） |
+| **Companion Chinese Patch (`nrfw_zh`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/41f4b68413eb) | [百度网盘](https://pan.baidu.com/s/1saW6_cbAy3s7u5jBrmXj7w?pwd=d2zg)（提取码 `d2zg`） |
 
 ---
 
