@@ -26,6 +26,7 @@
    - 现有图解仍适用时，运行 `node scripts/build_quark_stage.mjs --version X.Y.Z --skip-guide`，保留网盘中的原图。
    - 需要更新图解时，去掉 `--skip-guide`，用 `--tab0`、`--tab1`、`--tab2` 分别传入「基础与职业」「物品栏与词条」「检测升级」截图。按模板中的图文内容配对，检查成图的页签名称、热键和版本。
 3. 按实际变更校对必看说明、FAQ 和更新日志。更新使用步骤、常见问题、版本号、下载地址和本版变更，保留历史记录。将两份安装包的文件名、字节数和 SHA-256 写入必看说明、更新日志及 GitHub Release 说明。遵守 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)，保留 MoonKnight（Venompool888 / venompool）署名、永久免费及禁止倒卖声明。
+4. **每次发布 GitHub Release，标题和正文都必须中英文双语，英文在前，中文在后。** 标题示例为 `vX.Y.Z — English title / 中文标题`。正文先写完整英文版，再写内容一致的中文版。发布前分别核对标题和正文的语言顺序与内容完整性。
 
 ## 发布与归档
 
@@ -36,6 +37,7 @@
 
 ## 完成检查
 
+- 重新打开 GitHub Release 公开页面，分别确认标题和正文均为英文在前、中文在后，且两种语言的内容完整一致。
 - 从原永久分享链接重新打开两个目录，逐项核对上表。确认没有旧版、重名副本或测试文件，图解可见，历史归档齐全。
 - 确认 GitHub 标签指向目标提交，正式版为 Latest。两端安装包的 SHA-256 必须逐个与本地一致。
 - 两个渠道都验证通过后，向用户报告版本、两个下载链接、校验和归档结果。同步受阻时保留或恢复可用版本，说明已发布的渠道、具体阻塞和待补步骤，不把单端成功报告为全部完成。
@@ -48,6 +50,7 @@
 - **每次新增功能都必须通过下方两套单人开关回归测试**，包括仅新增界面、网页或安卓功能。与开发指南中各类任务的必跑验证合并执行，重复项只跑一次。
 - **双轨版本与并行（节奏 B）**：详见 [docs/versioning-workflow.md](docs/versioning-workflow.md)。改版只用 `node scripts/bump_version.mjs <ver>`；日常自玩走 `-Dev`（`dist/dev/`），正式发布前转正版本号再走 `-Release`；多对话并行开发走 `scripts/wt.ps1` 独立 worktree（主目录只留 `dev` 集成与自玩）。
 - **三条底线**：禁抛 C++ 异常（Zig 静态构建会栈溢出闪退）；`src/web_assets.pak` 与 `android/app/src/main/assets/{web,nrfw_assets.pak}` 为 `.gitignore` 派生构建物（构建/测试自动增量生成，改图标加 `-RebuildWeb`，发 APK 必跑 `build-android.ps1`）；PS 5.1 用 `;` 不用 `&&`/`||`，`.ps1` 加 `-ExecutionPolicy Bypass`，保留 PE 无非系统 DLL 与 MoonKnight 署名。
+- **完结即备份推送（远端 `dev`）**：每次开发任务改动完成并**通过全部必跑测试**后，无需用户另行提醒，自动在当前分支执行：① 检查 `git status` 与差异，确认不含临时文件、截图、日志、私钥或 `.gitignore` 派生构建物；② 规范撰写提交信息并执行 `git commit`；③ 推送到 GitHub 远端同名分支（在 `dev` 分支上即 `git push origin dev`；在独立 worktree 分支上即推送对应分支，不要强推 `git push --force`）。**未通过测试、存在冲突或用户明确要求暂不提交/推送时停止并说明原因。** 此备份推送不动 `main` 分支、标签、GitHub Release 或夸克网盘公开目录；交付时报告提交哈希与远端分支链接。
 
 ### 新功能必测：防止单人锁血、无限体力、无限专注等开关意外失效
 
