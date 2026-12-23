@@ -1,4 +1,4 @@
-# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.4.3`)
+# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.4.4`)
 
 > **⚠️ 版权与防倒卖严正声明 / COPYRIGHT & ANTI-RESALE NOTICE**
 >
@@ -16,10 +16,10 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ## Quick Overview (English)
 
-- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, 235 shortcut `InstanceGuid` entries (182 fixed world shortcuts across 56 zone bounds), device-aware LAN Web UIs, multi-res **Cerim Whisper** icon, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer_v0.4.3.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge, zero DLL injection, zero remote threads, and zero game-folder modifications).
+- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, 235 shortcut `InstanceGuid` entries (182 fixed world shortcuts across 56 zone bounds), device-aware LAN Web UIs, multi-res **Cerim Whisper** icon, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer_v0.4.4.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge, zero DLL injection, zero remote threads, and zero game-folder modifications).
 - **Updated for Open Beta Build `27544212` (`36880`) (`v0.3.9`)**: Re-aligned all shifted `Quantum._globals_` / `WeatherSystemState` offsets (`WeatherState`, `PersistentClock`, `PlagueState`, `ItemsPendingStatsUpdate`, `RealmDifficultyLevel`, fishing/trait flags) and relocated all F7 free-upgrade sites (splitting Danos into two single-qword atomic patches, 9 sites total with widened 32-bit recovery journal), plus the new 5-tab UI, 6×4 class badge grid, Finley dashboard, Isola Sacra world map, experimental co-op local hero controls, exit recovery hardening (#11), and shortcut radar fixes (#14).
 - **Attach Reliability, UAC Handoff & Built-In Diagnostics (`v0.3.8+`)**: Automatically acquires `SeDebugPrivilege` when elevated, scans all candidate PIDs (skipping exited zombies), detects stripped handles / Win32 access errors directly in the status pill, cleanly hands off from an existing non-admin window when relaunched as Administrator (fixing the single-instance UAC bounce-back trap), and provides 1-click **Restart as Admin** and **Copy Diagnostics** buttons on the Updates tab.
-- **Real-Time LAN / VPN Web & Android Companion App (`v0.3.7+`)**: Remote control is **strictly OFF by default** on every launch. Enable it manually from the top-bar **`LAN`** button to spin up a zero-dependency WinSock2 HTTP/SSE server on an **OS-assigned dynamic port** with **mDNS (`_nrfw-trainer._tcp.local.`)** auto-discovery, optional 4-digit pairing PIN, **LAN/VPN adapter selector + multi-IP QR pairing**, and built-in **Windows Firewall UAC allow/remove** buttons. Includes both a **PC Web UI (`/pc/`)** matching the desktop trainer and a **Material Design 3 Mobile Web UI (`/mobile/`)**, plus the native Kotlin **`NRFW_OpenBeta_Companion_v0.4.3.apk`** (Cerim Whisper Adaptive Icon, bundled icons, punch-hole cutout safe areas).
+- **Real-Time LAN / VPN Web & Android Companion App (`v0.3.7+`)**: Remote control is **strictly OFF by default** on every launch. Enable it manually from the top-bar **`LAN`** button to spin up a zero-dependency WinSock2 HTTP/SSE server on an **OS-assigned dynamic port** with **mDNS (`_nrfw-trainer._tcp.local.`)** auto-discovery, optional 4-digit pairing PIN, **LAN/VPN adapter selector + multi-IP QR pairing**, and built-in **Windows Firewall UAC allow/remove** buttons. Includes both a **PC Web UI (`/pc/`)** matching the desktop trainer and a **Material Design 3 Mobile Web UI (`/mobile/`)**, plus the native Kotlin **`NRFW_OpenBeta_Companion_v0.4.4.apk`** (Cerim Whisper Adaptive Icon, bundled icons, punch-hole cutout safe areas).
 - **Single-Instance Guard**: Prevents running two trainer processes simultaneously (cross-UAC aware via named kernel mutex + UIPI-safe window activation, with automatic non-admin -> Admin elevation takeover) to avoid memory bridge, flag-restore, and hotkey conflicts.
 - **Bilingual Auto-Detect & Live Switch (`中文 / EN`)**: Automatically opens in Chinese on Chinese Windows and **English** on non-Chinese Windows, with a 1-click **`EN` / `中文`** toggle button in the top bar (preference persisted to `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`).
 - **Tab 1 — Core**:
@@ -29,6 +29,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - **[F7 · Free gear upgrades, enchants and Danos projects](docs/free-upgrades.md)** on Open Beta `27544212` (`36880`), in a local solo realm. Switch it on before opening the vendor menu. No coins or materials are required for those services. Gem insertion still uses the selected gem. Progression gates, construction time and shop prices stay in effect.
   - **Level Editor (1–60)** + **Cerim Core Currency Editor (0–99,999)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
 - **Tab 2 — World & Nav**
+  - **v0.4.4 map hotfix** aligns the player, Whispers and Finley with the Isola Sacra terrain on Windows, web and Android. Update both apps and reopen any browser tabs. Black Trench retains its separate map.
   - View Finley locations and Whisper points on the Isola Sacra map. Vendor restocking, clock and weather controls require a local solo realm.
 - **Tab 3 — Items & Bag**
   - Worn shows the active equipment slots. Gear lists unequipped items, including spare copies of a worn item.
@@ -59,8 +60,8 @@ The filenames below match this source revision. Check the download page for the 
 
 | Package | International (GitHub Releases) | China Mainland (Quark Drive · No Passcode) |
 | --- | --- | --- |
-| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.4.3.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
-| **Android Companion App (`NRFW_OpenBeta_Companion_v0.4.3.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
+| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.4.4.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
+| **Android Companion App (`NRFW_OpenBeta_Companion_v0.4.4.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
 | **Companion Chinese Patch (`nrfw_zh`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/41f4b68413eb) |
 
 ---
@@ -72,11 +73,11 @@ The filenames below match this source revision. Check the download page for the 
 
 ### English Steps
 1. **Enable Remote Control on PC (OFF by default on every launch)**:
-   - Open `NRFW_OpenBeta_Trainer_v0.4.3.exe` and click **`LAN`** in the top bar (or Tab 5 → `LAN Companion`).
+   - Open `NRFW_OpenBeta_Trainer_v0.4.4.exe` and click **`LAN`** in the top bar (or Tab 5 → `LAN Companion`).
    - **First-time Firewall Setup**: Click **`Allow Firewall (UAC)`** to add program-based inbound rules for TCP and mDNS (`UDP 5353`) across Private/Domain/Public profiles (works with dynamic ports & VPN adapters; click **`Remove Rule`** anytime to undo).
    - Click **`Start`** — port `0` automatically picks a free dynamic port; optionally set/clear the 4-digit pairing PIN.
 2. **Connect from Your Phone or Another PC (Choose Any)**:
-   - **Android Companion App (Recommended — Auto Discovery)**: Install `NRFW_OpenBeta_Companion_v0.4.3.apk` (bundled icons, Material 3 × Dark Painterly UI, Cerim Whisper Adaptive Icon). Open it on the **same Wi-Fi / LAN** → it automatically discovers your PC via **mDNS (`_nrfw-trainer._tcp.local.`)** → tap **Connect**.
+   - **Android Companion App (Recommended — Auto Discovery)**: Install `NRFW_OpenBeta_Companion_v0.4.4.apk` (bundled icons, Material 3 × Dark Painterly UI, Cerim Whisper Adaptive Icon). Open it on the **same Wi-Fi / LAN** → it automatically discovers your PC via **mDNS (`_nrfw-trainer._tcp.local.`)** → tap **Connect**.
    - **QR Code / Zero-Install Web**: Scan the QR code from the PC panel using the Android App (**Scan QR**) or your phone camera/browser. The server automatically detects mobile vs desktop and opens `/mobile/` (Material 3 touch UI) or `/pc/` (desktop UI).
    - **VPN Mesh (Tailscale / ZeroTier / WireGuard)**: Select the `[VPN]` adapter in the PC LAN panel dropdown and scan the QR code (encodes primary + alternate IPs `&ips=...` for automatic fastest-IP failover), or enter `VPN IP + Dynamic Port + PIN` manually.
 3. **Troubleshooting**:
@@ -86,11 +87,11 @@ The filenames below match this source revision. Check the download page for the 
 
 ### 中文步骤
 1. **电脑端开启远程服务（默认严格关闭，每次重启需手动开启）**：
-   - 运行 `NRFW_OpenBeta_Trainer_v0.4.3.exe`，点击顶栏 **`网页`** 按钮（或在「升级与伴侣」页签点击 **`手机/网页伴侣`**）。
+   - 运行 `NRFW_OpenBeta_Trainer_v0.4.4.exe`，点击顶栏 **`网页`** 按钮（或在「升级与伴侣」页签点击 **`手机/网页伴侣`**）。
    - **首次放行防火墙**：点击 **`申请放行防火墙 (UAC)`**，一键为当前 `.exe` 添加 **TCP 入站**与 **mDNS（UDP 5353）入站**规则（覆盖 `Private / Domain / Public` 配置文件，动态端口与 VPN 网卡均有效；随时可点 **`移除放行规则`** 撤销）。
    - 点击 **`启动服务`**：端口留 `0` 由系统自动分配空闲动态端口，可按需设置或清空 4 位配对 PIN 码。
 2. **手机 / 其他设备连接（三种方式任选其一）**：
-   - **方式 A — 安卓伴侣 App 自动发现（推荐）**：安装 `NRFW_OpenBeta_Companion_v0.4.3.apk`（内置完整 2,234 物品实景图标、低语 Adaptive Icon、挖孔/状态栏安全区适配）。保持与电脑**同一 Wi-Fi / 同一局域网**打开 App → 通过 **mDNS（`_nrfw-trainer._tcp.local.`）** 自动发现电脑 → 点击 **连接**。
+   - **方式 A — 安卓伴侣 App 自动发现（推荐）**：安装 `NRFW_OpenBeta_Companion_v0.4.4.apk`（内置完整 2,234 物品实景图标、低语 Adaptive Icon、挖孔/状态栏安全区适配）。保持与电脑**同一 Wi-Fi / 同一局域网**打开 App → 通过 **mDNS（`_nrfw-trainer._tcp.local.`）** 自动发现电脑 → 点击 **连接**。
    - **方式 B — 二维码扫码 / 免安装网页版**：用安卓 App 的 **扫码配对** 或手机相机/浏览器扫描电脑端二维码。网页版自动识别设备类型并跳转至 **Material 3 手机版 (`/mobile/`)** 或 **桌面版 (`/pc/`)**。
    - **方式 C — VPN 组网（Tailscale / ZeroTier / WireGuard）**：在电脑面板的网卡下拉框切换到 **`[VPN]`** 地址后重新扫码（二维码内含主备多 IP，手机自动探测最快可达线路），或手动填写 `VPN IP + 动态端口 + PIN`。
 3. **常见问题排查**：
@@ -103,7 +104,7 @@ The filenames below match this source revision. Check the download page for the 
 
 ### 核心特点
 
-- **真正单文件 `.exe` · 开箱即用**：所有图标资源、182 处全地图固定捷径双语索引（235 个运行时 `InstanceGuid`）、双端局域网网页、官方「低语」多分辨率图标与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.4.3.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
+- **真正单文件 `.exe` · 开箱即用**：所有图标资源、182 处全地图固定捷径双语索引（235 个运行时 `InstanceGuid`）、双端局域网网页、官方「低语」多分辨率图标与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.4.4.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
 - **适配最新 Open Beta Build `27544212` (`36880`) (`v0.3.9`)**：全面校准位移的 `Quantum._globals_` / `WeatherSystemState` 偏移，重定位并拆分加固 `F7` 免费升级/附魔/达诺斯 9 处单字原子点位（32 位恢复日志）；同步带来 5 页签视觉改版、6×4 职业徽章网格、芬利仪表盘与圣地岛大地图、实验性联机、`#11` 退出清理加固与 `#14` 捷径修复。
 - **进程附加加固、管理员平滑接管与一键诊断 (`v0.3.8+`)**：提权后自动启用 `SeDebugPrivilege`，完整遍历多进程 PID（跳过僵尸进程），顶栏状态胶囊实时区分「权限被拒 / 句柄被拦截 / 进程快照失败」，修复单实例下“以管理员运行却被弹回旧普通窗口”的陷阱，并在「升级与伴侣」页签提供一键**「以管理员重启」**与**「复制诊断信息」**按钮。
 - **手机 App 与局域网/VPN 实时网页版 (`v0.3.7+`)**：远程服务默认严格关闭，手动开启后采用**系统动态随机端口 + mDNS（`_nrfw-trainer._tcp.local.`）自动发现**、可选 4 位 PIN 码、**LAN/VPN 网卡选择与多 IP 二维码**、内置 **Windows 防火墙 UAC 一键放行/移除**；提供还原桌面风格的 PC 网页版、融合 Material 3 质感的手机网页版，以及内置全量图标与低语 Adaptive Icon 的安卓伴侣 App。
@@ -134,6 +135,8 @@ The filenames below match this source revision. Check the download page for the 
 #### 2. 世界与导航页签 (`World & Nav`)
 
 「世界与导航」支持黑沟渠地图。圣地岛使用 Open Beta 底图，隐藏尚未开放区域的完整地形，保留原有标记坐标。
+
+**v0.4.4 地图热修复** 修正电脑、网页和安卓端圣地岛地图上玩家、低语和芬利标记的偏移。请同步更新电脑端与安卓伴侣，重新打开网页。黑沟渠继续使用独立地图。
 
 在圣地岛地图上查看芬利和低语点。图鉴会列出候选位置，实际位置以当前王国读取结果为准。商人补货、调整时间和天气仅限本地单人王国。
 
@@ -189,7 +192,7 @@ Requirements: Windows x64 + [Zig 0.17.1](https://ziglang.org/) (`zig` in `PATH` 
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Trainer_v0.4.3.exe`) and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
+Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Trainer_v0.4.4.exe`) and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
 
 Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestToggles` to exercise the F1–F6 lifecycle in isolated test processes. This test works without the game and leaves the desktop build untouched.
 
@@ -199,7 +202,7 @@ Run `.\build.ps1 -TestClassGrid` to check the 24 desktop class buttons, per-clas
 
 The LAN API accepts `POST /api/shortcuts/trigger` with a nonzero signed `instanceGuid` and an optional `action` of `open` (default) or `close`. Return the radar row's `worldId`, `entityIndex` and `entityVersion` with each action. The host rejects stale selections even if the same gate appears in another realm. Requests without `worldId` use the world active when the request is queued. Clients use `POST /api/shortcuts/close` for Close so an older host cannot interpret it as Open. Check `canOpen` and `canClose` before enabling controls. A successful POST acknowledges queueing. The next snapshot or vitals event carries the result.
 
-To build the Android Companion APK (`dist\NRFW_OpenBeta_Companion_v0.4.3.apk`):
+To build the Android Companion APK (`dist\NRFW_OpenBeta_Companion_v0.4.4.apk`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build-android.ps1
