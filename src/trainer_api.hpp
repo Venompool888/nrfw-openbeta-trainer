@@ -14,7 +14,9 @@
 #include "moonknight_venompool_provenance.hpp"
 #include "shortcut_catalog.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -36,6 +38,13 @@ inline constexpr float   kMinExpMultiplier = 1.0f;
 inline constexpr float   kMaxExpMultiplier = 10.0f;
 inline constexpr float   kMinInsightMultiplier = 1.0f;
 inline constexpr float   kMaxInsightMultiplier = 10.0f;
+
+// XP and Insight use 20 selectable steps per 1x. Conversion to Quantum FP happens on publish.
+inline float SnapProgressionMultiplier(double value) noexcept {
+    if (!std::isfinite(value)) return 1.0f;
+    constexpr double stepsPerUnit = 20.0;
+    return static_cast<float>(std::round(std::clamp(value, 1.0, 10.0) * stepsPerUnit) / stepsPerUnit);
+}
 
 inline constexpr size_t kMaxItemAffixes = 6;
 inline constexpr size_t kMaxItemGems = 4;
@@ -734,6 +743,7 @@ struct LiveSnapshot {
     bool loadoutsAvailable = false;
     bool inCombat = false;
     int32_t activeHandIndex = 0;
+    int32_t activeOffhandIndex = -1; // independent left-hand selector, -1 follows main hand
     std::array<int64_t, kMaxLoadoutCores> equippedCores{};
     std::array<int64_t, kMaxLoadoutUtilityRunes> utilityRunes{};
     std::array<int64_t, kMaxLoadoutClassTraits> classTraits{};

@@ -178,6 +178,35 @@ for (const bi of [stack, nextStack]) api.itemsByGuid.set(bi.itemGuid, {
 api._handleSnapshot({ ...coop, bagRevision: 5, bagItems: [stack] });
 if (mobile) document.querySelector('[data-tab="inventory"]').click();
 const pick = () => document.querySelector(mobile ? '#inv-grid .inv-tile' : '#invGrid .inv-slot').click();
+const bagTab = i => document.querySelectorAll(mobile ? '#bag-cat-chips button' : '#bagCategoryBar button')[i];
+assert.match(bagTab(0).textContent, /全身|Worn/);
+const grid = document.getElementById(mobile ? 'inv-grid' : 'invGrid');
+assert.equal(grid.querySelectorAll('.worn-empty').length, 15);
+assert.equal(grid.querySelectorAll('button').length, 0, 'loose food does not appear on the body');
+const worn = [9, 10, 7, 0, 3, 14, 28, 33, 26].map((slot, i) => ({
+  ...stack, refIndex: 50 + i, equipped: true, equipSlotIndex: slot, level: 10 + i, count: 1,
+}));
+const gearView = { ...coop, bagRevision: 51, activeHandIndex: 1, activeOffhandIndex: 2, bagItems: [...worn, stack] };
+api._handleSnapshot(gearView);
+assert.equal(grid.children.length, 15);
+assert.deepEqual([...grid.children].map((e, i) => e.tagName === 'BUTTON' ? i : -1).filter(i => i >= 0),
+  [0, 1, 2, 5, 8, 9, 14]);
+assert.equal(grid.children[0].querySelector('.worn-level').textContent, '11');
+assert.equal(grid.children[1].querySelector('.worn-level').textContent, '12');
+api._handleSnapshot({ ...gearView, activeHandIndex: 0 });
+assert.equal(grid.children[0].querySelector('.worn-level').textContent, '10');
+if (!mobile) {
+  grid.children[0].click();
+  const search = document.getElementById('inputBagSearch');
+  search.value = 'no-such-item';
+  search.dispatchEvent(new w.Event('input'));
+  assert.equal(grid.querySelectorAll('.worn-empty').length, 15);
+  assert.equal(document.getElementById('btnItemStatsApply').disabled, true);
+  search.value = '';
+  search.dispatchEvent(new w.Event('input'));
+}
+api._handleSnapshot({ ...coop, bagRevision: 5, bagItems: [stack] });
+bagTab(2).click();
 pick();
 const quantity = document.getElementById(mobile ? 'input-insp-count' : 'inputItemCount');
 const save = document.getElementById(mobile ? 'btn-insp-save-stats' : 'btnItemStatsApply');
@@ -297,7 +326,28 @@ const blade = { ...stack, itemGuid: '3220022798894100568', rarity: 3, count: 1,
   hasStats: true, extraGemSlots: 0, fusionLinks: 0 };
 api.itemsByGuid.set(blade.itemGuid, { guid: blade.itemGuid, cat: 0, icon: -1,
   nameZh: '午夜来客', nameEn: 'Midnight Blade', isUnique: true });
-api._handleSnapshot({ ...world, bagRevision: 79, bagItems: [blade] });
+// A worn copy, even in a reserve hand, must never hide a spare of the same model.
+const onBody = { ...blade, equipped: true, equipSlotIndex: 9, refIndex: 72, level: 11 };
+const reserved = { ...onBody, refIndex: 73, equipSlotIndex: 10 };
+const shovel = { ...onBody, refIndex: 74, itemGuid: '4053533255464092146', equipSlotIndex: 28 };
+api.itemsByGuid.set(shovel.itemGuid, { cat: 12, icon: -1, nameZh: '铁铲', nameEn: 'Iron Shovel' });
+const bagPair = [onBody, reserved, shovel, blade];
+api._handleSnapshot({ ...world, bagRevision: 76, bagItems: bagPair });
+bagTab(0).click();
+assert.equal(grid.querySelectorAll('button').length, 2);
+if (!mobile) grid.children[0].click();
+bagTab(1).click();
+assert.equal(grid.querySelectorAll('button').length, 1);
+assert.equal(grid.querySelector('.tile-equipped, .inv-slot-eq-badge'), null);
+if (!mobile) assert.equal(document.getElementById('btnItemStatsApply').disabled, true);
+pick();
+api._handleSnapshot({ ...world, bagRevision: 77, bagItems: [...bagPair.slice(0, 3),
+  { ...blade, equipped: true, equipSlotIndex: 11 }] });
+assert.equal(grid.querySelectorAll('button').length, 0);
+if (mobile) assert.equal(document.getElementById('sheet-item').open, false);
+else assert.equal(document.getElementById('btnItemStatsApply').disabled, true);
+api._handleSnapshot({ ...world, bagRevision: 79, bagItems: bagPair });
+assert.equal(grid.querySelectorAll('button').length, 1);
 pick();
 const extraSocket = id('input-pot-extra', 'selectPotSockets');
 assert.match(id('insp-pot-note', 'inspectorCapNote').textContent, /2.*\+ 1/);
@@ -387,6 +437,7 @@ const ember = { ...stack, itemGuid: '2016688082556250269', count: 1 };
 api.itemsByGuid.set(ember.itemGuid, { nameEn: 'Charged Essence Ember', cat: 10, icon: -1, maxStack: 1,
   cap: { stackable: false, stats: false, enchantable: false, maxRarity: -1 } });
 api._handleSnapshot({ ...world, bagRevision: 84, bagItems: [ember] });
+bagTab(3).click();
 pick();
 assert.ok(mobile ? document.getElementById('wrap-insp-count').hidden : quantity.disabled);
 assert.ok(save.disabled, 'an uneditable item must not send an empty or invalid count request');
@@ -395,6 +446,7 @@ const unique = { ...equipment, itemGuid: '443366552211005544', count: 1, rarity:
 api.itemsByGuid.set(unique.itemGuid, { nameEn: 'Unique', cat: 0, icon: -1, isUnique: true,
   cap: { stackable: false, stats: true, enchantable: true, maxRarity: -1 } });
 api._handleSnapshot({ ...world, bagRevision: 85, bagItems: [unique] });
+bagTab(1).click();
 pick();
 assert.ok(mobile ? document.getElementById('wrap-insp-rarity').hidden : document.getElementById('selectItemRarity').disabled);
 id('input-insp-level', 'inputItemLevel').value = '15';
@@ -565,6 +617,31 @@ assert.equal(insetContainer.hidden, false);
   cleanseBtn.click();
   assert.deepEqual(sent.at(-1), ['/api/world/cleanse-pestilence', { worldRevision: riskRev }]);
 
+  const expEdit = id('val-qol-exp', 'valExpMult');
+  const tick = 0.05;
+  assert.equal(Number(expEdit.step), tick);
+  assert.equal(Number(id('val-qol-insight', 'valInsightMult').step), tick);
+  assert.equal(Number(expRange.step), tick);
+  assert.equal(Number(insightRange.step), tick);
+  assert.equal(Number(gatherRange.step), 1);
+  expEdit.value = '1.03';
+  expEdit.dispatchEvent(new w.Event('input'));
+  expEdit.dispatchEvent(new w.Event('change'));
+  assert.equal(expEdit.value, '1.05');
+  assert.deepEqual(sent.at(-1), ['/api/qol', { expMultiplier: 1.05, worldRevision: riskRev }]);
+  insightRange.value = String(1 + tick);
+  insightRange.dispatchEvent(new w.Event('input'));
+  insightRange.dispatchEvent(new w.Event('change'));
+  assert.deepEqual(sent.at(-1), ['/api/qol', { insightMultiplier: 1 + tick, worldRevision: riskRev }]);
+  for (const [value, expected] of [['1.01', '1.00'], ['2.37', '2.35'], ['2.38', '2.40'], ['9.99', '10.00']]) {
+    expEdit.value = value;
+    expEdit.dispatchEvent(new w.Event('change'));
+    assert.equal(expEdit.value, expected);
+    assert.equal(sent.at(-1)[1].expMultiplier, Number(expected));
+  }
+  expEdit.value = '3.05';
+  expEdit.dispatchEvent(new w.Event('input'));
+  assert.equal(expChip3.getAttribute('aria-pressed'), 'false');
   // 3) Stale-revision clicks send nothing!
   const nextRev = 4003;
   api._handleSnapshot({
@@ -577,6 +654,7 @@ assert.equal(insetContainer.hidden, false);
     accessMode: 'risk',
     riskModeActive: true,
   });
+  assert.equal(expEdit.value, '1.00', 'session change discards incomplete rate edits');
   const beforeStale = sent.length;
   cleanseBtn.dataset.worldRev = String(riskRev);
   gatherChip5.dataset.worldRev = String(riskRev);

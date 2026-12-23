@@ -95,7 +95,7 @@ All paths below are relative to `open beta/ui-kit/NRFW-Open-Beta-UI/`. `Pack Byt
 
 ### 1.4 Full-Island Isola Sacra World Map Mosaic Recipe (`MapIsolaSacra`)
 
-The current Open Beta map uses the **15 unsuffixed PNGs** in `isolaSacra_ortho.zip`. Their decoded pixels match `04-maps-minimap/圣地岛其他图层/isolaSacra_ortho_{col}_{row}.png` in the UI kit. The packer reads those local copies.
+The current Open Beta map uses the **15 unsuffixed PNGs** in `isolaSacra_ortho.zip`. Their decoded pixels match `04-maps-minimap/圣地岛其他图层/isolaSacra_ortho_{col}_{row}.png` in the UI kit. The packer reads those local copies. The earlier 1024×1024 estimate in the budget above is historical.
 
 | Row | Column 1 | Column 2 | Column 3 | Column 4 |
 | --- | --- | --- | --- | --- |
@@ -104,7 +104,9 @@ The current Open Beta map uses the **15 unsuffixed PNGs** in `isolaSacra_ortho.z
 | 1 | `1_1` | `2_1` | `3_1` | `4_1` |
 | 0 (south) | `1_0` | `2_0` | `3_0` | Black |
 
-Keep the southeast cell empty and exclude `_New` and region-specific variants to avoid revealing unreleased terrain. The packer scales each tile to a quarter of the canvas width and height. Keep the entire canvas so the normalized projection in §2 and all pin positions stay unchanged.
+Keep the southeast cell empty and exclude `_New` and region-specific variants to avoid revealing unreleased terrain. Each 4096×4096 tile scales to 512×512 on a fixed 2048×2048 black canvas. Keep the entire canvas so the normalized projection in §2 and all pin positions stay unchanged.
+
+After rebuilding with `node scripts/pack_assets.mjs`, use the first 12 hex digits of the packed map PNG's SHA-256 for `ISOLA_MAP_REVISION` in `web/shared/sprites.js`. Both web routes cache the previous map as immutable. The companion tests check the revision against the packed PNG.
 
 > **Optional Wave 2 enhancement:** If `pack_assets.mjs` ever switches to reading exact Unity `frameworks.worldMap.TextureSliceData` bounds (`isolaSacra_ortho`, `vault/beta/objects.tsv` file `4666`, pathID `-5818463307135284632`), update the 4 scalar constants below in a single place (`ISOLA_MAP_PROJ`).
 

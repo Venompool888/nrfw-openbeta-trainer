@@ -69,6 +69,8 @@ import {
   projectActiveMap,
   shortcutViewKey,
 } from '../shared/api.js';
+import { createRateControls } from '../shared/rates.js';
+import { inventoryTabs, wornSlots, emptyWornSlot, handKey } from '../shared/worn.js';
 import { CLIENT_VERSION, normalizeVersion, formatVersionBadge } from '../shared/version.js';
 
 // ==================== CONSTANTS & HELPERS ====================
@@ -388,9 +390,6 @@ const state = {
   telemetryExpanded: false,
   speedSliderTimer: null,
   parrySliderTimer: null,
-  gatherSliderTimer: null,
-  expSliderTimer: null,
-  insightSliderTimer: null,
 
   // Trailing delta ghost bars
   ghosts: {
@@ -1617,73 +1616,7 @@ function renderQolToggles(snap) {
   if ($('val-qol-parry')) $('val-qol-parry').textContent = `${pVal.toFixed(2)}×`;
 
   // Gather Drop (realm), XP Gain (personal), and Class Insight (personal) multipliers
-  const renderMobileMult = ({ field, rowId, sliderId, valId, scopeId, avail, rawVal, integer, realmScoped }) => {
-    const sl = $(sliderId);
-    const valEl = $(valId);
-    const rowEl = $(rowId);
-    const scopeEl = $(scopeId);
-    const revStr = Number.isSafeInteger(snap?.worldRevision) ? String(snap.worldRevision) : '';
-    const clamped = integer
-      ? Math.min(10, Math.max(1, Math.round(Number(rawVal) || 1)))
-      : Math.min(10.0, Math.max(1.0, Math.round((Number(rawVal) || 1.0) * 10) / 10));
-    const fmt = integer ? `${clamped}×` : (Math.abs(clamped - Math.round(clamped)) < 0.05 ? `${Math.round(clamped)}×` : `${clamped.toFixed(1)}×`);
-    if (sl) {
-      sl.disabled = !avail;
-      sl.dataset.worldRev = revStr;
-      if (document.activeElement !== sl) sl.value = integer ? String(clamped) : clamped.toFixed(1);
-    }
-    if (valEl) valEl.textContent = fmt;
-    if (rowEl) rowEl.classList.toggle('is-boosted', clamped > 1.005);
-    if (scopeEl) {
-      if (realmScoped) {
-        scopeEl.textContent = snap?.riskModeActive ? t('风险解锁', 'Risk unlocked') : t('仅单人', 'Solo only');
-        scopeEl.className = `qol-scope-pill ${avail ? 'is-realm' : 'is-muted'}`;
-      } else {
-        scopeEl.textContent = t('个人 · 联机可用', 'Personal · Co-op OK');
-        scopeEl.className = `qol-scope-pill ${avail ? 'is-personal' : 'is-muted'}`;
-      }
-    }
-    for (const chip of document.querySelectorAll(`[data-qol-mult="${field}"]`)) {
-      chip.disabled = !avail;
-      chip.dataset.worldRev = revStr;
-      const cv = Number(chip.dataset.val);
-      chip.classList.toggle('is-active', Math.abs(clamped - cv) < 0.05);
-      chip.setAttribute('aria-pressed', Math.abs(clamped - cv) < 0.05 ? 'true' : 'false');
-    }
-  };
-  renderMobileMult({
-    field: 'gatherDropMultiplier',
-    rowId: 'qol-gather-row',
-    sliderId: 'slider-qol-gather',
-    valId: 'val-qol-gather',
-    scopeId: 'badge-qol-gather-scope',
-    avail: canEditRealm(snap) && Boolean(qol.gatherDropAvailable),
-    rawVal: qol.gatherDropMultiplier ?? snap?.toggles?.gatherDropMultiplier ?? 1,
-    integer: true,
-    realmScoped: true,
-  });
-  renderMobileMult({
-    field: 'expMultiplier',
-    rowId: 'qol-exp-row',
-    sliderId: 'slider-qol-exp',
-    valId: 'val-qol-exp',
-    scopeId: 'badge-qol-exp-scope',
-    avail: Boolean(snap?.writeAllowed) && Boolean(qol.expMultiplierAvailable),
-    rawVal: qol.expMultiplier ?? snap?.toggles?.expMultiplier ?? 1.0,
-    integer: false,
-    realmScoped: false,
-  });
-  renderMobileMult({
-    field: 'insightMultiplier',
-    rowId: 'qol-insight-row',
-    sliderId: 'slider-qol-insight',
-    valId: 'val-qol-insight',
-    scopeId: 'badge-qol-insight-scope',
-    avail: Boolean(snap?.writeAllowed) && Boolean(qol.insightMultiplierAvailable),
-    rawVal: qol.insightMultiplier ?? snap?.toggles?.insightMultiplier ?? 1.0,
-    integer: false,
-    realmScoped: false,
-  });
+  rateControls.update(snap, canEditRealm(snap));
 }
 
 function renderVitals(snap) {
@@ -3197,7 +3130,7 @@ function renderBagCatChips() {
   if (!row) return;
   clearNode(row);
   const haloUrl = spriteUrl('TabSelectionRing');
-  for (const tab of BAG_FILTER_TABS) {
+  for (const tab of inventoryTabs) {
     const selected = state.bagFilterId === tab.id;
     const chip = el('button', 'm3-chip');
     chip.type = 'button';
@@ -3238,7 +3171,10 @@ function renderBag(snap, force = false) {
   const empty = $('inv-empty');
   if (!grid || !empty) return;
   if (!force && state.activeTab !== 'inventory') return;
-  if (!force && snap && snap.bagRevision === state.lastBagRevRendered) return;
+  const worn = state.bagFilterId === 0;
+  if (!force && snap && snap.bagRevision === state.lastBagRevRendered && (!worn || state.lastHands === handKey(snap))) return;
+  state.lastHands = handKey(snap);
+  grid.classList.toggle('worn-grid', worn);
   if (snap && Number.isFinite(snap.bagRevision)) state.lastBagRevRendered = snap.bagRevision;
 
   const items = (snap && Array.isArray(snap.bagItems)) ? snap.bagItems : [];
@@ -3249,16 +3185,17 @@ function renderBag(snap, force = false) {
     const guid = String(bi.itemGuid || '0');
     const meta = api.itemsByGuid.get(guid);
     const cat = meta ? meta.cat : 15;
-    if (!matchesBagFilter(cat, state.bagFilterId)) continue;
+    if (!matchesBagFilter(cat, state.bagFilterId, bi.equipped)) continue;
     if (tokens.length) {
       const hay = `${meta?.nameZh || ''} ${meta?.nameEn || ''} ${meta?.internalName || ''} ${guid}`;
       if (!matchesTokens(hay, tokens)) continue;
     }
-    filtered.push({ bi, meta, guid });
+    filtered.push(bi);
   }
 
+  const cells = worn && snap?.inWorld ? wornSlots(snap, filtered) : filtered;
   clearNode(grid);
-  if (!filtered.length) {
+  if (!cells.length) {
     empty.hidden = false;
     return;
   }
@@ -3269,7 +3206,10 @@ function renderBag(snap, force = false) {
   const exaltedUrl = spriteUrl('SlotExaltedIndicator');
   const frag = document.createDocumentFragment();
 
-  for (const { bi, meta, guid } of filtered) {
+  for (const [index, bi] of cells.entries()) {
+    if (!bi) { frag.appendChild(emptyWornSlot(index)); continue; }
+    const guid = String(bi.itemGuid || '0');
+    const meta = api.itemsByGuid.get(guid);
     const rarity = clampInt(bi.rarity, 0, 3, 0);
     const isSel = state.selectedBagRef
       && state.selectedBagRef.index === bi.refIndex
@@ -3307,20 +3247,22 @@ function renderBag(snap, force = false) {
     setImgSrc(frame, selFrameUrl);
     tile.appendChild(frame);
 
-    if (bi.equipped) {
+    if (!worn && bi.equipped) {
       const eq = el('img', 'tile-equipped');
       eq.alt = '';
       setImgSrc(eq, eqBadgeUrl);
       tile.appendChild(eq);
     }
 
-    if (bi.hasStats || (bi.level && bi.level > 1)) {
+    if (worn && index < 6 && bi.level) {
+      tile.appendChild(el('span', 'worn-level', String(bi.level)));
+    } else if (!worn && (bi.hasStats || (bi.level && bi.level > 1))) {
       tile.appendChild(el('span', 'tile-lvl', `L${bi.level || 1}`));
     }
-    if ((bi.count || 0) > 1) {
+    if (!worn && (bi.count || 0) > 1) {
       tile.appendChild(el('span', 'tile-count', String(bi.count)));
     }
-    if (rarity > 0) {
+    if (!worn && rarity > 0) {
       const rb = el('span', 'tile-rarity-bar');
       rb.style.background = RARITY_COLORS[rarity];
       tile.appendChild(rb);
@@ -5135,6 +5077,13 @@ function bindMapInteractions() {
   }
 }
 
+const rateControls = createRateControls({
+  mobile: true,
+  revision: () => api.lastSnapshot?.worldRevision,
+  send: payload => mobilePostAction('/api/qol', payload),
+  tap: () => { playSfx('tap'); haptic('click'); },
+});
+
 function bindEvents() {
   // Top bar
   const sfxBtn = $('btn-sfx-toggle');
@@ -5360,57 +5309,6 @@ function bindEvents() {
       const v = commitMobileParry(parryIn.value, 0);
       parryIn.value = v.toFixed(2);
       if (parrySl) parrySl.value = v.toFixed(2);
-    });
-  }
-
-  // Gather Drop (realm) + XP Gain (personal) + Class Insight (personal) multipliers
-  const bindMobileMult = (sliderId, valId, field, timerKey, integer) => {
-    const sl = $(sliderId);
-    const valEl = $(valId);
-    const formatVal = (n) => integer
-      ? `${Math.min(10, Math.max(1, Math.round(n)))}×`
-      : (Math.abs(n - Math.round(n)) < 0.05 ? `${Math.round(n)}×` : `${n.toFixed(1)}×`);
-    const sendVal = (raw, rev, debounceMs) => {
-      const n = integer
-        ? Math.min(10, Math.max(1, Math.round(Number(raw) || 1)))
-        : Math.min(10.0, Math.max(1.0, Math.round((Number(raw) || 1.0) * 10) / 10));
-      const finalVal = (!integer && n < 1.005) ? 1.0 : n;
-      if (valEl) valEl.textContent = formatVal(finalVal);
-      clearTimeout(state[timerKey]);
-      const dispatch = () => {
-        if (!Number.isSafeInteger(rev) || rev !== api.lastSnapshot?.worldRevision) return;
-        mobilePostAction('/api/qol', { [field]: finalVal, worldRevision: rev }).catch(() => {});
-      };
-      if (debounceMs > 0) state[timerKey] = setTimeout(dispatch, debounceMs);
-      else dispatch();
-    };
-    if (sl) {
-      sl.addEventListener('input', () => {
-        if (sl.disabled) return;
-        const rev = Number(sl.dataset.worldRev);
-        if (!Number.isSafeInteger(rev) || rev !== api.lastSnapshot?.worldRevision) return;
-        sendVal(sl.value, rev, 150);
-      });
-      sl.addEventListener('change', () => {
-        if (sl.disabled) return;
-        const rev = Number(sl.dataset.worldRev);
-        if (!Number.isSafeInteger(rev) || rev !== api.lastSnapshot?.worldRevision) return;
-        sendVal(sl.value, rev, 0);
-      });
-    }
-  };
-  bindMobileMult('slider-qol-gather', 'val-qol-gather', 'gatherDropMultiplier', 'gatherSliderTimer', true);
-  bindMobileMult('slider-qol-exp', 'val-qol-exp', 'expMultiplier', 'expSliderTimer', false);
-  bindMobileMult('slider-qol-insight', 'val-qol-insight', 'insightMultiplier', 'insightSliderTimer', false);
-  for (const chip of document.querySelectorAll('[data-qol-mult]')) {
-    chip.addEventListener('click', () => {
-      if (chip.disabled) return;
-      const field = chip.dataset.qolMult;
-      const val = Number(chip.dataset.val);
-      const rev = Number(chip.dataset.worldRev);
-      if (!field || !Number.isFinite(val) || !Number.isSafeInteger(rev) || rev !== api.lastSnapshot?.worldRevision) return;
-      playSfx('tap'); haptic('click');
-      mobilePostAction('/api/qol', { [field]: field === 'gatherDropMultiplier' ? Math.round(val) : val, worldRevision: rev }).catch(() => {});
     });
   }
 
@@ -6233,9 +6131,7 @@ function bindEvents() {
       state.lastShortcutView = null;
       clearTimeout(state.speedSliderTimer);
       clearTimeout(state.parrySliderTimer);
-      clearTimeout(state.gatherSliderTimer);
-      clearTimeout(state.expSliderTimer);
-      clearTimeout(state.insightSliderTimer);
+      rateControls.cancel();
       state.presetsTargetItem = null;
       for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item', 'sheet-presets', 'sheet-map-pin', 'sheet-finley-spots']) closeSheet(id);
       state.selectedBagRef = state.inspItem = state.affixTarget = null;
@@ -6266,14 +6162,15 @@ function bindEvents() {
       const target = state.presetsTargetItem;
       const current = snap.bagItems.find(b => b.refIndex === target.refIndex &&
         b.refVersion === target.refVersion && b.itemGuid === target.itemGuid);
-      if (!current) {
+      if (!current || (state.bagFilterId === 1 && current.equipped)) {
         state.presetsTargetItem = null;
         closeSheet('sheet-presets');
       }
     }
     if (state.inspItem && $('sheet-item').open && Array.isArray(snap.bagItems)) {
       const updated = snap.bagItems.find(
-        (b) => b.refIndex === state.inspItem.refIndex && b.refVersion === state.inspItem.refVersion
+        (b) => b.refIndex === state.inspItem.refIndex && b.refVersion === state.inspItem.refVersion &&
+          !(state.bagFilterId === 1 && b.equipped)
       );
       if (updated && updated.itemGuid !== state.inspItem.itemGuid) {
         for (const id of ['sheet-affix', 'sheet-spawner']) closeSheet(id);
@@ -6282,7 +6179,7 @@ function bindEvents() {
       } else if (updated && !snap.writeAllowed && updated !== state.inspItem) openItemInspector(updated);
       else if (updated) state.inspItem = updated;
       else {
-        state.inspItem = null;
+        state.selectedBagRef = state.inspItem = state.affixTarget = null;
         for (const id of ['sheet-affix', 'sheet-spawner', 'sheet-item']) closeSheet(id);
       }
     }

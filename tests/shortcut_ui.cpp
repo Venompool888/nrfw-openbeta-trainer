@@ -946,6 +946,64 @@ int main() {
                                      nullptr, nullptr, rw.hInst_, nullptr);
             CHECK(rw.hwnd_);
             rw.LayoutControls();
+            rw.hInvGrid_ = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, rw.S(460), rw.S(520),
+                                         rw.hwnd_, nullptr, rw.hInst_, nullptr);
+            CHECK(rw.hInvGrid_);
+            rw.snapshot_.inWorld = true;
+            rw.snapshot_.activeHandIndex = 1;
+            rw.snapshot_.activeOffhandIndex = 2;
+            auto worn = std::make_shared<std::vector<BagItemSnapshot>>();
+            for (int slot : {26, 9, 10, 7, 0, 3, 14, 28, 33}) {
+                BagItemSnapshot item{};
+                item.itemRef = {slot + 1, 1};
+                item.equipped = true;
+                item.equipSlotIndex = slot;
+                worn->push_back(item);
+            }
+            rw.snapshot_.bagItems = SharedBagList(worn);
+            rw.RebuildBagFilter();
+            CHECK(rw.filteredBagIndices_.size() == 15);
+            CHECK(rw.filteredBagIndices_[0] == 2 && rw.filteredBagIndices_[1] == 3);
+            CHECK(rw.filteredBagIndices_[2] == 4 && rw.filteredBagIndices_[5] == 5);
+            CHECK(rw.filteredBagIndices_[8] == 6 && rw.filteredBagIndices_[9] == 7 && rw.filteredBagIndices_[14] == 8);
+            CHECK(rw.selectedBagRef_ == (*worn)[2].itemRef);
+            RECT prev{};
+            for (int cell = 0; cell < 15; ++cell) {
+                const auto tile = rw.CalcGridTileRect(cell, rw.S(460));
+                const bool newRow = cell == 2 || cell == 4 || cell == 6 || cell == 9 || cell == 12;
+                if (cell) CHECK(newRow ? tile.top > prev.bottom : tile.left > prev.right && tile.top == prev.top);
+                CHECK(tile.bottom < rw.S(520));
+                const int hit = rw.HitTestGridTile((tile.left + tile.right) / 2, (tile.top + tile.bottom) / 2);
+                CHECK(hit == (rw.filteredBagIndices_[cell] == rw.kEmptyCell ? -1 : cell));
+                prev = tile;
+            }
+            rw.snapshot_.activeHandIndex = 0;
+            rw.RebuildBagFilter();
+            CHECK(rw.selectedBagRef_ == (*worn)[1].itemRef);
+            // Filter by equipped instance, never by model GUID. Hand slots
+            // outside the current set, armour, rings and tools are all worn.
+            auto copies = std::make_shared<std::vector<BagItemSnapshot>>(*worn);
+            (*copies)[1].itemGuid = (*copies)[2].itemGuid = 231897934933291761LL;
+            (*copies)[4].itemGuid = 244517363719738688LL;
+            (*copies)[6].itemGuid = 794941576187610883LL;
+            (*copies)[7].itemGuid = 4053533255464092146LL;
+            auto spare = (*copies)[1];
+            spare.itemRef = {55, 1};
+            spare.equipped = false;
+            spare.equipSlotIndex = -1;
+            copies->push_back(spare);
+            rw.snapshot_.bagItems = SharedBagList(copies);
+            rw.bagFilterTab_ = BagFilterTab::Gear;
+            rw.RebuildBagFilter();
+            CHECK(rw.filteredBagIndices_.size() == 1 && rw.filteredBagIndices_[0] == copies->size() - 1);
+            CHECK(rw.selectedBagRef_ == spare.itemRef);
+            rw.snapshot_.bagItems = SharedBagList(worn);
+            rw.RebuildBagFilter();
+            CHECK(rw.filteredBagIndices_.empty() && !rw.selectedBagRef_.Valid());
+            rw.bagFilterTab_ = BagFilterTab::Worn;
+            rw.snapshot_.bagItems = {};
+            rw.RebuildBagFilter();
+            CHECK(!rw.selectedBagRef_.Valid());
             for (int i = 0; i < 3; ++i) {
                 const auto& rr = rw.layout_.rateRows_[static_cast<size_t>(i)];
                 CHECK(rr.cardRc.right > rr.cardRc.left && rr.cardRc.bottom > rr.cardRc.top);
@@ -1069,6 +1127,27 @@ int main() {
         cw.snapshot_ = cs;
         cw.CommitRateMultiplier(0, 5.0f, false);
         CHECK(eng.qolGatherDropMult.load() == 5);
+        cw.layout_.rateRows_[1].trackRc = {0, 0, 1000, 8};
+        CHECK(cw.RateValFromClientX(1, 27) == 1.25f);
+        for (int k = 20; k <= 200; ++k) {
+            const float value = k / 20.0f;
+            CHECK(SnapProgressionMultiplier(value) == value);
+            CHECK(cw.FormatRateValue(1, value).size() == (k == 200 ? 5u : 4u));
+        }
+        cw.CommitRateMultiplier(1, 1.03f, false);
+        CHECK(eng.qolExpMult.load() == 1.05f);
+        CHECK(cw.FormatRateValue(1, SnapProgressionMultiplier(1.01)) == L"1.00");
+        CHECK(cw.FormatRateValue(1, SnapProgressionMultiplier(2.38)) == L"2.40");
+        HWND rateEdit = cw.hRateEdits_[2] = CreateWindowW(L"EDIT", L"2.37", WS_CHILD, 0, 0, 80, 20,
+                                                           cw.hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
+        CHECK(rateEdit);
+        SendMessageW(rateEdit, EM_SETMODIFY, TRUE, 0);
+        cw.OnCommand(MAKEWPARAM(ID_BTN_RATE_COMMIT_FIRST + 2, BN_CLICKED));
+        CHECK(eng.qolInsightMult.load() == 2.35f);
+        SetWindowTextW(rateEdit, L"4.99");
+        SendMessageW(rateEdit, EM_SETMODIFY, TRUE, 0);
+        cw.OnCommand(MAKEWPARAM(ID_BTN_RATE_CANCEL_FIRST + 2, BN_CLICKED));
+        CHECK(eng.qolInsightMult.load() == 2.35f);
         cw.HandleFinleyAction(cleanseEv);
         CHECK(eng.commandQueue.size() == 1 && eng.commandQueue.back().type == TrainerCommand::Type::CleansePestilence);
         eng.running = false;

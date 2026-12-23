@@ -2847,7 +2847,10 @@ dialog.bottom-sheet::backdrop {
   border: 1px solid rgba(207, 166, 91, 0.34);
   background: linear-gradient(135deg, rgba(207, 166, 91, 0.1) 0%, var(--m3-surf-low) 100%);
 }
+.qol-mult-row .qol-speed-head { flex-wrap: wrap; gap: 6px; }
+.qol-mult-row .mono-val { white-space: nowrap; font-size: 14px; }
 .qol-mult-right {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;

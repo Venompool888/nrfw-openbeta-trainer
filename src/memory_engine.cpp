@@ -4761,6 +4761,7 @@ struct TrainerEngine::Impl {
     uint16_t offHeroFlagsDyn = static_cast<uint16_t>(kOffHeroFlags);
     uint16_t offHeroUtilityRuneSlotsDyn = static_cast<uint16_t>(kOffHeroUtilityRuneSlots);
     uint16_t offStaminaWeightRegenDyn = static_cast<uint16_t>(kOffStaminaWeightClassRegen);
+    uint16_t offEquipLeftHandDyn = static_cast<uint16_t>(kOffEquipCurrentLeftHand);
     uint16_t offEquipRightHandDyn = static_cast<uint16_t>(kOffEquipCurrentRightHand);
     int32_t offAttrCoresDyn = 0;
     uint16_t offClassTraitsDyn = static_cast<uint16_t>(kOffClassTraits);
@@ -5564,13 +5565,11 @@ struct TrainerEngine::Impl {
             if (qolGatherDropMult.exchange(m) != m) changed = true;
         }
         if (patch.expMultiplier) {
-            float m = std::clamp(*patch.expMultiplier, kMinExpMultiplier, kMaxExpMultiplier);
-            if (m < 1.005f) m = 1.0f;
+            const float m = SnapProgressionMultiplier(*patch.expMultiplier);
             if (qolExpMult.exchange(m) != m) changed = true;
         }
         if (patch.insightMultiplier) {
-            float m = std::clamp(*patch.insightMultiplier, kMinInsightMultiplier, kMaxInsightMultiplier);
-            if (m < 1.005f) m = 1.0f;
+            const float m = SnapProgressionMultiplier(*patch.insightMultiplier);
             if (qolInsightMult.exchange(m) != m) changed = true;
         }
         return true;
@@ -5734,7 +5733,7 @@ struct TrainerEngine::Impl {
                qolWeightless.load() || publishedWeightless != 0 ||
                qolParryWindowMult.load() > 1.005f || parryAppliedMult > 1.005f ||
                qolGatherDropMult.load() > 1 || gatherLootAppliedMult > 1 ||
-               qolExpMult.load() > 1.005f || qolInsightMult.load() > 1.005f || publishedMultipliers != 0 ||
+               qolExpMult.load() > 1.0f || qolInsightMult.load() > 1.0f || publishedMultipliers != 0 ||
                bakIgnoreTraitReqs.saved || bakLosslessFishing.saved || bakRareOnlyFishing.saved ||
                publishedQolToggles != 0 || toggleRequestPublished;
     }
@@ -5840,7 +5839,7 @@ struct TrainerEngine::Impl {
                 qolKeepItemsOnDeath || qolForceTornDrops || qolLosslessFishing ||
                 qolRareOnlyFishing || qolInstagib || qolWeightless ||
                 qolNoFallDamage || qolSpeedMultEnabled || qolParryWindowMult.load() > 1.005f ||
-                qolGatherDropMult.load() > 1 || qolExpMult.load() > 1.005f || qolInsightMult.load() > 1.005f;
+                qolGatherDropMult.load() > 1 || qolExpMult.load() > 1.0f || qolInsightMult.load() > 1.0f;
             const bool automatic = mode == AccessMode::Default && activeAccessMode == mode &&
                                    CurrentAccessMode() == mode && !stopRequested.load();
             if (automatic && loading && pausedSolo && GetTickCount64() < pausedSolo->expiresMs &&
@@ -6006,6 +6005,7 @@ struct TrainerEngine::Impl {
         offHeroFlagsDyn = static_cast<uint16_t>(kOffHeroFlags);
         offHeroUtilityRuneSlotsDyn = static_cast<uint16_t>(kOffHeroUtilityRuneSlots);
         offStaminaWeightRegenDyn = static_cast<uint16_t>(kOffStaminaWeightClassRegen);
+        offEquipLeftHandDyn = static_cast<uint16_t>(kOffEquipCurrentLeftHand);
         offEquipRightHandDyn = static_cast<uint16_t>(kOffEquipCurrentRightHand);
         offAttrCoresDyn = 0;
         offClassTraitsDyn = static_cast<uint16_t>(kOffClassTraits);
@@ -6230,6 +6230,9 @@ struct TrainerEngine::Impl {
             }
         }
         if (uintptr_t eqCls = findQClass("EquipmentComponent")) {
+            if (il2cpp.GetFieldOffset(proc, eqCls, "CurrentLeftHandItemIndex", dynOff, false) && dynOff >= 0x10 && dynOff < 0x400) {
+                offEquipLeftHandDyn = static_cast<uint16_t>(dynOff - 0x10);
+            }
             if (il2cpp.GetFieldOffset(proc, eqCls, "CurrentRightHandItemIndex", dynOff, false) && dynOff >= 0x10 && dynOff < 0x400) {
                 offEquipRightHandDyn = static_cast<uint16_t>(dynOff - 0x10);
             }
@@ -8915,8 +8918,8 @@ struct TrainerEngine::Impl {
     bool PublishMultipliers(const ActiveWorldContext& world, float expMult, float insightMult) {
         const float clampedExp = std::clamp(expMult, kMinExpMultiplier, kMaxExpMultiplier);
         const float clampedIns = std::clamp(insightMult, kMinInsightMultiplier, kMaxInsightMultiplier);
-        const bool wantExp = clampedExp > 1.005f && compIds.hero > 0;
-        const bool wantIns = clampedIns > 1.005f && compIds.stats > 0;
+        const bool wantExp = clampedExp > 1.0f && compIds.hero > 0;
+        const bool wantIns = clampedIns > 1.0f && compIds.stats > 0;
         const uint32_t wanted = (wantExp ? kMultExp : 0u) | (wantIns ? kMultInsight : 0u);
         if (!wanted) {
             return ReleaseMultipliersRequest();
@@ -14025,12 +14028,16 @@ struct TrainerEngine::Impl {
             }
         }
 
-        // EquipmentComponent: Active RightHand index (0..2)
+        // EquipmentComponent: Active right and left hand indices (0..2)
         if (compIds.equipment > 0) {
             const ComponentLoc eqLoc = GetHeroComponentLoc(
                 proc, world.verEcs, compIds.equipment,
-                static_cast<int32_t>(offEquipRightHandDyn) + 4);
+                static_cast<int32_t>(std::max(offEquipRightHandDyn, offEquipLeftHandDyn)) + 4);
             if (eqLoc.Valid()) {
+                int32_t lh = -1;
+                if (proc.Read<int32_t>(eqLoc.addr + offEquipLeftHandDyn, lh) && lh >= 0 && lh <= 2) {
+                    out.activeOffhandIndex = lh;
+                }
                 int32_t rh = 0;
                 if (proc.Read<int32_t>(eqLoc.addr + offEquipRightHandDyn, rh)) {
                     out.activeHandIndex = std::clamp(rh, 0, 2);
@@ -15343,7 +15350,7 @@ struct TrainerEngine::Impl {
         next.qol.expMultiplierAvailable = true;
         next.qol.insightMultiplier = qolInsightMult.load();
         next.qol.insightMultiplierAvailable = true;
-        if (next.qol.expMultiplier > 1.005f) {
+        if (next.qol.expMultiplier > 1.0f) {
             next.combat.expMult *= next.qol.expMultiplier;
         }
         CommitSnapshot(next);
@@ -15704,7 +15711,7 @@ struct TrainerEngine::Impl {
 #else
         const bool needsBridge = canEditRealm || lockHp || lockStamina ||
                                  infiniteFocus || invincible || invisible ||
-                                 qolExpMult.load() > 1.005f || qolInsightMult.load() > 1.005f;
+                                 qolExpMult.load() > 1.0f || qolInsightMult.load() > 1.0f;
 #endif
         bool didSlowBridgeWork = false;
         if (needsBridge && !simBridgeInstalled) {

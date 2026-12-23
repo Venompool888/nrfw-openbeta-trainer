@@ -336,6 +336,25 @@ void CheckHttp(TrainerEngine& engine) {
             num.strVal = "9.0";
             assert(RemoteServer::Impl::ParseQolField("parryWindowMultiplier", num, clampedHi));
             assert(clampedHi.parryWindowMultiplier && std::fabs(*clampedHi.parryWindowMultiplier - 3.0f) < 0.001f);
+            QolPatch rates{};
+            num.strVal = "1.03";
+            assert(RemoteServer::Impl::ParseQolField("expMultiplier", num, rates));
+            assert(*rates.expMultiplier == 1.05f);
+            assert(!RemoteServer::Impl::ParseQolField("expMultiplier", num, rates));
+            num.strVal = "2.37";
+            assert(!RemoteServer::Impl::ParseQolField("gatherDropMultiplier", num, rates));
+            assert(RemoteServer::Impl::ParseQolField("insightMultiplier", num, rates));
+            assert(*rates.insightMultiplier == 2.35f);
+            LiveSnapshot precise{};
+            precise.qol.expMultiplier = *rates.expMultiplier;
+            precise.qol.insightMultiplier = *rates.insightMultiplier;
+            precise.activeOffhandIndex = 2;
+            for (bool full : {false, true}) {
+                const auto json = SerializeSnapshot(precise, full);
+                assert(json.find("\"expMultiplier\":1.05") != std::string::npos);
+                assert(json.find("\"insightMultiplier\":2.35") != std::string::npos);
+                assert(json.find("\"activeOffhandIndex\":2") != std::string::npos);
+            }
             QolPatch wlPatch{};
             JsonValue bv{};
             bv.type = JsonValue::Type::Bool;

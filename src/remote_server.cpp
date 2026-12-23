@@ -2281,6 +2281,8 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.inCombat);
     out += ",\"activeHandIndex\":";
     AppendJsonI64(out, snap.activeHandIndex);
+    out += ",\"activeOffhandIndex\":";
+    AppendJsonI64(out, snap.activeOffhandIndex);
     out += ",\"equippedCores\":";
     AppendGuidArrayJson(out, snap.equippedCores);
     out += ",\"utilityRunes\":";
@@ -3651,6 +3653,7 @@ struct RemoteServer::Impl {
                 snap.rosterPending != candidate.rosterPending || snap.gold != candidate.gold ||
                 snap.crucibleCurrency != candidate.crucibleCurrency ||
                 snap.activeHandIndex != candidate.activeHandIndex ||
+                snap.activeOffhandIndex != candidate.activeOffhandIndex ||
                 snap.equippedCores != candidate.equippedCores ||
                 snap.utilityRunes != candidate.utilityRunes ||
                 snap.classTraits != candidate.classTraits;
@@ -4138,20 +4141,14 @@ struct RemoteServer::Impl {
             double mult = 1.0;
             if (patch.expMultiplier || (value.type != JsonValue::Type::Number && value.type != JsonValue::Type::String) ||
                 !ParseDoubleToken(value.strVal, mult)) return false;
-            float clamped = static_cast<float>(std::clamp(
-                mult, static_cast<double>(kMinExpMultiplier), static_cast<double>(kMaxExpMultiplier)));
-            if (clamped < 1.005f) clamped = 1.0f;
-            patch.expMultiplier = clamped;
+            patch.expMultiplier = SnapProgressionMultiplier(mult);
             return true;
         }
         if (key == "insightMultiplier") {
             double mult = 1.0;
             if (patch.insightMultiplier || (value.type != JsonValue::Type::Number && value.type != JsonValue::Type::String) ||
                 !ParseDoubleToken(value.strVal, mult)) return false;
-            float clamped = static_cast<float>(std::clamp(
-                mult, static_cast<double>(kMinInsightMultiplier), static_cast<double>(kMaxInsightMultiplier)));
-            if (clamped < 1.005f) clamped = 1.0f;
-            patch.insightMultiplier = clamped;
+            patch.insightMultiplier = SnapProgressionMultiplier(mult);
             return true;
         }
         if (value.type != JsonValue::Type::Bool) return false;

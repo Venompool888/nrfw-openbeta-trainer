@@ -315,6 +315,65 @@ dialog::backdrop {
   }
 }
 
+/* Equipment layout shared by the desktop and companion inventories. */
+.inv-grid.worn-grid {
+  grid-template-columns: repeat(3, minmax(0, 82px));
+  justify-content: center;
+  gap: 8px;
+}
+.worn-grid > :is(:nth-child(3), :nth-child(5), :nth-child(7)) { grid-column-start: 1; }
+.worn-grid > :is(.inv-tile, .inv-slot) { border-radius: 2px; min-width: 0; }
+.worn-grid :is(.inv-slot-icon, .tile-icon) { inset: 1%; width: 98%; height: 98%; }
+.worn-empty {
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  color: #99958c;
+  font-size: .76rem;
+  background: linear-gradient(#191c21, #101214);
+  border: 1px solid #32353a;
+  border-radius: 2px;
+}
+.worn-empty img { width: 52%; opacity: .38; }
+.worn-level {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  width: 30px;
+  height: 30px;
+  color: #fff;
+  font: 600 13px/1 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.worn-level::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  z-index: -1;
+  transform: rotate(45deg);
+  background: #14191d;
+  border: 1px solid #b19f81;
+}
+input.rate-edit {
+  box-sizing: border-box;
+  width: 9ch;
+  padding: 4px;
+  color: inherit;
+  background: #141310;
+  border: 1px solid #504331;
+  border-radius: 5px;
+  text-align: center;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+}
+input.rate-edit:focus { outline: 1px solid #d8ad61; }
+input.rate-edit:disabled { opacity: .6; }
+.rate-edit::-webkit-inner-spin-button, .rate-edit::-webkit-outer-spin-button { appearance: none; }
+
 .sr-only {
   position: absolute;
   width: 1px;

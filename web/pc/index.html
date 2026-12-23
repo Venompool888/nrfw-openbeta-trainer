@@ -310,7 +310,7 @@
                     <span class="toggle-text" data-i18n="qolGatherDrop">采集掉落倍率 (1–10×)</span>
                     <div class="qol-mult-meta">
                       <span id="badgeGatherDropScope" class="badge badge-amber" data-i18n="scopeSoloOnly">仅单人</span>
-                      <strong id="valGatherDropMult" class="mono mult-readout">1×</strong>
+                      <label class="mono mult-readout"><input id="valGatherDropMult" class="rate-edit" type="number" inputmode="numeric" min="1" max="10" step="1" value="1" aria-label="采集掉落倍率" disabled> ×</label>
                     </div>
                   </div>
                   <div class="qol-mult-body">
@@ -329,11 +329,11 @@
                     <span class="toggle-text" data-i18n="qolExpMult">经验获取倍率 (1–10×)</span>
                     <div class="qol-mult-meta">
                       <span id="badgeExpScope" class="badge badge-green" data-i18n="scopePersonalCoop">个人 · 联机可用</span>
-                      <strong id="valExpMult" class="mono mult-readout">1×</strong>
+                      <label class="mono mult-readout"><input id="valExpMult" class="rate-edit" type="number" inputmode="decimal" min="1" max="10" step="0.05" value="1.00" aria-label="经验获取倍率" disabled> ×</label>
                     </div>
                   </div>
                   <div class="qol-mult-body">
-                    <input id="rangeExpMult" type="range" min="1.0" max="10.0" step="0.5" value="1.0" class="range-input flex-1" aria-label="XP gain multiplier" disabled />
+                    <input id="rangeExpMult" type="range" min="1" max="10" step="0.05" value="1" class="range-input flex-1" aria-label="XP gain multiplier" disabled />
                     <div class="mult-presets" role="group" aria-label="XP gain presets">
                       <button type="button" class="btn btn-xs mult-chip" data-qol-mult="expMultiplier" data-val="1" disabled>1×</button>
                       <button type="button" class="btn btn-xs mult-chip" data-qol-mult="expMultiplier" data-val="2" disabled>2×</button>
@@ -348,11 +348,11 @@
                     <span class="toggle-text" data-i18n="qolInsightMult">职业洞察倍率 (1–10×)</span>
                     <div class="qol-mult-meta">
                       <span id="badgeInsightScope" class="badge badge-green" data-i18n="scopePersonalCoop">个人 · 联机可用</span>
-                      <strong id="valInsightMult" class="mono mult-readout">1×</strong>
+                      <label class="mono mult-readout"><input id="valInsightMult" class="rate-edit" type="number" inputmode="decimal" min="1" max="10" step="0.05" value="1.00" aria-label="职业洞察倍率" disabled> ×</label>
                     </div>
                   </div>
                   <div class="qol-mult-body">
-                    <input id="rangeInsightMult" type="range" min="1.0" max="10.0" step="0.5" value="1.0" class="range-input flex-1" aria-label="Class insight multiplier" disabled />
+                    <input id="rangeInsightMult" type="range" min="1" max="10" step="0.05" value="1" class="range-input flex-1" aria-label="Class insight multiplier" disabled />
                     <div class="mult-presets" role="group" aria-label="Class insight presets">
                       <button type="button" class="btn btn-xs mult-chip" data-qol-mult="insightMultiplier" data-val="1" disabled>1×</button>
                       <button type="button" class="btn btn-xs mult-chip" data-qol-mult="insightMultiplier" data-val="2" disabled>2×</button>

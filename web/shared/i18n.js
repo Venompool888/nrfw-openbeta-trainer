@@ -239,13 +239,13 @@ export const BAG_FILTER_TABS = Object.freeze([
 // Mirror ItemCat enum in src/trainer_api.hpp:
 // Weapon=0, Shield=1, Helm=2, Body=3, Gloves=4, Pants=5, Ring=6,
 // Rune=7, Gem=8, Food=9, Consumable=10, Material=11, Tool=12, Recipe=13, Housing=14, Other=15
-export function matchesBagFilter(cat, filterId) {
+export function matchesBagFilter(cat, filterId, equipped = false) {
   const f = Number(filterId);
   if (f === 0) return true;
   const c = Number(cat);
   switch (f) {
     case 1: // Gear: Weapon, Shield, Armor, Ring, Tool
-      return (c >= 0 && c <= 6) || c === 12;
+      return !equipped && ((c >= 0 && c <= 6) || c === 12);
     case 2: // Food
       return c === 9;
     case 3: // Consumables: Rune, Gem, Consumable

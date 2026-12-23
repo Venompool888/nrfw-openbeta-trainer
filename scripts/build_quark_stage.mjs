@@ -631,7 +631,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
           </div>
           <div class="subtitle">
             <b>${MOONKNIGHT_VENOMPOOL_FREEWARE_BANNER}</b><br/>
-            <b>纯外部内存安全读写</b> · 免放游戏目录 · 零外部 DLL · 自动还原标记 · 完美兼容汉化优化补丁 (<b>nrfw_zh</b>)
+            <b>MoonKnight</b> · 电脑端单文件运行 · 安卓伴侣按需安装 · 请先备份存档 · 永久免费，禁止倒卖
           </div>
         </div>
       </div>
@@ -659,17 +659,17 @@ async function buildVisualGuidePng(opts, outPngPath) {
         <div class="card-head">
           <div class="step-circle">2</div>
           <div class="card-title-group">
-            <div class="card-title">基础属性与 24 职业洞察</div>
-            <div class="card-sub">页签一 · 实时状态 / F1–F7 开关 / 等级 1–60 / 全职业洞察</div>
+            <div class="card-title">核心与职业</div>
+            <div class="card-sub">页签一 · 生存开关 / 倍率调节 / 职业洞察</div>
           </div>
         </div>
         <div class="shot-frame">
           <img src="${tab0DataUrl}" alt="页签一 核心与职业" />
         </div>
         <div class="callouts">
-          <div class="callout-row"><span class="diamond">◆</span><span>20Hz 实时刷新原版手绘生命 / 体力 / 专注条，<span class="hl">F1–F7</span> 控制保护与升级费用，F7 仅限本地单人。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>角色等级 <span class="hl">1–60</span> 精准修改（支持 -1/+1/+5/设为 60），自动重算基础属性上限。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>完整覆盖公测 <span class="hl">6 阵营 24 职业</span>实景徽章，支持单项改洞察（上限 60000）与全部解锁。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>按 <span class="hl">F1–F6</span> 切换生存功能。F7 免费升级、附魔与建造仅限单人。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>在「倍率调节」拖动滑块或输入数值。经验与洞察每档 <span class="hl">0.05×</span>，单人采集按整数倍调节。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>选择职业徽章调整洞察。核心全解锁包括 39 个商店核心和 9 个 Boss 脓液核心。</span></div>
         </div>
       </div>
 
@@ -678,17 +678,17 @@ async function buildVisualGuidePng(opts, outPngPath) {
         <div class="card-head">
           <div class="step-circle">3</div>
           <div class="card-title-group">
-            <div class="card-title">物品与锻造</div>
-            <div class="card-sub">页签三 · 5 列实景图标网格 / 点击改数量 / 2,246 物品 + 1,010 词条</div>
+            <div class="card-title">物品与背包</div>
+            <div class="card-sub">页签三 · 全身装备 / 备用件 / 物品与词条</div>
           </div>
         </div>
         <div class="shot-frame">
-          <img src="${tab1DataUrl}" alt="页签三 物品与锻造" />
+          <img src="${tab1DataUrl}" alt="页签三 物品与背包" />
         </div>
         <div class="callouts">
-          <div class="callout-row"><span class="diamond">◆</span><span><span class="hl">点击可堆叠物品格子</span>即弹出浮动数量框，输入数字回车或点 <span class="hl">×10 / ×99</span> 立即生效（装备自动防误堆叠）。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>支持直接改 <span class="hl">金币 / 坩埚货币</span>、物品等级、稀有度（白/蓝/紫/金）、满耐久与 <span class="hl">4 孔潜能系统</span>（孔位 / 连结 / 潜能点数）。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>内置 <span class="hl">2,246 物品库</span>原地安全替换（已装备防跨类误换；烟斗安全白装直出）与 <span class="hl">1,010 词条库</span>搜索 + 一键全满级升华。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>打开<span class="hl">「全身」</span>，按部位选择主副手、护甲、戒指和工具。空槽保留在原位。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span><span class="hl">「装备」</span>只列出未穿戴的物品。同款备用件仍在这里，穿上后会从列表移除。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>选择可堆叠物品可改数量。修改装备前核对目标、等级和孔位，保存前先备份存档。</span></div>
         </div>
       </div>
 
@@ -697,17 +697,17 @@ async function buildVisualGuidePng(opts, outPngPath) {
         <div class="card-head">
           <div class="step-circle">4</div>
           <div class="card-title-group">
-            <div class="card-title">GitHub 检测更新 · 夸克永久链接 · F9 热重载</div>
-            <div class="card-sub">页签五 · 连通 GitHub 时自动显示更新按钮 / 夸克网盘永久免密</div>
+            <div class="card-title">升级与伴侣</div>
+            <div class="card-sub">页签五 · 检查更新 / 手机连接 / 汉化</div>
           </div>
         </div>
         <div class="shot-frame">
           <img src="${tab2DataUrl}" alt="页签五 升级与伴侣" />
         </div>
         <div class="callouts">
-          <div class="callout-row"><span class="diamond">◆</span><span>启动自动直连 <span class="hl-teal">GitHub Releases</span> 检测版本，仅连通时显示更新按钮，点击直达最新 Release。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>始终保留修改器与汉化包 <span class="hl">国内夸克网盘（永久免提取码）</span> 链接，任何网络皆可下载。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>支持本地汉化版本自动识别与一键 <span class="hl-teal">F9 零重启热重载汉化</span>，无需切出游戏。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>在 GitHub 或夸克下载同版本的电脑端和安卓伴侣。仅用电脑时只需 EXE。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>手机与电脑连入同一可信局域网。在电脑顶栏打开「网页」，按提示连接。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>使用配套汉化包时可在本页检测本地版本，按 <span class="hl-teal">F9</span> 热重载汉化。</span></div>
         </div>
       </div>
     </div>
@@ -737,7 +737,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
               <div class="mini-badge">②</div>
               <div class="mini-step-title">启动并连接</div>
             </div>
-            <div class="mini-step-desc">进游戏后双击运行，顶栏亮绿显示 <span class="hl-teal">已连接 · PID · V+P</span>（连不上请右键管理员运行）。</div>
+            <div class="mini-step-desc">进入游戏世界后运行电脑端，等顶栏显示已连接并读出角色状态。</div>
           </div>
 
           <div class="mini-step">
@@ -745,7 +745,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
               <div class="mini-badge">③</div>
               <div class="mini-step-title">实时改属性</div>
             </div>
-            <div class="mini-step-desc">按 <span class="hl">F1–F6</span> 开保护，或在物品栏点击改数量、刷装备、搜词条（重开背包即刷新图标）。</div>
+            <div class="mini-step-desc">在「世界与导航」查看圣地岛或黑沟渠地图，追踪芬利和附近捷径。</div>
           </div>
 
           <div class="mini-step">
@@ -753,7 +753,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
               <div class="mini-badge">④</div>
               <div class="mini-step-title">安全退出</div>
             </div>
-            <div class="mini-step-desc">关闭开关或退出修改器<span class="hl">自动还原原始标记</span>；大幅修改装备/等级前建议备份存档。</div>
+            <div class="mini-step-desc">退出前关闭临时开关。物品、等级和世界变化可写入存档，请提前备份。</div>
           </div>
         </div>
       </div>
@@ -847,14 +847,22 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256, apkInfo) {
 ■ ★ 版权与防倒卖严正声明：${MOONKNIGHT_VENOMPOOL_FREEWARE_BANNER}
 ■ 当前最新版本：v${version}
 ■ 适用客户端：Steam《恶意不息》职业公测版（Open Beta · Unity 6 / IL2CPP）
-■ 工具特点：真正单文件 .exe · 免放游戏目录 · 零外部运行库 · 纯外部不注入 · 退出自动还原
+■ 下载同版本 EXE 与 APK。只用电脑时无需安装安卓伴侣。修改存档前请先备份。
 ■ 永久链接说明：本夸克分享链接【永久有效、免提取码】！
-  每次更新都会自动清理旧版、只保留最新版本，收藏这一个链接即可，永远不用再找新链接：
+  本目录仅保留最新版，建议收藏原分享链接。
   -> 修改器与安卓伴侣永久夸克链接：${LINKS.trainerQuark}
   -> 海外 GitHub 下载：            ${LINKS.trainerGithub}
+  -> QQ 文件闪传备用入口：https://qfile.qq.com/q/HEeMhTzJOW
+
+【本版更新】
+  - 「物品与背包」新增「全身」。当前主副手、护甲、戒指和六个工具槽按穿戴位置显示。已装备的物品从「装备」页隐藏，同款备用件仍可选。
+  - 在「核心与职业」打开「倍率调节」。经验、职业洞察支持 1.00× 至 10.00×，每档 0.05×。采集掉落为 1 至 10 的整数倍，默认限单人王国。调回 1× 可恢复原倍率。
+  - 「世界与导航」支持黑沟渠地图。圣地岛使用 Open Beta 底图，隐藏尚未开放区域的完整地形，保留原有标记坐标。
+  - 修正塞利姆核心全解锁范围，涵盖 39 个商店核心和 9 个 Boss 脓液核心，保留已装备核心。新增单人消除灾地，可清除灾地状态和词缀，已生成的怪物可能仍在。
+  - 同步更新电脑端、网页和安卓伴侣，增加 QQ 文件闪传备用下载入口。
 
 ====================================================================
-【10 秒上手：3 步直接使用（绝对不会装错）】
+【首次使用】
 ====================================================================
 1. 直接下载本目录下的程序：【${exeName}】（电脑端修改器）
    * 放在桌面或电脑任意文件夹即可——【不需要】放到游戏安装目录！
@@ -863,7 +871,7 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256, apkInfo) {
 
 2. 启动 Steam《恶意不息》Open Beta 并进入游戏世界，然后双击运行【${exeName}】。
    * 顶部状态栏亮绿显示「已连接 · PID · V+P」并跳出实时血量/体力/专注数值，即表示连接成功！
-   * 如果一直提示「未检测到游戏」或连接失败，请右键修改器选择「以管理员身份运行」。
+   * 若连接失败，先核对游戏版本、角色是否进入世界及程序权限。
 
 3. 按当前王国可用状态选择功能：
    * 全局热键（完美避让汉化补丁的 F8 / F9）：
@@ -872,12 +880,12 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256, apkInfo) {
      - F6：无限耐久（持续保持装备/工具满耐久，维持耐久缩放词条最高加成）
      - F7：免费装备升级、附魔与达诺斯建造（仅限 Build 27544212 / 36880 本地单人王国，打开商人菜单前开启）
    * 【核心与职业】：改角色等级 (1–60)、改塞利姆核心货币 (0–99,999)、改全部 24 个职业洞察（上限 60000）与解锁全职业。
-   * 【芬利与世界】：查看芬利位置与圣地岛地图，统一路由至最近已解锁黄低语点。补货、调整时间和天气仅限本地单人王国。
-   * 【物品与锻造】：游戏同款 5 列实景图标物品栏，【点击可堆叠格子直接弹框改数量】；
+   * 【世界与导航】查看圣地岛与黑沟渠地图、芬利位置和附近捷径。世界操作会影响王国，请先备份。
+   * 【物品与背包】去「全身」选穿戴中的物品，去「装备」选备用件。点可堆叠物品可修改数量。
      支持配装预设（Loadouts）与一键神装锻造、改金/银/铜币与幽光之种、刷取 2,246 件物品（单人模式满格时掉到脚下）、编辑 4 孔潜能系统与 1,010 条词条，以及抄写台 943 项配方一键静默全解锁（SimBridge v9）。
    * 【装备工坊（Gear Forge Studio）】：全新内嵌 WebView2 工坊页签（亦可通过局域网网页 /forge/ 访问），提供角色纸娃娃装备栏、全量装备图鉴筛选、游戏同款质感实时检视卡、8 槽符文/4 槽宝石/93 组白装宝石融合/词条互斥校验规则引擎，纯双帧直写即时刷新。
-   * 【捷径与雷达】：实时扫描周边 182 处全图固定捷径（235 个 InstanceGuid），支持多维筛选、独立开启和关闭、修复卡住的捷径，并与大地图共享最近已解锁快速传送低语点指引。操作可能写入王国存档，请先备份。
-   * 【升级与伴侣】：更新器 v2（完整 SemVer 2.0 预发布比较 + 客户端/服务端严格版本校验），直连 GitHub 检测新版，永久保留夸克更新地址，内置 QoL 便利开关（无视特质需求、无损/稀有钓鱼、弹反窗口倍率）与一键「F9 热重载汉化」。
+   * 【捷径与雷达】位于「世界与导航」内，可筛选并查看附近机关。
+   * 【升级与伴侣】检查电脑端与汉化包更新。安卓端与网页伴侣请按下方步骤连接。
 
 ====================================================================
 【手机 App 与网页版实时遥控连接教程（推荐同一 Wi-Fi / 同一局域网）】
@@ -892,10 +900,10 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256, apkInfo) {
    - VPN 组网（Tailscale/ZeroTier/WireGuard）：电脑端下拉框切换到 [VPN] 网卡后扫码（内含主备多 IP 自动探测），或手动填 VPN IP + 动态端口 + PIN。
 
 ====================================================================
-【想看图解教程 / 杀软放行 / 常见问题？】
+【图解、详细使用说明与常见问题】
 ====================================================================
 点进本目录的文件夹：【01_使用图文指南与说明书】（网盘内无需下载，直接点开就能看）：
-  - 01_一图看懂使用_高清功能图解.png   （2.5K 高清一图看懂全部功能与操作步骤）
+  - 01_一图看懂使用_高清功能图解.png   （常用页签、快捷键与上手步骤）
   - 02_详细使用说明与常见问题FAQ.txt    （热键、手机连接教程、文件校验与排查指南）
   - 03_更新日志_v${version}.txt               （v${version} 完整更新日志与 SHA-256 校验）
 
@@ -922,6 +930,9 @@ function buildFaqTxt(version) {
 ====================================================================
 ★ ${MOONKNIGHT_VENOMPOOL_FREEWARE_BANNER}
 ★ © 2026 ${MOONKNIGHT_VENOMPOOL_AUTHOR}. All Rights Reserved (非商业署名许可：允许免费传播与非商用二开，须保留署名；严禁盈利倒卖或去署名).
+★ 永久免费，禁止倒卖。请通过以下渠道获取同版本的电脑端和安卓伴侣。
+  ${LINKS.trainerQuark}
+  ${LINKS.trainerGithub}
 
 【一、单文件用法与运行机制】
 1. 真正单文件独立运行：
@@ -951,7 +962,7 @@ function buildFaqTxt(version) {
   F7  -  免费装备升级、附魔与达诺斯建造（仅限 Open Beta Build 27544212 / 36880 本地单人王国；打开商人菜单前开启，保留装备等级上限、项目条件及施工时间，关闭后重开菜单恢复原费用）
   * 特意避让 F8 / F9，完全不与汉化补丁 (nrfw_zh) 的 F8 切换译文 / F9 热重载冲突。
 
-【三、六个页签的使用方法】
+【三、五个页签的使用方法】
 1. 页签一【核心与职业】
    - 实时状态：20Hz 显示原版手绘 HP / 体力 / 专注条与精确数值；支持窗口「置顶」与 QoL 便利开关套件（无视特质需求、无损钓鱼、仅钓稀有、弹反窗口倍率，仅限本地单人王国）。
    - 角色等级 (1–60) 与塞利姆核心 (0–99,999)：
@@ -960,16 +971,25 @@ function buildFaqTxt(version) {
    - 职业洞察（全部 24 个 Open Beta 职业，上限 60000）：
      在 6×4 徽章网格中选择职业，支持单项修改、「全部职业 +10000 洞察」与「解锁全部职业发现」。
      * 提示：若修改洞察时游戏里正好开着职业面板，关闭重开或切一下职业标签即可看到最新数值。
+   - 在「核心与职业」打开「倍率调节」。经验、职业洞察支持 1.00× 至 10.00×，每档 0.05×。采集掉落为 1 至 10 的整数倍，默认限单人王国。调回 1× 可恢复原倍率。
+   - 输入小数后按回车或点到别处确认。例如 2.37× 会取最近一档 2.35×。
 
-2. 页签二【芬利与世界】
+2. 页签二【世界与导航】
    - 在圣地岛地图上查看芬利和低语点，统一路由至最近已解锁黄低语点（大地图与小地图雷达结果一致）。图鉴会列出候选位置，实际位置以当前王国读取结果为准。
    - 补货、调整时间和天气需要本地单人王国，按钮变灰时请先确认王国和角色状态。
+   - 「世界与导航」支持黑沟渠地图。圣地岛使用 Open Beta 底图，隐藏尚未开放区域的完整地形，保留原有标记坐标。
+   - 灾地消除仅处理状态和词缀，区域里的怪物可能保留。
+   - 实时捷径雷达：仅在切入捷径视图且窗口未最小化时以 ~5Hz 扫描周围踢落梯子/绳索、吊桥、单向捷径门、闸门/桥梁/升降梯拉杆、活板门、钥匙门与转动舵轮；内置全图 182 处物理捷径（235 个运行时 InstanceGuid）与 56 个区域坐标框。
+   - 多维筛选与搜索：支持「仅核心捷径」「仅未开启」「类型」「半径 (5m / 20m / 50m / 100m / 全图)」以及 Ctrl+F 关键词筛选。
+   - 选择目标后点击「开启捷径」或「关闭/还原」。双击、Enter 和「开启最近未开捷径」只用于开启。舵轮可以单独转动或复位。
+   - 旧存档中的捷径若被反向关闭，进入对应区域，保留「包含已开启」，选中拉杆后点击「开启捷径」或「修复捷径」。等机关停止移动后刷新。没有可逆机关的剧情捷径无法关闭。
 
-3. 页签三【物品与锻造】
+3. 页签三【物品与背包】
    - 选中装备后可保存配装预设（Loadouts）。「锻造选中」支持一键神装锻造与修改所选装备，「生成新件」按模板生成基础物品。切换角色或替换物品后请重新选择目标（内置 ItemRef 与会话身份校验，防止过时误改）。
-   - 左侧【游戏同款 5 列可视化物品栏】：
+   - 左侧物品栏
      * 顶部可直接修改「金币」和「坩埚货币（幽光之种）」，或在搜索框输入物品名/词条名筛选背包。
-     * 手绘分类图标栏支持切换「全部 / 装备 / 食物 / 消耗 / 材料 / 杂物」，当前分类带金色光环。
+     * 「物品与背包」新增「全身」。当前主副手、护甲、戒指和六个工具槽按穿戴位置显示。已装备的物品从「装备」页隐藏，同款备用件仍可选。
+     * 其他分类保留食物、消耗、材料和杂物。换装后按当前穿戴状态刷新。
      * 【点击格子秒改数量】：点击任意可堆叠物品（材料、食物、消耗品等），格子旁会自动弹出浮动输入框，直接输入数量按回车（或点 ×10 / ×99）即可即时生效。
      * 【不可堆叠安全保护】：武器、防具、工具、戒指等不可堆叠物品会自动拦截堆叠修改，防止背包数据错乱。
    - 右上【选中物品详情】：一键调整等级 (1–40)、稀有度 (白/蓝/紫/金)、数量、一键满耐久，并支持完整潜能编辑（白装 1–4 孔 / 蓝紫装 0–3 孔且常规词条+孔位≤4、白装非副手融合连结 0–2、潜能点数 0–999；独特非戒指仍支持最多 3 个额外孔）。
@@ -984,13 +1004,7 @@ function buildFaqTxt(version) {
    - 左侧支持「改造现有装备」（角色纸娃娃装备栏 + 背包装备网格）与「全新锻造定制」（全量 761+ 装备图鉴与分类/稀有度筛选）；中间为游戏原版质感实时检视卡；右侧为智能配置器。
    - 基于 Build 27544212 / Quantum 数据逆向构建规则引擎：支持 8 槽符文兼容校验、4 槽宝石与族系/互斥校验、白装宝石融合（93 组协同配方）、词条/特质组互斥与升华编辑，纯双帧直写即时刷新。
 
-5. 页签五【捷径与雷达】
-   - 实时捷径雷达：仅在切入本页签且窗口未最小化时以 ~5Hz 扫描周围踢落梯子/绳索、吊桥、单向捷径门、闸门/桥梁/升降梯拉杆、活板门、钥匙门与转动舵轮；内置全图 182 处物理捷径（235 个运行时 InstanceGuid）与 56 个区域坐标框。
-   - 多维筛选与搜索：支持「仅核心捷径」「仅未开启」「类型」「半径 (20m / 50m / 100m / 全图)」以及 Ctrl+F 关键词筛选。
-   - 选择目标后点击「开启捷径」或「关闭/还原」。双击、Enter 和「开启最近未开捷径」只用于开启。舵轮可以单独转动或复位。
-   - 旧存档中的捷径若被反向关闭，进入对应区域，保留「包含已开启」，选中拉杆后点击「开启捷径」或「修复捷径」。等机关停止移动后刷新。没有可逆机关的剧情捷径无法关闭。
-
-6. 页签六【升级与伴侣】
+5. 页签五【升级与伴侣】
    - 更新器 v2（GitHub 直连检测）：支持完整 SemVer 2.0 预发布版本比较与客户端/服务端严格版本一致性校验；仅当 GitHub 可连通时显示「更新 (GitHub)」按钮，点击直接在默认浏览器打开最新 Release 页面。
    - 永久夸克更新地址：界面始终展示并支持一键打开修改器与汉化包的永久夸克网盘分享链接（免提取码，每次更新覆盖为最新版）。
    - 汉化包检测与 F9 热重载：
@@ -1013,7 +1027,13 @@ Q3：游戏小更新后还能用吗？
 A：本版面向 Build 27544212（36880）。游戏更新后部分功能可能不可用，请在「升级与伴侣」页查看适配说明。
 
 Q4：会破坏存档或影响联机吗？
-A：建议使用本地单人王国。共享王国支持仍在实验阶段，本机显示的效果可能在同步后回滚。F7、便利开关、世界操作和捷径操作仅限本地单人。大幅修改角色等级、职业洞察、物品替换或词条前，建议先备份个人存档文件夹以防误操作。
+A：请先备份存档。等级、物品和世界操作可能写入存档。优先在本地单人王国使用，联机时个人效果可能回滚。可用范围以界面提示为准。
+
+Q：穿上的装备怎么找不到了？
+A：打开「全身」查看当前装备，备用武器组可在游戏内切换后查看。「装备」只显示未穿戴的物品。
+
+Q：为什么采集不能设置 1.25×？
+A：采集按整件计算，只提供整数倍。经验与职业洞察支持每档 0.05×。
 
 Q5：手机 App 和网页版怎么连接？（推荐同一 Wi-Fi / 同一局域网）
 A：1) 电脑与手机连接到【同一个 Wi-Fi / 同一局域网】（电脑插网线 + 手机连同路由器 Wi-Fi 属于同一局域网；请确保路由器未开启 AP 隔离 / 访客网络）。
@@ -1045,6 +1065,18 @@ function buildChangelogTxt(version, exeSize, exeSha256, apkInfo) {
 - 汉化包 · 海外 GitHub Release：        ${LINKS.zhGithub}
 
 --------------------------------------------------------------------
+■ v0.4.3 更新内容
+- 「物品与背包」新增「全身」。当前主副手、护甲、戒指和六个工具槽按穿戴位置显示。已装备的物品从「装备」页隐藏，同款备用件仍可选。
+- 在「核心与职业」打开「倍率调节」。经验、职业洞察支持 1.00× 至 10.00×，每档 0.05×。采集掉落为 1 至 10 的整数倍，默认限单人王国。调回 1× 可恢复原倍率。
+- 「世界与导航」支持黑沟渠地图。圣地岛使用 Open Beta 底图，隐藏尚未开放区域的完整地形，保留原有标记坐标。
+- 修正塞利姆核心全解锁范围，涵盖 39 个商店核心和 9 个 Boss 脓液核心，保留已装备核心。新增单人消除灾地，可清除灾地状态和词缀，已生成的怪物可能仍在。
+- 同步更新电脑端、网页和安卓伴侣，增加 QQ 文件闪传备用下载入口。
+
+■ v0.4.2 更新内容
+- 「世界与导航」整合芬利追踪、地图与雷达。雷达新增 5 米范围，室内也可查看方向提示。
+- 装备工坊支持调整独特装备孔位，预览宝石组合效果。仅第一对宝石自动融合，提交前请核对预览。
+- 修复单人读图及会话切换时的开关状态问题。联机时 F1–F6 仅作用于本人，可能回滚或不同步。F7 和扩展功能限本地单人使用。
+
 ■ v0.4.0 更新内容（装备定制工坊 · 三端 UI 重构 · 配装预设与 QoL · v0.3.9 核心 Bug 全面修复）
 --------------------------------------------------------------------
 1. 【重点修复 v0.3.9 反馈的多项高发 Bug】

@@ -1,4 +1,4 @@
-# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.3.9`)
+# NRFW Open Beta External Trainer / 恶意不息 Open Beta 外部修改器 (`v0.4.3`)
 
 > **⚠️ 版权与防倒卖严正声明 / COPYRIGHT & ANTI-RESALE NOTICE**
 >
@@ -16,33 +16,37 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ## Quick Overview (English)
 
-- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, 235 shortcut `InstanceGuid` entries (182 fixed world shortcuts across 56 zone bounds), device-aware LAN Web UIs, multi-res **Cerim Whisper** icon, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer_v0.3.9.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge, zero DLL injection, zero remote threads, and zero game-folder modifications).
+- **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, 235 shortcut `InstanceGuid` entries (182 fixed world shortcuts across 56 zone bounds), device-aware LAN Web UIs, multi-res **Cerim Whisper** icon, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer_v0.4.3.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge, zero DLL injection, zero remote threads, and zero game-folder modifications).
 - **Updated for Open Beta Build `27544212` (`36880`) (`v0.3.9`)**: Re-aligned all shifted `Quantum._globals_` / `WeatherSystemState` offsets (`WeatherState`, `PersistentClock`, `PlagueState`, `ItemsPendingStatsUpdate`, `RealmDifficultyLevel`, fishing/trait flags) and relocated all F7 free-upgrade sites (splitting Danos into two single-qword atomic patches, 9 sites total with widened 32-bit recovery journal), plus the new 5-tab UI, 6×4 class badge grid, Finley dashboard, Isola Sacra world map, experimental co-op local hero controls, exit recovery hardening (#11), and shortcut radar fixes (#14).
 - **Attach Reliability, UAC Handoff & Built-In Diagnostics (`v0.3.8+`)**: Automatically acquires `SeDebugPrivilege` when elevated, scans all candidate PIDs (skipping exited zombies), detects stripped handles / Win32 access errors directly in the status pill, cleanly hands off from an existing non-admin window when relaunched as Administrator (fixing the single-instance UAC bounce-back trap), and provides 1-click **Restart as Admin** and **Copy Diagnostics** buttons on the Updates tab.
-- **Real-Time LAN / VPN Web & Android Companion App (`v0.3.7+`)**: Remote control is **strictly OFF by default** on every launch. Enable it manually from the top-bar **`LAN`** button to spin up a zero-dependency WinSock2 HTTP/SSE server on an **OS-assigned dynamic port** with **mDNS (`_nrfw-trainer._tcp.local.`)** auto-discovery, optional 4-digit pairing PIN, **LAN/VPN adapter selector + multi-IP QR pairing**, and built-in **Windows Firewall UAC allow/remove** buttons. Includes both a **PC Web UI (`/pc/`)** matching the desktop trainer and a **Material Design 3 Mobile Web UI (`/mobile/`)**, plus the native Kotlin **`NRFW_OpenBeta_Companion_v0.3.9.apk`** (Cerim Whisper Adaptive Icon, bundled icons, punch-hole cutout safe areas).
+- **Real-Time LAN / VPN Web & Android Companion App (`v0.3.7+`)**: Remote control is **strictly OFF by default** on every launch. Enable it manually from the top-bar **`LAN`** button to spin up a zero-dependency WinSock2 HTTP/SSE server on an **OS-assigned dynamic port** with **mDNS (`_nrfw-trainer._tcp.local.`)** auto-discovery, optional 4-digit pairing PIN, **LAN/VPN adapter selector + multi-IP QR pairing**, and built-in **Windows Firewall UAC allow/remove** buttons. Includes both a **PC Web UI (`/pc/`)** matching the desktop trainer and a **Material Design 3 Mobile Web UI (`/mobile/`)**, plus the native Kotlin **`NRFW_OpenBeta_Companion_v0.4.3.apk`** (Cerim Whisper Adaptive Icon, bundled icons, punch-hole cutout safe areas).
 - **Single-Instance Guard**: Prevents running two trainer processes simultaneously (cross-UAC aware via named kernel mutex + UIPI-safe window activation, with automatic non-admin -> Admin elevation takeover) to avoid memory bridge, flag-restore, and hotkey conflicts.
 - **Bilingual Auto-Detect & Live Switch (`中文 / EN`)**: Automatically opens in Chinese on Chinese Windows and **English** on non-Chinese Windows, with a 1-click **`EN` / `中文`** toggle button in the top bar (preference persisted to `%LOCALAPPDATA%\NRFWOpenBetaTrainer\updater_config.json`).
 - **Tab 1 — Core**:
+  - XP and Insight rates run from 1.00× to 10.00× in 0.05× steps. Gathering uses whole-number multipliers in solo play.
   - Real-time 20Hz painterly **HP / Stamina / Focus** bars.
   - Global hotkeys (**F1–F6**, avoiding F8/F9): **Lock HP**, **Lock Stamina**, **Infinite Focus**, **Invincible / Prevent Death**, **Invisibility**, **Infinite Durability**. After a crash or forced exit, each simulation frame releases the flags set by this trainer on its next update. If paused, cleanup runs when simulation resumes. Refills stop immediately. Previously restored HP, stamina, focus and durability remain available for normal use. **Infinite Durability (F6)** continuously keeps equipped gear, tools, torches, fishing rods, and damaged bag items at max durability so all active `*ScalesWithDurability` affixes stay at maximum bonus (items already broken at `0` durability before enabling F6 may need to be unequipped and re-equipped to refresh modifiers).
   - **[F7 · Free gear upgrades, enchants and Danos projects](docs/free-upgrades.md)** on Open Beta `27544212` (`36880`), in a local solo realm. Switch it on before opening the vendor menu. No coins or materials are required for those services. Gem insertion still uses the selected gem. Progression gates, construction time and shop prices stay in effect.
   - **Level Editor (1–60)** + **Cerim Core Currency Editor (0–99,999)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
-- **Tab 2 — World**
+- **Tab 2 — World & Nav**
   - View Finley locations and Whisper points on the Isola Sacra map. Vendor restocking, clock and weather controls require a local solo realm.
-- **Tab 3 — Items**
+- **Tab 3 — Items & Bag**
+  - Worn shows the active equipment slots. Gear lists unequipped items, including spare copies of a worn item.
   - Select gear to save a preset or forge the selected item. Grant creates the base item with the preset level and rarity. Re-select the target after switching characters or replacing an item.
   - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
   - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and drops overflow at your feet in local solo play only), or transform an existing slot in place + **1,010-Affix Search & Editor** (`834` Chinese-localized; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
   - **Open Beta Potential System Editor**: Dedicated controls for **Gem Sockets** (`1–4` White / `0–3` Enchanted / `+0–3` Unique Extra), **Fusion Links** (`0–2`, White non-offhand Potential gear requiring `sockets >= links * 2`), and **Stored Potential** (`0–999`), with capability-aware guardrails (Pipes forced White-only for Build `27503322` safety; Rings/Quivers capped at Magic).
   - **1-Click Scribe Table Recipe Unlock (`943` Craftable Recipes)**: Live learned-recipe progress counter + idempotent, toast-free batch unlock via `RuntimeCharacterDataAPI::MarkItemKnown` inside the W^X SimBridge (v9, 64 items/tick, immediately updates the Scribe Table UI via `KnownItemsViewAPI`).
   - **Keyboard Shortcuts**: `Ctrl+F` focuses the catalog/affix search box (`Shift+Ctrl+F` focuses bag search), `Esc` clears search text or closes the quantity popover, and `Up`/`Down` navigate search results directly from the search box.
-- **Tab 4 — Radar**
-  - Real-time proximity scanner (active only while viewing the Radar tab; paused automatically when away or minimized) detecting nearby **kick-down ladders/ropes, drawbridges, one-way shortcut doors, gate/bridge/elevator levers, trapdoors, key doors, and turnable push-cog cranks** with live Hero `(X, Y, Z)` + zone name, exact distance, 8-way compass direction, height delta (`ΔY`), and live **Closed / Open / Reusable / Locked** state badges.
+- **Shortcuts and Radar (Tab 2)**
+  - Real-time proximity scanner (active only while viewing the Radar view; paused automatically when away or minimized) detecting nearby **kick-down ladders/ropes, drawbridges, one-way shortcut doors, gate/bridge/elevator levers, trapdoors, key doors, and turnable push-cog cranks** with live Hero `(X, Y, Z)` + zone name, exact distance, 8-way compass direction, height delta (`ΔY`), and live **Closed / Open / Reusable / Locked** state badges.
   - Built-in bilingual catalog covering **182 physical Open Beta shortcuts** (`235` runtime `InstanceGuid`s across all zones & multi-state puzzle swaps) with Core-Only, Closed-Only, Type, Radius (`20m / 50m / 100m / All Loaded`), and `Ctrl+F` keyword filters.
   - Opening, closing, repairing and resetting mechanisms require a local solo realm. Radar remains available in co-op.
   - **Open** leaves an open shortcut alone. Double-click, `Enter` and **Open Nearest Closed** also open only. **Close** restores supported mechanisms. Cranks have separate **Turn** and **Reset** actions.
   - **Recover a stuck gate** by loading the affected area, showing all states, selecting the gate and choosing **Open** or **Repair**. The radar checks the linked platform even after reloading the realm. Select the gate again after changing realms or characters. Wait for moving parts to stop before retrying. Four pre-opened puzzle variants have no reversible actuator, so Close is unavailable.
   - Desktop, web and Android use the same controls. The host rechecks the live target and linked states in the verified frame before calling `TriggerEntity` or `UntriggerEntity` through SimBridge v9. Back up the realm before changing persistent shortcuts.
+- **Tab 4 — Forge**
+  - Preview equipment, sockets and affixes before applying changes.
 - **Tab 5 — Updates**:
   - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
   - Always displays & provides 1-click access to the permanent **Quark Drive** links (`https://pan.quark.cn/s/f2975fac53da` & `https://pan.quark.cn/s/41f4b68413eb`) plus **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
@@ -55,8 +59,8 @@ The filenames below match this source revision. Check the download page for the 
 
 | Package | International (GitHub Releases) | China Mainland (Quark Drive · No Passcode) |
 | --- | --- | --- |
-| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.3.9.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
-| **Android Companion App (`NRFW_OpenBeta_Companion_v0.3.9.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
+| **Open Beta Trainer (`NRFW_OpenBeta_Trainer_v0.4.3.exe`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
+| **Android Companion App (`NRFW_OpenBeta_Companion_v0.4.3.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) |
 | **Companion Chinese Patch (`nrfw_zh`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/41f4b68413eb) |
 
 ---
@@ -68,11 +72,11 @@ The filenames below match this source revision. Check the download page for the 
 
 ### English Steps
 1. **Enable Remote Control on PC (OFF by default on every launch)**:
-   - Open `NRFW_OpenBeta_Trainer_v0.3.9.exe` and click **`LAN`** in the top bar (or Tab 5 → `LAN Companion`).
+   - Open `NRFW_OpenBeta_Trainer_v0.4.3.exe` and click **`LAN`** in the top bar (or Tab 5 → `LAN Companion`).
    - **First-time Firewall Setup**: Click **`Allow Firewall (UAC)`** to add program-based inbound rules for TCP and mDNS (`UDP 5353`) across Private/Domain/Public profiles (works with dynamic ports & VPN adapters; click **`Remove Rule`** anytime to undo).
    - Click **`Start`** — port `0` automatically picks a free dynamic port; optionally set/clear the 4-digit pairing PIN.
 2. **Connect from Your Phone or Another PC (Choose Any)**:
-   - **Android Companion App (Recommended — Auto Discovery)**: Install `NRFW_OpenBeta_Companion_v0.3.9.apk` (bundled icons, Material 3 × Dark Painterly UI, Cerim Whisper Adaptive Icon). Open it on the **same Wi-Fi / LAN** → it automatically discovers your PC via **mDNS (`_nrfw-trainer._tcp.local.`)** → tap **Connect**.
+   - **Android Companion App (Recommended — Auto Discovery)**: Install `NRFW_OpenBeta_Companion_v0.4.3.apk` (bundled icons, Material 3 × Dark Painterly UI, Cerim Whisper Adaptive Icon). Open it on the **same Wi-Fi / LAN** → it automatically discovers your PC via **mDNS (`_nrfw-trainer._tcp.local.`)** → tap **Connect**.
    - **QR Code / Zero-Install Web**: Scan the QR code from the PC panel using the Android App (**Scan QR**) or your phone camera/browser. The server automatically detects mobile vs desktop and opens `/mobile/` (Material 3 touch UI) or `/pc/` (desktop UI).
    - **VPN Mesh (Tailscale / ZeroTier / WireGuard)**: Select the `[VPN]` adapter in the PC LAN panel dropdown and scan the QR code (encodes primary + alternate IPs `&ips=...` for automatic fastest-IP failover), or enter `VPN IP + Dynamic Port + PIN` manually.
 3. **Troubleshooting**:
@@ -82,11 +86,11 @@ The filenames below match this source revision. Check the download page for the 
 
 ### 中文步骤
 1. **电脑端开启远程服务（默认严格关闭，每次重启需手动开启）**：
-   - 运行 `NRFW_OpenBeta_Trainer_v0.3.9.exe`，点击顶栏 **`网页`** 按钮（或在「升级与伴侣」页签点击 **`手机/网页伴侣`**）。
+   - 运行 `NRFW_OpenBeta_Trainer_v0.4.3.exe`，点击顶栏 **`网页`** 按钮（或在「升级与伴侣」页签点击 **`手机/网页伴侣`**）。
    - **首次放行防火墙**：点击 **`申请放行防火墙 (UAC)`**，一键为当前 `.exe` 添加 **TCP 入站**与 **mDNS（UDP 5353）入站**规则（覆盖 `Private / Domain / Public` 配置文件，动态端口与 VPN 网卡均有效；随时可点 **`移除放行规则`** 撤销）。
    - 点击 **`启动服务`**：端口留 `0` 由系统自动分配空闲动态端口，可按需设置或清空 4 位配对 PIN 码。
 2. **手机 / 其他设备连接（三种方式任选其一）**：
-   - **方式 A — 安卓伴侣 App 自动发现（推荐）**：安装 `NRFW_OpenBeta_Companion_v0.3.9.apk`（内置完整 2,234 物品实景图标、低语 Adaptive Icon、挖孔/状态栏安全区适配）。保持与电脑**同一 Wi-Fi / 同一局域网**打开 App → 通过 **mDNS（`_nrfw-trainer._tcp.local.`）** 自动发现电脑 → 点击 **连接**。
+   - **方式 A — 安卓伴侣 App 自动发现（推荐）**：安装 `NRFW_OpenBeta_Companion_v0.4.3.apk`（内置完整 2,234 物品实景图标、低语 Adaptive Icon、挖孔/状态栏安全区适配）。保持与电脑**同一 Wi-Fi / 同一局域网**打开 App → 通过 **mDNS（`_nrfw-trainer._tcp.local.`）** 自动发现电脑 → 点击 **连接**。
    - **方式 B — 二维码扫码 / 免安装网页版**：用安卓 App 的 **扫码配对** 或手机相机/浏览器扫描电脑端二维码。网页版自动识别设备类型并跳转至 **Material 3 手机版 (`/mobile/`)** 或 **桌面版 (`/pc/`)**。
    - **方式 C — VPN 组网（Tailscale / ZeroTier / WireGuard）**：在电脑面板的网卡下拉框切换到 **`[VPN]`** 地址后重新扫码（二维码内含主备多 IP，手机自动探测最快可达线路），或手动填写 `VPN IP + 动态端口 + PIN`。
 3. **常见问题排查**：
@@ -99,7 +103,7 @@ The filenames below match this source revision. Check the download page for the 
 
 ### 核心特点
 
-- **真正单文件 `.exe` · 开箱即用**：所有图标资源、182 处全地图固定捷径双语索引（235 个运行时 `InstanceGuid`）、双端局域网网页、官方「低语」多分辨率图标与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.3.9.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
+- **真正单文件 `.exe` · 开箱即用**：所有图标资源、182 处全地图固定捷径双语索引（235 个运行时 `InstanceGuid`）、双端局域网网页、官方「低语」多分辨率图标与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.4.3.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
 - **适配最新 Open Beta Build `27544212` (`36880`) (`v0.3.9`)**：全面校准位移的 `Quantum._globals_` / `WeatherSystemState` 偏移，重定位并拆分加固 `F7` 免费升级/附魔/达诺斯 9 处单字原子点位（32 位恢复日志）；同步带来 5 页签视觉改版、6×4 职业徽章网格、芬利仪表盘与圣地岛大地图、实验性联机、`#11` 退出清理加固与 `#14` 捷径修复。
 - **进程附加加固、管理员平滑接管与一键诊断 (`v0.3.8+`)**：提权后自动启用 `SeDebugPrivilege`，完整遍历多进程 PID（跳过僵尸进程），顶栏状态胶囊实时区分「权限被拒 / 句柄被拦截 / 进程快照失败」，修复单实例下“以管理员运行却被弹回旧普通窗口”的陷阱，并在「升级与伴侣」页签提供一键**「以管理员重启」**与**「复制诊断信息」**按钮。
 - **手机 App 与局域网/VPN 实时网页版 (`v0.3.7+`)**：远程服务默认严格关闭，手动开启后采用**系统动态随机端口 + mDNS（`_nrfw-trainer._tcp.local.`）自动发现**、可选 4 位 PIN 码、**LAN/VPN 网卡选择与多 IP 二维码**、内置 **Windows 防火墙 UAC 一键放行/移除**；提供还原桌面风格的 PC 网页版、融合 Material 3 质感的手机网页版，以及内置全量图标与低语 Adaptive Icon 的安卓伴侣 App。
@@ -115,6 +119,9 @@ The filenames below match this source revision. Check the download page for the 
 ### 功能总览
 
 #### 1. 核心与职业页签 (`Core`)
+
+在「核心与职业」打开「倍率调节」。经验、职业洞察支持 1.00× 至 10.00×，每档 0.05×。采集掉落为 1 至 10 的整数倍，默认限单人王国。调回 1× 可恢复原倍率。
+
 | 模块 | 功能 | 说明 |
 | --- | --- | --- |
 | 顶部状态栏 | 连接状态 / PID / 语言切换 / 窗口置顶 | 自动检测并附加 `NoRestForTheWicked.exe`，支持 `EN/中文` 一键切换与置顶显示 |
@@ -124,11 +131,15 @@ The filenames below match this source revision. Check the download page for the 
 | 角色等级与塞利姆核心 | 等级修改（1–60）与核心货币（0–99,999） | 实时显示当前等级、经验与未花费塞利姆核心，支持手动输入或等级（`-1` / `+1` / `+5` / `设为 60`）与核心（`-1` / `+1` / `+5` / `+10`）（双帧写入，重开核心界面刷新显示，联机存档另待核对） |
 | 职业洞察编辑 | 当前装备职业快捷栏 + 6 列 × 4 行职业徽章 | 按游戏中的阵营顺序排列。未发现的徽章呈灰色，职业名下显示当前洞察（1–99 橙红色，100 起浅蓝色，0 或无数据时留空）。点击徽章或用方向键选择编辑目标，金圈标出选择，右侧显示对应立绘、发现状态和当前／累计洞察。单项上限 `60000`，支持 `全部职业 +10000 洞察` 和 `解锁全部职业发现` |
 
-#### 2. 芬利与世界页签 (`World`)
+#### 2. 世界与导航页签 (`World & Nav`)
+
+「世界与导航」支持黑沟渠地图。圣地岛使用 Open Beta 底图，隐藏尚未开放区域的完整地形，保留原有标记坐标。
 
 在圣地岛地图上查看芬利和低语点。图鉴会列出候选位置，实际位置以当前王国读取结果为准。商人补货、调整时间和天气仅限本地单人王国。
 
-#### 3. 物品与锻造页签 (`Items`)
+#### 3. 物品与背包页签 (`Items & Bag`)
+
+「物品与背包」新增「全身」。当前主副手、护甲、戒指和六个工具槽按穿戴位置显示。已装备的物品从「装备」页隐藏，同款备用件仍可选。
 
 选择一件装备后可以保存预设。「锻造选中」修改所选装备，「生成新件」按预设的等级和稀有度创建基础物品。切换角色或替换物品后，请重新选择目标。
 
@@ -141,13 +152,17 @@ The filenames below match this source revision. Check the download page for the 
 | 装备词条搜索与编辑 | 内置 **1,010** 条词条库（**834** 条中文汉化）+ 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（支持 `Ctrl+F` 快捷搜索、`Esc` 清空、上下方向键选结果），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并遵循潜能孔数校验（非紫词条+孔位≤4，允许 4 常规+2 紫顶配）立即写入重算 |
 | 抄写台配方全解锁 | **943** 项可制作非独特配方（Build `27503322` 校验） | 底部实时显示 `抄写台配方：X / 943`，一键通过 W^X 模拟桥（v9）调用原生 `RuntimeCharacterDataAPI::MarkItemKnown` 分批静默解锁（64 项/帧，无弹窗轰炸、幂等跳过已学配方并即时刷新游戏抄写台 UI） |
 
-#### 4. 捷径与雷达页签 (`Radar`)
+##### 世界与导航中的捷径与雷达 (`Radar`)
 | 模块 | 功能 | 说明 |
 | --- | --- | --- |
 | 实时捷径雷达 | 距离 / 8 向方位 / 高度差 (`ΔY`) + 实时开关状态 | 仅在切入本页签且窗口未最小化时以 ~5Hz 扫描周围 **踢落梯子/绳索、吊桥、单向捷径门、闸门/桥梁/升降梯拉杆、活板门、钥匙门与转动舵轮**；内置 Open Beta 全图 **182 处物理捷径（235 个 `InstanceGuid`）** 中英文地标描述与 56 个区域坐标框 |
 | 多维筛选与搜索 | 核心捷径 / 未开启 / 类型 / 半径 (`20m–全图`) / `Ctrl+F` 搜索 | 默认开启「仅核心捷径」并保留「包含已开启」状态，便于实时观察捷径由「未开启」切换为「已开启」。使用 `↑/↓` 切换，按 `Enter` 或双击可开启选中项 |
 | 开启与关闭（本地单人） | 桌面、网页和 Android 均提供独立按钮 | 「开启」和「开启最近未开捷径」不会反向关闭已开的通道。「关闭/还原」可复位支持还原的机关。舵轮使用「转动」和「复位」。没有可逆机关的剧情捷径无法关闭。 |
 | 修复卡住的捷径（本地单人） | 读档后仍可按平台或门的实际位置修复 | 先备份王国存档。进入受影响区域，选择「包含已开启」，找到对应拉杆，点击「开启捷径」或「修复捷径」。等待机关停止移动后刷新确认。目标卸载、切换王国或更换角色后，请重新选中捷径。 |
+
+#### 4. 装备工坊页签 (`Forge`)
+
+选择装备，预览孔位、宝石组合与词条。提交前请核对当前选中的物品。
 
 #### 5. 升级与伴侣页签 (`Updates`)
 - **直连 GitHub Releases 检测 + 条件显示更新按钮**：启动时自动探测 GitHub Releases API，**仅当 GitHub 可连通时显示「更新 (GitHub)」按钮**，点击直接在浏览器打开最新 Release 页面；无多余中转服务器依赖。
@@ -174,7 +189,7 @@ Requirements: Windows x64 + [Zig 0.17.1](https://ziglang.org/) (`zig` in `PATH` 
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Trainer_v0.3.9.exe`) and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
+Outputs `dist\NRFW_OpenBeta_Trainer_v<version>.exe` (currently `NRFW_OpenBeta_Trainer_v0.4.3.exe`) and automatically audits the PE import table to guarantee zero third-party runtime DLLs.
 
 Run `powershell -ExecutionPolicy Bypass -File .\build.ps1 -TestToggles` to exercise the F1–F6 lifecycle in isolated test processes. This test works without the game and leaves the desktop build untouched.
 
@@ -184,7 +199,7 @@ Run `.\build.ps1 -TestClassGrid` to check the 24 desktop class buttons, per-clas
 
 The LAN API accepts `POST /api/shortcuts/trigger` with a nonzero signed `instanceGuid` and an optional `action` of `open` (default) or `close`. Return the radar row's `worldId`, `entityIndex` and `entityVersion` with each action. The host rejects stale selections even if the same gate appears in another realm. Requests without `worldId` use the world active when the request is queued. Clients use `POST /api/shortcuts/close` for Close so an older host cannot interpret it as Open. Check `canOpen` and `canClose` before enabling controls. A successful POST acknowledges queueing. The next snapshot or vitals event carries the result.
 
-To build the Android Companion APK (`dist\NRFW_OpenBeta_Companion_v0.3.9.apk`):
+To build the Android Companion APK (`dist\NRFW_OpenBeta_Companion_v0.4.3.apk`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build-android.ps1

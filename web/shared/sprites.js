@@ -324,11 +324,15 @@ export function getSpriteIndex(name) {
   return idx !== undefined ? idx : -1;
 }
 
+// Both sprite routes are cached as immutable. Refresh only the Open Beta map.
+const ISOLA_MAP_REVISION = '?v=fd0f9bd99965';
+
 export function assetUrl(index) {
   const idx = Number(index);
   if (!Number.isInteger(idx) || idx < 0) return '';
   const base = _assetBase || resolveDefaultAssetBase() || _apiBase;
-  return `${base}/api/assets/${idx}.png`;
+  const revision = idx === getSpriteIndex('MapIsolaSacra') ? ISOLA_MAP_REVISION : '';
+  return `${base}/api/assets/${idx}.png${revision}`;
 }
 
 export function spriteUrl(name) {
@@ -341,7 +345,8 @@ export function namedAssetUrl(name) {
   const clean = String(name || '').trim();
   if (!clean) return '';
   const base = _assetBase || resolveDefaultAssetBase() || _apiBase;
-  return `${base}/api/asset/${encodeURIComponent(clean)}`;
+  const revision = clean === 'MapIsolaSacra' ? ISOLA_MAP_REVISION : '';
+  return `${base}/api/asset/${encodeURIComponent(clean)}${revision}`;
 }
 
 export function itemIconUrl(iconIndex) {

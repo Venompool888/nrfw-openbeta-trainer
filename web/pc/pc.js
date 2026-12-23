@@ -24,8 +24,9 @@ import {
   shortcutViewKey,
   unprojectActiveMap,
 } from '../shared/api.js';
+import { createRateControls } from '../shared/rates.js';
+import { inventoryTabs, wornSlots, emptyWornSlot, handKey } from '../shared/worn.js';
 import {
-  BAG_FILTER_TABS,
   ISOLA_MAP_PROJECTION,
   QOL_TOGGLE_DEFS,
   TIME_PRESETS,
@@ -1111,72 +1112,7 @@ function renderQolToggles() {
   }
 
   // Gather Drop (realm), XP Gain (personal), and Class Insight (personal) multipliers
-  const renderMultRow = ({ field, rangeId, valId, rowId, badgeId, avail, rawVal, integer, realmScoped }) => {
-    const rangeEl = $(rangeId);
-    const valEl = $(valId);
-    const rowEl = $(rowId);
-    const badgeEl = $(badgeId);
-    const revStr = Number.isSafeInteger(s?.worldRevision) ? String(s.worldRevision) : '';
-    const clamped = integer
-      ? Math.round(clamp(Number(rawVal) || 1, 1, 10))
-      : Math.round(clamp(Number(rawVal) || 1.0, 1.0, 10.0) * 10) / 10;
-    const fmt = integer ? `${clamped}×` : (Math.abs(clamped - Math.round(clamped)) < 0.05 ? `${Math.round(clamped)}×` : `${clamped.toFixed(1)}×`);
-    if (rangeEl) {
-      rangeEl.disabled = !avail;
-      rangeEl.dataset.worldRev = revStr;
-      if (!state.dirtyInputs.has(rangeId) && document.activeElement !== rangeEl) {
-        rangeEl.value = integer ? String(clamped) : clamped.toFixed(1);
-      }
-    }
-    if (valEl) valEl.textContent = fmt;
-    if (rowEl) rowEl.classList.toggle('is-boosted', clamped > 1.005);
-    if (badgeEl && realmScoped) {
-      badgeEl.textContent = s?.riskModeActive ? t('风险解锁', 'Risk unlocked') : t('仅单人', 'Solo only');
-      badgeEl.className = `badge ${avail ? (s?.riskModeActive ? 'badge-amber' : 'badge-gold') : 'badge-muted'}`;
-    } else if (badgeEl) {
-      badgeEl.textContent = t('个人 · 联机可用', 'Personal · Co-op OK');
-      badgeEl.className = `badge ${avail ? 'badge-green' : 'badge-muted'}`;
-    }
-    for (const chip of document.querySelectorAll(`[data-qol-mult="${field}"]`)) {
-      chip.disabled = !avail;
-      chip.dataset.worldRev = revStr;
-      const cv = Number(chip.dataset.val);
-      chip.setAttribute('aria-pressed', Math.abs(clamped - cv) < 0.05 ? 'true' : 'false');
-    }
-  };
-  renderMultRow({
-    field: 'gatherDropMultiplier',
-    rangeId: 'rangeGatherDropMult',
-    valId: 'valGatherDropMult',
-    rowId: 'qolGatherRow',
-    badgeId: 'badgeGatherDropScope',
-    avail: isSolo && Boolean(qol.gatherDropAvailable),
-    rawVal: qol.gatherDropMultiplier ?? s?.toggles?.gatherDropMultiplier ?? 1,
-    integer: true,
-    realmScoped: true,
-  });
-  renderMultRow({
-    field: 'expMultiplier',
-    rangeId: 'rangeExpMult',
-    valId: 'valExpMult',
-    rowId: 'qolExpRow',
-    badgeId: 'badgeExpScope',
-    avail: Boolean(s?.writeAllowed) && Boolean(qol.expMultiplierAvailable),
-    rawVal: qol.expMultiplier ?? s?.toggles?.expMultiplier ?? 1.0,
-    integer: false,
-    realmScoped: false,
-  });
-  renderMultRow({
-    field: 'insightMultiplier',
-    rangeId: 'rangeInsightMult',
-    valId: 'valInsightMult',
-    rowId: 'qolInsightRow',
-    badgeId: 'badgeInsightScope',
-    avail: Boolean(s?.writeAllowed) && Boolean(qol.insightMultiplierAvailable),
-    rawVal: qol.insightMultiplier ?? s?.toggles?.insightMultiplier ?? 1.0,
-    integer: false,
-    realmScoped: false,
-  });
+  rateControls.update(s, isSolo);
 }
 
 function renderCombatTelemetry() {
@@ -2442,12 +2378,21 @@ function renderBagCategoryBar() {
   if (!bar) return;
   const ringUrl = spriteUrl('TabSelectionRing');
   const frag = document.createDocumentFragment();
-  for (const tab of BAG_FILTER_TABS) {
+  for (const tab of inventoryTabs) {
     const active = tab.id === state.bagFilterId;
     const iconUrl = spriteUrl(active ? tab.spriteSelected : tab.sprite);
     frag.appendChild(el('button', {
       type: 'button', className: 'bag-cat-btn', 'aria-pressed': active ? 'true' : 'false',
-      onclick: () => { state.bagFilterId = tab.id; renderBagCategoryBar(); renderBagGrid(); },
+      onclick: () => {
+        state.bagFilterId = tab.id;
+        closeQtyPopover();
+        renderBagCategoryBar();
+        renderBagGrid();
+        $('invGrid').scrollTop = 0;
+        syncDraftFromSelectedBagItem();
+        renderInspector();
+        renderActiveAffixes();
+      },
     }, [
       el('span', { className: 'bag-cat-icon-wrap' }, [
         ringUrl ? el('img', { className: 'bag-cat-ring', src: ringUrl, alt: '', 'aria-hidden': 'true' }) : null,
@@ -2464,17 +2409,24 @@ function renderBagGrid() {
   const grid = $('invGrid');
   const bag = Array.isArray(state.snapshot?.bagItems) ? state.snapshot.bagItems : [];
   const q = state.bagSearch.trim().toLowerCase();
+  const worn = state.bagFilterId === 0;
+  grid.classList.toggle('worn-grid', worn);
   const filtered = bag.filter((bi) => {
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
-    if (!matchesBagFilter(meta ? meta.cat : 15, state.bagFilterId)) return false;
+    if (!matchesBagFilter(meta ? meta.cat : 15, state.bagFilterId, bi.equipped)) return false;
     if (q) {
       const hay = `${meta?.nameZh || ''} ${meta?.nameEn || ''} ${meta?.subTag || ''} ${bi.itemGuid}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
-  $('bagCountBadge').textContent = `${filtered.length} / ${bag.length}`;
-  if (!filtered.length) {
+  const cells = worn && state.snapshot?.inWorld ? wornSlots(state.snapshot, filtered) : filtered;
+  if ((worn || state.bagFilterId === 1) && state.selectedBagRef && !cells.some(item => bagRefKey(item) === state.selectedBagRef)) {
+    state.selectedBagRef = null;
+    closeQtyPopover();
+  }
+  $('bagCountBadge').textContent = worn ? `${cells.filter(Boolean).length} / ${cells.length}` : `${filtered.length} / ${bag.length}`;
+  if (!cells.length) {
     clearEl(grid);
     grid.appendChild(el('div', { className: 'inv-empty', textContent: bag.length === 0 ? t('背包为空或未进入游戏', 'Bag empty or not in world') : t('无匹配物品', 'No matching items') }));
     return;
@@ -2483,7 +2435,8 @@ function renderBagGrid() {
   const eqBadgeUrl = spriteUrl('SlotEquippedBadge');
   const exaltUrl = spriteUrl('SlotExaltedIndicator');
   const frag = document.createDocumentFragment();
-  for (const bi of filtered) {
+  for (const [index, bi] of cells.entries()) {
+    if (!bi) { frag.appendChild(emptyWornSlot(index)); continue; }
     const key = bagRefKey(bi);
     const meta = api.itemsByGuid.get(String(bi.itemGuid));
     const isSel = key === state.selectedBagRef;
@@ -2515,10 +2468,11 @@ function renderBagGrid() {
       ondblclick: () => { if (stackable) openQtyPopover(bi, meta); },
     }, [
       iconUrl ? el('img', { className: 'inv-slot-icon', src: iconUrl, alt: name, loading: 'lazy' }) : el('span', { className: 'inv-slot-fallback', textContent: name }),
-      bi.equipped && eqBadgeUrl ? el('img', { className: 'inv-slot-eq-badge', src: eqBadgeUrl, alt: '' }) : null,
+      !worn && bi.equipped && eqBadgeUrl ? el('img', { className: 'inv-slot-eq-badge', src: eqBadgeUrl, alt: '' }) : null,
       hasExalt && exaltUrl ? el('img', { className: 'inv-slot-exalt', src: exaltUrl, alt: '' }) : null,
-      !stackable && bi.level ? el('span', { className: 'inv-slot-lvl', textContent: `L${bi.level}` }) : null,
-      (stackable || bi.count > 1) ? el('span', { className: 'inv-slot-count', textContent: String(bi.count || 1) }) : null,
+      worn && index < 6 && bi.level ? el('span', { className: 'worn-level', textContent: String(bi.level) }) : null,
+      !worn && !stackable && bi.level ? el('span', { className: 'inv-slot-lvl', textContent: `L${bi.level}` }) : null,
+      !worn && (stackable || bi.count > 1) ? el('span', { className: 'inv-slot-count', textContent: String(bi.count || 1) }) : null,
       selFrameUrl ? el('img', { className: 'inv-slot-sel-frame', src: selFrameUrl, alt: '', 'aria-hidden': 'true' }) : null,
     ]));
   }
@@ -3922,6 +3876,13 @@ function setupDialogFallbacks() {
 }
 
 // ---- Event Bindings ----
+const rateControls = createRateControls({
+  mobile: false,
+  revision: () => state.snapshot?.worldRevision,
+  send: payload => api.setQol(payload),
+  tap: () => { playSfx('tap'); },
+});
+
 function bindEvents() {
   // SFX toggles
   const toggleSfx = () => {
@@ -4172,7 +4133,7 @@ function bindEvents() {
   trackDirty('inputLevel'); trackDirty('inputCerim');
   trackDirty('inputGold', 'currencySplit'); trackDirty('inputSilver', 'currencySplit'); trackDirty('inputCopper', 'currencySplit');
   trackDirty('inputCrucible'); trackDirty('rangeSpeedMult'); trackDirty('rangeParryMult'); trackDirty('inputParryMult');
-  trackDirty('rangeGatherDropMult'); trackDirty('rangeExpMult'); trackDirty('rangeInsightMult'); trackDirty('rangeRealmHour');
+  trackDirty('rangeRealmHour');
 
   // F1-F7 Toggles
   for (const btn of document.querySelectorAll('#togglesGrid .toggle-tile')) {
@@ -4237,43 +4198,6 @@ function bindEvents() {
       e.target.blur();
     }
   });
-
-  // Gather Drop (realm) + XP Gain (personal) + Class Insight (personal) Multipliers
-  const bindMultSlider = (rangeId, valId, field, integer) => {
-    const sl = $(rangeId);
-    const valEl = $(valId);
-    const formatVal = (n) => integer
-      ? `${Math.round(clamp(n, 1, 10))}×`
-      : (Math.abs(n - Math.round(n)) < 0.05 ? `${Math.round(n)}×` : `${n.toFixed(1)}×`);
-    sl?.addEventListener('input', (e) => {
-      const n = integer ? Math.round(clamp(Number(e.target.value) || 1, 1, 10)) : Math.round(clamp(Number(e.target.value) || 1.0, 1.0, 10.0) * 10) / 10;
-      if (valEl) valEl.textContent = formatVal(n);
-    });
-    sl?.addEventListener('change', (e) => {
-      if (sl.disabled) return;
-      const rev = Number(sl.dataset.worldRev);
-      if (!Number.isSafeInteger(rev) || rev !== state.snapshot?.worldRevision) return;
-      const n = integer ? Math.round(clamp(Number(e.target.value) || 1, 1, 10)) : Math.round(clamp(Number(e.target.value) || 1.0, 1.0, 10.0) * 10) / 10;
-      const finalVal = (!integer && n < 1.005) ? 1.0 : n;
-      state.dirtyInputs.delete(rangeId);
-      if (valEl) valEl.textContent = formatVal(finalVal);
-      api.setQol({ [field]: finalVal, worldRevision: rev }).catch(() => {});
-    });
-  };
-  bindMultSlider('rangeGatherDropMult', 'valGatherDropMult', 'gatherDropMultiplier', true);
-  bindMultSlider('rangeExpMult', 'valExpMult', 'expMultiplier', false);
-  bindMultSlider('rangeInsightMult', 'valInsightMult', 'insightMultiplier', false);
-  for (const chip of document.querySelectorAll('[data-qol-mult]')) {
-    chip.addEventListener('click', () => {
-      if (chip.disabled) return;
-      const field = chip.dataset.qolMult;
-      const val = Number(chip.dataset.val);
-      const rev = Number(chip.dataset.worldRev);
-      if (!field || !Number.isFinite(val) || !Number.isSafeInteger(rev) || rev !== state.snapshot?.worldRevision) return;
-      playSfx('tap');
-      api.setQol({ [field]: field === 'gatherDropMultiplier' ? Math.round(val) : val, worldRevision: rev }).catch(() => {});
-    });
-  }
 
   // Level / Cerim / Classes
   $('btnLevelApply').addEventListener('click', () => { state.dirtyInputs.delete('inputLevel'); playSfx('primary'); api.setLevel(clamp($('inputLevel').value, 1, 60)).catch(() => {}); });
@@ -4466,7 +4390,16 @@ function bindEvents() {
   $('btnUnlockRecipes').addEventListener('click', () => { playSfx('primary'); api.unlockAllRecipes().catch(() => {}); });
 
   // Bag & Inspector
-  $('inputBagSearch').addEventListener('input', (e) => { state.bagSearch = e.target.value; renderBagGrid(); });
+  $('inputBagSearch').addEventListener('input', (e) => {
+    state.bagSearch = e.target.value;
+    const previous = state.selectedBagRef;
+    renderBagGrid();
+    if (previous !== state.selectedBagRef) {
+      syncDraftFromSelectedBagItem();
+      renderInspector();
+      renderActiveAffixes();
+    }
+  });
   $('btnBagRefresh').addEventListener('click', () => api.refreshBag().catch(() => {}));
   $('qtyPopoverX10').addEventListener('click', () => { $('qtyPopoverInput').value = '10'; });
   $('qtyPopoverX99').addEventListener('click', () => { $('qtyPopoverInput').value = '99'; });
@@ -4949,7 +4882,8 @@ function wireApiEvents() {
     renderVitalsAndToggles();
     renderClasses();
     renderCurrencyAndRecipes();
-    if (snap.bagRevision !== state.lastBagRev) {
+    if (snap.bagRevision !== state.lastBagRev || (state.bagFilterId === 0 && handKey(snap) !== state.lastHands)) {
+      state.lastHands = handKey(snap);
       state.lastBagRev = snap.bagRevision;
       renderBagGrid();
       syncDraftFromSelectedBagItem(!snap.writeAllowed);

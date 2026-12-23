@@ -287,7 +287,7 @@
               <span id="lbl-qol-gather">采集掉落倍率 (1–10×)</span>
               <span class="qol-mult-right">
                 <span class="qol-scope-pill is-realm" id="badge-qol-gather-scope">仅单人</span>
-                <span class="mono-val" id="val-qol-gather">1×</span>
+                <label class="mono-val"><input id="val-qol-gather" class="rate-edit" type="number" inputmode="numeric" min="1" max="10" step="1" value="1" aria-label="采集掉落倍率" disabled> ×</label>
               </span>
             </div>
             <div class="qol-speed-ctrls">
@@ -306,11 +306,11 @@
               <span id="lbl-qol-exp">经验获取倍率 (1–10×)</span>
               <span class="qol-mult-right">
                 <span class="qol-scope-pill is-personal" id="badge-qol-exp-scope">个人 · 联机可用</span>
-                <span class="mono-val" id="val-qol-exp">1×</span>
+                <label class="mono-val"><input id="val-qol-exp" class="rate-edit" type="number" inputmode="decimal" min="1" max="10" step="0.05" value="1.00" aria-label="经验获取倍率" disabled> ×</label>
               </span>
             </div>
             <div class="qol-speed-ctrls">
-              <input type="range" class="m3-slider" id="slider-qol-exp" min="1.0" max="10.0" step="0.5" value="1.0" aria-label="XP gain multiplier" disabled>
+              <input type="range" class="m3-slider" id="slider-qol-exp" min="1" max="10" step="0.05" value="1" aria-label="XP gain multiplier" disabled>
             </div>
             <div class="m3-mult-chips" role="group" aria-label="XP gain presets">
               <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="expMultiplier" data-val="1" disabled>1×</button>
@@ -325,11 +325,11 @@
               <span id="lbl-qol-insight">职业洞察倍率 (1–10×)</span>
               <span class="qol-mult-right">
                 <span class="qol-scope-pill is-personal" id="badge-qol-insight-scope">个人 · 联机可用</span>
-                <span class="mono-val" id="val-qol-insight">1×</span>
+                <label class="mono-val"><input id="val-qol-insight" class="rate-edit" type="number" inputmode="decimal" min="1" max="10" step="0.05" value="1.00" aria-label="职业洞察倍率" disabled> ×</label>
               </span>
             </div>
             <div class="qol-speed-ctrls">
-              <input type="range" class="m3-slider" id="slider-qol-insight" min="1.0" max="10.0" step="0.5" value="1.0" aria-label="Class insight multiplier" disabled>
+              <input type="range" class="m3-slider" id="slider-qol-insight" min="1" max="10" step="0.05" value="1" aria-label="Class insight multiplier" disabled>
             </div>
             <div class="m3-mult-chips" role="group" aria-label="Class insight presets">
               <button type="button" class="m3-quick-pill m3-mult-chip" data-qol-mult="insightMultiplier" data-val="1" disabled>1×</button>

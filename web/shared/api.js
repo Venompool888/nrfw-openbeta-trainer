@@ -23,8 +23,8 @@ export const PERSONAL_QOL_FIELDS = Object.freeze([
 ]);
 export const MULTIPLIER_META = Object.freeze({
   gatherDropMultiplier: Object.freeze({ min: 1, max: 10, step: 1, integer: true, scope: 'realm', availKey: 'gatherDropAvailable', presets: Object.freeze([1, 2, 3, 5, 10]) }),
-  expMultiplier: Object.freeze({ min: 1.0, max: 10.0, step: 0.5, integer: false, scope: 'personal', availKey: 'expMultiplierAvailable', presets: Object.freeze([1, 2, 3, 5, 10]) }),
-  insightMultiplier: Object.freeze({ min: 1.0, max: 10.0, step: 0.5, integer: false, scope: 'personal', availKey: 'insightMultiplierAvailable', presets: Object.freeze([1, 2, 3, 5, 10]) }),
+  expMultiplier: Object.freeze({ min: 1.0, max: 10.0, step: 0.05, integer: false, scope: 'personal', availKey: 'expMultiplierAvailable', presets: Object.freeze([1, 2, 3, 5, 10]) }),
+  insightMultiplier: Object.freeze({ min: 1.0, max: 10.0, step: 0.05, integer: false, scope: 'personal', availKey: 'insightMultiplierAvailable', presets: Object.freeze([1, 2, 3, 5, 10]) }),
 });
 
 const NON_GAME_ACTIONS = new Set([

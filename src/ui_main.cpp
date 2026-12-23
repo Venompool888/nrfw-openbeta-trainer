@@ -538,7 +538,7 @@ enum class RightItemsMode : int {
 
 // In-game style inventory filter categories (6 hand-painted category buttons)
 enum class BagFilterTab : int {
-    All         = 0, // 全部
+    Worn        = 0, // 全身
     Gear        = 1, // 装备 (Weapon, Shield, Armor, Ring, Tool)
     Food        = 2, // 食物 (Food)
     Consumables = 3, // 消耗/符文 (Consumable, Rune, Gem)
@@ -617,7 +617,7 @@ enum ControlId : int {
     ID_BTN_BAG_REFRESH,
     ID_BTN_UNLOCK_RECIPES,
 
-    ID_BAG_CAT_ALL,
+    ID_BAG_CAT_WORN,
     ID_BAG_CAT_GEAR,
     ID_BAG_CAT_FOOD,
     ID_BAG_CAT_CONS,
@@ -747,6 +747,9 @@ enum ControlId : int {
     ID_BTN_LOADOUT_DEL,
     ID_BTN_LOADOUT_REFRESH,
     ID_CORE_RATES,
+    ID_EDIT_RATE_FIRST,
+    ID_BTN_RATE_COMMIT_FIRST = ID_EDIT_RATE_FIRST + 3,
+    ID_BTN_RATE_CANCEL_FIRST = ID_BTN_RATE_COMMIT_FIRST + 3,
 };
 
 constexpr std::array<int32_t, 5> kRatePresets = { 1, 2, 3, 5, 10 };
@@ -1060,7 +1063,7 @@ inline float ShortcutRadiusMetersFromIndex(int idx) noexcept {
 
 bool MatchesBagFilterTab(BagFilterTab tab, nrfw::ItemCat cat) noexcept {
     switch (tab) {
-        case BagFilterTab::All:
+        case BagFilterTab::Worn:
             return true;
         case BagFilterTab::Gear:
             return nrfw::IsWeaponOrShieldCategory(cat) || nrfw::IsArmorCategory(cat) ||
@@ -2448,7 +2451,7 @@ private:
                    ? T(L"正在解锁配方…", L"Unlocking…")
                    : T(L"解锁配方", L"Unlock Recipes"));
 
-        setBtn(ID_BAG_CAT_ALL,   hBagCatBtns_[0], T(L"全部", L"All"));
+        setBtn(ID_BAG_CAT_WORN,   hBagCatBtns_[0], T(L"全身", L"Worn"));
         setBtn(ID_BAG_CAT_GEAR,  hBagCatBtns_[1], T(L"装备", L"Gear"));
         setBtn(ID_BAG_CAT_FOOD,  hBagCatBtns_[2], T(L"食物", L"Food"));
         setBtn(ID_BAG_CAT_CONS,  hBagCatBtns_[3], T(L"消耗", L"Use"));
@@ -2678,6 +2681,10 @@ private:
         hCoreLoadouts_ = CreateCustomButton(hwnd_, ID_CORE_LOADOUTS, L"配装方案",    ButtonStyle::SubTab);
         for (int i = 0; i < static_cast<int>(kQolCount); ++i)
             hQol_[static_cast<size_t>(i)] = CreateCustomButton(hwnd_, ID_QOL_FIRST + i, L"", ButtonStyle::ToggleTile, kQolKeys[static_cast<size_t>(i)]);
+        for (int i = 0; i < 3; ++i) {
+            hRateEdits_[i] = CreateDarkEdit(hwnd_, ID_EDIT_RATE_FIRST + i, L"1", ID_BTN_RATE_COMMIT_FIRST + i,
+                                            i == 0, i == 0 ? 2 : 18, ID_BTN_RATE_CANCEL_FIRST + i, true);
+        }
         hEditParryMult_ = CreateDarkEdit(hwnd_, ID_EDIT_PARRY_MULT, L"1.00", ID_BTN_PARRY_COMMIT, false, 5, 0, true);
         hComboLoadouts_     = CreateDarkComboBox(ID_COMBO_LOADOUTS);
         hBtnLoadoutRefresh_ = CreateCustomButton(hwnd_, ID_BTN_LOADOUT_REFRESH, L"刷新", ButtonStyle::Normal);
@@ -2710,13 +2717,13 @@ private:
         hBtnUnlockRecipes_ = CreateCustomButton(hwnd_, ID_BTN_UNLOCK_RECIPES, L"解锁配方", ButtonStyle::AccentTonal);
 
         // 6 Hand-Painted In-Game Category Buttons
-        hBagCatBtns_[0] = CreateCustomButton(hwnd_, ID_BAG_CAT_ALL,   L"全部", ButtonStyle::InvCatTab, nullptr, nrfw::UiSprite::CatAll,         nrfw::UiSprite::CatAll);
+        hBagCatBtns_[0] = CreateCustomButton(hwnd_, ID_BAG_CAT_WORN,   L"全身", ButtonStyle::InvCatTab, nullptr, nrfw::UiSprite::CatAll,         nrfw::UiSprite::CatAll);
         hBagCatBtns_[1] = CreateCustomButton(hwnd_, ID_BAG_CAT_GEAR,  L"装备", ButtonStyle::InvCatTab, nullptr, nrfw::UiSprite::CatGear,        nrfw::UiSprite::CatGearSelected);
         hBagCatBtns_[2] = CreateCustomButton(hwnd_, ID_BAG_CAT_FOOD,  L"食物", ButtonStyle::InvCatTab, nullptr, nrfw::UiSprite::CatFood,        nrfw::UiSprite::CatFoodSelected);
         hBagCatBtns_[3] = CreateCustomButton(hwnd_, ID_BAG_CAT_CONS,  L"消耗", ButtonStyle::InvCatTab, nullptr, nrfw::UiSprite::CatConsumables, nrfw::UiSprite::CatConsumablesSelected);
         hBagCatBtns_[4] = CreateCustomButton(hwnd_, ID_BAG_CAT_CRAFT, L"材料", ButtonStyle::InvCatTab, nullptr, nrfw::UiSprite::CatCrafting,    nrfw::UiSprite::CatCraftingSelected);
         hBagCatBtns_[5] = CreateCustomButton(hwnd_, ID_BAG_CAT_MISC,  L"杂物", ButtonStyle::InvCatTab, nullptr, nrfw::UiSprite::CatMisc,        nrfw::UiSprite::CatMiscSelected);
-        buttonMeta_[ID_BAG_CAT_ALL].active = true;
+        buttonMeta_[ID_BAG_CAT_WORN].active = true;
 
         // Scrollable 5-column visual inventory grid
         hInvGrid_ = CreateWindowExW(
@@ -3165,7 +3172,7 @@ private:
         bagFilterTab_ = cat;
         HideQuantityPopover();
         for (size_t i = 0; i < hBagCatBtns_.size(); ++i) {
-            buttonMeta_[ID_BAG_CAT_ALL + static_cast<int>(i)].active = (static_cast<size_t>(cat) == i);
+            buttonMeta_[ID_BAG_CAT_WORN + static_cast<int>(i)].active = (static_cast<size_t>(cat) == i);
             InvalidateRect(hBagCatBtns_[i], nullptr, FALSE);
         }
         gridScrollY_ = 0;
@@ -3177,6 +3184,8 @@ private:
     void ApplyFontsToControls() {
         SendMessageW(hEditLevel_,         WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hEditCerimCore_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
+        for (HWND edit : hRateEdits_) if (edit)
+            SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         SendMessageW(hEditParryMult_,     WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.monoBold), TRUE);
         if (hEditLoadoutName_) {
             SendMessageW(hEditLoadoutName_, WM_SETFONT, reinterpret_cast<WPARAM>(venompoolFonts_.small), TRUE);
@@ -3431,7 +3440,56 @@ private:
 
     // ==================== 5-COLUMN INVENTORY GRID METRICS & WNDPROC ====================
 
+    // In-game order: active hands, two armour rows, rings, two tool rows.
+    // Empty positions are retained and never resolve to a selectable bag item.
+    static constexpr size_t kWornCount = 15;
+    static constexpr size_t kEmptyCell = static_cast<size_t>(-1);
+
+    int WornCell(const nrfw::BagItemSnapshot& item) const noexcept {
+        if (!item.equipped) return -1;
+        const int slot = item.equipSlotIndex;
+        const int right = std::clamp(snapshot_.activeHandIndex, 0, 2);
+        const int left = snapshot_.activeOffhandIndex < 0 ? right : std::clamp(snapshot_.activeOffhandIndex, 0, 2);
+        if (slot == 9 + right) return 0;
+        if (slot == 5 + left) return 1;
+        if (slot >= 0 && slot <= 3) return 2 + slot;
+        if (slot >= 12 && slot <= 14) return 6 + slot - 12;
+        if (slot >= 28 && slot <= 33) return 9 + slot - 28;
+        return -1;
+    }
+
+    void DrawWornPlaceholder(HDC hdc, RECT tile, size_t index) {
+        using Sprite = nrfw::UiSprite;
+        static constexpr Sprite icons[] = {
+            Sprite::SlotSilhouetteMainhand, Sprite::SlotSilhouetteOffhand,
+            Sprite::SlotSilhouetteHelm, Sprite::SlotSilhouetteBody,
+            Sprite::SlotSilhouettePants, Sprite::SlotSilhouetteGloves,
+            Sprite::SlotSilhouetteRing, Sprite::SlotSilhouetteRing, Sprite::SlotSilhouetteRing
+        };
+        DrawRoundRect(hdc, tile, S(2), RGB(21, 23, 26), RGB(51, 54, 59), 1);
+        if (index < std::size(icons)) {
+            const int inset = (tile.right - tile.left) / 4;
+            InflateRect(&tile, -inset, -inset);
+            DrawUiSprite(hdc, icons[index], tile, 98, true);
+        } else {
+            const auto label = std::wstring(T(L"工具 ", L"Tool ")) + std::to_wstring(index - 8);
+            DrawTextStyled(hdc, label.c_str(), tile, venompoolFonts_.small, kTextMuted,
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+    }
+
     void GetGridMetrics(int gridClientW, int& outCols, int& outTileSize, int& outGap, int& outPadX) const noexcept {
+        if (bagFilterTab_ == BagFilterTab::Worn) {
+            RECT client{};
+            if (hInvGrid_) GetClientRect(hInvGrid_, &client);
+            outCols = 3;
+            outGap = S(8);
+            const int byWidth = (gridClientW - S(16) - 2 * outGap) / 3;
+            const int byHeight = (static_cast<int>(client.bottom) - S(16) - 5 * outGap) / 6;
+            outTileSize = std::max(1, std::min({byWidth, std::max(S(54), byHeight), S(112)}));
+            outPadX = (gridClientW - 3 * outTileSize - 2 * outGap) / 2;
+            return;
+        }
         outCols = (gridClientW < S(400)) ? 4 : 5;
         outGap = S(6);
         outPadX = S(8);
@@ -3445,6 +3503,8 @@ private:
     RECT CalcGridTileRect(size_t idx, int gridClientW) const noexcept {
         int cols = 5, tile = 74, gap = 6, padX = 8;
         GetGridMetrics(gridClientW, cols, tile, gap, padX);
+        // The first three rows use only the left two columns.
+        if (bagFilterTab_ == BagFilterTab::Worn) idx += std::min<size_t>(idx / 2, 3);
         int r = static_cast<int>(idx / static_cast<size_t>(cols));
         int c = static_cast<int>(idx % static_cast<size_t>(cols));
         int x = padX + c * (tile + gap);
@@ -3463,7 +3523,8 @@ private:
         int cols = 5, tile = 74, gap = 6, padX = 8;
         GetGridMetrics(gw, cols, tile, gap, padX);
         int rows = static_cast<int>((filteredBagIndices_.size() + static_cast<size_t>(cols) - 1) / static_cast<size_t>(cols));
-        int totalH = S(16) + rows * (tile + gap);
+        const int totalH = bagFilterTab_ == BagFilterTab::Worn
+            ? S(16) + 6 * tile + 5 * gap : S(16) + rows * (tile + gap);
 
         int maxScroll = std::max(0, totalH - gh);
         gridScrollY_ = std::clamp(gridScrollY_, 0, maxScroll);
@@ -3485,6 +3546,7 @@ private:
         GetClientRect(hInvGrid_, &cr);
         int gw = cr.right - cr.left;
         for (size_t i = 0; i < filteredBagIndices_.size(); ++i) {
+            if (filteredBagIndices_[i] == kEmptyCell) continue;
             RECT tr = CalcGridTileRect(i, gw);
             if (mx >= tr.left && mx < tr.right && my >= tr.top && my < tr.bottom) {
                 return static_cast<int>(i);
@@ -3532,6 +3594,11 @@ private:
                 if (!IntersectRect(&hit, &paddedTr, &paintRc)) continue;
 
                 const size_t bagIdx = filteredBagIndices_[i];
+                const bool worn = bagFilterTab_ == BagFilterTab::Worn;
+                if (worn && bagIdx == kEmptyCell) {
+                    DrawWornPlaceholder(hdc, tr, i);
+                    continue;
+                }
                 if (bagIdx >= snapshot_.bagItems.size()) continue;
                 const auto& item = snapshot_.bagItems[bagIdx];
                 const auto* cat = nrfw::FindCatalogItemByGuid(item.itemGuid);
@@ -3554,7 +3621,7 @@ private:
                 }
 
                 // 3. Real embedded Open Beta item icon (LRU-cached, pin=false)
-                const int pad = S(7);
+                const int pad = worn ? S(1) : S(7);
                 RECT iconRc = { tr.left + pad, tr.top + pad, tr.right - pad, tr.bottom - pad };
                 int32_t iconIdx = nrfw::FindItemIconAssetIndex(item.itemGuid);
                 if (iconIdx >= 0 && moonknightAssets_.IsLoaded()) {
@@ -3566,7 +3633,7 @@ private:
                 }
 
                 // 4. Equipped corner crest badge (top-left)
-                if (item.equipped) {
+                if (item.equipped && !worn) {
                     RECT eqRc = { tr.left + S(3), tr.top + S(3), tr.left + S(21), tr.top + S(21) };
                     if (!DrawUiSprite(hdc, nrfw::UiSprite::SlotEquippedBadge, eqRc, 240, true)) {
                         DrawCircle(hdc, eqRc.left + S(6), eqRc.top + S(6), S(4), kStatusConnected);
@@ -3574,7 +3641,17 @@ private:
                 }
 
                 // 5. Stack count (bottom-right) or item level for gear
-                if (IsBagItemStackable(item) || item.count > 1) {
+                if (worn) {
+                    if (i < 6 && item.level > 0) {
+                        const int r = std::clamp<int>((tr.right - tr.left) / 5, S(12), S(17));
+                        const int x = tr.right - r, y = tr.bottom - r;
+                        DrawDiamond(hdc, x, y, r, RGB(176, 158, 120));
+                        DrawDiamond(hdc, x, y, r - S(1), RGB(21, 25, 27));
+                        RECT badge = { x - r, y - r, x + r, y + r };
+                        DrawTextStyled(hdc, std::to_wstring(item.level).c_str(), badge, venompoolFonts_.smallBold,
+                                       kTextPrimary, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    }
+                } else if (IsBagItemStackable(item) || item.count > 1) {
                     RECT smudgeRc = { tr.right - S(38), tr.bottom - S(26), tr.right - S(1), tr.bottom - S(1) };
                     DrawUiSprite(hdc, nrfw::UiSprite::SlotCountBackdrop, smudgeRc, 220, false);
                     std::wstring cntStr = std::to_wstring(item.count);
@@ -3956,7 +4033,7 @@ private:
                     const int chipW = S(34);
                     const int chipGap = S(3);
                     const int chipsTotalW = 5 * chipW + 4 * chipGap;
-                    const int valW = S(46);
+                    const int valW = S(82);
                     const int badgeW = S(58);
                     for (int i = 0; i < 3; ++i) {
                         auto& rr = layout_.rateRows_[static_cast<size_t>(i)];
@@ -3969,6 +4046,11 @@ private:
                         const int topLineY = ry + vPad;
                         const int topLineH = std::min(S(22), std::max(S(14), (rH - 2 * vPad - innerGap) / 2));
                         rr.valueRc = { inR - valW, topLineY, inR, topLineY + topLineH };
+                        if (HWND edit = hRateEdits_[i]) {
+                            const int editH = std::min(S(16), topLineH);
+                            MoveWindow(edit, rr.valueRc.left + S(3), topLineY + (topLineH - editH) / 2,
+                                       valW - S(19), editH, TRUE);
+                        }
                         rr.badgeRc = { rr.valueRc.left - S(5) - badgeW, topLineY + S(1),
                                        rr.valueRc.left - S(5), topLineY + topLineH - S(1) };
                         rr.titleRc = { inL, topLineY, std::max<LONG>(inL + S(40), rr.badgeRc.left - S(5)), topLineY + topLineH };
@@ -4819,6 +4901,8 @@ private:
 
     void RebuildBagFilter() {
         filteredBagIndices_.clear();
+        const bool worn = bagFilterTab_ == BagFilterTab::Worn;
+        if (worn) filteredBagIndices_.assign(kWornCount, kEmptyCell);
         auto tokens = SplitSearchTokens(GetEditText(hEditBagSearch_));
 
         for (size_t i = 0; i < snapshot_.bagItems.size(); ++i) {
@@ -4826,7 +4910,9 @@ private:
             const auto* catItem = nrfw::FindCatalogItemByGuid(item.itemGuid);
             nrfw::ItemCat itemCat = catItem ? catItem->cat : nrfw::ItemCat::Other;
 
-            if (!MatchesBagFilterTab(bagFilterTab_, itemCat)) continue;
+            if (bagFilterTab_ == BagFilterTab::Gear && item.equipped) continue;
+            const int cell = worn ? WornCell(item) : -1;
+            if (worn ? cell < 0 : !MatchesBagFilterTab(bagFilterTab_, itemCat)) continue;
 
             if (!tokens.empty()) {
                 bool allMatch = true;
@@ -4861,12 +4947,14 @@ private:
                 }
                 if (!allMatch) continue;
             }
-            filteredBagIndices_.push_back(i);
+            if (worn) filteredBagIndices_[static_cast<size_t>(cell)] = i;
+            else filteredBagIndices_.push_back(i);
         }
 
         // Keep selectedBagRef_ if still present; otherwise auto-select first visible slot
         size_t foundRow = static_cast<size_t>(-1);
         for (size_t row = 0; row < filteredBagIndices_.size(); ++row) {
+            if (filteredBagIndices_[row] == kEmptyCell) continue;
             if (snapshot_.bagItems[filteredBagIndices_[row]].itemRef == selectedBagRef_) {
                 foundRow = row;
                 break;
@@ -4878,8 +4966,10 @@ private:
                 SetToast(T(L"注意：原选中物品已不在当前视图，未保存词条暂存已清空",
                            L"Note: Previous slot left the view; unsaved staged affixes cleared"), false);
             }
-            if (!filteredBagIndices_.empty()) {
-                selectedBagRef_ = snapshot_.bagItems[filteredBagIndices_[0]].itemRef;
+            const auto first = std::find_if(filteredBagIndices_.begin(), filteredBagIndices_.end(),
+                                            [](size_t i) { return i != kEmptyCell; });
+            if (first != filteredBagIndices_.end()) {
+                selectedBagRef_ = snapshot_.bagItems[*first].itemRef;
             } else {
                 selectedBagRef_ = {};
             }
@@ -5960,9 +6050,9 @@ private:
             (next.qol.parryWindowAvailable != snapshot_.qol.parryWindowAvailable) ||
             (next.qol.gatherDropMultiplier != snapshot_.qol.gatherDropMultiplier) ||
             (next.qol.gatherDropAvailable != snapshot_.qol.gatherDropAvailable) ||
-            (q10(next.qol.expMultiplier * 10.0f) != q10(snapshot_.qol.expMultiplier * 10.0f)) ||
+            (next.qol.expMultiplier != snapshot_.qol.expMultiplier) ||
             (next.qol.expMultiplierAvailable != snapshot_.qol.expMultiplierAvailable) ||
-            (q10(next.qol.insightMultiplier * 10.0f) != q10(snapshot_.qol.insightMultiplier * 10.0f)) ||
+            (next.qol.insightMultiplier != snapshot_.qol.insightMultiplier) ||
             (next.qol.insightMultiplierAvailable != snapshot_.qol.insightMultiplierAvailable);
 
         const bool loadoutStateChanged =
@@ -6014,6 +6104,9 @@ private:
         RefreshClassGrid(next);
         const bool inWorldChanged = worldChanged || (next.inWorld != snapshot_.inWorld);
         const bool bagChanged  = (next.bagRevision != snapshot_.bagRevision) ||
+                                 (bagFilterTab_ == BagFilterTab::Worn &&
+                                  (next.activeHandIndex != snapshot_.activeHandIndex ||
+                                   next.activeOffhandIndex != snapshot_.activeOffhandIndex)) ||
                                  inWorldChanged ||
                                  (next.itemTablesReady != snapshot_.itemTablesReady);
         auto q100 = [](float v) -> int {
@@ -6048,11 +6141,19 @@ private:
             rateDragIdx_ = -1;
         }
         snapshot_ = std::move(next);
+        for (int row = 0; row < 3; ++row) {
+            HWND edit = hRateEdits_[row];
+            if (!edit) continue;
+            const bool enabled = IsRateRowAvailable(row);
+            if (worldChanged || !enabled || (rateDragIdx_ != row && !SendMessageW(edit, EM_GETMODIFY, 0, 0)))
+                SetRateEditValue(row, GetLiveRateValue(row));
+            if (IsWindowEnabled(edit) != enabled) EnableWindow(edit, enabled);
+        }
         {
             const bool anyRateBoosted =
                 snapshot_.qol.gatherDropMultiplier > nrfw::kMinGatherDropMultiplier ||
-                snapshot_.qol.expMultiplier > 1.005f ||
-                snapshot_.qol.insightMultiplier > 1.005f;
+                snapshot_.qol.expMultiplier > 1.0f ||
+                snapshot_.qol.insightMultiplier > 1.0f;
             auto& rm = buttonMeta_[ID_CORE_RATES];
             if (rm.badgeDot != anyRateBoosted) {
                 rm.badgeDot = anyRateBoosted;
@@ -6513,29 +6614,32 @@ private:
             const int32_t v = nrfw::kMinGatherDropMultiplier + static_cast<int32_t>(std::lround(ratio * static_cast<double>(span)));
             return static_cast<float>(std::clamp(v, nrfw::kMinGatherDropMultiplier, nrfw::kMaxGatherDropMultiplier));
         }
-        const float minV = (row == 1) ? nrfw::kMinExpMultiplier : nrfw::kMinInsightMultiplier;
-        const float maxV = (row == 1) ? nrfw::kMaxExpMultiplier : nrfw::kMaxInsightMultiplier;
-        float val = minV + static_cast<float>(ratio) * (maxV - minV);
-        val = std::round(val * 2.0f) / 2.0f;
-        if (val < 1.005f) val = 1.0f;
-        return std::clamp(val, minV, maxV);
+        return nrfw::SnapProgressionMultiplier(1.0 + ratio * 9.0);
     }
 
     static std::wstring FormatRateValue(int row, float val) {
-        wchar_t buf[24]{};
-        if (row == 0) {
-            const int32_t iv = std::clamp(static_cast<int32_t>(std::lround(val)),
-                                          nrfw::kMinGatherDropMultiplier, nrfw::kMaxGatherDropMultiplier);
-            std::swprintf(buf, 24, L"%d×", iv);
-        } else {
-            const float snapped = std::round(val * 10.0f) / 10.0f;
-            if (std::fabs(snapped - std::round(snapped)) < 0.05f) {
-                std::swprintf(buf, 24, L"%d×", static_cast<int>(std::lround(snapped)));
-            } else {
-                std::swprintf(buf, 24, L"%.1f×", static_cast<double>(snapped));
-            }
-        }
+        if (row == 0) return std::to_wstring(static_cast<int>(val));
+        wchar_t buf[16]{};
+        std::swprintf(buf, 16, L"%.2f", static_cast<double>(nrfw::SnapProgressionMultiplier(val)));
         return buf;
+    }
+
+    void SetRateEditValue(int row, float value) {
+        if (HWND edit = hRateEdits_[row]) {
+            const auto text = FormatRateValue(row, value);
+            if (GetEditText(edit) != text) SetWindowTextW(edit, text.c_str());
+            SendMessageW(edit, EM_SETMODIFY, FALSE, 0);
+        }
+    }
+
+    void FinishRateEdit(int row, bool cancel) {
+        HWND edit = hRateEdits_[row];
+        if (!edit || !SendMessageW(edit, EM_GETMODIFY, 0, 0)) return;
+        double value = 1.0;
+        const bool valid = !cancel && ParseEditDouble(edit, value) && (row != 0 || std::trunc(value) == value);
+        SetRateEditValue(row, GetLiveRateValue(row));
+        if (valid) CommitRateMultiplier(row, row == 0 ? static_cast<float>(std::clamp(value, 1.0, 10.0))
+                                                     : nrfw::SnapProgressionMultiplier(value), true);
     }
 
     void CommitRateMultiplier(int row, float rawVal, bool showToast) {
@@ -6561,30 +6665,17 @@ private:
         }
         nrfw::TogglePatch patch{};
         auto& q = patch.qol.emplace();
-        std::wstring valStr;
-        if (row == 0) {
-            const int32_t iv = std::clamp(static_cast<int32_t>(std::lround(rawVal)),
-                                          nrfw::kMinGatherDropMultiplier, nrfw::kMaxGatherDropMultiplier);
-            q.gatherDropMultiplier = iv;
-            valStr = FormatRateValue(0, static_cast<float>(iv));
-        } else if (row == 1) {
-            float fv = std::clamp(rawVal, nrfw::kMinExpMultiplier, nrfw::kMaxExpMultiplier);
-            fv = std::round(fv * 10.0f) / 10.0f;
-            if (fv < 1.005f) fv = 1.0f;
-            q.expMultiplier = fv;
-            valStr = FormatRateValue(1, fv);
-        } else {
-            float fv = std::clamp(rawVal, nrfw::kMinInsightMultiplier, nrfw::kMaxInsightMultiplier);
-            fv = std::round(fv * 10.0f) / 10.0f;
-            if (fv < 1.005f) fv = 1.0f;
-            q.insightMultiplier = fv;
-            valStr = FormatRateValue(2, fv);
-        }
+        const float value = row == 0 ? std::round(std::clamp(rawVal, 1.0f, 10.0f))
+                                     : nrfw::SnapProgressionMultiplier(rawVal);
+        if (row == 0) q.gatherDropMultiplier = static_cast<int32_t>(value);
+        else if (row == 1) q.expMultiplier = value;
+        else q.insightMultiplier = value;
         if (!moonknightEngine_.SetToggles(latest.worldRevision, patch)) return;
+        SetRateEditValue(row, value);
         if (showToast) {
             const wchar_t* nameZh = (row == 0) ? L"采集掉落倍率 -> " : (row == 1) ? L"经验获取倍率 -> " : L"职业洞察倍率 -> ";
             const wchar_t* nameEn = (row == 0) ? L"Gather Drop Multiplier -> " : (row == 1) ? L"XP Gain Multiplier -> " : L"Insight Gain Multiplier -> ";
-            SetToast(std::wstring(isEn_ ? nameEn : nameZh) + valStr, true);
+            SetToast(std::wstring(isEn_ ? nameEn : nameZh) + FormatRateValue(row, value) + L"×", true);
         }
         PollAllSnapshots();
         NotifyUiInteraction(0.4);
@@ -6595,6 +6686,15 @@ private:
         const int code = HIWORD(wParam);
 
         if (code == EN_SETFOCUS) SyncNumpad(false);
+        if (code == EN_KILLFOCUS && id >= ID_EDIT_RATE_FIRST && id < ID_EDIT_RATE_FIRST + 3) {
+            FinishRateEdit(id - ID_EDIT_RATE_FIRST, false);
+            return;
+        }
+        if (code == BN_CLICKED && id >= ID_BTN_RATE_COMMIT_FIRST && id < ID_BTN_RATE_CANCEL_FIRST + 3) {
+            const bool cancel = id >= ID_BTN_RATE_CANCEL_FIRST;
+            FinishRateEdit(id - (cancel ? ID_BTN_RATE_CANCEL_FIRST : ID_BTN_RATE_COMMIT_FIRST), cancel);
+            return;
+        }
         if (code == EN_KILLFOCUS && id == ID_EDIT_PARRY_MULT) {
             if (!parryDragging_) CommitParryEditBox(false);
             return;
@@ -6797,7 +6897,7 @@ private:
                 }
                 break;
 
-            case ID_BAG_CAT_ALL:   SwitchBagCategory(BagFilterTab::All);         break;
+            case ID_BAG_CAT_WORN:   SwitchBagCategory(BagFilterTab::Worn);         break;
             case ID_BAG_CAT_GEAR:  SwitchBagCategory(BagFilterTab::Gear);        break;
             case ID_BAG_CAT_FOOD:  SwitchBagCategory(BagFilterTab::Food);        break;
             case ID_BAG_CAT_CONS:  SwitchBagCategory(BagFilterTab::Consumables); break;
@@ -8122,7 +8222,7 @@ private:
                 if (rr.cardRc.right <= rr.cardRc.left || rr.cardRc.bottom <= rr.cardRc.top) continue;
                 const bool avail = IsRateRowAvailable(i);
                 const float curVal = (rateDragIdx_ == i) ? ratePreviewVal_ : GetLiveRateValue(i);
-                const bool boosted = (i == 0) ? (curVal > 1.05f) : (curVal > 1.005f);
+                const bool boosted = curVal > 1.0f;
                 const float minV = (i == 0) ? static_cast<float>(nrfw::kMinGatherDropMultiplier)
                                  : (i == 1) ? nrfw::kMinExpMultiplier : nrfw::kMinInsightMultiplier;
                 const float maxV = (i == 0) ? static_cast<float>(nrfw::kMaxGatherDropMultiplier)
@@ -8148,8 +8248,10 @@ private:
                     : (isRealmRow ? (snapshot_.riskModeActive ? kAccentAmber : kAccentGold) : kAccentSage);
                 DrawPillBadge(hdc, rr.badgeRc, badgeTxt, venompoolFonts_.small, badgeBg, badgeFg, CLR_INVALID, S(4));
 
-                const std::wstring valTxt = FormatRateValue(i, curVal);
-                DrawTextStyled(hdc, valTxt.c_str(), rr.valueRc, venompoolFonts_.monoBold,
+                RECT frame = rr.valueRc;
+                frame.right -= S(13);
+                DrawInputWell(hdc, frame, S(4), GetFocus() == hRateEdits_[i], true);
+                DrawTextStyled(hdc, L"×", rr.valueRc, venompoolFonts_.monoBold,
                                !avail ? kTextMuted : (boosted ? kAccentGold : kTextPrimary),
                                DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
@@ -8179,7 +8281,7 @@ private:
                 for (int ci = 0; ci < 5; ++ci) {
                     const RECT& cRc = rr.chipRcs[static_cast<size_t>(ci)];
                     const int32_t presetVal = kRatePresets[static_cast<size_t>(ci)];
-                    const bool isAct = (std::fabs(curVal - static_cast<float>(presetVal)) < 0.05f);
+                    const bool isAct = (curVal == static_cast<float>(presetVal));
                     const bool isHov = avail && (rateHoverChipRow_ == i && rateHoverChipIdx_ == ci);
                     wchar_t cBuf[12]{};
                     std::swprintf(cBuf, 12, L"%d×", presetVal);
@@ -8244,8 +8346,8 @@ private:
                 std::to_wstring(*snapshot_.predictionLead) + T(L" 帧 · ", L" frames · ") + coop;
         }
         DrawTextStyled(hdc, coreSubTab_ == CoreSubTab::Rates
-            ? T(L"采集倍率限单人王国；经验/洞察倍率联机个人可用，退出自动还原",
-                L"Gather: solo only · XP/Insight: personal (co-op safe), auto-restored")
+            ? T(L"采集限单人整数倍 · 经验和洞察每次调节 0.05× · 退出自动还原",
+                L"Gather uses whole numbers in solo play · XP and Insight step by 0.05×")
             : coreSubTab_ == CoreSubTab::Extra
             ? (snapshot_.coopAvailable
                 ? T(L"主机和队友均限 F1–F6，F7 和扩展仅限单人", L"Hosts and guests · F1–F6 only. F7 and extras require solo play.")
@@ -8562,6 +8664,7 @@ private:
         const bool showLoadouts = core && tab == CoreSubTab::Loadouts;
         for (HWND h : BasicTiles()) if (h) ShowWindow(h, showBasic ? SW_SHOW : SW_HIDE);
         for (HWND h : hQol_) if (h) ShowWindow(h, showExtra ? SW_SHOW : SW_HIDE);
+        for (HWND edit : hRateEdits_) if (edit) ShowWindow(edit, core && tab == CoreSubTab::Rates ? SW_SHOW : SW_HIDE);
         if (hEditParryMult_) ShowWindow(hEditParryMult_, (core && !showLoadouts) ? SW_SHOW : SW_HIDE);
         for (HWND h : LoadoutControls()) if (h) ShowWindow(h, showLoadouts ? SW_SHOW : SW_HIDE);
         if (showLoadouts) {
@@ -12099,6 +12202,7 @@ private:
                 if (activeTab_ == ActiveTab::Core && coreSubTab_ != CoreSubTab::Loadouts) {
                     if (rateDragIdx_ >= 0 && coreSubTab_ == CoreSubTab::Rates) {
                         ratePreviewVal_ = RateValFromClientX(rateDragIdx_, mx);
+                        SetRateEditValue(rateDragIdx_, ratePreviewVal_);
                         const ULONGLONG now = GetTickCount64();
                         if (now - lastRateDragCommitMs_ >= 60) {
                             lastRateDragCommitMs_ = now;
@@ -12377,6 +12481,7 @@ private:
                 if (rateDragIdx_ >= 0) {
                     const int prevIdx = rateDragIdx_;
                     rateDragIdx_ = -1;
+                    SetRateEditValue(prevIdx, GetLiveRateValue(prevIdx));
                     InvalidateRect(hwnd_, &layout_.rateRows_[static_cast<size_t>(prevIdx)].cardRc, FALSE);
                 }
                 if (parryDragging_) {
@@ -12460,7 +12565,7 @@ private:
     UINT dpi_ = 96;
     ActiveTab activeTab_ = ActiveTab::Core;
     RightItemsMode rightMode_ = RightItemsMode::Spawn;
-    BagFilterTab bagFilterTab_ = BagFilterTab::All;
+    BagFilterTab bagFilterTab_ = BagFilterTab::Worn;
 
     bool isEn_ = false;
     bool titleShowsUpdate_ = false;
@@ -12644,6 +12749,7 @@ private:
     bool favsLoaded_ = false;
     CoreSubTab coreSubTab_ = CoreSubTab::Basic;
     HWND hCoreBasic_ = nullptr, hCoreExtra_ = nullptr, hCoreRates_ = nullptr, hCoreLoadouts_ = nullptr;
+    std::array<HWND, 3> hRateEdits_{};
     int rateDragIdx_ = -1;
     float ratePreviewVal_ = 1.0f;
     ULONGLONG lastRateDragCommitMs_ = 0;
