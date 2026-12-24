@@ -48,13 +48,43 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     CHECK(rules.Format(*profile, {661899410690664436LL, 0, 5}, false) == L"受到伤害后，伤害增加15%，持续10秒");
     CHECK(rules.Format(*profile, {144520586260710420LL, 0, 1}, false) == L"成功格挡时损失10体力");
     using UI = std::remove_reference_t<decltype(panel)>;
-    auto render = [&] {
+    auto render = [&](bool checkInk = false) {
         HDC screen = GetDC(nullptr);
         HDC dc = CreateCompatibleDC(screen);
-        HBITMAP bmp = CreateCompatibleBitmap(screen, panel.width, panel.height);
-        CHECK(dc && bmp);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = panel.width;
+        info.bmiHeader.biHeight = -panel.height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* data = nullptr;
+        HBITMAP bmp = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &data, nullptr, 0);
+        CHECK(dc && bmp && data);
         auto old = SelectObject(dc, bmp);
         SendMessageW(panel.hwnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
+        if (checkInk) {
+            GdiFlush();
+            auto contains = [&](RECT box, uint32_t rgb) {
+                const auto* pixels = static_cast<const uint32_t*>(data);
+                for (int y = box.top; y < box.bottom; ++y)
+                    for (int x = box.left; x < box.right; ++x)
+                        if ((pixels[y * panel.width + x] & 0xffffff) == rgb) return true;
+                return false;
+            };
+            auto name = [&](int i) {
+                for (const auto& t : panel.targets) if (t.action == UI::EditEffect && t.arg == i) return t.rect;
+                return RECT{};
+            };
+            const auto chance = name(1);
+            CHECK(contains(chance, 0x97fdff)); // enchantment
+            CHECK(contains(chance, 0x8ce798)); // probability
+            CHECK(contains(chance, 0xffd772)); // localized status name
+            RECT detail{chance.left, chance.bottom, panel.right - w.S(25), name(2).top};
+            CHECK(contains(detail, 0xffffff) && contains(detail, 0x8ce798) && contains(detail, 0xffd772));
+            CHECK(contains(name(3), 0x8ce798));
+            RECT stats{panel.mid + w.S(48), w.S(91), panel.right - w.S(25), w.S(170)};
+            CHECK(contains(stats, 0xcfced2) && contains(stats, 0xffffff));
+        }
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);
@@ -71,8 +101,13 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
         w.venompoolFonts_.CreateForDpi(dpi);
         CHECK(MoveWindow(w.hwnd_, 0, 0, w.S(kMinClientW), w.S(kMinClientH), FALSE));
         w.LayoutControls();
-        render();
+        render(dpi == 192);
     }
+    w.isEn_ = true;
+    panel.Language();
+    render(true);
+    w.isEn_ = false;
+    panel.Language();
     auto press = [&](UI::Action a, int arg) {
         render();
         auto it = std::find_if(panel.targets.begin(), panel.targets.end(),
@@ -81,6 +116,20 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
         const auto r = it->rect;
         SendMessageW(panel.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM((r.left + r.right) / 2, (r.top + r.bottom) / 2));
     };
+    auto hint = [&](UI::Action a, int arg) {
+        render();
+        for (const auto& t : panel.targets) if (t.action == a && t.arg == arg)
+            return panel.Hint(panel.hwnd, {t.rect.left + 1, t.rect.top + 1});
+        return std::wstring{};
+    };
+    const auto tiers = hint(UI::Roll, 3);
+    CHECK(tiers.find(L"T1  11%") != tiers.npos && tiers.find(L"T10  20%") != tiers.npos);
+    CHECK(hint(UI::Exalt, 3).find(L"+3  26%") != tiers.npos);
+    CHECK(!d.Dirty());
+    press(UI::Roll, 1);
+    CHECK(hint(UI::EditEffect, 1).find(L"15%") != tiers.npos);
+    CHECK(hint(UI::EditEffect, 1).find(L"20%。持续8秒") != tiers.npos);
+    press(UI::Reset, 0);
     press(UI::Roll, 0);
     CHECK(d.gear.affixes[0].level == 3 && panel.CanSubmit());
     press(UI::Reset, 0);
@@ -88,11 +137,7 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     press(UI::EditEffect, 1);
     CHECK(panel.page == UI::Affixes && panel.slot == 1);
     CHECK(panel.tips);
-    render();
-    const auto proc = std::find_if(panel.targets.begin(), panel.targets.end(),
-        [](const auto& t) { return t.action == UI::EditEffect && t.arg == 1; });
-    CHECK(proc != panel.targets.end());
-    CHECK(panel.Hint(panel.hwnd, {proc->rect.left + 1, proc->rect.top + 1}).find(L"20%。持续8秒") != std::wstring::npos);
+    CHECK(hint(UI::EditEffect, 1).find(L"20%。持续8秒") != tiers.npos);
     SetWindowTextW(panel.query, L"清明");
     CHECK(panel.options.empty()); // Clarity on damage is restricted to the helm.
     SetWindowTextW(panel.query, L"硬直抗性");

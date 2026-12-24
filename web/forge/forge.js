@@ -702,6 +702,32 @@ function formatAffix(affixMetaOrEntry, level, exaltStacks, itemGuid) {
   return pickLocalized(meta, 'descZh', 'descEn', pickLocalized(meta, 'nameZh', 'nameEn', meta.key || String(meta.guid || '')));
 }
 
+// Keep localized data in text nodes, including the highlighted pieces.
+function effectText(meta, text, detail = false) {
+  const lang = getLang() === 'en' ? 'En' : 'Zh';
+  const status = meta?.['keyword' + lang];
+  const stats = detail ? meta?.['detailStats' + lang] || [] : [];
+  if (detail && status) text = status + t('：', ': ') + text;
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < text.length;) {
+    const keyword = status && text.startsWith(status, i);
+    const stat = stats.find(s => s && text.startsWith(s, i));
+    const token = keyword ? status : stat || (/[\d+\-]/.test(text[i])
+      && text.slice(i).match(/^[+\-]?\d+(?:\.\d+)?[%％]?/)?.[0]);
+    if (!token) { ++i; continue; }
+    if (start < i) parts.push(text.slice(start, i));
+    parts.push(el('span', {
+      className: keyword ? 'tt-effect-status' : stat ? 'tt-effect-stat' : 'tt-effect-value',
+      textContent: token,
+    }));
+    i += token.length;
+    start = i;
+  }
+  if (start < text.length) parts.push(text.slice(start));
+  return el(detail ? 'small' : 'div', { className: detail ? 'tt-effect-detail' : 'tt-affix-text' }, parts);
+}
+
 function validateCurrentDraft() {
   if (!state.draft) return { ok: true, errors: [], warnings: [] };
   if (state.engine && typeof state.engine.validateDraft === 'function') {
@@ -1645,11 +1671,8 @@ function renderTooltipAffixes(prof, draft) {
         renderAll();
       },
     }, [
-      el('div', {
-        className: 'tt-affix-text',
-        textContent: formatAffix(meta || af, af.level, af.exaltStacks, draft.itemGuid),
-      }),
-      ...(meta?.detailZh ? [el('small', { textContent: t(meta.detailZh, meta.detailEn) })] : []),
+      effectText(meta, formatAffix(meta || af, af.level, af.exaltStacks, draft.itemGuid)),
+      meta?.detailZh && effectText(meta, t(meta.detailZh, meta.detailEn), true),
     ]));
 
     const ctrls = el('div', { className: 'tt-affix-ctrls' });

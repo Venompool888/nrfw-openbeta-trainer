@@ -123,7 +123,14 @@ struct Profile : Named {
 struct Effect : Named {
     int type = 0, enchType = 0, mask = 0, group = 0, familyA = 0, familyB = 0;
     bool percent = false, magnitude = false, doubleScaling = false;
-    std::wstring detailZh, detailEn;
+    std::wstring detailZh, detailEn, keywordZh, keywordEn;
+    std::vector<std::wstring> detailStatsZh, detailStatsEn;
+    const std::wstring& Keyword(bool en) const { return en ? keywordEn : keywordZh; }
+    std::wstring Detail(bool en) const {
+        const auto& detail = en ? detailEn : detailZh;
+        if (detail.empty() || Keyword(en).empty()) return detail;
+        return Keyword(en) + (en ? L": " : L"：") + detail;
+    }
     std::vector<std::pair<double, double>> keys;
     // Class traits have a separate display type but use a Plagued slot.
     bool Purple() const { return enchType == 1 || enchType == 2; }
@@ -131,6 +138,12 @@ struct Effect : Named {
     bool Read(Cursor& c, const std::string& k) {
         if (k == "detailZh") return Text(c, detailZh);
         if (k == "detailEn") return Text(c, detailEn);
+        if (k == "keywordZh") return Text(c, keywordZh);
+        if (k == "keywordEn") return Text(c, keywordEn);
+        if (k == "detailStatsZh" || k == "detailStatsEn") {
+            auto& stats = k == "detailStatsEn" ? detailStatsEn : detailStatsZh;
+            return Array(c, [&](size_t) { return Text(c, stats.emplace_back()); });
+        }
         if (k == "uiType") return c.ParseBounded(type, 0, 6);
         if (k == "enchType") return c.ParseBounded(enchType, 0, 4);
         if (k == "groupType") return c.ParseBounded(group, 0, 255);
@@ -168,15 +181,17 @@ struct Effect : Named {
         }
         return keys.back().second;
     }
+    std::wstring Amount(int tier, double multiplier) const {
+        if (keys.empty()) return L"—";
+        double n = Value(tier) * multiplier * (percent ? 100 : 1);
+        if (magnitude) n = std::abs(n);
+        auto value = Decimal(percent && std::abs(n) >= 10 ? std::round(n) : n);
+        if (percent) value += L"%";
+        return value;
+    }
     std::wstring Describe(bool en, int tier, double multiplier) const {
         const auto& tpl = Name(en);
-        std::wstring value = L"—";
-        if (!keys.empty()) {
-            double n = Value(tier) * multiplier * (percent ? 100 : 1);
-            if (magnitude) n = std::abs(n);
-            value = Decimal(percent && std::abs(n) >= 10 ? std::round(n) : n);
-            if (percent) value += L"%";
-        }
+        const auto value = Amount(tier, multiplier);
         std::wstring result;
         bool hasValue = false;
         for (size_t i = 0; i < tpl.size(); ++i) {
@@ -230,10 +245,15 @@ struct Gem : Named {
 
 struct SetBonus : Named {
     double pct = 0;
+    int stat = -1;
     bool Read(Cursor& c, const std::string& k) {
         if (k == "piecePct") return Number(c, pct);
+        if (k == "valueCurve") return Object(c, [&](const std::string& key) {
+            return key == "s" ? c.ParseBounded(stat, -1, 255) : c.SkipValue();
+        });
         return Named::Read(c, k);
     }
+    std::wstring Amount() const { return (pct > 0 ? L"+" : L"") + Decimal(pct) + L"%"; }
 };
 
 struct Gear {
@@ -324,16 +344,19 @@ struct Catalog {
         std::wstring result;
         for (auto id : p.sets) if (auto s = Lookup(sets, id)) {
             if (!result.empty()) result += L"   ·   ";
-            result += s->Name(en) + (s->pct > 0 ? L" +" : L" ") + Decimal(s->pct) + L"%";
+            result += s->Name(en) + L" " + s->Amount();
         }
         return result;
+    }
+    double Scale(const Profile& p, const Effect& effect, int stacks) const {
+        double scale = 1 + exalt[std::clamp(stacks, 0, kMaxAffixExalt)] / 100.0;
+        if (p.twoHanded && effect.doubleScaling && effect.type != 3 && effect.type != 5) scale *= 2;
+        return scale;
     }
     std::wstring Format(const Profile& p, EditAffixSpec a, bool en) const {
         auto effect = Lookup(affixes, a.guid);
         if (!effect) return en ? L"Unknown effect" : L"未知词条";
-        double scale = 1 + exalt[std::clamp<int>(a.exaltStacks, 0, kMaxAffixExalt)] / 100.0;
-        if (p.twoHanded && effect->doubleScaling && effect->type != 3 && effect->type != 5) scale *= 2;
-        return effect->Describe(en, a.level, scale);
+        return effect->Describe(en, a.level, Scale(p, *effect, a.exaltStacks));
     }
     std::wstring Fusion(const Gear& g, int link, bool en) const {
         if (link < 0 || link >= g.links || 2 * link + 1 >= int(g.gems.size())) return {};

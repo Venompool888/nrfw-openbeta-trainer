@@ -87,6 +87,17 @@ test('Snout Master’s Cloak shows rolled percentages and the actual triggered b
   assert.equal(format('52044926730907095', 1), rulesData.affixes['52044926730907095'].templateZh);
   assert.match(format('876805194641067341', 7, 'en'), /17% chance to gain Bastion/);
   assert.match(rulesData.affixes['876805194641067341'].detailZh, /20%.*8秒/);
+  const bastion = rulesData.affixes['876805194641067341'];
+  assert.equal(bastion.keywordZh, '棱堡');
+  assert.equal(bastion.keywordEn, 'Bastion');
+  assert.deepEqual(bastion.detailStatsZh, ['伤害抗性']);
+  assert.deepEqual(bastion.detailStatsEn, ['Damage Resistance']);
+  for (const a of affixes.filter(x => x.detailZh)) {
+    assert.ok(a.keywordZh && a.templateZh.includes(a.keywordZh), a.internalName);
+    assert.ok(a.keywordEn && a.templateEn.includes(a.keywordEn), a.internalName);
+    for (const lang of ['Zh', 'En']) for (const s of a['detailStats' + lang])
+      assert.ok(a['detail' + lang].includes(s), a.internalName);
+  }
   assert.match(format('2568439079227084225', 4), /14%.*清明/);
   assert.equal(format('58366624331873129', 4), '硬直抗性增加14%');
   assert.equal(format('835275641684532551', 4), '几率类效果的触发频率提高32%');

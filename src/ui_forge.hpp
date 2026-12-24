@@ -1,6 +1,7 @@
 // Copyright (c) 2026 MoonKnight (Venompool888 / venompool). All Rights Reserved.
 // Non-commercial attribution license. 100% FREE / NOT FOR SALE. See LICENSE and NOTICE.
 #pragma once
+#include "ui_forge_text.hpp"
 
 // Included next to the trainer's Win32 drawing and edit helpers in ui_main.cpp.
 template<class Host> class NativeForge {
@@ -395,7 +396,7 @@ private:
                         roll.level = g.affixes[slot].level;
                         roll.exaltStacks = g.affixes[slot].exaltStacks;
                     }
-                    auto sub = en() ? a.detailEn : a.detailZh;
+                    auto sub = a.Detail(en());
                     if (sub.empty()) sub = std::wstring(en() ? nrfw::AffixTypeNameEn(a.type) : nrfw::AffixTypeNameZh(a.type))
                         + L"   ·   T" + N(roll.level) + (a.group ? L"   ·   " + std::wstring(T(L"互斥组 ", L"Group ")) + N(a.group) : L"");
                     options.push_back({id, rules.Format(*p, roll, en()), sub});
@@ -659,8 +660,14 @@ private:
                 SpriteAt(dc, icon, x, r.top + S(14), S(21));
                 x += S(28);
             }
-            Label(dc, {x, r.top + S(3), r.right - S(6), r.top + S(26)}, opt.title, Fonts().body, chosen ? kAccentGoldHover : kTextPrimary);
-            Label(dc, {x, r.top + S(25), r.right - S(6), r.bottom - S(3)}, opt.sub, Fonts().small, kTextSecondary);
+            const RECT title{x, r.top + S(3), r.right - S(6), r.top + S(26)};
+            const RECT sub{x, r.top + S(25), r.right - S(6), r.bottom - S(3)};
+            const auto def = page == Affixes || page == Facets ? nrfw::forge::Lookup(rules.affixes, opt.id) : nullptr;
+            if (def) forge_ink::Draw(dc, title, opt.title, Fonts().body, forge_ink::EffectColor(def), def, en());
+            else Label(dc, title, opt.title, Fonts().body, chosen ? kAccentGoldHover : kTextPrimary);
+            if (page == Gems || (def && !def->detailZh.empty()))
+                forge_ink::Draw(dc, sub, opt.sub, Fonts().small, forge_ink::cyan, def, en(), true);
+            else Label(dc, sub, opt.sub, Fonts().small, kTextSecondary);
         }
     }
 
@@ -739,7 +746,7 @@ private:
         host.DrawPainterlyDivider(dc, {x, S(463), end, S(469)});
         Label(dc, {x, S(476), end, S(502)}, T(L"点词条可以替换，点 T 调整阶级。", L"Select an effect to replace it. T changes tier."),
               Fonts().small, kTextSecondary);
-        Label(dc, {x, S(501), end, S(525)}, T(L"点 + 调整升华层数，× 移除该条。", L"Use + for exaltation and × to remove."),
+        Label(dc, {x, S(501), end, S(525)}, T(L"点 + 调整升华，× 移除。悬停 T 或 + 查看各档数值。", L"Use + to exalt, × to remove. Hover T or + for values."),
               Fonts().small, kTextSecondary);
     }
     void PaintOptions(HDC dc) {
@@ -811,23 +818,40 @@ private:
             page == Presets ? T(L"载入预设", L"Load design") : T(L"选用此项", L"Use selection"), Pick, 0, false, selected);
     }
 
+    static Sprite StatIcon(int stat) {
+        switch (stat) {
+        case 0: case 5: case 43: return Sprite::EnchantGroupH;
+        case 1: case 41: return Sprite::StatStamina;
+        case 2: return Sprite::StatFocus;
+        case 21: case 23: return Sprite::EnchantGroupK;
+        case 34: return Sprite::ElemFire;
+        case 35: return Sprite::ElemCold;
+        case 45: return Sprite::EnchantGroupJ;
+        case 47: case 60: return Sprite::StatFocusGain;
+        case 58: return Sprite::ElemLightning;
+        case 59: return Sprite::ElemPlague;
+        case 61: return Sprite::ElemPhysical;
+        case 111: return Sprite::StatStaminaCost;
+        default: return Sprite::StatDamage;
+        }
+    }
     void CardStat(HDC dc, int x, int y, int w, Sprite sprite, const wchar_t* caption, const std::wstring& value) {
         SpriteAt(dc, sprite, x, y + S(6), S(26));
-        Label(dc, Box(x + S(32), y, w - S(34), S(17)), caption, Fonts().small, kTextSecondary);
-        Label(dc, Box(x + S(32), y + S(16), w - S(34), S(23)), value, Fonts().title, kTextPrimary);
+        Label(dc, Box(x + S(32), y, w - S(34), S(17)), caption, Fonts().small, forge_ink::label);
+        Label(dc, Box(x + S(32), y + S(16), w - S(34), S(23)), value, Fonts().title, forge_ink::white);
     }
     void PaintEffect(HDC dc, RECT rc, const Profile& p, int index, const nrfw::EditAffixSpec& a, bool expanded = false) {
         const bool facet = index == -1;
         const bool active = facet ? page == Facets : page == Affixes && slot == index;
         const bool canChange = !p.unique && (facet || draft.gear.rarity);
         const auto def = nrfw::forge::Lookup(rules.affixes, a.guid);
-        bool curse = def && def->type == 2;
-        std::wstring detail = def ? (en() ? def->detailEn : def->detailZh) : L"";
+        const auto color = forge_ink::EffectColor(def);
+        std::wstring detail = def ? def->Detail(en()) : L"";
         const int top = rc.top + S(2), bottom = rc.bottom - S(expanded ? 20 : 2);
         const int cy = (top + bottom) / 2;
-        DrawRoundRect(dc, rc, S(6), active ? kAccentGoldDim : RGB(16, 20, 23), active ? kBorderGold : CLR_INVALID);
-        SpriteAt(dc, facet || p.unique ? Sprite::EnchantBadgeGold : curse ? Sprite::EnchantBadgeCurse : Sprite::EnchantBadgeBlue,
-                 rc.left + S(5), cy - S(10), S(20));
+        if (active) DrawRoundRect(dc, rc, S(6), RGB(23, 48, 61), RGB(74, 128, 146));
+        DrawDiamond(dc, rc.left + S(10), cy, S(4), color);
+        DrawDiamond(dc, rc.left + S(10), cy, S(2), forge_ink::white);
         int end = rc.right - S(5);
         auto control = [&](int size, const std::wstring& s, Action act, bool gold = false) {
             Button(dc, Box(end - S(size), cy - S(12), S(size), S(24)), s, act, index, gold);
@@ -836,16 +860,14 @@ private:
         if (!p.unique && !facet) control(25, L"×", Remove);
         control(33, L"+" + N(a.exaltStacks), Exalt, a.exaltStacks > 0);
         control(36, L"T" + N(a.level), Roll);
-        RECT name{rc.left + S(28), top, end, bottom};
+        RECT name{rc.left + S(21), top, end, bottom};
         if (canChange) targets.push_back({name, facet ? ConfigTab : EditEffect, facet ? int(Facets) : index});
         const auto text = rules.Format(p, a, en());
         hoverText.emplace_back(rc, detail.empty() ? text : text + L"\n" + detail);
         HFONT font = host.MeasureSingleLineWidth(dc, text.c_str(), Fonts().body) > W(name) ? Fonts().small : Fonts().body;
-        const auto color = curse ? kTextAlert : (facet || p.unique ? kAccentGoldHover : RGB(143, 215, 249));
-        if (font == Fonts().small && H(name) >= S(32) && host.MeasureSingleLineWidth(dc, text.c_str(), font) > W(name))
-            DrawTextStyled(dc, text.c_str(), name, font, color, DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX | DT_EDITCONTROL);
-        else Label(dc, name, text, font, color);
-        if (expanded) Label(dc, {name.left, bottom, rc.right - S(5), rc.bottom}, detail, Fonts().small, kTextSection);
+        forge_ink::Draw(dc, name, text, font, color, def, en());
+        if (expanded) forge_ink::Draw(dc, {name.left, bottom, rc.right - S(5), rc.bottom},
+                                     detail, Fonts().small, forge_ink::cyan, def, en(), true);
     }
     void PaintCard(HDC dc) {
         const auto* p = Selected();
@@ -865,18 +887,17 @@ private:
         const Sprite bg[] = {Sprite::TooltipPanelWhite, Sprite::TooltipPanelMagical,
                              Sprite::TooltipPanelPlagued, Sprite::TooltipPanelUnique};
         const int rarity = std::clamp(g.rarity, 0, 3);
-        const COLORREF accent = RarityColor(uint8_t(rarity));
         host.moonknightAssets_.DrawSpriteStretchRounded(dc, nrfw::GetUiSpriteAssetIndex(bg[rarity]),
-            card, S(9), 210, true);
+            card, S(9), 246, true);
         Icon(dc, p->guid, Box(x, S(14), S(60), S(60)), rarity);
         hoverText.emplace_back(Box(x, S(12), w, S(62)), p->Name(en()) + L"\n" + Type(*p));
-        Label(dc, {x + S(71), S(12), last - S(57), S(45)}, p->Name(en()), Fonts().title, kTextPrimary);
+        Label(dc, {x + S(71), S(12), last - S(57), S(45)}, p->Name(en()), Fonts().title, forge_ink::white);
         Label(dc, {x + S(71), S(44), last - S(49), S(69)}, RarityName(uint8_t(rarity), en()) +
-              std::wstring(L"  ·  ") + Type(*p), Fonts().body, accent);
+              std::wstring(L"  ·  ") + Type(*p), Fonts().body, forge_ink::label);
         const int cx = last - S(24);
-        DrawDiamond(dc, cx, S(43), S(25), accent);
-        DrawDiamond(dc, cx, S(43), S(23), kBgInput);
-        Label(dc, Box(cx - S(22), S(22), S(44), S(42)), N(g.level), Fonts().title, kTextPrimary, DT_CENTER);
+        DrawDiamond(dc, cx, S(43), S(25), RGB(164, 155, 148));
+        DrawDiamond(dc, cx, S(43), S(23), RGB(15, 25, 29));
+        Label(dc, Box(cx - S(22), S(22), S(44), S(42)), N(g.level), Fonts().title, forge_ink::white, DT_CENTER);
         host.DrawPainterlyDivider(dc, {x, S(80), last, S(85)}, 184);
         int y = S(91);
         if (p->material) {
@@ -888,34 +909,44 @@ private:
             CardStat(dc, x + half, y, half, Sprite::StatPoiseDamage, T(L"削韧", L"Poise damage"), nrfw::forge::Decimal(p->poise));
             y += S(44);
         }
-        if (!p->sets.empty()) {
-            Label(dc, Box(x, y, w, S(26)), rules.PieceBonuses(*p, en()), Fonts().bodyBold, kAccentCyan);
+        if (p->sets.size() == 2) {
+            host.DrawPainterlyDivider(dc, Box(x, y - S(3), w, S(4)), 145);
+            for (int i = 0; i < 2; ++i) {
+                if (auto bonus = nrfw::forge::Lookup(rules.sets, p->sets[i]))
+                    CardStat(dc, x + half * i, y + S(3), half, StatIcon(bonus->stat), bonus->Name(en()).c_str(), bonus->Amount());
+            }
+            hoverText.emplace_back(Box(x, y, w, S(46)), rules.PieceBonuses(*p, en()));
+            y += S(46);
+        } else if (!p->sets.empty()) {
+            forge_ink::Draw(dc, Box(x, y, w, S(26)), rules.PieceBonuses(*p, en()), Fonts().body, forge_ink::label, nullptr, en());
             y += S(28);
         } else if (p->focus || p->stamina) {
-            Label(dc, Box(x, y, w, S(25)), T(L"专注获取  ", L"Focus gain  ") + nrfw::forge::Decimal(p->focus)
-                + T(L"     ·     体力消耗  ", L"     ·     Stamina cost  ") + nrfw::forge::Decimal(p->stamina), Fonts().body, kTextSection);
+            forge_ink::Draw(dc, Box(x, y, w, S(25)), T(L"专注获取  ", L"Focus gain  ") + nrfw::forge::Decimal(p->focus)
+                + T(L"     ·     体力消耗  ", L"     ·     Stamina cost  ") + nrfw::forge::Decimal(p->stamina),
+                Fonts().body, forge_ink::label, nullptr, en());
             y += S(26);
         }
         auto condition = draft.Condition(Snap());
         if (draft.New() && p->durability) condition = N(p->durability);
         if (!condition.empty()) {
             SpriteAt(dc, Sprite::StatDurability, x, y + S(5), S(17));
-            Label(dc, Box(x + S(21), y, w / 3 - S(19), S(27)),
-                  T(L"耐久 ", L"Dur ") + condition, Fonts().body, kTextPrimary);
+            forge_ink::Draw(dc, Box(x + S(21), y, w / 3 - S(19), S(27)),
+                  T(L"耐久 ", L"Dur ") + condition, Fonts().body, forge_ink::label, nullptr, en());
         }
         if (p->weight > 0) {
             SpriteAt(dc, Sprite::StatWeight, x + w / 3, y + S(5), S(17));
-            Label(dc, Box(x + w / 3 + S(21), y, w / 3 - S(20), S(27)),
-                  T(L"重量 ", L"Wt ") + nrfw::forge::Decimal(p->weight, true), Fonts().body, kTextPrimary);
+            forge_ink::Draw(dc, Box(x + w / 3 + S(21), y, w / 3 - S(20), S(27)),
+                  T(L"重量 ", L"Wt ") + nrfw::forge::Decimal(p->weight, true), Fonts().body, forge_ink::label, nullptr, en());
         }
-        Label(dc, Box(x + 2 * w / 3, y, w - 2 * w / 3, S(27)), T(L"需要等级 ", L"Req. Lv. ") + N(rules.required[g.level]),
-              Fonts().body, kTextPrimary, DT_RIGHT);
+        const auto req = T(L"需要等级 ", L"Req. Lv. ") + N(rules.required[g.level]);
+        const int reqW = std::min(w / 3, host.MeasureSingleLineWidth(dc, req.c_str(), Fonts().body) + S(2));
+        forge_ink::Draw(dc, Box(last - reqW, y, reqW, S(27)), req, Fonts().body, forge_ink::label, nullptr, en());
         y += S(31);
         host.DrawPainterlyDivider(dc, Box(x, y, w, S(5)), 184);
         y += S(9);
         int capacity = p->unique ? int(g.affixes.size()) : !g.rarity ? 0 : (g.rarity == 2 ? 6 : 4) - g.sockets;
         Label(dc, Box(x, y, half, S(26)), T(L"附魔   ", L"Enchantments   ") + N(int(g.affixes.size())) +
-              L" / " + N(std::max(0, capacity)), Fonts().bodyBold, kTextSection);
+              L" / " + N(std::max(0, capacity)), Fonts().bodyBold, forge_ink::white);
         if (!p->unique && p->bit && capacity > int(g.affixes.size()))
             Button(dc, Box(last - S(104), y, S(104), S(25)), T(L"+ 添加词条", L"+ Add affix"), ConfigTab, Affixes);
         y += S(32);
@@ -946,7 +977,7 @@ private:
         for (int i = 0; i < g.links && y + S(25) <= bottom; ++i) {
             auto bonus = rules.Fusion(g, i, en());
             if (bonus.empty()) continue;
-            Label(dc, Box(x, y, w, S(25)), T(L"融合  ·  ", L"Fusion  ·  ") + bonus, Fonts().bodyBold, kAccentCyan);
+            forge_ink::Draw(dc, Box(x, y, w, S(25)), T(L"融合  ·  ", L"Fusion  ·  ") + bonus, Fonts().bodyBold, forge_ink::cyan, nullptr, en());
             y += S(25);
         }
         std::wstring gemInfo, runeInfo;
@@ -959,7 +990,7 @@ private:
             gemInfo += line;
             if (y + S(28) <= bottom) {
                 Icon(dc, m.gemGuid, Box(x, y, S(25), S(25)));
-                Label(dc, Box(x + S(31), y, w - S(31), S(26)), line, Fonts().body, kTextSection);
+                forge_ink::Draw(dc, Box(x + S(31), y, w - S(31), S(26)), line, Fonts().body, forge_ink::cyan, nullptr, en());
                 hoverText.emplace_back(Box(x, y, w, S(27)), line);
                 y += S(28);
             }
@@ -1021,6 +1052,28 @@ private:
         for (int i = 0; i < int(targets.size()); ++i) if (PtInRect(&targets[i].rect, pt)) return i;
         return -1;
     }
+    // Only calculate the table on hover. It uses the card's scaling and rounding
+    // without changing the selected tier, the draft or the inventory.
+    std::wstring RollHint(const Target& target) const {
+        const auto p = Selected();
+        const auto& g = draft.gear;
+        if (!p || target.arg < -1 || target.arg >= int(g.affixes.size())) return {};
+        const auto& a = target.arg < 0 ? g.facet : g.affixes[target.arg];
+        const auto def = nrfw::forge::Lookup(rules.affixes, a.guid);
+        if (!def || def->keys.empty() || (def->type == 6 && def->Name(en()).find(L"{0}") == std::wstring::npos)) return {};
+        const bool tier = target.action == Roll;
+        const int first = tier ? nrfw::kMinAffixTier : 0;
+        const int last = tier ? nrfw::kMaxAffixTier : nrfw::kMaxAffixExalt;
+        auto text = rules.Format(*p, a, en());
+        text += tier ? T(L"\n各阶预览 · 升华 +", L"\nTier preview · Exalt +") + N(a.exaltStacks)
+                     : T(L"\n升华预览 · T", L"\nExalt preview · T") + N(a.level);
+        for (int i = first; i <= last; ++i) {
+            const double scale = rules.Scale(*p, *def, tier ? a.exaltStacks : i);
+            text += (i - first) % 2 == 0 ? L"\n" : L"       ";
+            text += (tier ? L"T" : L"+") + N(i) + L"  " + def->Amount(tier ? i : a.level, scale);
+        }
+        return text;
+    }
     std::wstring Hint(HWND h, POINT pt) const {
         if (h == list || h == choices) {
             const auto hit = SendMessageW(h, LB_ITEMFROMPOINT, 0, MAKELPARAM(pt.x, pt.y));
@@ -1033,6 +1086,11 @@ private:
                 if (auto p = rules.Item(rows[i].id)) return p->Name(en()) + L"\n" + Type(*p);
             }
         } else if (h == hwnd) {
+            const int i = Hit(pt);
+            if (i >= 0 && (targets[i].action == Roll || targets[i].action == Exalt)) {
+                auto preview = RollHint(targets[i]);
+                if (!preview.empty()) return preview;
+            }
             for (const auto& [rect, text] : hoverText) if (PtInRect(&rect, pt)) return text;
         }
         return {};
@@ -1094,7 +1152,10 @@ private:
             const int old = Hit(mouse);
             mouse = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             int hot = Hit(mouse);
-            if (hot != old) Redraw();
+            if (hot != old) {
+                if (tips && IsWindowVisible(tips)) SendMessageW(tips, TTM_UPDATE, 0, 0);
+                Redraw();
+            }
             if (hot >= 0) SetCursor(LoadCursorW(nullptr, IDC_HAND));
             return 0;
         }

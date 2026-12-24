@@ -623,7 +623,7 @@ for (const r of parseTsv(keysTsvPath)) {
   const enTpl = stripRichText(r.en, true);
   const zhClean = stripRichText(r.zh_cn, false);
   const enClean = stripRichText(r.en, false);
-  const entry = { zh: zhClean, en: enClean, zhTpl, enTpl };
+  const entry = { zh: zhClean, en: enClean, zhTpl, enTpl, richZh: r.zh_cn, richEn: r.en };
   locByKey.set(id, entry);
   const kl = id.toLowerCase();
   if (!locLower.has(kl) || !hasCjk(locLower.get(kl).zh)) {
@@ -664,6 +664,8 @@ if (zhMaps.byId.size > 0) {
       en: e.en || prev?.en || '',
       zhTpl: e.zhTpl || e.zh,
       enTpl: e.enTpl || prev?.enTpl || '',
+      richZh: e.richZh || prev?.richZh,
+      richEn: e.richEn || prev?.richEn,
     };
     locByKey.set(id, entry);
     locLower.set(kl, entry);
@@ -880,10 +882,18 @@ function keywordProc(internalName, modGuid, loc) {
   const name = locByKey.get(key + '.Name');
   const desc = locByKey.get(key + '.Description');
   if (!name) return null;
+  // Preserve the semantic labels after stripping game markup. Both renderers
+  // can color the translated status and stat names without guessing word order.
+  const stats = (text = '') => [...text.matchAll(/<style=(?:TraitStat|Highlight)>(.*?)<\/style>/gi)]
+    .map(m => stripRichText(m[1], true)).filter(Boolean);
+  const labels = {
+    keywordZh: name.zh, keywordEn: name.en || match[1],
+    detailStatsZh: stats(desc?.richZh), detailStatsEn: stats(desc?.richEn),
+  };
   if (!internalName.endsWith('Chance') && loc.zhTpl.endsWith('获得{0}')) {
     loc.zhTpl = loc.zhTpl.replaceAll('{0}', name.zh);
     loc.enTpl = loc.enTpl.replaceAll('{0}', name.en || match[1]);
-    return { detailZh: desc?.zhTpl, detailEn: desc?.enTpl };
+    return { ...labels, detailZh: desc?.zhTpl, detailEn: desc?.enTpl };
   }
   if (!loc.zhTpl.includes('{1}')) return null;
   const event = readRec(modGuid)?.fields?.Modifiers?.[0]?.[1];
@@ -893,7 +903,7 @@ function keywordProc(internalName, modGuid, loc) {
   const effect = extractModifierCurve(buff);
   loc.zhTpl = loc.zhTpl.replaceAll('{1}', name.zh);
   loc.enTpl = loc.enTpl.replaceAll('{1}', name.en || match[1]);
-  const info = { valueCurve: { s: -1, m: 1, k, c: 0, u: '%', chance: true } };
+  const info = { ...labels, valueCurve: { s: -1, m: 1, k, c: 0, u: '%', chance: true } };
   if (desc && effect?.c) {
     const amount = Math.abs(effect.k[0][1]);
     const text = effect.u === '%' ? round(amount * 100, 1) + '%' : String(amount);

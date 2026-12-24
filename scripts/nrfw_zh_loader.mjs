@@ -85,6 +85,8 @@ function overlayByIdJson(jsonPath, byId, byIdLower, label) {
         en: prev?.en || '',
         zhTpl,
         enTpl: prev?.enTpl || '',
+        richZh: rawZh,
+        richEn: prev?.richEn || '',
         fromPatch: true,
       };
       byId.set(id, entry);
@@ -139,6 +141,8 @@ export function loadNrfwZhMaps(nrfwZhDir, extraDeltaPath = null) {
             en: en || prev?.en || '',
             zhTpl: hasCjk(zh) ? zhTpl : (prev?.zhTpl || zhTpl),
             enTpl: enTpl || prev?.enTpl || '',
+            richZh: hasCjk(zh) ? obj.zh_cn : (prev?.richZh || obj.zh_cn),
+            richEn: obj.en || prev?.richEn || '',
             fromPatch: false,
           };
           byId.set(id, entry);

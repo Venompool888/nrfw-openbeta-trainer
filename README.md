@@ -48,7 +48,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - Desktop, web and Android use the same controls. The host rechecks the live target and linked states in the verified frame before calling `TriggerEntity` or `UntriggerEntity` through SimBridge v9. Back up the realm before changing persistent shortcuts.
 - **Tab 4 — Forge**
   - Press **Ctrl+4** for the native Windows editor, or select **Forge** on a gear item in Inventory. The tab works without WebView2 or a running LAN service. The optional browser editor remains available at `/forge/`.
-  - Pick worn gear, a bag item or **New**. Check the level-scaled armor preview, current durability and effects before applying. **T** cycles the roll tier and **+** cycles exaltation. **Saved** stores local desktop designs separately from browser presets.
+  - Pick worn gear, a bag item or **New**. Check the level-scaled armor preview, current durability and effects before applying. Hover over **T** or **+** to preview the available tiers and exaltation stacks. Click to cycle them. The game calculates each roll from its tier and scaling curve. **Saved** stores local desktop designs separately from browser presets.
 - **Tab 5 — Updates**:
   - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
   - Always displays & provides 1-click access to the permanent **Quark Drive** links (`https://pan.quark.cn/s/f2975fac53da` & `https://pan.quark.cn/s/41f4b68413eb`) plus **F9 Hot-Reload** for the companion Chinese patch (`nrfw_zh`).
@@ -168,7 +168,7 @@ The filenames below match this source revision. Check the download page for the 
 
 按 **Ctrl+4** 打开原生工坊，或在背包选中装备后点「工坊精修」。桌面工坊无需 WebView2，也不会自动启动局域网服务。浏览器版仍可通过 `/forge/` 访问。
 
-从「穿戴」「背包」选择已有装备，或点「新锻造」浏览图鉴。中间显示按装备等级计算的护甲预览、当前耐久和附魔效果。点词条可替换，点 **T** 调整阶级，点 **+** 调整升华。核对装备后再点「应用修改」或「锻造新装备」。桌面预设保存在本机，与浏览器预设分开。
+从「穿戴」「背包」选择已有装备，或点「新锻造」浏览图鉴。中间显示按装备等级计算的护甲预览、当前耐久和附魔效果。点词条可替换，点 **T** 调整阶级，点 **+** 调整升华。悬停可预览各档数值。游戏按词条曲线计算效果，例如「猪鼻子大师的斗篷」的暴击伤害词条未升华时，T3 为 13%，T4 为 14%。核对装备后再点「应用修改」或「锻造新装备」。桌面预设保存在本机，与浏览器预设分开。
 
 #### 5. 升级与伴侣页签 (`Updates`)
 - **直连 GitHub Releases 检测 + 条件显示更新按钮**：启动时自动探测 GitHub Releases API，**仅当 GitHub 可连通时显示「更新 (GitHub)」按钮**，点击直接在浏览器打开最新 Release 页面；无多余中转服务器依赖。

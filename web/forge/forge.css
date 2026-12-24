@@ -1020,13 +1020,13 @@ body.is-embedded .forge-panel {
   line-height: 1.2;
   font-weight: 600;
   letter-spacing: 0.05em;
-  color: var(--tt-accent);
+  color: #fff;
   text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 0 18px var(--tt-glow);
 }
 
 .tt-item-sub {
   font-size: 12px;
-  color: #c8bfb0;
+  color: #cfced2;
   letter-spacing: 0.04em;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
 }
@@ -1122,13 +1122,13 @@ body.is-embedded .forge-panel {
   font-family: var(--font-num);
   font-size: 20px;
   font-weight: 700;
-  color: #f4ecdd;
+  color: #fff;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
 }
 
 .tt-pstat-lbl {
   font-size: 11px;
-  color: #b4aa9a;
+  color: #cfced2;
 }
 
 .tt-secondary-stats {
@@ -1137,7 +1137,7 @@ body.is-embedded .forge-panel {
   justify-content: center;
   gap: 6px 12px;
   font-size: 11.5px;
-  color: #c8bfb0;
+  color: #cfced2;
 }
 
 .tt-sstat {
@@ -1155,7 +1155,7 @@ body.is-embedded .forge-panel {
 
 .tt-sstat strong {
   font-family: var(--font-num);
-  color: #ede5d6;
+  color: #fff;
   font-weight: 600;
 }
 
@@ -1601,7 +1601,12 @@ body.is-embedded .forge-panel {
   color: #e8e0d2;
 }
 
-.tt-affix-row.type-0 .tt-affix-text { color: #b7d6ff; }
+.tt-affix-row.type-0 .tt-affix-text, .tt-effect-detail { color: #97fdff; }
+.tt-effect-detail { display: block; margin-top: 4px; line-height: 1.4; }
+.tt-effect-value { color: #8ce798; }
+.tt-affix-row.type-2 .tt-effect-value { color: #f29ea9; }
+.tt-effect-status { color: #ffd772; }
+.tt-effect-stat { color: #fff; }
 .tt-affix-row.type-1 .tt-affix-text { color: #e2b8ff; }
 .tt-affix-row.type-2 .tt-affix-text { color: #f29ea9; }
 .tt-affix-row.type-3 .tt-affix-text { color: #f3d284; }
@@ -1701,12 +1706,12 @@ body.is-embedded .forge-panel {
   font-family: var(--font-serif-game);
   font-size: 11.5px;
   letter-spacing: 0.08em;
-  color: #8fd4a0;
+  color: #cfced2;
 }
 
 .tt-set-desc {
   font-size: 11.5px;
-  color: #c2d4c5;
+  color: #fff;
 }
 
 .tt-card-foot {
