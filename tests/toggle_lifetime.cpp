@@ -1377,7 +1377,7 @@ void RebuildSameVersionBridgeReplacement() {
 
 void SimBridgeV12BoundsAndHelpers() {
     const auto stub = BuildSimBridgeStub();
-    const auto stubWithRec = BuildSimBridgeStub(UpgradeRecovery{1, 1, 1});
+    const auto stubWithRec = BuildSimBridgeStub(UpgradeRecovery{1, 1, 1, &nrfw::upgrade_costs::kBuild37072});
     const size_t multAsmSize = static_cast<size_t>(NrfwMultiplierUpdateEnd - NrfwMultiplierUpdate);
     std::printf("INFO: SimBridge v%u stub=%zu (withUpgradeRecovery=%zu) / %zu bytes, mailbox=%zu / %zu bytes, NrfwMultiplierUpdate=%zu bytes\n",
                 kSimBridgeVersion, stub.size(), stubWithRec.size(), kSimBridgeCodeSz,

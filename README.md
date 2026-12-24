@@ -14,9 +14,9 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ---
 
-> **Development build · Steam 27653031 / game 37072** — [Offline compatibility checks](docs/build-37072.md) cover the updated catalogs and local tests. F7 stays off on this build. In-game behavior is unverified. The published v0.4.4 files are unchanged.
+> **Development build · Steam 27653031 / game 37072** — F7 now supports local solo realms on 37072 and 36880. [Offline checks](docs/build-37072.md) cover the updated catalogs and all nine F7 locations. In-game transactions and saves on 37072 remain unverified. The published v0.4.4 files are unchanged.
 >
-> **开发版 · Steam 27653031 / 游戏 37072** — [离线适配记录](docs/build-37072.md)涵盖数据目录和本地回归。此版本 F7 不可用，游戏内效果尚未验证。已发布的 v0.4.4 文件保持原样。
+> **开发版 · Steam 27653031 / 游戏 37072** — F7 现支持 37072 和 36880 的本地单人王国。[离线核对](docs/build-37072.md)覆盖新版数据目录和 F7 的九处费用判断。37072 的游戏内交易和存档结果仍待验证。已发布的 v0.4.4 文件保持原样。
 
 ## Quick Overview (English)
 
@@ -30,7 +30,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - XP and Insight rates run from 1.00× to 10.00× in 0.05× steps. Gathering uses whole-number multipliers in solo play.
   - Real-time 20Hz painterly **HP / Stamina / Focus** bars.
   - Global hotkeys (**F1–F6**, avoiding F8/F9): **Lock HP**, **Lock Stamina**, **Infinite Focus**, **Invincible / Prevent Death**, **Invisibility**, **Infinite Durability**. After a crash or forced exit, each simulation frame releases the flags set by this trainer on its next update. If paused, cleanup runs when simulation resumes. Refills stop immediately. Previously restored HP, stamina, focus and durability remain available for normal use. **Infinite Durability (F6)** continuously keeps equipped gear, tools, torches, fishing rods, and damaged bag items at max durability so all active `*ScalesWithDurability` affixes stay at maximum bonus (items already broken at `0` durability before enabling F6 may need to be unequipped and re-equipped to refresh modifiers).
-  - **[F7 · Free gear upgrades, enchants and Danos projects](docs/free-upgrades.md)** on Open Beta `27544212` (`36880`), in a local solo realm. Switch it on before opening the vendor menu. No coins or materials are required for those services. Gem insertion still uses the selected gem. Progression gates, construction time and shop prices stay in effect.
+  - **[F7 · Free gear upgrades, enchants, gem insertion and Danos projects](docs/free-upgrades.md)** works in local solo realms only. The development build supports both `37072` and `36880`. Wait for F7 to turn on before opening the vendor menu. Gem insertion still uses the selected gem. Level limits, project requirements, construction time and shop prices stay in effect. Turn F7 off and reopen the menu to restore normal costs.
   - **Level Editor (1–60)** + **Cerim Core Currency Editor (0–99,999)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
 - **Tab 2 — World & Nav**
   - **v0.4.4 map hotfix** aligns the player, Whispers and Finley with the Isola Sacra terrain on Windows, web and Android. Update both apps and reopen any browser tabs. Black Trench retains its separate map.
@@ -131,7 +131,7 @@ The filenames below match this source revision. Check the download page for the 
 | 模块 | 功能 | 说明 |
 | --- | --- | --- |
 | 顶部状态栏 | 连接状态 / PID / 语言切换 / 窗口置顶 | 自动检测并附加 `NoRestForTheWicked.exe`，支持 `EN/中文` 一键切换与置顶显示 |
-| [免费升级与建造](docs/free-upgrades.md) | `F7` 装备升级、附魔与达诺斯建造免费 | 限 Open Beta `27544212` (`36880`) 本地单人王国。进入商人菜单前开启，已有材料和金钱不扣除。保留装备等级上限、项目条件及施工时间。关闭后重新打开菜单恢复原费用。 |
+| [免费升级与建造](docs/free-upgrades.md) | `F7` 装备升级、附魔、宝石镶嵌与达诺斯建造免费 | 限本地单人王国。开发版支持 `37072` 和 `36880`。等 F7 提示已开启再打开商人菜单。镶嵌仍需所选宝石。装备等级上限、项目条件、施工时间和商店价格不变。关闭后重新打开菜单恢复原费用。 |
 | 实时状态 | 原版手绘 HP / 体力 / 专注条 | 20Hz 实时监控当前值与上限 |
 | 实时保护开关 | `F1` 实时锁血 / `F2` 实时锁体力 / `F3` 无限专注 / `F4` 无敌防死 / `F5` 隐身模式 / `F6` 无限耐久 | `F6` 实时将已装备装备、工具、火把、鱼竿及背包内受损物品保持满耐久，使所有 `*ScalesWithDurability` 词条始终保持最高加成（开启 `F6` 前已归 `0` 损坏的物品如需恢复词条加成请卸下重装） |
 | 角色等级与塞利姆核心 | 等级修改（1–60）与核心货币（0–99,999） | 实时显示当前等级、经验与未花费塞利姆核心，支持手动输入或等级（`-1` / `+1` / `+5` / `设为 60`）与核心（`-1` / `+1` / `+5` / `+10`）（双帧写入，重开核心界面刷新显示，联机存档另待核对） |

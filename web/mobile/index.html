@@ -1223,7 +1223,7 @@
           <button type="button" class="m3-btn-outlined access-mode-btn" id="btn-mode-default" data-access-mode="default" aria-pressed="true">默认</button>
           <button type="button" class="m3-btn-outlined access-mode-btn access-mode-risk" id="btn-mode-risk" data-access-mode="risk" aria-pressed="false">风险</button>
         </div>
-        <p class="sheet-desc access-mode-hint" id="access-mode-hint">默认按会话自动判定；「风险」允许全部操作，风险由玩家自行承担。</p>
+        <p class="sheet-desc access-mode-hint" id="access-mode-hint">默认按会话判断权限。风险模式下，37072 的 F7 仍限本地单人，风险自负。</p>
       </div>
       <div class="action-stack">
         <button type="button" class="m3-btn-tonal-gold full-w" id="btn-sheet-conn-save">保存并重新连接</button>
@@ -1332,7 +1332,7 @@
       <h1 class="sheet-title risk-title" id="dialog-risk-title">启用风险模式？</h1>
     </header>
     <div class="sheet-body">
-      <p class="sheet-desc" id="dialog-risk-desc">风险模式将解除联机/未确认会话的写入限制，允许全部修改操作（含世界时间、天气、F7 免费升级/附魔/建造、额外开关、场景机关与一键配装等）。可能导致联机不同步、回滚、掉线、崩溃或存档异常，所有风险均由玩家自行承担。重启修改器后自动恢复默认。</p>
+      <p class="sheet-desc" id="dialog-risk-desc">风险模式会放宽联机或未确认会话的写入限制。在 37072 中，F7 仍限本地单人王国。启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。重启修改器后恢复默认。</p>
       <form method="dialog" class="action-stack">
         <div class="insp-btn-row">
           <button type="submit" value="cancel" class="m3-btn-outlined grow" id="btn-risk-cancel" autofocus>取消</button>

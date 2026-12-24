@@ -357,12 +357,12 @@ const I18N_DICT = {
   exportLog,
   pinDialogTitle: ['输入访问 PIN', 'Enter Access PIN'],
   modeReadonly: ['只读（禁止所有写入）', 'Read-Only (Block all writes)'],
-  modeRisk: ['风险（允许全部操作 · 风险自负）', 'Risk (Allow all actions · At your own risk)'],
+  modeRisk: ['风险（放宽写入限制 · 风险自负）', 'Risk (Fewer restrictions · At your own risk)'],
   modeDefault: ['恢复默认（自动检测）', 'Auto Detect (Default)'],
   riskConfirmTitle: ['启用风险模式？', 'Enable Risk Mode?'],
   riskConfirmDesc: [
-    '风险模式将解除联机/未确认会话的写入限制，允许全部修改操作（含世界时间、天气、F7 免费升级/附魔/建造、额外开关、场景机关与一键配装等）。可能导致联机不同步、回滚、掉线、崩溃或存档异常，所有风险均由玩家自行承担。重启修改器后自动恢复默认。',
-    'Risk Mode overrides co-op and unverified session write locks, unlocking all actions (including time, weather, F7 free upgrades/Danos, extra toggles, world shortcuts, and loadouts). This may cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Resets on trainer restart.',
+    '风险模式会放宽联机或未确认会话的写入限制。在 37072 中，F7 仍限本地单人王国。启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。重启修改器后恢复默认。',
+    'Risk Mode relaxes write restrictions in co-op or unverified sessions. On build 37072, F7 still requires a local solo realm. Risk Mode can cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Restarting the trainer restores the default mode.',
   ],
   riskConfirmBtn: ['风险自负并启用', 'Assume Risk & Enable'],
   pinDialogDesc: [
@@ -829,7 +829,7 @@ function renderConnectionPill() {
   }
   if (s.connected && s.inWorld) {
     if (s.riskModeActive) {
-      label.textContent = s.demoMode ? t('[演示] 风险 · 允许全部', '[DEMO] Risk · All') : t('风险 · 允许全部', 'Risk · Allow All');
+      label.textContent = s.demoMode ? t('[演示] 风险模式', '[DEMO] Risk Mode') : t('风险模式', 'Risk Mode');
     } else if (s.readOnlyForced) {
       label.textContent = s.demoMode ? t('[演示] 只读模式', '[DEMO] Read-Only') : t('只读模式', 'Read-Only');
     } else {
@@ -3970,7 +3970,7 @@ function bindEvents() {
         const msg = mode === 'readonly'
           ? t('已切换为只读模式（已禁止所有写入）', 'Switched to Read-Only mode (all writes blocked)')
           : mode === 'risk'
-            ? t('已切换为风险模式（允许全部操作 · 风险自负）', 'Switched to Risk Mode (all actions unlocked · at your own risk)')
+            ? t('已切换为风险模式（风险自负）', 'Switched to Risk Mode (at your own risk)')
             : t('已恢复默认自动检测模式', 'Restored default auto-detect mode');
         showToast(msg, mode !== 'risk');
       } catch (err) {

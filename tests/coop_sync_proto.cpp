@@ -421,7 +421,7 @@ void TestStubSize() {
     const auto stub = nrfw::BuildSimBridgeStub();
     assert(!stub.empty());
     assert(stub.size() <= nrfw::kSimBridgeCodeSz);
-    const auto stubWithRec = nrfw::BuildSimBridgeStub(nrfw::UpgradeRecovery{1, 1, 1});
+    const auto stubWithRec = nrfw::BuildSimBridgeStub(nrfw::UpgradeRecovery{1, 1, 1, &nrfw::upgrade_costs::kBuild36880});
     assert(!stubWithRec.empty());
     assert(stubWithRec.size() <= nrfw::kSimBridgeCodeSz);
     assert(stubWithRec.size() > stub.size());

@@ -133,6 +133,7 @@ struct RecipeFixture {
 struct EngineFixture {
     TrainerEngine engine;
     TrainerEngine::Impl& worker = *engine.impl_;
+    const InventoryLayout& itemLayout = worker.itemLayout;
     Block klass, statics, view, handler, session, game, frames, players, localView;
     Block quantum, net, localClass, map, list, refs;
     FrameFixture verified{true}, predicted{false};
@@ -142,7 +143,7 @@ struct EngineFixture {
     }
     HWND window = CreateWindowW(L"STATIC", L"Session test", WS_POPUP,
         0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-    EngineFixture() {
+    explicit EngineFixture(const upgrade_costs::Profile& build = upgrade_costs::kBuild36880) {
         assert(window);
         worker.ownerWindow = uintptr_t(window);
         worker.proc.pid_ = GetCurrentProcessId();
@@ -150,6 +151,13 @@ struct EngineFixture {
             &worker.proc.moonknightVenompoolProcessHandle_, 0, FALSE, DUPLICATE_SAME_ACCESS));
         assert(worker.proc.IsProcessAlive());
         worker.gameAssembly.base = 1;
+        worker.ConfigureInventoryLayout(&build, 0);
+        if (&build == &upgrade_costs::kBuild37072) {
+            for (auto* f : {&verified, &predicted}) {
+                f->sets.put(12 * kSparseSetStride + offsetof(SparseSetRaw, componentStride), 0x518);
+                f->sets.put(12 * kSparseSetStride + offsetof(SparseSetRaw, denseBlockSize), 32 + 4 * 0x518);
+            }
+        }
         worker.running = true;
         worker.runtimeResolved = true;
         worker.compIds.playerController = 1;
@@ -253,6 +261,65 @@ struct EngineFixture {
         assert(!bad.hasRecipeProgress && bad.learnedRecipeCount == 0);
     }
 
+    void soloInventory37072() {
+        // Independent fixture offsets from the 37072 metadata. The old
+        // durability fields now fall inside the expanded stats payload.
+        assert(itemLayout.stride == 504 && worker.offStatsUpdateRequestedDyn == 0x514);
+        worker.compIds.inventory = 5;
+        worker.compIds.heroInventory = 6;
+        worker.compIds.equipment = 7;
+        worker.compIds.stats = 12;
+        for (auto* f : {&verified, &predicted}) {
+            f->entries.put(kOffIl2CppArrData + 0x18, 2);
+            f->entries.put(kOffIl2CppArrData + 0x1c, 2);
+            f->items.put(0x108, uint8_t{1});
+            f->items.put(0x10c, 7);
+            f->items.put(0x110, 500);
+            f->items.put(0x148, uint8_t{1});
+            f->items.put(0x14c, 11);
+            f->items.put(0x150, 98);
+            f->items.put(0x1e0, uint8_t{1});
+            f->items.put(0x1e4, uint32_t{0xA5A5A5A5}); // nullable padding
+            f->items.put(0x1e8, localHero);
+            f->items.put(0x1f0, int64_t{0x10000004D});
+            const auto identity = ItemIdentity::From(f->items.data, itemLayout);
+            assert(identity.hasOwner && identity.owner == localHero);
+            assert(identity.lastTransfer == 0x10000004D);
+            f->items.put(0x1f0, int64_t{0x20000004D});
+            assert(!VerifyItemIdentity(worker.proc, itemLayout, f->items.addr(), identity));
+            f->items.put(0x1f0, identity.lastTransfer);
+            assert(VerifyItemIdentity(worker.proc, itemLayout, f->items.addr(), identity));
+            f->items.put(504 + 4, ItemRefHandle{9, 2});
+            f->items.put(504 + 0x20, int64_t{3531758029158791863LL});
+            f->items.put(504 + 0x1c, uint16_t{1});
+            f->items.put(504 + 0x154, uint8_t{1});
+            f->items.put(504 + 0x15c, 321);
+            f->items.put(504 + 0x161, uint8_t{3});
+            f->items.put(504 + 0x1b4, uint8_t{1});
+            f->items.put(504 + 0x1d8, 18);
+            f->stats.put(32 + 0x4dc, uint8_t{0x5a});
+        }
+        const auto s = tick();
+        assert(s.inWorld && s.realmWriteAllowed && s.bagItems.size() == 2);
+        assert(s.bagItems[0].durability == 11 && s.bagItems[0].maxDurability == 98);
+        assert(s.bagItems[1].storedPotential == 321 && s.bagItems[1].potentialGemSlots == 3);
+        assert(s.bagItems[1].hasWeapon && s.bagItems[1].armamentIdx == 18);
+        assert(engine.SetInfiniteDurability(s.worldRevision, true));
+        assert(!(tick().pendingToggleMask & 32));
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->items.number(0x14c) == 98 && f->items.number(0x10c) == 7);
+            assert(f->stats.data[32 + 0x514] == 1 && f->stats.data[32 + 0x4dc] == 0x5a);
+            assert(f->items.number(504 + 0x15c) == 321 && f->items.number(504 + 0x1d8) == 18);
+        }
+        assert(engine.SetInfiniteDurability(s.worldRevision, false));
+        tick();
+        worker.ConfigureInventoryLayout(nullptr, 0x148);
+        assert(itemLayout.stride == 504);
+        worker.ConfigureInventoryLayout(&upgrade_costs::kBuild36880, 0);
+        assert(itemLayout.stride == 440 && worker.offStatsUpdateRequestedDyn == 0x4dc);
+        std::puts("PASS 37072 solo inventory stride, owner, transfer time, F6, legacy bytes, stat refresh, sockets and weapon index");
+    }
+
     void inventoryIsolation(uint64_t rev) {
         EditItemStatsRequest change{};
         change.itemRef = {5, 1};
@@ -260,7 +327,7 @@ struct EngineFixture {
         change.count = 12;
         constexpr int64_t guid = 4447920109930538643LL;
         change.expectedGuid = guid;
-        for (auto* f : {&verified, &predicted}) f->items.put(kOffItemHasDurability, uint8_t{0});
+        for (auto* f : {&verified, &predicted}) f->items.put(itemLayout.hasDurability, uint8_t{0});
         assert(engine.RequestEditBagItemStats(rev, change));
         auto s = tick();
         assert(s.lastActionSuccess && s.bagItems[0].count == 12);
@@ -280,7 +347,7 @@ struct EngineFixture {
         predicted.items.put(kOffItemDataGuid, guid);
         // Both arrays contain an equally valid second stack of the same type.
         // Matching by position or by asset GUID would hit the wrong stack.
-        constexpr size_t stride = kInventoryItemStride;
+        const size_t stride = itemLayout.stride;
         for (auto* f : {&verified, &predicted}) {
             f->entries.put(kOffIl2CppArrData + 0x18, 2);
             f->entries.put(kOffIl2CppArrData + 0x1c, 2);
@@ -296,27 +363,27 @@ struct EngineFixture {
         assert(predicted.items.number(kOffItemCount) == 12 && verified.items.number(stride + kOffItemCount) == 12);
         for (auto* f : {&verified, &predicted}) {
             for (size_t off : {size_t{0}, stride}) {
-                f->items.put(off + kOffItemHasDurability, uint8_t{1});
-                f->items.put(off + kOffItemDurability, 4);
-                f->items.put(off + kOffItemMaxDurability,
+                f->items.put(off + itemLayout.hasDurability, uint8_t{1});
+                f->items.put(off + itemLayout.durability, 4);
+                f->items.put(off + itemLayout.maxDurability,
                     ReadSlot<ItemRefHandle>(f->items.data + off, kOffItemRef) == change.itemRef ? 98 : 72);
             }
         }
         assert(engine.SetInfiniteDurability(rev, true));
         predicted.items.put(kOffItemRef, change.itemRef);
         assert(tick().pendingToggleMask & 32);
-        assert(verified.items.number(kOffItemDurability) == 4 && predicted.items.number(stride + kOffItemDurability) == 4);
+        assert(verified.items.number(itemLayout.durability) == 4 && predicted.items.number(stride + itemLayout.durability) == 4);
         predicted.items.put(kOffItemRef, ItemRefHandle{9, 2});
         // A freshly reused inventory still contains identical item bytes.
         predicted.inventory.put(32 + kOffInvCompInventoryRef, InventoryRef{0, 2});
         predicted.entries.put(kOffIl2CppArrData, uint64_t{4});
         assert(tick().pendingToggleMask & 32);
-        assert(verified.items.number(kOffItemDurability) == 4);
+        assert(verified.items.number(itemLayout.durability) == 4);
         predicted.inventory.put(32 + kOffInvCompInventoryRef, InventoryRef{});
         predicted.entries.put(kOffIl2CppArrData, uint64_t{0});
         assert(!(tick().pendingToggleMask & 32));
-        assert(verified.items.number(kOffItemDurability) == 98 && predicted.items.number(stride + kOffItemDurability) == 98);
-        assert(verified.items.number(stride + kOffItemDurability) == 72 && predicted.items.number(kOffItemDurability) == 72);
+        assert(verified.items.number(itemLayout.durability) == 98 && predicted.items.number(stride + itemLayout.durability) == 98);
+        assert(verified.items.number(stride + itemLayout.durability) == 72 && predicted.items.number(itemLayout.durability) == 72);
         assert(engine.SetInfiniteDurability(rev, false));
         std::memcpy(predicted.items.data, predicted.items.data + stride, stride);
         for (auto* f : {&verified, &predicted}) {
@@ -324,21 +391,21 @@ struct EngineFixture {
             f->entries.put(kOffIl2CppArrData + 0x1c, 1);
         }
         for (auto* f : {&verified, &predicted}) {
-            f->items.put(kOffItemHasDurability, uint8_t{1});
-            f->items.put(kOffItemDurability, 7);
+            f->items.put(itemLayout.hasDurability, uint8_t{1});
+            f->items.put(itemLayout.durability, 7);
         }
         assert(engine.SetInfiniteDurability(rev, true));
         predicted.items.put(kOffItemRef, ItemRefHandle{7, 1});
         s = tick();
-        assert(verified.items.number(kOffItemDurability) == 7 && predicted.items.number(kOffItemDurability) == 7);
+        assert(verified.items.number(itemLayout.durability) == 7 && predicted.items.number(itemLayout.durability) == 7);
         assert(s.pendingToggleMask & 32);
         predicted.items.put(kOffItemRef, change.itemRef);
         s = tick();
         assert(!(s.pendingToggleMask & 32));
-        assert(verified.items.number(kOffItemDurability) == 98 && predicted.items.number(kOffItemDurability) == 98);
+        assert(verified.items.number(itemLayout.durability) == 98 && predicted.items.number(itemLayout.durability) == 98);
         assert(engine.SetInfiniteDurability(rev, false));
         for (auto* f : {&verified, &predicted}) {
-            f->items.put(kOffItemDurability, 11);
+            f->items.put(itemLayout.durability, 11);
             f->items.put(kOffItemCount, uint16_t{2});
         }
         std::puts("PASS co-op stack edits, traded items and F6 ownership across both frames");
@@ -356,12 +423,12 @@ struct EngineFixture {
             f->items.put(kOffItemDataGuid, weapon);
             f->items.put(kOffItemCount, uint16_t{1});
             f->items.put(kOffItemHasStats, uint8_t{1});
-            f->items.put(kOffItemHasEnchantment, uint8_t{1});
-            f->items.put(kOffItemPotentialGemSlots, uint8_t{1});
+            f->items.put(itemLayout.hasEnchantment, uint8_t{1});
+            f->items.put(itemLayout.potentialGemSlots, uint8_t{1});
             f->items.put(kOffItemLevel, uint8_t{6});
-            f->items.put(kOffItemHasInventory, uint8_t{1});
-            f->items.put(kOffItemInventoryOwner, localHero);
-            f->items.put(kOffItemLastTransfer, int64_t{85});
+            f->items.put(itemLayout.hasInventory, uint8_t{1});
+            f->items.put(itemLayout.inventoryOwner, localHero);
+            f->items.put(itemLayout.lastTransfer, int64_t{85});
         }
         auto& tables = worker.itemTables;
         verified.frame.link(kOffFrameArmamentSystem, game);
@@ -394,40 +461,40 @@ struct EngineFixture {
         auto reject = [&] {
             assert(engine.RequestEditBagItemStats(rev, edit));
             assert(!tick().lastActionSuccess);
-            assert(verified.items.data[kOffItemLevel] == 6 && verified.items.number(kOffItemDurability) == 11);
+            assert(verified.items.data[kOffItemLevel] == 6 && verified.items.number(itemLayout.durability) == 11);
         };
-        predicted.items.put(kOffItemLastTransfer, int64_t{86});
+        predicted.items.put(itemLayout.lastTransfer, int64_t{86});
         reject();
-        predicted.items.put(kOffItemLastTransfer, int64_t{85});
-        predicted.items.put(kOffItemInventoryOwner, peerHero);
+        predicted.items.put(itemLayout.lastTransfer, int64_t{85});
+        predicted.items.put(itemLayout.inventoryOwner, peerHero);
         reject();
         // Both copies can still list the item during handover even after
         // the explicit owner in both has changed to another controller.
-        verified.items.put(kOffItemInventoryOwner, peerHero);
+        verified.items.put(itemLayout.inventoryOwner, peerHero);
         reject();
         assert(engine.SetInfiniteDurability(rev, true));
         engine.RequestRefreshBag();
         const auto handover = tick();
         assert(handover.bagItems.empty() && (handover.pendingToggleMask & 32));
-        assert(verified.items.number(kOffItemDurability) == 11 && predicted.items.number(kOffItemDurability) == 11);
+        assert(verified.items.number(itemLayout.durability) == 11 && predicted.items.number(itemLayout.durability) == 11);
         assert(engine.SetInfiniteDurability(rev, false));
-        verified.items.put(kOffItemInventoryOwner, localHero);
-        predicted.items.put(kOffItemInventoryOwner, localHero);
-        predicted.items.put(kOffItemPotentialGemSlots, uint8_t{2});
+        verified.items.put(itemLayout.inventoryOwner, localHero);
+        predicted.items.put(itemLayout.inventoryOwner, localHero);
+        predicted.items.put(itemLayout.potentialGemSlots, uint8_t{2});
         reject();
-        predicted.items.put(kOffItemPotentialGemSlots, uint8_t{1});
-        predicted.items.put(kOffItemMaxDurability, 57);
+        predicted.items.put(itemLayout.potentialGemSlots, uint8_t{1});
+        predicted.items.put(itemLayout.maxDurability, 57);
         reject();
-        predicted.items.put(kOffItemMaxDurability, 98);
+        predicted.items.put(itemLayout.maxDurability, 98);
         predicted.equipment.put(32 + kOffEquipCompItems + 26 * 8, ItemRefHandle{});
         reject();
         predicted.equipment.put(32 + kOffEquipCompItems + 26 * 8, edit.itemRef);
         assert(engine.RequestEditBagItemStats(rev, edit));
         assert(tick().lastActionSuccess);
         for (auto* f : {&verified, &predicted}) {
-            assert(f->items.data[kOffItemLevel] == 28 && f->items.number(kOffItemDurability) == 98);
-            assert(f->items.data[kOffItemPotentialGemSlots] == 4 && f->items.data[kOffItemPotentialFusionLinks] == 2);
-            assert(f->items.number(kOffItemPotentialStoredPoints) == 321);
+            assert(f->items.data[kOffItemLevel] == 28 && f->items.number(itemLayout.durability) == 98);
+            assert(f->items.data[itemLayout.potentialGemSlots] == 4 && f->items.data[itemLayout.potentialFusionLinks] == 2);
+            assert(f->items.number(itemLayout.potentialStoredPoints) == 321);
         }
 
         EditItemAffixesRequest ench{};
@@ -440,18 +507,18 @@ struct EngineFixture {
         assert(tick().lastActionSuccess);
         for (auto* f : {&verified, &predicted}) {
             const auto* slot = f->items.data;
-            const auto affix = ReadSlot<RawEnchantment>(slot, kOffItemEnchantments);
-            const auto facet = ReadSlot<RawEnchantment>(slot, kOffItemFacet);
+            const auto affix = ReadSlot<RawEnchantment>(slot, itemLayout.enchantments);
+            const auto facet = ReadSlot<RawEnchantment>(slot, itemLayout.facet);
             assert(affix.smallRefId == 91 && affix.level == 10 && affix.exaltStacks == 3);
             assert(facet.smallRefId == 94 && facet.level == 8 && facet.exaltStacks == 1);
-            assert(slot[kOffItemRarity] == 1 && slot[kOffItemEnchantCount] == 1);
-            assert(slot[kOffItemPotentialGemSlots] == 3 && slot[kOffItemPotentialFusionLinks] == 0);
+            assert(slot[kOffItemRarity] == 1 && slot[itemLayout.enchantCount] == 1);
+            assert(slot[itemLayout.potentialGemSlots] == 3 && slot[itemLayout.potentialFusionLinks] == 0);
         }
         ench.affixes.clear();
         ench.facet = {};
         assert(engine.RequestSetBagItemAffixes(rev, ench));
         assert(tick().lastActionSuccess);
-        assert(!predicted.items.data[kOffItemEnchantCount] && !verified.items.number(kOffItemFacet));
+        assert(!predicted.items.data[itemLayout.enchantCount] && !verified.items.number(itemLayout.facet));
 
         TransformItemRequest swap{};
         swap.itemRef = edit.itemRef;
@@ -464,8 +531,8 @@ struct EngineFixture {
         for (auto* f : {&verified, &predicted}) {
             assert(ReadSlot<int64_t>(f->items.data, kOffItemDataGuid) == uniqueWeapon);
             assert(f->items.data[kOffItemRarity] == 3 && f->items.data[kOffItemLevel] == 35);
-            assert(ItemIdentity::From(f->items.data).owner == localHero);
-            assert(f->items.number(kOffItemWeaponArmamentIdx) == 18);
+            assert(ItemIdentity::From(f->items.data, itemLayout).owner == localHero);
+            assert(f->items.number(itemLayout.weaponArmamentIdx) == 18);
         }
         // A previous editor holds the same handle and world revision.
         assert(engine.RequestEditBagItemStats(rev, edit));
@@ -477,7 +544,7 @@ struct EngineFixture {
         extra.extraGemSlots = 3;
         assert(engine.RequestEditBagItemStats(rev, extra));
         assert(tick().lastActionSuccess);
-        assert(predicted.items.data[kOffItemExtraGemSlots] == 3 && verified.items.data[kOffItemExtraGemSlots] == 3);
+        assert(predicted.items.data[itemLayout.extraGemSlots] == 3 && verified.items.data[itemLayout.extraGemSlots] == 3);
         verified.items = beforeV;
         predicted.items = beforeP;
         verified.frame.put(kOffFrameArmamentSystem, uintptr_t{});
@@ -530,7 +597,7 @@ struct EngineFixture {
             assert(f->classes.data[off] == (f == &verified ? 13 : 47));
             assert(f->classes.data[32 + kOffClassRefresh] == 1);
             assert(f->classes.number(off + kClassComponentSize + kOffClassCurrentPoints) == 488);
-            assert(f->stats.data[32 + kOffStatsUpdateRequested] == 1);
+            assert(f->stats.data[32 + worker.offStatsUpdateRequestedDyn] == 1);
             assert(f->wallet.number(32 + kOffHeroInvGold) == 904);
             assert(f->wallet.number(32 + kOffHeroInvCrucible) == 88);
             assert(f->wallet.number(32 + 0x30 + kOffHeroInvGold) == 819);
@@ -681,9 +748,9 @@ struct EngineFixture {
             f->focus.put(32 + kOffFocusMaxAmount, int64_t{90 * kFpOne});
             f->stamina.put(32 + kOffStaminaCap, int64_t{kFpOne});
             f->focus.put(32 + kOffFocusCap, int64_t{kFpOne});
-            f->items.put(kOffItemHasDurability, uint8_t{1});
-            f->items.put(kOffItemDurability, 11);
-            f->items.put(kOffItemMaxDurability, 98);
+            f->items.put(itemLayout.hasDurability, uint8_t{1});
+            f->items.put(itemLayout.durability, 11);
+            f->items.put(itemLayout.maxDurability, 98);
             for (auto* res : {&f->health, &f->stamina, &f->focus})
                 res->put(32 + 0x80, int64_t{37 * kFpOne});
             f->level.put(32 + 0x30 + kOffLevelValue, 19);
@@ -713,7 +780,7 @@ struct EngineFixture {
             assert(f->health.number(32) == 75 * kFpOne);
             assert(f->stamina.number(32) == 9 * kFpOne && f->focus.number(32) == 6 * kFpOne);
             assert(f->health.data[32 + kOffHealthPreventDeath] == 0);
-            assert(f->items.number(kOffItemDurability) == 11);
+            assert(f->items.number(itemLayout.durability) == 11);
         }
         assert(engine.SetLockStamina(rev, true));
         assert(engine.SetInfiniteFocus(rev, true));
@@ -725,7 +792,7 @@ struct EngineFixture {
                 f->health.put(32, int64_t{1 + i});
                 f->stamina.put(32, int64_t{0});
                 f->focus.put(32, int64_t{0});
-                f->items.put(kOffItemDurability, 3);
+                f->items.put(itemLayout.durability, 3);
             }
             snap = tick();
             assert(snap.hp == 75 && snap.stamina == 123 && snap.focus == 90);
@@ -733,7 +800,7 @@ struct EngineFixture {
                 assert(f->health.number(32) == 75 * kFpOne);
                 assert(f->stamina.number(32) == 123 * kFpOne);
                 assert(f->focus.number(32) == 90 * kFpOne);
-                assert(f->items.number(kOffItemDurability) == 98);
+                assert(f->items.number(itemLayout.durability) == 98);
                 assert(f->currentLevel() == 24);
                 assert(f->level.number(32 + 0x30 + kOffLevelValue) == 19);
                 for (auto* res : {&f->health, &f->stamina, &f->focus})
@@ -1303,7 +1370,7 @@ struct EngineFixture {
             f->items.put(kOffItemDataGuid, weapon);
             f->items.put(kOffItemCount, uint16_t{1});
             f->items.put(kOffItemHasStats, uint8_t{1});
-            f->items.put(kOffItemHasEnchantment, uint8_t{1});
+            f->items.put(itemLayout.hasEnchantment, uint8_t{1});
             f->items.put(kOffItemLevel, uint8_t{12});
         }
         const auto snap = tick();
@@ -1331,7 +1398,7 @@ struct EngineFixture {
         for (auto* f : {&verified, &predicted}) f->items.put(kOffItemDataGuid, other);
         assert(!tick().lastActionSuccess);
         for (auto* f : {&verified, &predicted}) {
-            assert(f->items.data[kOffItemLevel] == 25 && f->items.data[kOffItemEnchantCount] == 1);
+            assert(f->items.data[kOffItemLevel] == 25 && f->items.data[itemLayout.enchantCount] == 1);
             f->items.put(kOffItemDataGuid, weapon);
         }
         engine.RequestRefreshBag();
@@ -1735,23 +1802,23 @@ struct EngineFixture {
         // Helper to seed an item in both frames' inventory slot 0.
         auto seedItem = [&](uint8_t rarity, uint8_t potSlots, std::initializer_list<uint16_t> sids) {
             for (auto* f : {&verified, &predicted}) {
-                std::memset(f->items.data, 0, kInventoryItemStride);
+                std::memset(f->items.data, 0, itemLayout.stride);
                 f->items.put(kOffItemRef, ItemRefHandle{1, 1});
                 f->items.put(kOffItemDataGuid, kItemMayhem);
                 f->items.put(kOffItemCreationLevel, uint8_t(40));
                 f->items.put(kOffItemLevel, uint8_t(40));
                 f->items.put(kOffItemRarity, rarity);
                 f->items.put(kOffItemCount, uint16_t(1));
-                f->items.put(kOffItemHasEnchantment, uint8_t(1));
-                f->items.put(kOffItemPotentialGemSlots, potSlots);
-                f->items.put(kOffItemEnchantCount, static_cast<uint8_t>(sids.size()));
+                f->items.put(itemLayout.hasEnchantment, uint8_t(1));
+                f->items.put(itemLayout.potentialGemSlots, potSlots);
+                f->items.put(itemLayout.enchantCount, static_cast<uint8_t>(sids.size()));
                 size_t idx = 0;
                 for (uint16_t sid : sids) {
                     RawEnchantment raw{};
                     raw.exaltStacks = 1;
                     raw.level = 10;
                     raw.smallRefId = sid;
-                    f->items.put(kOffItemEnchantments + idx * sizeof(RawEnchantment), raw);
+                    f->items.put(itemLayout.enchantments + idx * sizeof(RawEnchantment), raw);
                     ++idx;
                 }
             }
@@ -1759,8 +1826,8 @@ struct EngineFixture {
 
         // Case 1: 3 regular + 1 class trait (ui=6) + 1 curse (raw=2) -> nonPurple == 3 -> 1 gem slot allowed!
         seedItem(2, 0, {1, 2, 3, 5, 6});
-        std::vector<uint8_t> rawSlot(verified.items.data, verified.items.data + kInventoryItemStride);
-        assert(CountNonPurpleAffixesInRawSlot(rawSlot, worker.itemTables) == 3);
+        std::vector<uint8_t> rawSlot(verified.items.data, verified.items.data + itemLayout.stride);
+        assert(CountNonPurpleAffixesInRawSlot(itemLayout, rawSlot, worker.itemTables) == 3);
 
         // EditBagItemStats(potentialGemSlots=1) must write 1 without clamping.
         ActiveWorldContext w{};
@@ -1771,15 +1838,15 @@ struct EngineFixture {
         req1.setPotentialGemSlots = true;
         req1.potentialGemSlots = 1;
         worker.ExecuteEditBagItemStats(w, req1);
-        assert(verified.items.data[kOffItemPotentialGemSlots] == 1);
-        assert(predicted.items.data[kOffItemPotentialGemSlots] == 1);
+        assert(verified.items.data[itemLayout.potentialGemSlots] == 1);
+        assert(predicted.items.data[itemLayout.potentialGemSlots] == 1);
 
         // EditBagItemStats(potentialGemSlots=2) must clamp to 1 (4 - 3 = 1).
         EditItemStatsRequest req2 = req1;
         req2.potentialGemSlots = 2;
         worker.ExecuteEditBagItemStats(w, req2);
-        assert(verified.items.data[kOffItemPotentialGemSlots] == 1);
-        assert(predicted.items.data[kOffItemPotentialGemSlots] == 1);
+        assert(verified.items.data[itemLayout.potentialGemSlots] == 1);
+        assert(predicted.items.data[itemLayout.potentialGemSlots] == 1);
 
         // Case 2: 4 regular + 1 class trait (ui=6) + 1 curse = 6 affixes -> accepted & potentialGemSlots clamped to 0.
         EditItemAffixesRequest affixReq{};
@@ -1791,9 +1858,9 @@ struct EngineFixture {
             {kClassTrait, 0, 10}, {kCurse, 0, 10}
         };
         worker.ExecuteSetBagItemAffixes(w, affixReq);
-        assert(verified.items.data[kOffItemEnchantCount] == 6);
-        assert(predicted.items.data[kOffItemEnchantCount] == 6);
-        assert(verified.items.data[kOffItemPotentialGemSlots] == 0);
+        assert(verified.items.data[itemLayout.enchantCount] == 6);
+        assert(predicted.items.data[itemLayout.enchantCount] == 6);
+        assert(verified.items.data[itemLayout.potentialGemSlots] == 0);
         assert(verified.items.data[kOffItemRarity] == 2);
 
         // Case 3: Unknown GUID (not in catalog) with runtime enchIdToRawType == 1 does NOT count toward cap.
@@ -1801,8 +1868,8 @@ struct EngineFixture {
         assert(!CountsTowardPotentialAffixCapRuntime(7, kUnknownBuff, worker.itemTables));
         assert(IsPurpleAffixRuntime(7, kUnknownBuff, worker.itemTables));
         seedItem(2, 0, {1, 2, 3, 7});
-        rawSlot.assign(verified.items.data, verified.items.data + kInventoryItemStride);
-        assert(CountNonPurpleAffixesInRawSlot(rawSlot, worker.itemTables) == 3);
+        rawSlot.assign(verified.items.data, verified.items.data + itemLayout.stride);
+        assert(CountNonPurpleAffixesInRawSlot(itemLayout, rawSlot, worker.itemTables) == 3);
 
         // Falling Sky uses one base socket plus extras, even when the nullable
         // enchantment component needs to be initialized by this same edit.
@@ -1820,14 +1887,14 @@ struct EngineFixture {
             seedItem(3, 0, {});
             for (auto* f : {&verified, &predicted}) {
                 f->items.put(kOffItemDataGuid, fallingSky);
-                f->items.put(kOffItemHasEnchantment, hasEnch);
+                f->items.put(itemLayout.hasEnchantment, hasEnch);
             }
             assert(worker.ApplyCustomizeGearToRef(w, forge.itemRef, fallingSky, forge, false));
             for (auto* f : {&verified, &predicted}) {
-                assert(f->items.data[kOffItemHasEnchantment] == 1);
-                assert(f->items.data[kOffItemEnchantCount] == 1);
-                assert(f->items.data[kOffItemPotentialGemSlots] == 0);
-                assert(f->items.data[kOffItemExtraGemSlots] == 2);
+                assert(f->items.data[itemLayout.hasEnchantment] == 1);
+                assert(f->items.data[itemLayout.enchantCount] == 1);
+                assert(f->items.data[itemLayout.potentialGemSlots] == 0);
+                assert(f->items.data[itemLayout.extraGemSlots] == 2);
             }
         }
         // Reject a shrink with too many gems without partially applying it.
@@ -1837,7 +1904,7 @@ struct EngineFixture {
         forge.setGems = true;
         forge.gems = {{1001, kReg1}, {1002, kReg2}};
         assert(!worker.ApplyCustomizeGearToRef(w, forge.itemRef, fallingSky, forge, false));
-        assert(verified.items.data[kOffItemExtraGemSlots] == 2 && predicted.items.data[kOffItemExtraGemSlots] == 2);
+        assert(verified.items.data[itemLayout.extraGemSlots] == 2 && predicted.items.data[itemLayout.extraGemSlots] == 2);
 
         // Midnight Blade: 2 ordinary sockets + 1 automatic link. The two
         // Potential bytes must not be needed to activate the first pair.
@@ -1866,10 +1933,10 @@ struct EngineFixture {
             forge.extraGemSlots = extras;
             assert(worker.ApplyCustomizeGearToRef(w, forge.itemRef, midnightBlade, forge, false));
             for (auto* f : {&verified, &predicted}) {
-                assert(f->items.data[kOffItemExtraGemSlots] == extras);
-                assert(f->items.data[kOffItemPotentialFusionLinks] == 0);
-                assert(f->items.data[kOffItemPotentialGemSlots] == 0);
-                assert(f->items.data[kOffItemGemCount] == 2 && f->items.data[kOffItemEnchantCount] == 1);
+                assert(f->items.data[itemLayout.extraGemSlots] == extras);
+                assert(f->items.data[itemLayout.potentialFusionLinks] == 0);
+                assert(f->items.data[itemLayout.potentialGemSlots] == 0);
+                assert(f->items.data[itemLayout.gemCount] == 2 && f->items.data[itemLayout.enchantCount] == 1);
             }
             const auto updated = tick();
             assert(updated.bagItems.size() == 1);
@@ -1889,8 +1956,8 @@ struct EngineFixture {
         // Inventory editor, without an existing enchantment component. Ignore
         // stale bytes in its missing value when checking for occupied sockets.
         for (auto* f : {&verified, &predicted}) {
-            f->items.put(kOffItemHasEnchantment, uint8_t(0));
-            f->items.put(kOffItemGemCount, uint8_t(4));
+            f->items.put(itemLayout.hasEnchantment, uint8_t(0));
+            f->items.put(itemLayout.gemCount, uint8_t(4));
         }
         EditItemStatsRequest extra{};
         extra.itemRef = forge.itemRef;
@@ -1899,8 +1966,8 @@ struct EngineFixture {
         extra.extraGemSlots = 1;
         worker.ExecuteEditBagItemStats(w, extra);
         for (auto* f : {&verified, &predicted}) {
-            assert(f->items.data[kOffItemHasEnchantment] == 1 && f->items.data[kOffItemGemCount] == 0);
-            assert(f->items.data[kOffItemExtraGemSlots] == 1 && f->items.data[kOffItemPotentialFusionLinks] == 0);
+            assert(f->items.data[itemLayout.hasEnchantment] == 1 && f->items.data[itemLayout.gemCount] == 0);
+            assert(f->items.data[itemLayout.extraGemSlots] == 1 && f->items.data[itemLayout.potentialFusionLinks] == 0);
         }
         assert(EffectiveFusionLinks(FindCatalogItemByGuid(midnightBlade), 0, 2) == 0);
         assert(EffectiveFusionLinks(FindCatalogItemByGuid(3000207142235992474LL), 1, 0) == 1); // Shield
@@ -2654,6 +2721,11 @@ int main() {
     checkDemo();
     std::make_unique<nrfw::EngineFixture>()->fourPlayers();
     std::make_unique<nrfw::EngineFixture>()->sharedHero();
+    const auto& current = nrfw::upgrade_costs::kBuild37072;
+    std::make_unique<nrfw::EngineFixture>(current)->soloInventory37072();
+    std::make_unique<nrfw::EngineFixture>(current)->potentialAffixCapAndSockets();
+    std::make_unique<nrfw::EngineFixture>(current)->forgedItemIdentity();
+    std::make_unique<nrfw::EngineFixture>(current)->sharedHero();
     nrfw::EngineFixture fixture;
     fixture.run();
     std::puts("session tests passed");

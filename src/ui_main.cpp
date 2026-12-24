@@ -7743,7 +7743,7 @@ private:
         if (snapshot_.demoMode || cliOpts_.demoMode) {
             if (snapshot_.riskModeActive) {
                 dotColor = RGB(0xEF, 0x53, 0x50);
-                statusStr = T(L"[演示] 风险 · 允许全部", L"[DEMO] Risk · All");
+                statusStr = T(L"[演示] 风险模式", L"[DEMO] Risk Mode");
             } else if (snapshot_.readOnlyForced) {
                 dotColor = kStatusWaiting;
                 statusStr = T(L"[演示] 只读", L"[DEMO] Read-Only");
@@ -7754,7 +7754,7 @@ private:
         } else if (snapshot_.connected && snapshot_.inWorld) {
             if (snapshot_.riskModeActive) {
                 dotColor = RGB(0xEF, 0x53, 0x50);
-                statusStr = T(L"风险 · 允许全部", L"Risk · Allow All");
+                statusStr = T(L"风险模式", L"Risk Mode");
             } else if (snapshot_.readOnlyForced) {
                 dotColor = kStatusWaiting;
                 statusStr = T(L"只读模式", L"Read-Only");
@@ -7874,13 +7874,13 @@ private:
         if (target == nrfw::AccessMode::RiskAll && snapshot_.accessMode != nrfw::AccessMode::RiskAll) {
             const wchar_t* title = T(L"启用风险模式？", L"Enable Risk Mode?");
             const wchar_t* body = T(
-                L"风险模式将解除联机/未确认会话的写入限制，允许全部修改操作（含世界时间、天气、F7 免费升级/附魔/建造、额外开关、场景机关与一键配装等）。\n\n"
-                L"请注意：这可能导致联机不同步、回滚、掉线、游戏崩溃或存档异常，所有风险均由玩家自行承担。\n"
+                L"风险模式会放宽联机或未确认会话的写入限制。在 37072 中，F7 仍限本地单人王国。\n\n"
+                L"启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。\n"
                 L"该设置仅在本次运行有效，重启修改器后自动恢复默认。\n\n"
                 L"确定要切换到「风险模式」吗？",
-                L"Risk Mode overrides co-op and unverified session write locks, unlocking all actions (including time, weather, F7 free upgrades/Danos, extra toggles, world shortcuts, and loadouts).\n\n"
-                L"Warning: this may cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk.\n"
-                L"This override is runtime-only and resets to default when the trainer restarts.\n\n"
+                L"Risk Mode relaxes write restrictions in co-op or unverified sessions. On build 37072, F7 still requires a local solo realm.\n\n"
+                L"Risk Mode can cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk.\n"
+                L"Restarting the trainer restores the default mode.\n\n"
                 L"Switch to Risk Mode?");
             if (MessageBoxW(hwnd_, body, title, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
                 return;
@@ -7890,7 +7890,7 @@ private:
         if (target == nrfw::AccessMode::ReadOnly) {
             SetToast(T(L"已切换为只读模式（已禁止所有写入）", L"Switched to Read-Only mode (all writes blocked)"), true);
         } else if (target == nrfw::AccessMode::RiskAll) {
-            SetToast(T(L"已切换为风险模式（允许全部操作 · 风险自负）", L"Switched to Risk Mode (all actions unlocked · at your own risk)"), false);
+            SetToast(T(L"已切换为风险模式（风险自负）", L"Switched to Risk Mode (at your own risk)"), false);
         } else {
             SetToast(T(L"已恢复默认自动检测模式", L"Restored default auto-detect mode"), true);
         }
@@ -7909,7 +7909,7 @@ private:
         AppendMenuW(hMenu, MF_STRING | (checkReadOnly ? MF_CHECKED : 0), 1,
                     T(L"只读（禁止所有写入）", L"Read-Only (Block all writes)"));
         AppendMenuW(hMenu, MF_STRING | (checkRisk ? MF_CHECKED : 0), 2,
-                    T(L"风险（允许全部操作 · 风险自负）", L"Risk (Allow all actions · At your own risk)"));
+                    T(L"风险（放宽写入限制 · 风险自负）", L"Risk (Fewer restrictions · At your own risk)"));
 
         const bool showDefault = (snapshot_.accessMode != nrfw::AccessMode::Default) || !isDefaultReadOnlyWorld;
         if (showDefault) {
@@ -8844,7 +8844,7 @@ private:
                          [this]() { RequestSwitchAccessMode(nrfw::AccessMode::ReadOnly); } });
         cmds.push_back({ "access_risk", L"模式", L"Mode",
                          L"切换风险模式", L"Switch to Risk Mode",
-                         L"允许全部操作（风险自负）", L"Allow all actions (at your own risk)",
+                         L"风险自负，37072 的 F7 仍限本地单人", L"At your own risk. F7 on 37072 requires local solo play.",
                          L"risk mode override unlock all 风险 解锁 全部", L"RISK",
                          [this]() { RequestSwitchAccessMode(nrfw::AccessMode::RiskAll); } });
         cmds.push_back({ "access_default", L"模式", L"Mode",

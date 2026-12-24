@@ -285,7 +285,8 @@ constexpr uint8_t kHeroDebugInstagib           = 0x08;
 constexpr uint8_t kHeroDebugIgnoreItemReqs     = 0x20;  // Build 36823 verified (NOT 0x10!)
 constexpr uint8_t kHeroDebugForceTornDrops     = 0x40;
 
-// Wave 2: StatsComponent._Stats_ (155 x 8B PackedStatValue)
+// The combat panel reads the common prefix of the stats array. The
+// update flag after the full array is resolved separately for each build.
 constexpr size_t kStatsArrayCount              = 155;
 constexpr size_t kStatsArrayBytes              = kStatsArrayCount * 8; // 0x4D8
 constexpr size_t kOffStatsIncomingClassInsight = 0x81 * 8; // StatType::IncomingClassInsight (129) -> 0x408
@@ -538,6 +539,7 @@ constexpr size_t kOffLevelValue                = 0x10; // int32_t
 
 constexpr size_t kOffStatsEquippedWeight       = 53 * 8; // StatsComponent._Stats_[53] (uint64_t PackedStatValue)
 constexpr size_t kOffStatsUpdateRequested      = 0x4DC; // uint8_t
+constexpr size_t kOffStatsUpdateRequested37072 = 0x514;
 constexpr int64_t kWeightlessMoveSpeedMult     = 72090LL; // Featherweight 1.10x FP (Q48.16)
 constexpr int64_t kWeightlessStaminaRegen      = 65536LL; // Featherweight 1.00x FP (Q48.16)
 
@@ -570,7 +572,6 @@ constexpr size_t kOffEquipCurrentLeftHand      = 0x13C; // int32_t (0..2)
 constexpr size_t kOffEquipCurrentRightHand     = 0x140; // int32_t (0..2)
 constexpr size_t kEquipSlotCount               = 36;
 
-constexpr size_t kInventoryItemStride          = 0x1B8;
 constexpr size_t kOffItemPendingDestroy        = 0x000; // uint8_t
 constexpr size_t kOffItemRef                   = 0x004; // ItemRefHandle (8B)
 constexpr size_t kOffItemCreationLevel         = 0x010; // uint8_t
@@ -580,31 +581,45 @@ constexpr size_t kOffItemIsNew                 = 0x018; // uint32_t
 constexpr size_t kOffItemCount                 = 0x01C; // uint16_t
 constexpr size_t kOffItemDataGuid              = 0x020; // int64_t
 constexpr size_t kOffItemHasStats              = 0x028; // uint8_t
-constexpr size_t kOffItemStatsComp             = 0x02C; // size 0xDC
-constexpr size_t kItemStatsCompSize            = 0xDC;
-constexpr size_t kOffItemHasDurability         = 0x108; // uint8_t
-constexpr size_t kOffItemDurability            = 0x10C; // int32_t
-constexpr size_t kOffItemMaxDurability         = 0x110; // int32_t
-constexpr size_t kOffItemHasEnchantment        = 0x114; // uint8_t
-constexpr size_t kOffItemEnchantmentComp       = 0x118; // size 0x5C
+constexpr size_t kOffItemStatsComp             = 0x02C;
 constexpr size_t kItemEnchantmentCompSize      = 0x5C;
-constexpr size_t kOffItemPotentialStoredPoints = 0x11C; // int32_t (ItemEnchantmentComponent + 0x04)
-constexpr size_t kOffItemPotentialFusionLinks  = 0x120; // uint8_t (ItemEnchantmentComponent + 0x08)
-constexpr size_t kOffItemPotentialGemSlots     = 0x121; // uint8_t (ItemEnchantmentComponent + 0x09)
-constexpr size_t kOffItemEnchantments          = 0x124; // Enchantment[6], stride 6
-constexpr size_t kOffItemGemEnchantments       = 0x148; // GemEnchantment[4], stride 8 (32B)
 constexpr size_t kItemGemEnchantmentsSize      = 0x20;
-constexpr size_t kOffItemFacet                 = 0x168; // Enchantment (6B)
-constexpr size_t kOffItemEnchantCount          = 0x16E; // uint8_t
-constexpr size_t kOffItemGemCount              = 0x16F; // uint8_t
-constexpr size_t kOffItemExtraGemSlots         = 0x170; // uint8_t
-constexpr size_t kOffItemHasWeapon             = 0x174; // uint8_t
-constexpr size_t kOffItemWeaponComp            = 0x178; // size 0x28
 constexpr size_t kItemWeaponCompSize           = 0x28;
-constexpr size_t kOffItemHasInventory         = 0x1A0;
-constexpr size_t kOffItemInventoryOwner       = 0x1A4;
-constexpr size_t kOffItemLastTransfer         = 0x1AC;
-constexpr size_t kOffItemWeaponArmamentIdx     = 0x198; // int32_t
+
+// InventoryItem embeds ItemDescription. In 37072 its ItemStatsComponent
+// grew by 64 bytes. All following nullable components moved together.
+struct InventoryLayout {
+    size_t statsSize;
+    size_t inventoryValueOffset; // offset inside Nullable<InventoryItemComponent>
+    size_t hasDurability = kOffItemStatsComp + statsSize;
+    size_t durability = hasDurability + 4;
+    size_t maxDurability = durability + 4;
+    size_t hasEnchantment = maxDurability + 4;
+    size_t enchantmentComp = hasEnchantment + 4;
+    size_t potentialStoredPoints = enchantmentComp + 0x04;
+    size_t potentialFusionLinks = enchantmentComp + 0x08;
+    size_t potentialGemSlots = enchantmentComp + 0x09;
+    size_t enchantments = enchantmentComp + 0x0C;
+    size_t gemEnchantments = enchantmentComp + 0x30;
+    size_t facet = enchantmentComp + 0x50;
+    size_t enchantCount = enchantmentComp + 0x56;
+    size_t gemCount = enchantmentComp + 0x57;
+    size_t extraGemSlots = enchantmentComp + 0x58;
+    size_t hasWeapon = enchantmentComp + kItemEnchantmentCompSize;
+    size_t weaponComp = hasWeapon + 4;
+    size_t weaponArmamentIdx = weaponComp + 0x20;
+    size_t hasInventory = weaponComp + kItemWeaponCompSize;
+    size_t inventoryOwner = hasInventory + inventoryValueOffset;
+    size_t lastTransfer = inventoryOwner + 8;
+    size_t stride = hasInventory + 0x18;
+};
+// Keep the legacy reader intact. On 37072 the nullable value starts at
+// +8, as confirmed by ItemDescription.GetHashCode's owner/time reads.
+constexpr InventoryLayout kItems36880{0xDC, 4}, kItems37072{0x11C, 8};
+static_assert(kItems36880.stride == 0x1B8 && kItems37072.stride == 0x1F8);
+static_assert(kItems37072.hasDurability == 0x148 && kItems37072.hasEnchantment == 0x154 &&
+              kItems37072.hasWeapon == 0x1B4 && kItems37072.hasInventory == 0x1E0);
+static_assert(kItems37072.inventoryOwner == 0x1E8 && kItems37072.lastTransfer + 8 == kItems37072.stride);
 
 // IL2CPP array / SmallAssetRefStorage / ArmamentSystem
 constexpr size_t kOffIl2CppArrLength           = 0x18;
@@ -667,7 +682,8 @@ enum class ShortcutStaticKind : uint8_t {
     Puzzle = 6,
 };
 
-#pragma pack(push, 1)
+// These are copied into local values before use. Keep natural alignment
+// so map lookups can bind references to their 16-bit small-reference keys.
 struct RawEnchantment {
     int16_t exaltStacks;
     int16_t level;
@@ -687,6 +703,9 @@ struct RawRuneSlot {
     uint8_t pad;
 };
 static_assert(sizeof(RawRuneSlot) == 4, "RawRuneSlot must be 4 bytes");
+static_assert(alignof(RawEnchantment) >= alignof(uint16_t) && offsetof(RawEnchantment, smallRefId) == 4);
+static_assert(alignof(RawGemEnchantment) >= alignof(uint16_t) && offsetof(RawGemEnchantment, gemSmallRefId) == 6);
+static_assert(alignof(RawRuneSlot) >= alignof(uint16_t) && offsetof(RawRuneSlot, flags) == 2);
 
 struct ArmamentDictEntry {
     int32_t hashCode;
@@ -710,7 +729,6 @@ struct InventoryRef {
     uint32_t version;
 };
 static_assert(sizeof(InventoryRef) == 8, "InventoryRef must be 8 bytes");
-#pragma pack(pop)
 
 struct EntityRef {
     int32_t index = 0;
@@ -1588,19 +1606,20 @@ int32_t FindEquipSlotIndex(
 
 uintptr_t FindInventoryItemAddrByRef(
     const ProcessMemory& proc,
+    const InventoryLayout& itemLayout,
     const ResolvedInventory& inv,
     ItemRefHandle targetRef,
     std::vector<uint8_t>* outRawSlot = nullptr) {
     if (!inv.Valid() || !targetRef.Valid() || inv.count <= 0) {
         return 0;
     }
-    std::vector<uint8_t> raw(static_cast<size_t>(inv.count) * kInventoryItemStride);
+    std::vector<uint8_t> raw(static_cast<size_t>(inv.count) * itemLayout.stride);
     if (!proc.ReadBytes(inv.itemsPtr, raw.data(), raw.size())) {
         return 0;
     }
     uintptr_t found = 0;
     for (int32_t i = 0; i < inv.count; ++i) {
-        const uint8_t* slot = raw.data() + static_cast<size_t>(i) * kInventoryItemStride;
+        const uint8_t* slot = raw.data() + static_cast<size_t>(i) * itemLayout.stride;
         if (slot[kOffItemPendingDestroy] != 0) {
             continue;
         }
@@ -1608,10 +1627,10 @@ uintptr_t FindInventoryItemAddrByRef(
         std::memcpy(&ref, slot + kOffItemRef, sizeof(ref));
         if (ref == targetRef) {
             if (outRawSlot) {
-                outRawSlot->assign(slot, slot + kInventoryItemStride);
+                outRawSlot->assign(slot, slot + itemLayout.stride);
             }
             if (found) return 0; // Ambiguous even if the first match is valid.
-            found = inv.itemsPtr + static_cast<size_t>(i) * kInventoryItemStride;
+            found = inv.itemsPtr + static_cast<size_t>(i) * itemLayout.stride;
         }
     }
     return found;
@@ -1644,16 +1663,16 @@ struct ItemIdentity {
     int64_t lastTransfer = 0;
     bool operator==(const ItemIdentity&) const = default;
 
-    static ItemIdentity From(const uint8_t* data) {
+    static ItemIdentity From(const uint8_t* data, const InventoryLayout& itemLayout) {
         ItemIdentity item{};
         item.ref = ReadSlot<ItemRefHandle>(data, kOffItemRef);
         item.guid = ReadSlot<int64_t>(data, kOffItemDataGuid);
         // The optional owner may be a container. Compare it as a transfer
         // marker, never infer that the owner is the local hero from it.
-        item.hasOwner = data[kOffItemHasInventory] != 0;
+        item.hasOwner = data[itemLayout.hasInventory] != 0;
         if (item.hasOwner) {
-            item.owner = ReadSlot<EntityRef>(data, kOffItemInventoryOwner);
-            item.lastTransfer = ReadSlot<int64_t>(data, kOffItemLastTransfer);
+            item.owner = ReadSlot<EntityRef>(data, itemLayout.inventoryOwner);
+            item.lastTransfer = ReadSlot<int64_t>(data, itemLayout.lastTransfer);
         }
         return item;
     }
@@ -1662,11 +1681,12 @@ struct ItemIdentity {
 // Stage only the requested fields, including overlapping clears and overrides.
 // The full slot is never written back: the simulation owns its other bytes.
 struct ItemMutation {
-    std::array<uint8_t, kInventoryItemStride> bytes{}, touched{};
+    const InventoryLayout& itemLayout;
+    std::array<uint8_t, kItems37072.stride> bytes{}, touched{};
     bool valid = true;
 
     void WriteBytes(size_t offset, const void* data, size_t size) {
-        if (offset > bytes.size() || size > bytes.size() - offset) {
+        if (offset > itemLayout.stride || size > itemLayout.stride - offset) {
             valid = false;
             return;
         }
@@ -1679,10 +1699,10 @@ struct ItemMutation {
     bool Apply(const ProcessMemory& proc, uintptr_t addr) const {
         if (!valid) return false;
         bool any = false;
-        for (size_t i = 0; i < touched.size();) {
+        for (size_t i = 0; i < itemLayout.stride;) {
             if (!touched[i]) { ++i; continue; }
             const size_t start = i;
-            while (i < touched.size() && touched[i]) ++i;
+            while (i < itemLayout.stride && touched[i]) ++i;
             if (!proc.WriteBytes(addr + start, bytes.data() + start, i - start)) return false;
             any = true;
         }
@@ -1691,19 +1711,20 @@ struct ItemMutation {
 
     bool Confirm(const ProcessMemory& proc, uintptr_t addr, ItemIdentity expected) const {
         if (touched[kOffItemDataGuid]) expected.guid = ReadSlot<int64_t>(bytes.data(), kOffItemDataGuid);
-        uint8_t slot[kInventoryItemStride]{};
-        if (!proc.ReadBytes(addr, slot, sizeof(slot)) || slot[kOffItemPendingDestroy] ||
-            ItemIdentity::From(slot) != expected) return false;
-        for (size_t i = 0; i < touched.size(); ++i)
+        uint8_t slot[kItems37072.stride]{};
+        if (!proc.ReadBytes(addr, slot, itemLayout.stride) || slot[kOffItemPendingDestroy] ||
+            ItemIdentity::From(slot, itemLayout) != expected) return false;
+        for (size_t i = 0; i < itemLayout.stride; ++i)
             if (touched[i] && slot[i] != bytes[i]) return false;
         return true;
     }
 };
 
-bool VerifyItemIdentity(const ProcessMemory& proc, uintptr_t addr, const ItemIdentity& expected) {
-    uint8_t current[kInventoryItemStride]{};
-    return ProcessMemory::IsValidUserAddress(addr) && proc.ReadBytes(addr, current, sizeof(current)) &&
-           !current[kOffItemPendingDestroy] && ItemIdentity::From(current) == expected;
+bool VerifyItemIdentity(const ProcessMemory& proc, const InventoryLayout& itemLayout,
+                        uintptr_t addr, const ItemIdentity& expected) {
+    uint8_t current[kItems37072.stride]{};
+    return ProcessMemory::IsValidUserAddress(addr) && proc.ReadBytes(addr, current, itemLayout.stride) &&
+           !current[kOffItemPendingDestroy] && ItemIdentity::From(current, itemLayout) == expected;
 }
 
 // Forward declarations (defined below near ItemCapabilities helpers).
@@ -1751,16 +1772,17 @@ bool IsPurpleAffixRuntime(
 }
 
 int32_t CountNonPurpleAffixesInRawSlot(
+    const InventoryLayout& itemLayout,
     const std::vector<uint8_t>& rawSlot,
     const RuntimeItemTables& tables) {
-    if (rawSlot.size() < kInventoryItemStride || rawSlot[kOffItemHasEnchantment] == 0) {
+    if (rawSlot.size() < itemLayout.stride || rawSlot[itemLayout.hasEnchantment] == 0) {
         return 0;
     }
-    const uint8_t count = std::min<uint8_t>(rawSlot[kOffItemEnchantCount], static_cast<uint8_t>(kMaxItemAffixes));
+    const uint8_t count = std::min<uint8_t>(rawSlot[itemLayout.enchantCount], static_cast<uint8_t>(kMaxItemAffixes));
     int32_t regular = 0;
     for (uint8_t k = 0; k < count; ++k) {
         RawEnchantment raw{};
-        std::memcpy(&raw, rawSlot.data() + kOffItemEnchantments + static_cast<size_t>(k) * sizeof(RawEnchantment), sizeof(raw));
+        std::memcpy(&raw, rawSlot.data() + itemLayout.enchantments + static_cast<size_t>(k) * sizeof(RawEnchantment), sizeof(raw));
         const uint16_t sid = raw.smallRefId;
         if (sid == 0) {
             continue;
@@ -2050,8 +2072,8 @@ uint8_t EffectiveFusionLinks(const CatalogItem* item, uint8_t extraGemSlots, uin
 
 void StageEmptyEnchantment(ItemMutation& edit) {
     uint8_t empty[kItemEnchantmentCompSize]{};
-    edit.Write<uint8_t>(kOffItemHasEnchantment, 1);
-    edit.WriteBytes(kOffItemEnchantmentComp, empty, sizeof(empty));
+    edit.Write<uint8_t>(edit.itemLayout.hasEnchantment, 1);
+    edit.WriteBytes(edit.itemLayout.enchantmentComp, empty, sizeof(empty));
 }
 
 // Mirrors Quantum.EnchantmentsAPI::GetPotentialEnchantmentCount (Build 36823 @ 0x183A99948):
@@ -2640,23 +2662,23 @@ extern "C" const uint8_t NrfwShortcutCheck[], NrfwShortcutCheckEnd[];
 extern "C" const uint8_t NrfwCoopSyncProtoStart[], NrfwCoopSyncSelfTest[], NrfwCoopSyncSend[], NrfwCoopSyncRx[], NrfwCoopSyncProtoEnd[];
 #endif
 
-// The F7 fallback is restore-only. All eight destinations, expected
-// signatures and original bytes live in the immutable code page. The
-// mailbox can only select which of those eight sites need checking.
+// The F7 fallback is restore-only. Only the matched image's nine sites
+// are serialized. The profile pointer stays in the trainer.
 struct UpgradeRecovery {
     uintptr_t image = 0;
     uintptr_t writeSelf = 0;
     uintptr_t flushSelf = 0;
+    const upgrade_costs::Profile* profile = nullptr;
 
     void Append(X64Emit& e) const {
         using namespace upgrade_costs;
-        static_assert(std::size(kSites) == 9 && kWindow == 40);
-        e.Emit64(image);
+        static_assert(kSiteCount == 9 && kWindow == 40);
+        e.Emit64(profile ? image : 0);
         e.Emit64(writeSelf);
         e.Emit64(flushSelf);
-        if (!image) return;
-        for (size_t i = 0; i < std::size(kSites); ++i) {
-            const auto& site = kSites[i];
+        if (!image || !profile) return;
+        for (size_t i = 0; i < kSiteCount; ++i) {
+            const auto& site = profile->sites[i];
             e.Emit32(site.rva);
             e.Emit8(static_cast<uint8_t>(site.original.size()));
             e.Emit8(static_cast<uint8_t>(site.offset));
@@ -4754,6 +4776,7 @@ struct TrainerEngine::Impl {
     int32_t offEnchDataType = -1;
     int32_t offSmallRefHeroRunes = -1;
     uint16_t offStatsEquippedWeightDyn = static_cast<uint16_t>(kOffStatsEquippedWeight);
+    InventoryLayout itemLayout = kItems36880;
     uint16_t offStatsUpdateRequestedDyn = static_cast<uint16_t>(kOffStatsUpdateRequested);
     uint16_t offHeroLoadRatioDyn = static_cast<uint16_t>(kOffHeroLoadRatio);
     uint16_t offHeroMoveSpeedMultDyn = static_cast<uint16_t>(kOffHeroMoveSpeedMult);
@@ -5999,6 +6022,7 @@ struct TrainerEngine::Impl {
         offEnchDataType = -1;
         offSmallRefHeroRunes = -1;
         offStatsEquippedWeightDyn = static_cast<uint16_t>(kOffStatsEquippedWeight);
+        itemLayout = kItems36880;
         offStatsUpdateRequestedDyn = static_cast<uint16_t>(kOffStatsUpdateRequested);
         offHeroLoadRatioDyn = static_cast<uint16_t>(kOffHeroLoadRatio);
         offHeroMoveSpeedMultDyn = static_cast<uint16_t>(kOffHeroMoveSpeedMult);
@@ -6175,6 +6199,17 @@ struct TrainerEngine::Impl {
         return true;
     }
 
+    void ConfigureInventoryLayout(const upgrade_costs::Profile* build, int32_t durabilityField) {
+        // Boxed ItemDescription offsets include the same 0x10 prefix as
+        // InventoryItem.ItemDesc. A loaded field can identify the layout on
+        // hotfixes, but it never authorizes F7 for an unknown image.
+        const bool expanded = build == &upgrade_costs::kBuild37072 ||
+            (!build && durabilityField == static_cast<int32_t>(kItems37072.hasDurability));
+        itemLayout = expanded ? kItems37072 : kItems36880;
+        offStatsUpdateRequestedDyn = static_cast<uint16_t>(
+            expanded ? kOffStatsUpdateRequested37072 : kOffStatsUpdateRequested);
+    }
+
     void ResolveDynamicComponentOffsets() {
         if (weightlessOffsetsResolved || !il2cpp.IsInitialized()) {
             return;
@@ -6185,6 +6220,13 @@ struct TrainerEngine::Impl {
             return c;
         };
         int32_t dynOff = 0;
+        const auto* build = upgrade_costs::FindProfile(proc, gameAssembly);
+        int32_t durabilityField = 0;
+        if (!build) {
+            if (uintptr_t desc = findQClass("ItemDescription"))
+                il2cpp.GetFieldOffset(proc, desc, "Durability", durabilityField, false);
+        }
+        ConfigureInventoryLayout(build, durabilityField);
         if (uintptr_t enchCls = findQClass("EnchantmentData")) {
             if (il2cpp.GetFieldOffset(proc, enchCls, "Type", dynOff, true) && dynOff >= 0x10 && dynOff < 0x200) {
                 offEnchDataType = dynOff;
@@ -6788,7 +6830,7 @@ struct TrainerEngine::Impl {
     bool ResolveCoopSyncTargets() {
         if (simTargets.coopSyncReady) return true;
         // Strict PE guard for verified Build 27544212 (36880) RVAs.
-        if (!upgrade_costs::IsSupportedImage(proc, gameAssembly)) {
+        if (upgrade_costs::FindProfile(proc, gameAssembly) != &upgrade_costs::kBuild36880) {
             return false;
         }
         if (simTargets.moonCmdClass == 0) {
@@ -6982,14 +7024,15 @@ struct TrainerEngine::Impl {
     }
 
     UpgradeRecovery ResolveUpgradeRecovery() const {
-        if (!upgrade_costs::IsSupportedImage(proc, gameAssembly)) return {};
+        const auto* profile = upgrade_costs::FindProfile(proc, gameAssembly);
+        if (!profile) return {};
         ModuleInfo module{};
         uint32_t write = 0, flush = 0;
         if (!proc.GetModuleInfo(L"kernelbase.dll", module) ||
             !il2cpp.FindExportRva(proc, module.base, "WriteProcessMemory", write) ||
             !il2cpp.FindExportRva(proc, module.base, "FlushInstructionCache", flush) ||
             write >= module.size || flush >= module.size) return {};
-        return {gameAssembly.base, module.base + write, module.base + flush};
+        return {gameAssembly.base, module.base + write, module.base + flush, profile};
     }
 
     bool EnsureSimBridgeInstalled(const ActiveWorldContext* liveWorld = nullptr) {
@@ -8169,7 +8212,9 @@ struct TrainerEngine::Impl {
     // Require both the local deterministic transport and a local session type.
     bool LocalUpgradeSession(const ActiveWorldContext& w) const {
         if (activeAccessMode == AccessMode::ReadOnly || w.access == WorldAccess::Unavailable) return false;
-        const bool riskOverride = (activeAccessMode == AccessMode::RiskAll);
+        // 37072 is verified for local solo use only, regardless of the UI mode.
+        const bool riskOverride = activeAccessMode == AccessMode::RiskAll &&
+                                  simTargets.recovery.profile != &upgrade_costs::kBuild37072;
         uintptr_t online = 0, quantum = 0, game = 0, network = 0, klass = 0, owner = 0;
         int32_t type = -1, mode = -1, sessionState = 0;
         uint8_t inserted = 0;
@@ -8278,11 +8323,12 @@ struct TrainerEngine::Impl {
         // cached result to authorize a write or keep it active after a swap.
         if (u.starting || u.active || request != CostRequest::None || !sameWorld || now - u.lastProbe >= 1000) {
             u.lastProbe = now;
-            const bool imageMatches = world && base && IsSupportedImage(proc, gameAssembly);
-            u.unsupportedBuild = world && base && !imageMatches;
-            const bool supported = imageMatches && simBridgeInstalled && simTargets.recovery.image == base;
+            const auto* profile = world ? FindProfile(proc, gameAssembly) : nullptr;
+            u.unsupportedBuild = world && base && !profile;
+            const bool supported = profile && simBridgeInstalled && simTargets.recovery.image == base &&
+                                   simTargets.recovery.profile == profile;
             u.available = supported && LocalUpgradeSession(*world) &&
-                          Changes::Matches(proc, base, u.active ? State::Free : State::Original);
+                          profile->Matches(proc, base, u.active ? State::Free : State::Original);
         }
 
         const auto cancelled = [&] {
@@ -8316,7 +8362,7 @@ struct TrainerEngine::Impl {
             } else if (upgradeGuard.Ready()) {
                 u.starting = false;
                 if (BindToggles(*world) && RefreshUpgradeRecovery() &&
-                    u.changes.Enable(proc, base, &log) &&
+                    u.changes.Enable(proc, base, *simTargets.recovery.profile, &log) &&
                     upgradeGuard.Alive() && !cancelled()) {
                     u.active = true;
                     PublishActionFeedback(true, Tr(L"F7 已开启，升级、附魔与达诺斯建造免费，请重新打开商人界面",
@@ -9152,26 +9198,28 @@ struct TrainerEngine::Impl {
                            const uintptr_t (&targets)[2], const std::vector<uint8_t>& original,
                            int64_t expectedGuid, bool equipped, const ItemMutation& edit) {
         forceBagRefresh = true;
-        const auto source = ItemIdentity::From(original.data());
+        if (original.size() != itemLayout.stride || edit.itemLayout.stride != itemLayout.stride)
+            return RejectStaleItem();
+        const auto source = ItemIdentity::From(original.data(), itemLayout);
         if (!targets[0] || !targets[1] || !source.guid || (expectedGuid && source.guid != expectedGuid) ||
             (w.access == WorldAccess::Coop && !expectedGuid) || !InventoryPairStillCurrent(w, ver, pred, source.owner)) return RejectStaleItem();
         // Decisions about sockets, enchants, rarity and repairs depend on the
         // original layout. Durability itself may differ during prediction.
         auto unchanged = [&](int k) {
-            uint8_t slot[kInventoryItemStride]{};
+            uint8_t slot[kItems37072.stride]{};
             std::array<ItemRefHandle, kEquipSlotCount> slots{};
-            if (!proc.ReadBytes(targets[k], slot, sizeof(slot)) || slot[kOffItemPendingDestroy] ||
-                ItemIdentity::From(slot) != source ||
+            if (!proc.ReadBytes(targets[k], slot, itemLayout.stride) || slot[kOffItemPendingDestroy] ||
+                ItemIdentity::From(slot, itemLayout) != source ||
                 !ReadEquipmentSlots(proc, k ? w.predEcs : w.verEcs, compIds.equipment, slots) ||
                 (FindEquipSlotIndex(slots, source.ref) >= 0) != equipped) return false;
-            for (auto off : {kOffItemHasStats, kOffItemHasDurability, kOffItemHasEnchantment, kOffItemHasWeapon,
+            for (auto off : {kOffItemHasStats, itemLayout.hasDurability, itemLayout.hasEnchantment, itemLayout.hasWeapon,
                              kOffItemRarity, kOffItemLevel}) {
                 if (slot[off] != original[off]) return false;
             }
-            if (slot[kOffItemHasDurability] && ReadSlot<int32_t>(slot, kOffItemMaxDurability) !=
-                ReadSlot<int32_t>(original.data(), kOffItemMaxDurability)) return false;
-            return !slot[kOffItemHasEnchantment] || !std::memcmp(slot + kOffItemEnchantmentComp,
-                original.data() + kOffItemEnchantmentComp, kItemEnchantmentCompSize);
+            if (slot[itemLayout.hasDurability] && ReadSlot<int32_t>(slot, itemLayout.maxDurability) !=
+                ReadSlot<int32_t>(original.data(), itemLayout.maxDurability)) return false;
+            return !slot[itemLayout.hasEnchantment] || !std::memcmp(slot + itemLayout.enchantmentComp,
+                original.data() + itemLayout.enchantmentComp, kItemEnchantmentCompSize);
         };
         if (!unchanged(0) || !unchanged(1)) return RejectStaleItem();
         auto unconfirmed = [&] {
@@ -9200,12 +9248,12 @@ struct TrainerEngine::Impl {
         for (int k = 0; k < 2; ++k) {
             auto& buf = durabilityScanBuf[k];
             if (!ResolveHeroInventory(proc, k ? world.predEcs : world.verEcs, compIds.inventory, inv[k])) return false;
-            buf.resize(size_t(inv[k].count) * kInventoryItemStride);
+            buf.resize(size_t(inv[k].count) * itemLayout.stride);
             if (!buf.empty() && !proc.ReadBytes(inv[k].itemsPtr, buf.data(), buf.size())) return false;
-            for (size_t off = 0; off < buf.size(); off += kInventoryItemStride) {
+            for (size_t off = 0; off < buf.size(); off += itemLayout.stride) {
                 const uint8_t* slot = buf.data() + off;
-                if (slot[kOffItemPendingDestroy] || !slot[kOffItemHasDurability]) continue;
-                if (ReadSlot<int32_t>(slot, kOffItemMaxDurability) > ReadSlot<int32_t>(slot, kOffItemDurability)) {
+                if (slot[kOffItemPendingDestroy] || !slot[itemLayout.hasDurability]) continue;
+                if (ReadSlot<int32_t>(slot, itemLayout.maxDurability) > ReadSlot<int32_t>(slot, itemLayout.durability)) {
                     needsRepair = true;
                     break;
                 }
@@ -9218,7 +9266,7 @@ struct TrainerEngine::Impl {
         std::unordered_map<uint64_t, SlotPair> items;
         for (int k = 0; k < 2; ++k) {
             const auto& buf = durabilityScanBuf[k];
-            for (size_t off = 0; off < buf.size(); off += kInventoryItemStride) {
+            for (size_t off = 0; off < buf.size(); off += itemLayout.stride) {
                 const auto* slot = buf.data() + off;
                 if (slot[kOffItemPendingDestroy]) continue;
                 auto& item = items[ReadSlot<uint64_t>(slot, kOffItemRef)];
@@ -9233,41 +9281,41 @@ struct TrainerEngine::Impl {
             const auto& pair = entry.second;
             const auto* a = pair.slot[0];
             const auto* b = pair.slot[1];
-            if (!(a && a[kOffItemHasDurability]) && !(b && b[kOffItemHasDurability])) continue;
-            if (!a || !b || !a[kOffItemHasDurability] || !b[kOffItemHasDurability] || pair.ambiguous) {
+            if (!(a && a[itemLayout.hasDurability]) && !(b && b[itemLayout.hasDurability])) continue;
+            if (!a || !b || !a[itemLayout.hasDurability] || !b[itemLayout.hasDurability] || pair.ambiguous) {
                 ready = false;
                 continue;
             }
-            const ItemIdentity source = ItemIdentity::From(a);
-            const int32_t limit = ReadSlot<int32_t>(a, kOffItemMaxDurability);
-            if (source != ItemIdentity::From(b) || !source.ref.Valid() || limit <= 0 ||
+            const ItemIdentity source = ItemIdentity::From(a, itemLayout);
+            const int32_t limit = ReadSlot<int32_t>(a, itemLayout.maxDurability);
+            if (source != ItemIdentity::From(b, itemLayout) || !source.ref.Valid() || limit <= 0 ||
                 world.IsPeerHero(source.owner) || (world.access == WorldAccess::Coop && !source.guid) ||
-                limit != ReadSlot<int32_t>(b, kOffItemMaxDurability)) {
+                limit != ReadSlot<int32_t>(b, itemLayout.maxDurability)) {
                 ready = false;
                 continue;
             }
-            if (ReadSlot<int32_t>(a, kOffItemDurability) >= limit &&
-                ReadSlot<int32_t>(b, kOffItemDurability) >= limit) continue;
+            if (ReadSlot<int32_t>(a, itemLayout.durability) >= limit &&
+                ReadSlot<int32_t>(b, itemLayout.durability) >= limit) continue;
             const uintptr_t addr[] = {
                 inv[0].itemsPtr + (a - durabilityScanBuf[0].data()),
                 inv[1].itemsPtr + (b - durabilityScanBuf[1].data())
             };
             if (!InventoryPairStillCurrent(world, inv[0], inv[1], source.owner) ||
-                !VerifyItemIdentity(proc, addr[0], source) || !VerifyItemIdentity(proc, addr[1], source)) {
+                !VerifyItemIdentity(proc, itemLayout, addr[0], source) || !VerifyItemIdentity(proc, itemLayout, addr[1], source)) {
                 ready = false;
                 break;
             }
             for (int k = 0; k < 2; ++k) {
-                if (ReadSlot<int32_t>(pair.slot[k], kOffItemDurability) >= limit) continue;
+                if (ReadSlot<int32_t>(pair.slot[k], itemLayout.durability) >= limit) continue;
                 int32_t actual = 0, max = 0;
-                if (!proc.Read(addr[k] + kOffItemMaxDurability, max) || max != limit ||
-                    !proc.Read(addr[k] + kOffItemDurability, actual)) {
+                if (!proc.Read(addr[k] + itemLayout.maxDurability, max) || max != limit ||
+                    !proc.Read(addr[k] + itemLayout.durability, actual)) {
                     ready = false;
                     continue;
                 }
                 if (actual >= limit) continue;
-                if (!proc.Write(addr[k] + kOffItemDurability, limit) ||
-                    !proc.Read(addr[k] + kOffItemDurability, actual) || actual != limit) {
+                if (!proc.Write(addr[k] + itemLayout.durability, limit) ||
+                    !proc.Read(addr[k] + itemLayout.durability, actual) || actual != limit) {
                     ready = false;
                     continue;
                 }
@@ -9289,8 +9337,8 @@ struct TrainerEngine::Impl {
             }
             BumpInventoryDirtyVersion(proc, inv[k], !k);
             if (refreshStats) {
-                const auto loc = GetHeroComponentLoc(proc, ecs, compIds.stats, kOffStatsUpdateRequested + 1);
-                if (loc.Valid()) WriteComponentField(proc, loc, kOffStatsUpdateRequested, uint8_t{1});
+                const auto loc = GetHeroComponentLoc(proc, ecs, compIds.stats, offStatsUpdateRequestedDyn + 1);
+                if (loc.Valid()) WriteComponentField(proc, loc, offStatsUpdateRequestedDyn, uint8_t{1});
             }
         }
         return ready;
@@ -9345,10 +9393,10 @@ struct TrainerEngine::Impl {
         if (isEquipped) {
             const FrameEcsCache* ecsFrames[2] = {&world.verEcs, &world.predEcs};
             for (const FrameEcsCache* ecs : ecsFrames) {
-                const ComponentLoc stats = GetHeroComponentLoc(proc, *ecs, compIds.stats, 0x4DD);
+                const ComponentLoc stats = GetHeroComponentLoc(proc, *ecs, compIds.stats, offStatsUpdateRequestedDyn + 1);
                 if (stats.Valid()) {
                     const uint8_t req = 1;
-                    WriteComponentField<uint8_t>(proc, stats, kOffStatsUpdateRequested, req);
+                    WriteComponentField<uint8_t>(proc, stats, offStatsUpdateRequestedDyn, req);
                 }
             }
         }
@@ -9661,11 +9709,11 @@ struct TrainerEngine::Impl {
     bool ChangeLevel(const ActiveWorldContext& w, int32_t level) {
         PersonalComponents levels{}, stats{};
         if (!PersonalPair(w, compIds.level, 0x18, levels) ||
-            (compIds.stats > 0 && !PersonalPair(w, compIds.stats, kOffStatsUpdateRequested + 1, stats))) return false;
+            (compIds.stats > 0 && !PersonalPair(w, compIds.stats, offStatsUpdateRequestedDyn + 1, stats))) return false;
         if (!SetPersonalValue(levels, kOffLevelValue, level) ||
             !SetPersonalValue(levels, kOffLevelExperience, int64_t{0})) return false;
         for (const auto& st : stats) {
-            if (st.Valid() && !WriteComponentField(proc, st, kOffStatsUpdateRequested, uint8_t{1})) return false;
+            if (st.Valid() && !WriteComponentField(proc, st, offStatsUpdateRequestedDyn, uint8_t{1})) return false;
         }
         return true;
     }
@@ -9866,12 +9914,12 @@ struct TrainerEngine::Impl {
         if (!ResolveHeroInventory(proc, w.verEcs, compIds.inventory, bag) ||
             !ResolveHeroInventory(proc, w.predEcs, compIds.inventory, pred)) return false;
         count = 0;
-        std::vector<uint8_t> data(size_t(bag.count) * kInventoryItemStride);
+        std::vector<uint8_t> data(size_t(bag.count) * itemLayout.stride);
         if (!data.empty() && !proc.ReadBytes(bag.itemsPtr, data.data(), data.size())) return false;
-        for (size_t offset = 0; offset < data.size(); offset += kInventoryItemStride) {
+        for (size_t offset = 0; offset < data.size(); offset += itemLayout.stride) {
             const auto* slot = data.data() + offset;
             if (slot[kOffItemPendingDestroy] || ReadSlot<int64_t>(slot, kOffItemDataGuid) != guid) continue;
-            const auto item = ItemIdentity::From(slot);
+            const auto item = ItemIdentity::From(slot, itemLayout);
             if (!item.ref.Valid() || w.IsPeerHero(item.owner)) return false;
             count += ReadSlot<uint16_t>(slot, kOffItemCount);
         }
@@ -10163,8 +10211,8 @@ struct TrainerEngine::Impl {
         ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
 
         std::vector<uint8_t> verSlot;
-        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, req.itemRef, &verSlot);
-        if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride) {
+        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, itemLayout, verInv, req.itemRef, &verSlot);
+        if (verItemAddr == 0 || verSlot.size() < itemLayout.stride) {
             PublishActionFeedback(false, Tr(L"替换物品失败：该背包槽位已失效，请刷新背包", L"Transform failed: bag slot expired, please refresh inventory"));
             return;
         }
@@ -10256,16 +10304,16 @@ struct TrainerEngine::Impl {
         }
 
         const uintptr_t predItemAddr =
-            predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, req.itemRef) : 0;
+            predInv.Valid() ? FindInventoryItemAddrByRef(proc, itemLayout, predInv, req.itemRef) : 0;
         const uintptr_t targets[2] = {verItemAddr, predItemAddr};
         const uint8_t prevHasStats = verSlot[kOffItemHasStats];
-        const uint8_t prevHasDur = verSlot[kOffItemHasDurability];
-        const uint8_t prevHasEnch = verSlot[kOffItemHasEnchantment];
-        const uint8_t prevHasWep = verSlot[kOffItemHasWeapon];
+        const uint8_t prevHasDur = verSlot[itemLayout.hasDurability];
+        const uint8_t prevHasEnch = verSlot[itemLayout.hasEnchantment];
+        const uint8_t prevHasWep = verSlot[itemLayout.hasWeapon];
         const uint8_t prevRarity = verSlot[kOffItemRarity];
-        const int32_t prevNonPurpleCount = CountNonPurpleAffixesInRawSlot(verSlot, itemTables);
+        const int32_t prevNonPurpleCount = CountNonPurpleAffixesInRawSlot(itemLayout, verSlot, itemTables);
 
-        ItemMutation edit{};
+        ItemMutation edit{itemLayout};
         edit.Write<int64_t>(kOffItemDataGuid, req.targetGuid);
         edit.Write<uint8_t>(kOffItemCreationLevel, newLevel);
         edit.Write<uint8_t>(kOffItemLevel, newLevel);
@@ -10280,32 +10328,32 @@ struct TrainerEngine::Impl {
             edit.Write<uint8_t>(kOffItemHasStats, one);
             // P0-3: Zero ItemStatsComponent when upgrading from non-stats slot
             if (prevHasStats == 0) {
-                uint8_t statsZeros[kItemStatsCompSize]{};
-                edit.WriteBytes(kOffItemStatsComp, statsZeros, sizeof(statsZeros));
+                uint8_t statsZeros[kItems37072.statsSize]{};
+                edit.WriteBytes(kOffItemStatsComp, statsZeros, itemLayout.statsSize);
             }
-            edit.Write<uint8_t>(kOffItemHasDurability, one);
+            edit.Write<uint8_t>(itemLayout.hasDurability, one);
             if (prevHasDur == 0) {
                 const int32_t dur = 100;
-                edit.Write<int32_t>(kOffItemDurability, dur);
-                edit.Write<int32_t>(kOffItemMaxDurability, dur);
+                edit.Write<int32_t>(itemLayout.durability, dur);
+                edit.Write<int32_t>(itemLayout.maxDurability, dur);
             }
-            edit.Write<uint8_t>(kOffItemHasEnchantment, one);
+            edit.Write<uint8_t>(itemLayout.hasEnchantment, one);
             if (prevHasEnch == 0 || req.resetAffixes) {
                 uint8_t zeros[kItemEnchantmentCompSize]{};
-                edit.WriteBytes(kOffItemEnchantmentComp, zeros, sizeof(zeros));
+                edit.WriteBytes(itemLayout.enchantmentComp, zeros, sizeof(zeros));
                 if (targetCaps.usesPotential) {
                     const uint8_t baseGemSlot = 1;
-                    edit.Write<uint8_t>(kOffItemPotentialGemSlots, baseGemSlot);
+                    edit.Write<uint8_t>(itemLayout.potentialGemSlots, baseGemSlot);
                 }
             } else if (targetCaps.usesPotential) {
-                uint8_t potSlots = verSlot[kOffItemPotentialGemSlots];
-                uint8_t links = verSlot[kOffItemPotentialFusionLinks];
-                uint8_t gemCnt = std::min<uint8_t>(verSlot[kOffItemGemCount], static_cast<uint8_t>(kMaxItemGems));
+                uint8_t potSlots = verSlot[itemLayout.potentialGemSlots];
+                uint8_t links = verSlot[itemLayout.potentialFusionLinks];
+                uint8_t gemCnt = std::min<uint8_t>(verSlot[itemLayout.gemCount], static_cast<uint8_t>(kMaxItemGems));
                 if (newRarity == 0) {
                     if (prevRarity != 0) {
                         uint8_t affZeros[kMaxItemAffixes * sizeof(RawEnchantment)]{};
-                        edit.WriteBytes(kOffItemEnchantments, affZeros, sizeof(affZeros));
-                        edit.Write<uint8_t>(kOffItemEnchantCount, zero);
+                        edit.WriteBytes(itemLayout.enchantments, affZeros, sizeof(affZeros));
+                        edit.Write<uint8_t>(itemLayout.enchantCount, zero);
                     }
                     potSlots = std::clamp<uint8_t>(potSlots, 1u, static_cast<uint8_t>(kMaxPotentialGemSlots));
                     if (!targetCaps.canAddFusionLinks) {
@@ -10319,33 +10367,33 @@ struct TrainerEngine::Impl {
                         std::max<int32_t>(0, std::min<int32_t>(3, kMaxNonPurplePotentialAffixes - prevNonPurpleCount)));
                     potSlots = std::min<uint8_t>(potSlots, maxAllowed);
                 }
-                edit.Write<uint8_t>(kOffItemPotentialGemSlots, potSlots);
-                edit.Write<uint8_t>(kOffItemPotentialFusionLinks, links);
+                edit.Write<uint8_t>(itemLayout.potentialGemSlots, potSlots);
+                edit.Write<uint8_t>(itemLayout.potentialFusionLinks, links);
                 if (gemCnt > potSlots) {
                     for (uint8_t g = potSlots; g < gemCnt; ++g) {
                         RawGemEnchantment emptyGem{};
                         edit.Write<RawGemEnchantment>(
-                            kOffItemGemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment),
+                            itemLayout.gemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment),
                             emptyGem);
                     }
-                    edit.Write<uint8_t>(kOffItemGemCount, potSlots);
+                    edit.Write<uint8_t>(itemLayout.gemCount, potSlots);
                 }
             } else {
                 // Clear stale PotentialData when transforming Potential gear into Unique or non-Potential offhand.
                 const int32_t zeroPts = 0;
-                edit.Write<int32_t>(kOffItemPotentialStoredPoints, zeroPts);
-                edit.Write<uint8_t>(kOffItemPotentialFusionLinks, zero);
-                edit.Write<uint8_t>(kOffItemPotentialGemSlots, zero);
+                edit.Write<int32_t>(itemLayout.potentialStoredPoints, zeroPts);
+                edit.Write<uint8_t>(itemLayout.potentialFusionLinks, zero);
+                edit.Write<uint8_t>(itemLayout.potentialGemSlots, zero);
             }
-            edit.Write<uint8_t>(kOffItemHasWeapon, one);
+            edit.Write<uint8_t>(itemLayout.hasWeapon, one);
             if (prevHasWep == 0) {
                 uint8_t wepBuf[kItemWeaponCompSize]{};
                 for (int r = 0; r < 4; ++r) {
                     wepBuf[static_cast<size_t>(r) * sizeof(RawRuneSlot) + 2] = 0x02;
                 }
-                edit.WriteBytes(kOffItemWeaponComp, wepBuf, sizeof(wepBuf));
+                edit.WriteBytes(itemLayout.weaponComp, wepBuf, sizeof(wepBuf));
             }
-            edit.Write<int32_t>(kOffItemWeaponArmamentIdx, armIdx);
+            edit.Write<int32_t>(itemLayout.weaponArmamentIdx, armIdx);
         } else if (IsArmorCategory(targetCat) || targetCat == ItemCat::Ring) {
             const uint8_t one = 1;
             const uint8_t zero = 0;
@@ -10353,42 +10401,42 @@ struct TrainerEngine::Impl {
             edit.Write<uint8_t>(kOffItemHasStats, one);
             // P0-3: Zero ItemStatsComponent when upgrading from non-stats slot
             if (prevHasStats == 0) {
-                uint8_t statsZeros[kItemStatsCompSize]{};
-                edit.WriteBytes(kOffItemStatsComp, statsZeros, sizeof(statsZeros));
+                uint8_t statsZeros[kItems37072.statsSize]{};
+                edit.WriteBytes(kOffItemStatsComp, statsZeros, itemLayout.statsSize);
             }
-            edit.Write<uint8_t>(kOffItemHasDurability, wantDur);
+            edit.Write<uint8_t>(itemLayout.hasDurability, wantDur);
             if (wantDur != 0 && prevHasDur == 0) {
                 const int32_t dur = 100;
-                edit.Write<int32_t>(kOffItemDurability, dur);
-                edit.Write<int32_t>(kOffItemMaxDurability, dur);
+                edit.Write<int32_t>(itemLayout.durability, dur);
+                edit.Write<int32_t>(itemLayout.maxDurability, dur);
             }
-            edit.Write<uint8_t>(kOffItemHasEnchantment, one);
+            edit.Write<uint8_t>(itemLayout.hasEnchantment, one);
             if (prevHasEnch == 0 || req.resetAffixes) {
                 uint8_t zeros[kItemEnchantmentCompSize]{};
-                edit.WriteBytes(kOffItemEnchantmentComp, zeros, sizeof(zeros));
+                edit.WriteBytes(itemLayout.enchantmentComp, zeros, sizeof(zeros));
                 if (targetCaps.usesPotential) {
                     const uint8_t baseGemSlot = 1;
-                    edit.Write<uint8_t>(kOffItemPotentialGemSlots, baseGemSlot);
+                    edit.Write<uint8_t>(itemLayout.potentialGemSlots, baseGemSlot);
                 }
             } else if (targetCat == ItemCat::Ring) {
                 // Clear stale socketed gems, extra gem slots, and PotentialData when transforming to Ring.
                 uint8_t gemZeros[kItemGemEnchantmentsSize]{};
                 const int32_t zeroPts = 0;
-                edit.WriteBytes(kOffItemGemEnchantments, gemZeros, sizeof(gemZeros));
-                edit.Write<uint8_t>(kOffItemGemCount, zero);
-                edit.Write<uint8_t>(kOffItemExtraGemSlots, zero);
-                edit.Write<int32_t>(kOffItemPotentialStoredPoints, zeroPts);
-                edit.Write<uint8_t>(kOffItemPotentialFusionLinks, zero);
-                edit.Write<uint8_t>(kOffItemPotentialGemSlots, zero);
+                edit.WriteBytes(itemLayout.gemEnchantments, gemZeros, sizeof(gemZeros));
+                edit.Write<uint8_t>(itemLayout.gemCount, zero);
+                edit.Write<uint8_t>(itemLayout.extraGemSlots, zero);
+                edit.Write<int32_t>(itemLayout.potentialStoredPoints, zeroPts);
+                edit.Write<uint8_t>(itemLayout.potentialFusionLinks, zero);
+                edit.Write<uint8_t>(itemLayout.potentialGemSlots, zero);
             } else if (targetCaps.usesPotential) {
-                uint8_t potSlots = verSlot[kOffItemPotentialGemSlots];
-                uint8_t links = verSlot[kOffItemPotentialFusionLinks];
-                uint8_t gemCnt = std::min<uint8_t>(verSlot[kOffItemGemCount], static_cast<uint8_t>(kMaxItemGems));
+                uint8_t potSlots = verSlot[itemLayout.potentialGemSlots];
+                uint8_t links = verSlot[itemLayout.potentialFusionLinks];
+                uint8_t gemCnt = std::min<uint8_t>(verSlot[itemLayout.gemCount], static_cast<uint8_t>(kMaxItemGems));
                 if (newRarity == 0) {
                     if (prevRarity != 0) {
                         uint8_t affZeros[kMaxItemAffixes * sizeof(RawEnchantment)]{};
-                        edit.WriteBytes(kOffItemEnchantments, affZeros, sizeof(affZeros));
-                        edit.Write<uint8_t>(kOffItemEnchantCount, zero);
+                        edit.WriteBytes(itemLayout.enchantments, affZeros, sizeof(affZeros));
+                        edit.Write<uint8_t>(itemLayout.enchantCount, zero);
                     }
                     potSlots = std::clamp<uint8_t>(potSlots, 1u, static_cast<uint8_t>(kMaxPotentialGemSlots));
                     links = std::min<uint8_t>(links, static_cast<uint8_t>(potSlots / 2u));
@@ -10398,25 +10446,25 @@ struct TrainerEngine::Impl {
                         std::max<int32_t>(0, std::min<int32_t>(3, kMaxNonPurplePotentialAffixes - prevNonPurpleCount)));
                     potSlots = std::min<uint8_t>(potSlots, maxAllowed);
                 }
-                edit.Write<uint8_t>(kOffItemPotentialGemSlots, potSlots);
-                edit.Write<uint8_t>(kOffItemPotentialFusionLinks, links);
+                edit.Write<uint8_t>(itemLayout.potentialGemSlots, potSlots);
+                edit.Write<uint8_t>(itemLayout.potentialFusionLinks, links);
                 if (gemCnt > potSlots) {
                     for (uint8_t g = potSlots; g < gemCnt; ++g) {
                         RawGemEnchantment emptyGem{};
                         edit.Write<RawGemEnchantment>(
-                            kOffItemGemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment),
+                            itemLayout.gemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment),
                             emptyGem);
                     }
-                    edit.Write<uint8_t>(kOffItemGemCount, potSlots);
+                    edit.Write<uint8_t>(itemLayout.gemCount, potSlots);
                 }
             } else {
                 // Clear stale PotentialData when transforming Potential armor into Unique armor.
                 const int32_t zeroPts = 0;
-                edit.Write<int32_t>(kOffItemPotentialStoredPoints, zeroPts);
-                edit.Write<uint8_t>(kOffItemPotentialFusionLinks, zero);
-                edit.Write<uint8_t>(kOffItemPotentialGemSlots, zero);
+                edit.Write<int32_t>(itemLayout.potentialStoredPoints, zeroPts);
+                edit.Write<uint8_t>(itemLayout.potentialFusionLinks, zero);
+                edit.Write<uint8_t>(itemLayout.potentialGemSlots, zero);
             }
-            edit.Write<uint8_t>(kOffItemHasWeapon, zero);
+            edit.Write<uint8_t>(itemLayout.hasWeapon, zero);
         } else if (targetIsTool) {
             // ItemTypeExtensions::IsEquipmentPiece (Build 36823 @ 0x180A0E27C) returns true for ToolType != 0,
             // so CreateDescription initializes HasStats=1 and HasDurability=1 on Tools.
@@ -10424,23 +10472,23 @@ struct TrainerEngine::Impl {
             const uint8_t zero = 0;
             edit.Write<uint8_t>(kOffItemHasStats, one);
             if (prevHasStats == 0) {
-                uint8_t statsZeros[kItemStatsCompSize]{};
-                edit.WriteBytes(kOffItemStatsComp, statsZeros, sizeof(statsZeros));
+                uint8_t statsZeros[kItems37072.statsSize]{};
+                edit.WriteBytes(kOffItemStatsComp, statsZeros, itemLayout.statsSize);
             }
-            edit.Write<uint8_t>(kOffItemHasDurability, one);
+            edit.Write<uint8_t>(itemLayout.hasDurability, one);
             if (prevHasDur == 0) {
                 const int32_t dur = 100;
-                edit.Write<int32_t>(kOffItemDurability, dur);
-                edit.Write<int32_t>(kOffItemMaxDurability, dur);
+                edit.Write<int32_t>(itemLayout.durability, dur);
+                edit.Write<int32_t>(itemLayout.maxDurability, dur);
             }
-            edit.Write<uint8_t>(kOffItemHasEnchantment, zero);
-            edit.Write<uint8_t>(kOffItemHasWeapon, zero);
+            edit.Write<uint8_t>(itemLayout.hasEnchantment, zero);
+            edit.Write<uint8_t>(itemLayout.hasWeapon, zero);
         } else {
             const uint8_t zero = 0;
             edit.Write<uint8_t>(kOffItemHasStats, zero);
-            edit.Write<uint8_t>(kOffItemHasDurability, zero);
-            edit.Write<uint8_t>(kOffItemHasEnchantment, zero);
-            edit.Write<uint8_t>(kOffItemHasWeapon, zero);
+            edit.Write<uint8_t>(itemLayout.hasDurability, zero);
+            edit.Write<uint8_t>(itemLayout.hasEnchantment, zero);
+            edit.Write<uint8_t>(itemLayout.hasWeapon, zero);
         }
 
         if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, req.expectedGuid, isEquipped, edit)) return;
@@ -10469,8 +10517,8 @@ struct TrainerEngine::Impl {
         ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
 
         std::vector<uint8_t> verSlot;
-        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, req.itemRef, &verSlot);
-        if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride || verSlot[kOffItemPendingDestroy] != 0) {
+        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, itemLayout, verInv, req.itemRef, &verSlot);
+        if (verItemAddr == 0 || verSlot.size() < itemLayout.stride || verSlot[kOffItemPendingDestroy] != 0) {
             PublishActionFeedback(false, Tr(L"修改物品属性失败：槽位已失效", L"Item edit failed: slot expired"));
             return;
         }
@@ -10479,8 +10527,8 @@ struct TrainerEngine::Impl {
         std::memcpy(&curGuid, verSlot.data() + kOffItemDataGuid, sizeof(curGuid));
         const CatalogItem* curInfo = FindCatalogItemByGuid(curGuid);
         const bool hasStats = (verSlot[kOffItemHasStats] != 0);
-        const bool hasEnch = (verSlot[kOffItemHasEnchantment] != 0);
-        const bool hasDur = (verSlot[kOffItemHasDurability] != 0);
+        const bool hasEnch = (verSlot[itemLayout.hasEnchantment] != 0);
+        const bool hasDur = (verSlot[itemLayout.hasDurability] != 0);
         const uint8_t curRarity = verSlot[kOffItemRarity];
         const ItemCat curCat = curInfo ? curInfo->cat : ItemCat::Other;
         ItemCapabilities caps = QueryItemCapabilities(curGuid, curCat);
@@ -10499,7 +10547,7 @@ struct TrainerEngine::Impl {
             !caps.isStackable ||
             hasStats ||
             hasEnch ||
-            (verSlot[kOffItemHasWeapon] != 0);
+            (verSlot[itemLayout.hasWeapon] != 0);
 
         const uint16_t clampedCnt = std::clamp<uint16_t>(req.count, 1, 9999);
         const bool countOnlyReq =
@@ -10581,9 +10629,9 @@ struct TrainerEngine::Impl {
         }
 
         const uint8_t clampedExtraGems = static_cast<uint8_t>(std::clamp<int32_t>(req.extraGemSlots, 0, kMaxExtraGemSlots));
-        const uint8_t curPotSlots = verSlot[kOffItemPotentialGemSlots];
-        const uint8_t curLinks = verSlot[kOffItemPotentialFusionLinks];
-        const uint8_t curGemCount = std::min<uint8_t>(verSlot[kOffItemGemCount], static_cast<uint8_t>(kMaxItemGems));
+        const uint8_t curPotSlots = verSlot[itemLayout.potentialGemSlots];
+        const uint8_t curLinks = verSlot[itemLayout.potentialFusionLinks];
+        const uint8_t curGemCount = std::min<uint8_t>(verSlot[itemLayout.gemCount], static_cast<uint8_t>(kMaxItemGems));
         if (applyExtraGems && isUnique && hasEnch && curGemCount > 1 + clampedExtraGems) {
             PublishActionFeedback(false, Tr(L"请先卸下多余宝石，再减少孔数", L"Remove excess gems before reducing sockets."));
             return;
@@ -10594,7 +10642,7 @@ struct TrainerEngine::Impl {
         const int32_t nonPurpleCount = forge
             ? static_cast<int32_t>(std::count_if(forge->affixes.begin(), forge->affixes.end(),
                   [](const EditAffixSpec& spec) { return CountsTowardPotentialAffixCap(spec.guid); }))
-            : CountNonPurpleAffixesInRawSlot(verSlot, itemTables);
+            : CountNonPurpleAffixesInRawSlot(itemLayout, verSlot, itemTables);
 
         uint8_t newPotSlots = curPotSlots;
         uint8_t newLinks = curLinks;
@@ -10679,7 +10727,7 @@ struct TrainerEngine::Impl {
         }
 
         int32_t maxDur = 100;
-        std::memcpy(&maxDur, verSlot.data() + kOffItemMaxDurability, sizeof(maxDur));
+        std::memcpy(&maxDur, verSlot.data() + itemLayout.maxDurability, sizeof(maxDur));
         if (maxDur <= 0) {
             maxDur = 100;
         }
@@ -10689,10 +10737,10 @@ struct TrainerEngine::Impl {
         const bool isEquipped = (FindEquipSlotIndex(eqSlots, req.itemRef) >= 0);
 
         const uintptr_t predItemAddr =
-            predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, req.itemRef) : 0;
+            predInv.Valid() ? FindInventoryItemAddrByRef(proc, itemLayout, predInv, req.itemRef) : 0;
         const uintptr_t targets[2] = {verItemAddr, predItemAddr};
 
-        ItemMutation edit{};
+        ItemMutation edit{itemLayout};
         if (applyLevel) {
             edit.Write<uint8_t>(kOffItemLevel, clampedLvl);
         }
@@ -10703,35 +10751,35 @@ struct TrainerEngine::Impl {
             edit.Write<uint16_t>(kOffItemCount, clampedCnt);
         }
         if (applyRepair) {
-            edit.Write<int32_t>(kOffItemDurability, maxDur);
+            edit.Write<int32_t>(itemLayout.durability, maxDur);
         }
         if (clearAffixesForWhite) {
             const uint8_t zero = 0;
             uint8_t affZeros[kMaxItemAffixes * sizeof(RawEnchantment)]{};
-            edit.WriteBytes(kOffItemEnchantments, affZeros, sizeof(affZeros));
-            edit.Write<uint8_t>(kOffItemEnchantCount, zero);
+            edit.WriteBytes(itemLayout.enchantments, affZeros, sizeof(affZeros));
+            edit.Write<uint8_t>(itemLayout.enchantCount, zero);
         }
         if (applyExtraGems) {
             if (initSockets) StageEmptyEnchantment(edit);
-            edit.Write<uint8_t>(kOffItemExtraGemSlots, clampedExtraGems);
+            edit.Write<uint8_t>(itemLayout.extraGemSlots, clampedExtraGems);
         }
         if (writePotSlots) {
-            edit.Write<uint8_t>(kOffItemPotentialGemSlots, newPotSlots);
+            edit.Write<uint8_t>(itemLayout.potentialGemSlots, newPotSlots);
         }
         if (newGemCount < curGemCount) {
             for (uint8_t g = newGemCount; g < curGemCount; ++g) {
                 RawGemEnchantment emptyGem{};
                 edit.Write<RawGemEnchantment>(
-                    kOffItemGemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment),
+                    itemLayout.gemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment),
                     emptyGem);
             }
-            edit.Write<uint8_t>(kOffItemGemCount, newGemCount);
+            edit.Write<uint8_t>(itemLayout.gemCount, newGemCount);
         }
         if (writeLinks) {
-            edit.Write<uint8_t>(kOffItemPotentialFusionLinks, newLinks);
+            edit.Write<uint8_t>(itemLayout.potentialFusionLinks, newLinks);
         }
         if (writeStored) {
-            edit.Write<int32_t>(kOffItemPotentialStoredPoints, clampedStored);
+            edit.Write<int32_t>(itemLayout.potentialStoredPoints, clampedStored);
         }
 
         // A preset is one edit. Validate its affixes against the proposed
@@ -10740,9 +10788,7 @@ struct TrainerEngine::Impl {
         std::wstring affixSummary;
         if (forge) {
             auto proposed = verSlot;
-            for (size_t i = 0; i < edit.touched.size(); ++i) {
-                if (edit.touched[i]) proposed[i] = edit.bytes[i];
-            }
+            MergeProposedSlot(proposed, edit);
             if (!StageItemAffixes(world, *forge, proposed, edit, affixSummary)) return;
         }
         if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, req.expectedGuid, isEquipped, edit)) return;
@@ -10783,13 +10829,13 @@ struct TrainerEngine::Impl {
         ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
 
         std::vector<uint8_t> verSlot;
-        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, req.itemRef, &verSlot);
-        if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride || verSlot[kOffItemPendingDestroy] != 0) {
+        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, itemLayout, verInv, req.itemRef, &verSlot);
+        if (verItemAddr == 0 || verSlot.size() < itemLayout.stride || verSlot[kOffItemPendingDestroy] != 0) {
             PublishActionFeedback(false, Tr(L"修改词条失败：槽位已失效", L"Affix edit failed: slot expired"));
             return;
         }
 
-        ItemMutation edit{};
+        ItemMutation edit{itemLayout};
         std::wstring summary;
         if (!StageItemAffixes(world, req, verSlot, edit, summary)) return;
         std::array<ItemRefHandle, kEquipSlotCount> eqSlots{};
@@ -10797,7 +10843,7 @@ struct TrainerEngine::Impl {
         const bool isEquipped = (FindEquipSlotIndex(eqSlots, req.itemRef) >= 0);
 
         const uintptr_t predItemAddr =
-            predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, req.itemRef) : 0;
+            predInv.Valid() ? FindInventoryItemAddrByRef(proc, itemLayout, predInv, req.itemRef) : 0;
         const uintptr_t targets[2] = {verItemAddr, predItemAddr};
 
         if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, req.expectedGuid, isEquipped, edit)) return;
@@ -10811,7 +10857,7 @@ struct TrainerEngine::Impl {
 
     bool StageItemRunes(const ActiveWorldContext& world, const EditItemRunesRequest& req,
                         const std::vector<uint8_t>& proposed, ItemMutation& edit, std::wstring& summary) {
-        if (proposed.size() < kInventoryItemStride || proposed[kOffItemHasWeapon] == 0) {
+        if (proposed.size() < itemLayout.stride || proposed[itemLayout.hasWeapon] == 0) {
             PublishActionFeedback(false, Tr(L"修改符文失败：该物品无武器/盾牌符文槽", L"Rune edit failed: item has no weapon/shield rune slots"));
             return false;
         }
@@ -10824,7 +10870,7 @@ struct TrainerEngine::Impl {
         std::array<RawRuneSlot, kMaxItemRunes> slots{};
         std::array<int64_t, kMaxItemRunes> finalGuids{};
         for (size_t i = 0; i < kMaxItemRunes; ++i) {
-            std::memcpy(&slots[i], proposed.data() + kOffItemWeaponComp + i * sizeof(RawRuneSlot), sizeof(RawRuneSlot));
+            std::memcpy(&slots[i], proposed.data() + itemLayout.weaponComp + i * sizeof(RawRuneSlot), sizeof(RawRuneSlot));
             if (slots[i].runeSmallRefId != 0) {
                 if (auto it = itemTables.heroRuneIdToGuid.find(slots[i].runeSmallRefId); it != itemTables.heroRuneIdToGuid.end()) {
                     finalGuids[i] = it->second;
@@ -10887,7 +10933,7 @@ struct TrainerEngine::Impl {
         int32_t activeCount = 0;
         for (size_t i = 0; i < kMaxItemRunes; ++i) {
             if (slots[i].runeSmallRefId != 0) ++activeCount;
-            edit.Write<RawRuneSlot>(kOffItemWeaponComp + i * sizeof(RawRuneSlot), slots[i]);
+            edit.Write<RawRuneSlot>(itemLayout.weaponComp + i * sizeof(RawRuneSlot), slots[i]);
         }
         summary = IsEnglish()
             ? (L"Runes updated (" + std::to_wstring(activeCount) + L" socketed)")
@@ -10897,7 +10943,7 @@ struct TrainerEngine::Impl {
 
     bool StageItemGems(const ActiveWorldContext& world, const EditItemGemsRequest& req,
                        const std::vector<uint8_t>& proposed, ItemMutation& edit, std::wstring& summary) {
-        if (proposed.size() < kInventoryItemStride || proposed[kOffItemHasEnchantment] == 0) {
+        if (proposed.size() < itemLayout.stride || proposed[itemLayout.hasEnchantment] == 0) {
             PublishActionFeedback(false, Tr(L"修改宝石失败：该物品无附魔/镶嵌组件", L"Gem edit failed: item has no enchantment component"));
             return false;
         }
@@ -10923,8 +10969,8 @@ struct TrainerEngine::Impl {
         }
         const bool unique = curInfo ? curInfo->isUnique : proposed[kOffItemRarity] == 3u;
         const size_t maxAllowed = caps.usesPotential
-            ? std::min<size_t>(proposed[kOffItemPotentialGemSlots], kMaxItemGems)
-            : unique ? std::min<size_t>(1 + proposed[kOffItemExtraGemSlots], kMaxItemGems) : kMaxItemGems;
+            ? std::min<size_t>(proposed[itemLayout.potentialGemSlots], kMaxItemGems)
+            : unique ? std::min<size_t>(1 + proposed[itemLayout.extraGemSlots], kMaxItemGems) : kMaxItemGems;
         if (req.gems.size() > maxAllowed) {
             PublishActionFeedback(
                 false,
@@ -10965,8 +11011,8 @@ struct TrainerEngine::Impl {
             ++newCount;
         }
 
-        edit.WriteBytes(kOffItemGemEnchantments, rawGems.data(), sizeof(rawGems));
-        edit.Write<uint8_t>(kOffItemGemCount, newCount);
+        edit.WriteBytes(itemLayout.gemEnchantments, rawGems.data(), sizeof(rawGems));
+        edit.Write<uint8_t>(itemLayout.gemCount, newCount);
         summary = IsEnglish()
             ? (L"Gems updated (" + std::to_wstring(newCount) + L" socketed)")
             : (L"宝石已更新（当前镶嵌 " + std::to_wstring(newCount) + L" 颗）");
@@ -10985,18 +11031,18 @@ struct TrainerEngine::Impl {
         }
         ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
         std::vector<uint8_t> verSlot;
-        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, req.itemRef, &verSlot);
-        if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride || verSlot[kOffItemPendingDestroy] != 0) {
+        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, itemLayout, verInv, req.itemRef, &verSlot);
+        if (verItemAddr == 0 || verSlot.size() < itemLayout.stride || verSlot[kOffItemPendingDestroy] != 0) {
             PublishActionFeedback(false, Tr(L"修改符文失败：槽位已失效", L"Rune edit failed: slot expired"));
             return;
         }
-        ItemMutation edit{};
+        ItemMutation edit{itemLayout};
         std::wstring summary;
         if (!StageItemRunes(world, req, verSlot, edit, summary)) return;
         std::array<ItemRefHandle, kEquipSlotCount> eqSlots{};
         ReadEquipmentSlots(proc, world.verEcs, compIds.equipment, eqSlots);
         const bool isEquipped = (FindEquipSlotIndex(eqSlots, req.itemRef) >= 0);
-        const uintptr_t predItemAddr = predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, req.itemRef) : 0;
+        const uintptr_t predItemAddr = predInv.Valid() ? FindInventoryItemAddrByRef(proc, itemLayout, predInv, req.itemRef) : 0;
         const uintptr_t targets[2] = {verItemAddr, predItemAddr};
         if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, req.expectedGuid, isEquipped, edit)) return;
         PublishActionFeedback(true, std::move(summary));
@@ -11014,18 +11060,18 @@ struct TrainerEngine::Impl {
         }
         ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
         std::vector<uint8_t> verSlot;
-        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, req.itemRef, &verSlot);
-        if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride || verSlot[kOffItemPendingDestroy] != 0) {
+        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, itemLayout, verInv, req.itemRef, &verSlot);
+        if (verItemAddr == 0 || verSlot.size() < itemLayout.stride || verSlot[kOffItemPendingDestroy] != 0) {
             PublishActionFeedback(false, Tr(L"修改宝石失败：槽位已失效", L"Gem edit failed: slot expired"));
             return;
         }
-        ItemMutation edit{};
+        ItemMutation edit{itemLayout};
         std::wstring summary;
         if (!StageItemGems(world, req, verSlot, edit, summary)) return;
         std::array<ItemRefHandle, kEquipSlotCount> eqSlots{};
         ReadEquipmentSlots(proc, world.verEcs, compIds.equipment, eqSlots);
         const bool isEquipped = (FindEquipSlotIndex(eqSlots, req.itemRef) >= 0);
-        const uintptr_t predItemAddr = predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, req.itemRef) : 0;
+        const uintptr_t predItemAddr = predInv.Valid() ? FindInventoryItemAddrByRef(proc, itemLayout, predInv, req.itemRef) : 0;
         const uintptr_t targets[2] = {verItemAddr, predItemAddr};
         if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, req.expectedGuid, isEquipped, edit)) return;
         PublishActionFeedback(true, std::move(summary));
@@ -11050,8 +11096,8 @@ struct TrainerEngine::Impl {
         }
         ResolveHeroInventory(proc, world.predEcs, compIds.inventory, predInv);
         std::vector<uint8_t> verSlot;
-        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, verInv, targetRef, &verSlot);
-        if (verItemAddr == 0 || verSlot.size() < kInventoryItemStride || verSlot[kOffItemPendingDestroy] != 0) {
+        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(proc, itemLayout, verInv, targetRef, &verSlot);
+        if (verItemAddr == 0 || verSlot.size() < itemLayout.stride || verSlot[kOffItemPendingDestroy] != 0) {
             PublishActionFeedback(false, Tr(L"定制失败：槽位已失效", L"Customize gear failed: slot expired"));
             return false;
         }
@@ -11069,7 +11115,7 @@ struct TrainerEngine::Impl {
         const CatalogItem* finalInfo = curInfo;
 
         EnsureItemTablesResolved(world);
-        ItemMutation edit{};
+        ItemMutation edit{itemLayout};
         std::vector<uint8_t> proposed = verSlot;
 
         if (allowTransform && req.targetGuid != 0 && req.targetGuid != curGuid) {
@@ -11095,9 +11141,9 @@ struct TrainerEngine::Impl {
                 }
             }
             const uint8_t prevHasStats = verSlot[kOffItemHasStats];
-            const uint8_t prevHasDur = verSlot[kOffItemHasDurability];
-            const uint8_t prevHasEnch = verSlot[kOffItemHasEnchantment];
-            const uint8_t prevHasWep = verSlot[kOffItemHasWeapon];
+            const uint8_t prevHasDur = verSlot[itemLayout.hasDurability];
+            const uint8_t prevHasEnch = verSlot[itemLayout.hasEnchantment];
+            const uint8_t prevHasWep = verSlot[itemLayout.hasWeapon];
             edit.Write<int64_t>(kOffItemDataGuid, req.targetGuid);
             const uint32_t isNew = 1;
             edit.Write<uint32_t>(kOffItemIsNew, isNew);
@@ -11106,48 +11152,48 @@ struct TrainerEngine::Impl {
             if (IsWeaponOrShieldCategory(targetCat)) {
                 edit.Write<uint8_t>(kOffItemHasStats, one);
                 if (prevHasStats == 0) {
-                    uint8_t z[kItemStatsCompSize]{};
-                    edit.WriteBytes(kOffItemStatsComp, z, sizeof(z));
+                    uint8_t z[kItems37072.statsSize]{};
+                    edit.WriteBytes(kOffItemStatsComp, z, itemLayout.statsSize);
                 }
-                edit.Write<uint8_t>(kOffItemHasDurability, one);
+                edit.Write<uint8_t>(itemLayout.hasDurability, one);
                 if (prevHasDur == 0) {
                     const int32_t dur = 100;
-                    edit.Write<int32_t>(kOffItemDurability, dur);
-                    edit.Write<int32_t>(kOffItemMaxDurability, dur);
+                    edit.Write<int32_t>(itemLayout.durability, dur);
+                    edit.Write<int32_t>(itemLayout.maxDurability, dur);
                 }
-                edit.Write<uint8_t>(kOffItemHasEnchantment, one);
+                edit.Write<uint8_t>(itemLayout.hasEnchantment, one);
                 if (prevHasEnch == 0) {
                     uint8_t z[kItemEnchantmentCompSize]{};
-                    edit.WriteBytes(kOffItemEnchantmentComp, z, sizeof(z));
+                    edit.WriteBytes(itemLayout.enchantmentComp, z, sizeof(z));
                 }
-                edit.Write<uint8_t>(kOffItemHasWeapon, one);
+                edit.Write<uint8_t>(itemLayout.hasWeapon, one);
                 if (prevHasWep == 0) {
                     uint8_t wepBuf[kItemWeaponCompSize]{};
                     for (int r = 0; r < 4; ++r) {
                         wepBuf[static_cast<size_t>(r) * sizeof(RawRuneSlot) + 2] = 0x02;
                     }
-                    edit.WriteBytes(kOffItemWeaponComp, wepBuf, sizeof(wepBuf));
+                    edit.WriteBytes(itemLayout.weaponComp, wepBuf, sizeof(wepBuf));
                 }
-                edit.Write<int32_t>(kOffItemWeaponArmamentIdx, armIdx);
+                edit.Write<int32_t>(itemLayout.weaponArmamentIdx, armIdx);
             } else if (IsArmorCategory(targetCat) || targetCat == ItemCat::Ring) {
                 const uint8_t wantDur = IsArmorCategory(targetCat) ? one : zero;
                 edit.Write<uint8_t>(kOffItemHasStats, one);
                 if (prevHasStats == 0) {
-                    uint8_t z[kItemStatsCompSize]{};
-                    edit.WriteBytes(kOffItemStatsComp, z, sizeof(z));
+                    uint8_t z[kItems37072.statsSize]{};
+                    edit.WriteBytes(kOffItemStatsComp, z, itemLayout.statsSize);
                 }
-                edit.Write<uint8_t>(kOffItemHasDurability, wantDur);
+                edit.Write<uint8_t>(itemLayout.hasDurability, wantDur);
                 if (wantDur != 0 && prevHasDur == 0) {
                     const int32_t dur = 100;
-                    edit.Write<int32_t>(kOffItemDurability, dur);
-                    edit.Write<int32_t>(kOffItemMaxDurability, dur);
+                    edit.Write<int32_t>(itemLayout.durability, dur);
+                    edit.Write<int32_t>(itemLayout.maxDurability, dur);
                 }
-                edit.Write<uint8_t>(kOffItemHasEnchantment, one);
+                edit.Write<uint8_t>(itemLayout.hasEnchantment, one);
                 if (prevHasEnch == 0) {
                     uint8_t z[kItemEnchantmentCompSize]{};
-                    edit.WriteBytes(kOffItemEnchantmentComp, z, sizeof(z));
+                    edit.WriteBytes(itemLayout.enchantmentComp, z, sizeof(z));
                 }
-                edit.Write<uint8_t>(kOffItemHasWeapon, zero);
+                edit.Write<uint8_t>(itemLayout.hasWeapon, zero);
             }
             finalGuid = req.targetGuid;
             finalCat = targetCat;
@@ -11156,16 +11202,16 @@ struct TrainerEngine::Impl {
         }
 
         const bool hasStats = (proposed[kOffItemHasStats] != 0);
-        const bool hasDur = (proposed[kOffItemHasDurability] != 0);
+        const bool hasDur = (proposed[itemLayout.hasDurability] != 0);
         ItemCapabilities caps = QueryItemCapabilities(finalGuid, finalCat);
         // A newly granted Unique can lack the optional enchantment component.
         // Initialize it before staging sockets so a later affix edit cannot zero them.
-        if (!proposed[kOffItemHasEnchantment] && finalInfo && finalInfo->isUnique &&
+        if (!proposed[itemLayout.hasEnchantment] && finalInfo && finalInfo->isUnique &&
             caps.canHaveSockets && req.setExtraGemSlots) {
             StageEmptyEnchantment(edit);
             MergeProposedSlot(proposed, edit);
         }
-        const bool hasEnch = (proposed[kOffItemHasEnchantment] != 0);
+        const bool hasEnch = (proposed[itemLayout.hasEnchantment] != 0);
         if (!finalInfo) {
             const bool isLiveUnique = (proposed[kOffItemRarity] == 3u);
             caps.isEnchantable = hasEnch;
@@ -11195,50 +11241,50 @@ struct TrainerEngine::Impl {
         }
         if (req.repairDurability && hasDur) {
             int32_t maxDur = 100;
-            std::memcpy(&maxDur, proposed.data() + kOffItemMaxDurability, sizeof(maxDur));
+            std::memcpy(&maxDur, proposed.data() + itemLayout.maxDurability, sizeof(maxDur));
             if (maxDur <= 0) maxDur = 100;
-            edit.Write<int32_t>(kOffItemDurability, maxDur);
+            edit.Write<int32_t>(itemLayout.durability, maxDur);
         }
         if (hasEnch) {
             if (caps.usesPotential) {
                 const int32_t nonPurple = req.setAffixes
                     ? static_cast<int32_t>(std::count_if(req.affixes.begin(), req.affixes.end(),
                           [](const EditAffixSpec& s) { return s.guid != 0 && CountsTowardPotentialAffixCap(s.guid); }))
-                    : CountNonPurpleAffixesInRawSlot(proposed, itemTables);
+                    : CountNonPurpleAffixesInRawSlot(itemLayout, proposed, itemTables);
                 const int32_t maxSock = (effRarity == 0)
                     ? kMaxPotentialGemSlots
                     : std::max<int32_t>(0, std::min<int32_t>(3, kMaxNonPurplePotentialAffixes - nonPurple));
                 uint8_t newSock = req.setPotentialGemSlots
                     ? static_cast<uint8_t>(std::clamp<int32_t>(req.potentialGemSlots, effRarity == 0 ? 1 : 0, maxSock))
-                    : static_cast<uint8_t>(std::clamp<int32_t>(proposed[kOffItemPotentialGemSlots], effRarity == 0 ? 1 : 0, maxSock));
-                edit.Write<uint8_t>(kOffItemPotentialGemSlots, newSock);
+                    : static_cast<uint8_t>(std::clamp<int32_t>(proposed[itemLayout.potentialGemSlots], effRarity == 0 ? 1 : 0, maxSock));
+                edit.Write<uint8_t>(itemLayout.potentialGemSlots, newSock);
                 uint8_t newLinks = 0;
                 if (effRarity == 0 && caps.canAddFusionLinks) {
                     const int32_t maxLinks = std::min<int32_t>(kMaxFusionLinks, static_cast<int32_t>(newSock) / 2);
                     newLinks = req.setFusionLinks
                         ? static_cast<uint8_t>(std::clamp<int32_t>(req.fusionLinks, 0, maxLinks))
-                        : static_cast<uint8_t>(std::clamp<int32_t>(proposed[kOffItemPotentialFusionLinks], 0, maxLinks));
+                        : static_cast<uint8_t>(std::clamp<int32_t>(proposed[itemLayout.potentialFusionLinks], 0, maxLinks));
                 }
-                edit.Write<uint8_t>(kOffItemPotentialFusionLinks, newLinks);
+                edit.Write<uint8_t>(itemLayout.potentialFusionLinks, newLinks);
                 if (req.setStoredPotential) {
                     const int32_t pts = std::clamp<int32_t>(req.storedPotential, 0, kMaxStoredPotential);
-                    edit.Write<int32_t>(kOffItemPotentialStoredPoints, pts);
+                    edit.Write<int32_t>(itemLayout.potentialStoredPoints, pts);
                 }
             } else {
                 if (req.setExtraGemSlots && caps.canHaveSockets) {
                     const uint8_t ex = static_cast<uint8_t>(std::clamp<int32_t>(req.extraGemSlots, 0, kMaxExtraGemSlots));
-                    if (isUnique && !req.setGems && proposed[kOffItemGemCount] > 1 + ex) {
+                    if (isUnique && !req.setGems && proposed[itemLayout.gemCount] > 1 + ex) {
                         PublishActionFeedback(false, Tr(L"请先卸下多余宝石，再减少孔数", L"Remove excess gems before reducing sockets."));
                         return false;
                     }
-                    edit.Write<uint8_t>(kOffItemExtraGemSlots, ex);
+                    edit.Write<uint8_t>(itemLayout.extraGemSlots, ex);
                 }
                 if (allowTransform && req.targetGuid != 0 && req.targetGuid != curGuid) {
                     const int32_t zeroPts = 0;
                     const uint8_t zero = 0;
-                    edit.Write<int32_t>(kOffItemPotentialStoredPoints, zeroPts);
-                    edit.Write<uint8_t>(kOffItemPotentialFusionLinks, zero);
-                    edit.Write<uint8_t>(kOffItemPotentialGemSlots, zero);
+                    edit.Write<int32_t>(itemLayout.potentialStoredPoints, zeroPts);
+                    edit.Write<uint8_t>(itemLayout.potentialFusionLinks, zero);
+                    edit.Write<uint8_t>(itemLayout.potentialGemSlots, zero);
                 }
             }
         }
@@ -11254,10 +11300,10 @@ struct TrainerEngine::Impl {
                 ar.affixes = req.affixes;
             } else {
                 // Preserve existing affixes if only facet is being updated.
-                const uint8_t cnt = std::min<uint8_t>(proposed[kOffItemEnchantCount], static_cast<uint8_t>(kMaxItemAffixes));
+                const uint8_t cnt = std::min<uint8_t>(proposed[itemLayout.enchantCount], static_cast<uint8_t>(kMaxItemAffixes));
                 for (uint8_t i = 0; i < cnt; ++i) {
                     RawEnchantment raw{};
-                    std::memcpy(&raw, proposed.data() + kOffItemEnchantments + i * sizeof(RawEnchantment), sizeof(raw));
+                    std::memcpy(&raw, proposed.data() + itemLayout.enchantments + i * sizeof(RawEnchantment), sizeof(raw));
                     if (auto it = itemTables.enchIdToGuid.find(raw.smallRefId); it != itemTables.enchIdToGuid.end()) {
                         ar.affixes.push_back({it->second, raw.exaltStacks, raw.level});
                     }
@@ -11278,7 +11324,7 @@ struct TrainerEngine::Impl {
             if (!StageItemGems(world, gr, proposed, edit, gemSum)) return false;
             MergeProposedSlot(proposed, edit);
         }
-        if (req.setRunes && proposed[kOffItemHasWeapon] != 0) {
+        if (req.setRunes && proposed[itemLayout.hasWeapon] != 0) {
             EditItemRunesRequest rr{};
             rr.itemRef = targetRef;
             rr.expectedGuid = expectedGuid;
@@ -11288,7 +11334,7 @@ struct TrainerEngine::Impl {
             MergeProposedSlot(proposed, edit);
         }
 
-        const uintptr_t predItemAddr = predInv.Valid() ? FindInventoryItemAddrByRef(proc, predInv, targetRef) : 0;
+        const uintptr_t predItemAddr = predInv.Valid() ? FindInventoryItemAddrByRef(proc, itemLayout, predInv, targetRef) : 0;
         const uintptr_t targets[2] = {verItemAddr, predItemAddr};
         if (!ApplyItemMutation(world, verInv, predInv, targets, verSlot, expectedGuid, isEquipped, edit)) return false;
         PublishActionFeedback(true, std::move(summary));
@@ -11316,10 +11362,10 @@ struct TrainerEngine::Impl {
             }
             std::vector<uint64_t> existing;
             if (verInv.count > 0 && verInv.count <= 256 && verInv.itemsPtr != 0) {
-                std::vector<uint8_t> buf(static_cast<size_t>(verInv.count) * kInventoryItemStride);
+                std::vector<uint8_t> buf(static_cast<size_t>(verInv.count) * itemLayout.stride);
                 if (proc.ReadBytes(verInv.itemsPtr, buf.data(), buf.size())) {
                     for (int32_t i = 0; i < verInv.count; ++i) {
-                        const uint8_t* slot = buf.data() + static_cast<size_t>(i) * kInventoryItemStride;
+                        const uint8_t* slot = buf.data() + static_cast<size_t>(i) * itemLayout.stride;
                         if (slot[kOffItemPendingDestroy] != 0) continue;
                         int64_t g = 0;
                         std::memcpy(&g, slot + kOffItemDataGuid, sizeof(g));
@@ -11387,11 +11433,11 @@ struct TrainerEngine::Impl {
             return;
         }
         if (verInv.count <= 0 || verInv.count > 256 || verInv.itemsPtr == 0) return;
-        std::vector<uint8_t> buf(static_cast<size_t>(verInv.count) * kInventoryItemStride);
+        std::vector<uint8_t> buf(static_cast<size_t>(verInv.count) * itemLayout.stride);
         if (!proc.ReadBytes(verInv.itemsPtr, buf.data(), buf.size())) return;
         ItemRefHandle foundRef{};
         for (int32_t i = 0; i < verInv.count; ++i) {
-            const uint8_t* slot = buf.data() + static_cast<size_t>(i) * kInventoryItemStride;
+            const uint8_t* slot = buf.data() + static_cast<size_t>(i) * itemLayout.stride;
             if (slot[kOffItemPendingDestroy] != 0) continue;
             int64_t g = 0;
             std::memcpy(&g, slot + kOffItemDataGuid, sizeof(g));
@@ -11403,7 +11449,7 @@ struct TrainerEngine::Impl {
                 pendingGrantForge.existingRefs.end()) {
                 continue;
             }
-            if (FindInventoryItemAddrByRef(proc, predInv, r) != 0) {
+            if (FindInventoryItemAddrByRef(proc, itemLayout, predInv, r) != 0) {
                 foundRef = r;
                 break;
             }
@@ -11426,7 +11472,7 @@ struct TrainerEngine::Impl {
         int64_t curGuid = 0;
         std::memcpy(&curGuid, verSlot.data() + kOffItemDataGuid, sizeof(curGuid));
         const CatalogItem* curInfo = FindCatalogItemByGuid(curGuid);
-        const bool canEnchant = (verSlot[kOffItemHasEnchantment] != 0) ||
+        const bool canEnchant = (verSlot[itemLayout.hasEnchantment] != 0) ||
                                 (curInfo && IsEnchantableCategory(curInfo->cat));
         if (!canEnchant) {
             PublishActionFeedback(false, Tr(L"该物品类型不支持附魔词条", L"This item type does not support affixes"));
@@ -11472,7 +11518,7 @@ struct TrainerEngine::Impl {
                    L"Pipes have no enchantment pool in Build 27544212 (sockets/Potential only)"));
             return false;
         }
-        if (!isUnique && caps.maxSafeForcedRarity < 0 && newCount > 0 && verSlot[kOffItemHasEnchantment] == 0) {
+        if (!isUnique && caps.maxSafeForcedRarity < 0 && newCount > 0 && verSlot[itemLayout.hasEnchantment] == 0) {
             PublishActionFeedback(
                 false,
                 Tr(L"该非潜能副手物品不支持附魔词条", L"This non-Potential offhand item cannot hold affixes"));
@@ -11500,7 +11546,7 @@ struct TrainerEngine::Impl {
             rawFacet.smallRefId = it->second;
         }
 
-        const uint8_t prevHasEnch = verSlot[kOffItemHasEnchantment];
+        const uint8_t prevHasEnch = verSlot[itemLayout.hasEnchantment];
         const uint8_t curRarity = verSlot[kOffItemRarity];
         uint8_t targetRarity = curRarity;
         if (req.autoUpgradeRarity && newCount > 0 && !isUnique && caps.maxSafeForcedRarity >= 1) {
@@ -11511,10 +11557,10 @@ struct TrainerEngine::Impl {
             }
         }
         const bool shouldWriteRarity = (targetRarity != curRarity);
-        const uint8_t curPotSlots = (prevHasEnch != 0) ? verSlot[kOffItemPotentialGemSlots] : 0u;
-        const uint8_t curLinks = (prevHasEnch != 0) ? verSlot[kOffItemPotentialFusionLinks] : 0u;
+        const uint8_t curPotSlots = (prevHasEnch != 0) ? verSlot[itemLayout.potentialGemSlots] : 0u;
+        const uint8_t curLinks = (prevHasEnch != 0) ? verSlot[itemLayout.potentialFusionLinks] : 0u;
         const uint8_t curGemCount = (prevHasEnch != 0)
-            ? std::min<uint8_t>(verSlot[kOffItemGemCount], static_cast<uint8_t>(kMaxItemGems))
+            ? std::min<uint8_t>(verSlot[itemLayout.gemCount], static_cast<uint8_t>(kMaxItemGems))
             : 0u;
 
         bool enforcePotClamp = false;
@@ -11541,32 +11587,32 @@ struct TrainerEngine::Impl {
         if (prevHasEnch == 0) {
             const uint8_t one = 1;
             uint8_t zeros[kItemEnchantmentCompSize]{};
-            edit.Write<uint8_t>(kOffItemHasEnchantment, one);
-            edit.WriteBytes(kOffItemEnchantmentComp, zeros, sizeof(zeros));
+            edit.Write<uint8_t>(itemLayout.hasEnchantment, one);
+            edit.WriteBytes(itemLayout.enchantmentComp, zeros, sizeof(zeros));
         }
-        edit.WriteBytes(kOffItemEnchantments, rawAffixes.data(), sizeof(rawAffixes));
-        edit.Write<uint8_t>(kOffItemEnchantCount, newCount);
+        edit.WriteBytes(itemLayout.enchantments, rawAffixes.data(), sizeof(rawAffixes));
+        edit.Write<uint8_t>(itemLayout.enchantCount, newCount);
         if (req.setFacet) {
-            edit.Write<RawEnchantment>(kOffItemFacet, rawFacet);
+            edit.Write<RawEnchantment>(itemLayout.facet, rawFacet);
         }
         if (shouldWriteRarity) {
             edit.Write<uint8_t>(kOffItemRarity, targetRarity);
         }
         if (enforcePotClamp) {
-            edit.Write<uint8_t>(kOffItemPotentialGemSlots, newPotSlots);
+            edit.Write<uint8_t>(itemLayout.potentialGemSlots, newPotSlots);
         }
         if (clearedLinks) {
             const uint8_t zero = 0;
-            edit.Write<uint8_t>(kOffItemPotentialFusionLinks, zero);
+            edit.Write<uint8_t>(itemLayout.potentialFusionLinks, zero);
         }
         if (clampedGems) {
             for (uint8_t g = newGemCount; g < curGemCount; ++g) {
                 RawGemEnchantment emptyGem{};
                 edit.Write<RawGemEnchantment>(
-                    kOffItemGemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment),
+                    itemLayout.gemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment),
                     emptyGem);
             }
-            edit.Write<uint8_t>(kOffItemGemCount, newGemCount);
+            edit.Write<uint8_t>(itemLayout.gemCount, newGemCount);
         }
 
         std::wstring note;
@@ -13803,7 +13849,7 @@ struct TrainerEngine::Impl {
 
         std::vector<uint8_t> rawItems;
         if (inv.count > 0) {
-            rawItems.resize(static_cast<size_t>(inv.count) * kInventoryItemStride);
+            rawItems.resize(static_cast<size_t>(inv.count) * itemLayout.stride);
             if (!proc.ReadBytes(inv.itemsPtr, rawItems.data(), rawItems.size())) {
                 return false;
             }
@@ -13820,9 +13866,9 @@ struct TrainerEngine::Impl {
         // Suppress stale traded slots in this private snapshot only. Include
         // visibility in the cache key even if only the controller set changed.
         if (world.access == WorldAccess::Coop) {
-            for (size_t offset = 0; offset < rawItems.size(); offset += kInventoryItemStride) {
+            for (size_t offset = 0; offset < rawItems.size(); offset += itemLayout.stride) {
                 auto* slot = rawItems.data() + offset;
-                if (world.IsPeerHero(ItemIdentity::From(slot).owner)) slot[kOffItemPendingDestroy] = 1;
+                if (world.IsPeerHero(ItemIdentity::From(slot, itemLayout).owner)) slot[kOffItemPendingDestroy] = 1;
             }
         }
         uint64_t h = Fnv1a64(&gold, sizeof(gold));
@@ -13844,7 +13890,7 @@ struct TrainerEngine::Impl {
         auto itemsPtr = std::make_shared<std::vector<BagItemSnapshot>>();
         itemsPtr->reserve(static_cast<size_t>(inv.count));
         for (int32_t i = 0; i < inv.count; ++i) {
-            const uint8_t* slot = rawItems.data() + static_cast<size_t>(i) * kInventoryItemStride;
+            const uint8_t* slot = rawItems.data() + static_cast<size_t>(i) * itemLayout.stride;
             if (slot[kOffItemPendingDestroy] != 0) {
                 continue;
             }
@@ -13869,18 +13915,18 @@ struct TrainerEngine::Impl {
             b.equipped = (b.equipSlotIndex >= 0);
 
             b.hasStats = (slot[kOffItemHasStats] != 0);
-            b.hasDurability = (slot[kOffItemHasDurability] != 0);
+            b.hasDurability = (slot[itemLayout.hasDurability] != 0);
             if (b.hasDurability) {
-                std::memcpy(&b.durability, slot + kOffItemDurability, sizeof(b.durability));
-                std::memcpy(&b.maxDurability, slot + kOffItemMaxDurability, sizeof(b.maxDurability));
+                std::memcpy(&b.durability, slot + itemLayout.durability, sizeof(b.durability));
+                std::memcpy(&b.maxDurability, slot + itemLayout.maxDurability, sizeof(b.maxDurability));
             }
 
-            b.hasEnchantment = (slot[kOffItemHasEnchantment] != 0);
+            b.hasEnchantment = (slot[itemLayout.hasEnchantment] != 0);
             if (b.hasEnchantment) {
-                b.affixCount = std::min<uint8_t>(slot[kOffItemEnchantCount], static_cast<uint8_t>(kMaxItemAffixes));
+                b.affixCount = std::min<uint8_t>(slot[itemLayout.enchantCount], static_cast<uint8_t>(kMaxItemAffixes));
                 for (uint8_t k = 0; k < b.affixCount; ++k) {
                     RawEnchantment raw{};
-                    std::memcpy(&raw, slot + kOffItemEnchantments + static_cast<size_t>(k) * sizeof(RawEnchantment), sizeof(raw));
+                    std::memcpy(&raw, slot + itemLayout.enchantments + static_cast<size_t>(k) * sizeof(RawEnchantment), sizeof(raw));
                     auto& dst = b.affixes[k];
                     dst.smallRefId = raw.smallRefId;
                     dst.exaltStacks = raw.exaltStacks;
@@ -13889,14 +13935,14 @@ struct TrainerEngine::Impl {
                         dst.guid = it->second;
                     }
                 }
-                b.gemCount = std::min<uint8_t>(slot[kOffItemGemCount], static_cast<uint8_t>(kMaxItemGems));
-                std::memcpy(&b.storedPotential, slot + kOffItemPotentialStoredPoints, sizeof(b.storedPotential));
-                b.potentialGemSlots = slot[kOffItemPotentialGemSlots];
-                b.extraGemSlots = slot[kOffItemExtraGemSlots];
-                b.fusionLinks = EffectiveFusionLinks(FindCatalogItemByGuid(itemGuid), b.extraGemSlots, slot[kOffItemPotentialFusionLinks]);
+                b.gemCount = std::min<uint8_t>(slot[itemLayout.gemCount], static_cast<uint8_t>(kMaxItemGems));
+                std::memcpy(&b.storedPotential, slot + itemLayout.potentialStoredPoints, sizeof(b.storedPotential));
+                b.potentialGemSlots = slot[itemLayout.potentialGemSlots];
+                b.extraGemSlots = slot[itemLayout.extraGemSlots];
+                b.fusionLinks = EffectiveFusionLinks(FindCatalogItemByGuid(itemGuid), b.extraGemSlots, slot[itemLayout.potentialFusionLinks]);
                 for (uint8_t g = 0; g < b.gemCount; ++g) {
                     RawGemEnchantment rawG{};
-                    std::memcpy(&rawG, slot + kOffItemGemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment), sizeof(rawG));
+                    std::memcpy(&rawG, slot + itemLayout.gemEnchantments + static_cast<size_t>(g) * sizeof(RawGemEnchantment), sizeof(rawG));
                     auto& dst = b.gems[g];
                     dst.gemSmallRefId = rawG.gemSmallRefId;
                     if (auto it = itemTables.gemIdToGuid.find(rawG.gemSmallRefId); it != itemTables.gemIdToGuid.end()) {
@@ -13910,7 +13956,7 @@ struct TrainerEngine::Impl {
                     }
                 }
                 RawEnchantment rawF{};
-                std::memcpy(&rawF, slot + kOffItemFacet, sizeof(rawF));
+                std::memcpy(&rawF, slot + itemLayout.facet, sizeof(rawF));
                 if (rawF.smallRefId != 0) {
                     b.facet.smallRefId = rawF.smallRefId;
                     b.facet.exaltStacks = rawF.exaltStacks;
@@ -13921,12 +13967,12 @@ struct TrainerEngine::Impl {
                 }
             }
 
-            b.hasWeapon = (slot[kOffItemHasWeapon] != 0);
+            b.hasWeapon = (slot[itemLayout.hasWeapon] != 0);
             if (b.hasWeapon) {
-                std::memcpy(&b.armamentIdx, slot + kOffItemWeaponArmamentIdx, sizeof(b.armamentIdx));
+                std::memcpy(&b.armamentIdx, slot + itemLayout.weaponArmamentIdx, sizeof(b.armamentIdx));
                 for (uint8_t r = 0; r < kMaxItemRunes; ++r) {
                     RawRuneSlot rawR{};
-                    std::memcpy(&rawR, slot + kOffItemWeaponComp + static_cast<size_t>(r) * sizeof(RawRuneSlot), sizeof(rawR));
+                    std::memcpy(&rawR, slot + itemLayout.weaponComp + static_cast<size_t>(r) * sizeof(RawRuneSlot), sizeof(rawR));
                     auto& dst = b.runes[r];
                     dst.slot = r;
                     dst.smallRefId = rawR.runeSmallRefId;
@@ -14802,7 +14848,7 @@ struct TrainerEngine::Impl {
             }
         }
 
-        // Extended Combat Telemetry: All key StatsComponent._Stats_ slots (155 x 8B)
+        // Extended Combat Telemetry: common StatsComponent._Stats_ prefix.
         const ComponentLoc statsLoc = GetHeroComponentLoc(proc, world.verEcs, compIds.stats, kStatsArrayBytes);
         if (statsLoc.Valid()) {
             uint64_t rawStats[kStatsArrayCount]{};
@@ -15690,7 +15736,7 @@ struct TrainerEngine::Impl {
             return;
         } else if (activeAccessMode == AccessMode::RiskAll) {
             next.coopAvailable = false;
-            next.statusMessage = Tr(L"风险模式 · 允许全部操作（风险自负）", L"Risk mode · All actions unlocked (at your own risk)");
+            next.statusMessage = Tr(L"风险模式 · 风险自负", L"Risk mode · Use at your own risk");
             next.attachDiagnosticDetail = next.statusMessage;
         } else if (world.access == WorldAccess::Coop) {
             next.coopAvailable = true;

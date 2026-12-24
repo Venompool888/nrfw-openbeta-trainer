@@ -58,7 +58,7 @@
                 <span data-i18n="modeReadonly">只读（禁止所有写入）</span>
               </button>
               <button type="button" role="menuitemradio" aria-checked="false" data-access-mode="risk" id="menuModeRisk" class="menu-item-risk">
-                <span data-i18n="modeRisk">风险（允许全部操作 · 风险自负）</span>
+                <span data-i18n="modeRisk">风险（放宽写入限制 · 风险自负）</span>
               </button>
               <hr id="menuModeSep" aria-hidden="true" />
               <button type="button" role="menuitemradio" aria-checked="true" data-access-mode="default" id="menuModeDefault">
@@ -1210,7 +1210,7 @@
       <div class="modal-header">
         <h1 id="riskConfirmTitle" class="modal-title risk-title" data-i18n="riskConfirmTitle">启用风险模式？</h1>
       </div>
-      <p id="riskConfirmDesc" class="hint" data-i18n="riskConfirmDesc">风险模式将解除联机/未确认会话的写入限制，允许全部修改操作（含世界时间、天气、F7 免费升级/附魔/建造、额外开关、场景机关与一键配装等）。可能导致联机不同步、回滚、掉线、崩溃或存档异常，所有风险均由玩家自行承担。重启修改器后自动恢复默认。</p>
+      <p id="riskConfirmDesc" class="hint" data-i18n="riskConfirmDesc">风险模式会放宽联机或未确认会话的写入限制。在 37072 中，F7 仍限本地单人王国。启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。重启修改器后恢复默认。</p>
       <div class="modal-actions">
         <span></span>
         <div class="modal-actions-right">
