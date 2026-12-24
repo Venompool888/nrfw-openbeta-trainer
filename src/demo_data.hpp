@@ -13,6 +13,7 @@
 
 #include "moonknight_venompool_provenance.hpp"
 #include "trainer_api.hpp"
+#include "scribe_recipe_catalog.hpp"
 #include "whisper_catalog.hpp"
 
 #include <algorithm>
@@ -60,7 +61,7 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
     s.crucibleCurrency = 680;
     s.hasRecipeProgress = true;
     s.learnedRecipeCount = 612;
-    s.totalScribeRecipeCount = 943;
+    s.totalScribeRecipeCount = static_cast<int32_t>(kScribeRecipeCount);
     s.itemTablesReady = true;
     s.simBridgeReady = true;
     s.shortcutBridgeReady = true;

@@ -968,7 +968,8 @@ function applyTranslations() {
   $('btn-spawn-give').textContent = t('发放到背包', 'Grant to Bag');
   $('btn-spawn-transform').textContent = t('幻化当前物品', 'Transform Item');
 
-  $('sheet-affix-title').textContent = t(`词缀库 (${api.affixes.length || 1010})`, `Affix Library (${api.affixes.length || 1010})`);
+  const affixCount = api.affixes.length || '—';
+  $('sheet-affix-title').textContent = t(`词缀库 (${affixCount})`, `Affix Library (${affixCount})`);
   $('input-affix-search').placeholder = t('搜索词缀名称…', 'Search affix name…');
 
   $('sheet-conn-title').textContent = t('连接与 PIN 验证', 'Connection & PIN');
@@ -1704,7 +1705,7 @@ function renderVitals(snap) {
 
   // Scribe recipes
   const learned = snap.hasRecipeProgress ? snap.learnedRecipeCount : '—';
-  const total = snap.totalScribeRecipeCount || 943;
+  const total = Number(snap.totalScribeRecipeCount) || '—';
   $('scribe-progress-text').textContent = snap.unlockRecipesInFlight
     ? t(`抄写台配方解锁中… (${learned}/${total})`, `Unlocking recipes… (${learned}/${total})`)
     : t(`抄写台配方: ${learned} / ${total}`, `Scribe Recipes: ${learned} / ${total}`);

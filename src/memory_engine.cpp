@@ -4797,6 +4797,7 @@ struct TrainerEngine::Impl {
         bool active = false;
         bool starting = false;
         bool available = false;
+        bool unsupportedBuild = false;
         ULONGLONG lastProbe = 0;
     } upgrades;
 
@@ -8277,8 +8278,9 @@ struct TrainerEngine::Impl {
         // cached result to authorize a write or keep it active after a swap.
         if (u.starting || u.active || request != CostRequest::None || !sameWorld || now - u.lastProbe >= 1000) {
             u.lastProbe = now;
-            const bool supported = world && simBridgeInstalled && simTargets.recovery.image == base &&
-                                   IsSupportedImage(proc, gameAssembly);
+            const bool imageMatches = world && base && IsSupportedImage(proc, gameAssembly);
+            u.unsupportedBuild = world && base && !imageMatches;
+            const bool supported = imageMatches && simBridgeInstalled && simTargets.recovery.image == base;
             u.available = supported && LocalUpgradeSession(*world) &&
                           Changes::Matches(proc, base, u.active ? State::Free : State::Original);
         }
@@ -8341,6 +8343,7 @@ struct TrainerEngine::Impl {
         next.freeUpgradesStarting = u.starting;
         next.freeUpgradesRestorePending = !u.active && u.changes.Pending();
         next.freeUpgradesAvailable = u.available && !next.freeUpgradesRestorePending;
+        next.freeUpgradesUnsupportedBuild = u.unsupportedBuild;
     }
 
     uintptr_t ToggleAddress() const {
@@ -15758,6 +15761,7 @@ struct TrainerEngine::Impl {
                 next.freeUpgradesStarting = u.starting;
                 next.freeUpgradesRestorePending = !u.active && u.changes.Pending();
                 next.freeUpgradesAvailable = u.available && !next.freeUpgradesRestorePending;
+                next.freeUpgradesUnsupportedBuild = u.unsupportedBuild;
             }
         }
         if (HasAnyActiveOrPendingToggle()) {

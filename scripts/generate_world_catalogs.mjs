@@ -11,15 +11,17 @@
 // See LICENSE and NOTICE in the repository root.
 // ============================================================================
 // Generates self-contained C++20 static world catalogs from read-only Open Beta
-// research data (`open beta/atlas/whispers.tsv`, `open beta/scenes/finley.tsv`)
+// research data (`open beta/atlas/whispers.tsv`, current Quantum world chunks)
 // and verified specs (`docs/finley-world-memory-spec.md`,
 // `docs/ui-overhaul-design-spec.md`), reusing canonical localized item names
 // from `src/item_catalog.cpp`.
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveOpenBetaRoot } from './resolve_paths.mjs';
+import { gameBuild, getSnapshotDir } from './quantum_snapshot.mjs';
 import { ISOLA_BOUNDS, worldToMapUV } from '../web/shared/isola.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -135,8 +137,8 @@ const INTERIOR_WHISPER_IDS = new Set([
   -1042668199, // Wine Cellar
 ]);
 
-// Complete Finley spot catalog (Build 36823, docs/finley-world-memory-spec.md §1.2 & §1.3).
-// Indices 0..6 are strictly the 7 roaming spots; index 7 is TrappedCell; index 8 is SacramentSign.
+// Keep the seven roaming indices and the trapped NPC at index 7 stable across builds.
+// The old Sacrament sign was removed from the world and was never an NPC.
 const FINLEY_SPOTS = [
   {
     index: 0,
@@ -155,9 +157,6 @@ const FINLEY_SPOTS = [
     bucketGuid: '581268553387099197',
     discoveryGuid: 1452441307,
     instanceGuid: 501759281,
-    chunkGuid: 16263,
-    x: 1948.823, y: 32.973, z: -1107.857, rot: 2.364,
-    dx: 1944.620, dy: 33.920, dz: -1104.680,
     isUnderground: false,
     isInterior: true,
     nearestWhisperId: -1489989311, // Saltborn Tower (practical in-zone)
@@ -181,9 +180,6 @@ const FINLEY_SPOTS = [
     bucketGuid: '2880317228079829703',
     discoveryGuid: -1731632324,
     instanceGuid: 1950726854,
-    chunkGuid: 28703,
-    x: 61.710, y: 17.930, z: 89.660, rot: 5.225,
-    dx: 62.670, dy: 19.810, dz: 87.560,
     isUnderground: false,
     isInterior: false,
     nearestWhisperId: -179666177, // Ramparts (in-zone)
@@ -207,9 +203,6 @@ const FINLEY_SPOTS = [
     bucketGuid: '381431796316547758',
     discoveryGuid: 1466563463,
     instanceGuid: -499711369,
-    chunkGuid: 34269,
-    x: 288.250, y: 41.612, z: -15.400, rot: 5.983,
-    dx: 286.710, dy: 43.510, dz: -15.710,
     isUnderground: false,
     isInterior: false,
     nearestWhisperId: -962191321, // Weeping Sisters
@@ -233,9 +226,6 @@ const FINLEY_SPOTS = [
     bucketGuid: '1510553485035098350',
     discoveryGuid: 1643121852,
     instanceGuid: -293644614,
-    chunkGuid: 9028,
-    x: 201.830, y: 40.790, z: 311.330, rot: 0.137,
-    dx: 202.590, dy: 41.960, dz: 312.238,
     isUnderground: false,
     isInterior: false,
     nearestWhisperId: 322230067, // Harvest Road (in-zone)
@@ -259,9 +249,6 @@ const FINLEY_SPOTS = [
     bucketGuid: '1212147073094509228',
     discoveryGuid: -132446440,
     instanceGuid: 681140124,
-    chunkGuid: 22631,
-    x: 522.801, y: 127.224, z: 349.163, rot: 0.818,
-    dx: 523.500, dy: 126.740, dz: 347.900,
     isUnderground: false,
     isInterior: false,
     nearestWhisperId: -1654285070, // Quarry Dungeon
@@ -285,9 +272,6 @@ const FINLEY_SPOTS = [
     bucketGuid: '3415208550497569789',
     discoveryGuid: -1366894997,
     instanceGuid: -1227412652,
-    chunkGuid: 7929,
-    x: 29.080, y: 9.802, z: 139.490, rot: 1.324,
-    dx: 34.470, dy: 8.590, dz: 139.660,
     isUnderground: false,
     isInterior: false,
     nearestWhisperId: -362347742, // Forgotten Bridge
@@ -311,9 +295,6 @@ const FINLEY_SPOTS = [
     bucketGuid: '2310863597902756591',
     discoveryGuid: 2021028465,
     instanceGuid: 134727951,
-    chunkGuid: 3888,
-    x: -142.520, y: 46.851, z: -1045.080, rot: 3.806,
-    dx: -142.260, dy: 47.840, dz: -1044.550,
     isUnderground: true,
     isInterior: true,
     nearestWhisperId: -2018293617, // The Depths
@@ -337,40 +318,11 @@ const FINLEY_SPOTS = [
     bucketGuid: '1275625491878746524',
     discoveryGuid: 0,
     instanceGuid: -2011526165,
-    chunkGuid: 0,
-    x: 547.850, y: 105.559, z: 386.720, rot: 3.855,
-    dx: 547.850, dy: 105.559, dz: 386.720,
     isUnderground: false,
     isInterior: false,
     nearestWhisperId: 1263933149, // Mountain Gate
     questGateZh: '未开门前常驻（bit 13 = 0）',
     questGateEn: 'Active before OpenedCellDoor (bit 13 = 0)',
-  },
-  {
-    index: 8,
-    kind: 'SacramentSign',
-    regionKey: 'finleySignSetup',
-    nameZh: '圣城告示牌（仅文本，非NPC）',
-    nameEn: 'Sacrament Lore Sign (Not NPC)',
-    regionZh: '圣城',
-    regionEn: 'Sacrament',
-    landmarkTipZh: 'Build 36823 中圣城无芬利 NPC 实例，此处仅有一块可读告示牌。',
-    landmarkTipEn: 'Build 36823 has NO Finley NPC spawn in Sacrament; only a readable lore sign exists here.',
-    activityGuid: '0',
-    strategyGuid: '0',
-    nuggetGuid: '89998838348710279',
-    absentNuggetGuid: '0',
-    bucketGuid: '0',
-    discoveryGuid: 0,
-    instanceGuid: -403050290,
-    chunkGuid: 0,
-    x: 266.830, y: 67.020, z: 211.490, rot: 0.0,
-    dx: 266.830, dy: 67.020, dz: 211.490,
-    isUnderground: false,
-    isInterior: false,
-    nearestWhisperId: -1015200351, // Marketplace
-    questGateZh: '仅背景告示牌，不可交易',
-    questGateEn: 'Readable lore sign only — not a vendor spawn',
   },
 ];
 
@@ -459,7 +411,85 @@ const COPYRIGHT_HEADER = `// ===================================================
 // See LICENSE and NOTICE in the repository root.
 // ============================================================================`;
 
-function main() {
+// A Finley chunk number is a row index in this build, not a stable asset GUID.
+// Resolve by instance ID and reject stale atlas markers before writing any output.
+async function readWorldObjects(whispers) {
+  const dir = getSnapshotDir(openBetaRoot);
+  const parser = path.join(openBetaRoot, 'experimental', 'quantum', 'parser.mjs');
+  const { Stream, readHeader } = await import(pathToFileURL(parser).href);
+  const wanted = new Set(whispers.map(w => w.id));
+  for (const spot of FINLEY_SPOTS) {
+    wanted.add(spot.instanceGuid);
+    if (spot.discoveryGuid) wanted.add(spot.discoveryGuid);
+  }
+  const found = new Map();
+  const table = path.join(dir, 'beta-chunks.tsv');
+  const tableHash = createHash('sha256').update(fs.readFileSync(table, 'utf8').replace(/\r\n/g, '\n')).digest('hex');
+  if (tableHash !== 'db39251bebbc52867a88428bea111efa9112e36592ca85bd737d119b03e55f14') {
+    throw new Error(`Unexpected world chunk table for Open Beta ${gameBuild}`);
+  }
+  const rows = parseTsv(table);
+  const rawHash = createHash('sha256');
+  const fd = fs.openSync(path.join(dir, 'beta-chunks.raw'), 'r');
+  try {
+    for (const row of rows) {
+      const bytes = Buffer.allocUnsafe(Number(row.raw_size));
+      if (fs.readSync(fd, bytes, 0, bytes.length, Number(row.raw_offset)) !== bytes.length) {
+        throw new Error(`Incomplete world chunk ${row.index}`);
+      }
+      rawHash.update(bytes);
+      const header = readHeader(new Stream(bytes), true);
+      if (header.type !== 'ea7dc29bc89b4e189a6c4d699f9a03aa') continue; // GenericStorageData
+      const stream = new Stream(bytes);
+      const [, storage] = stream.get();
+      if (stream.p !== bytes.length) throw new Error(`Invalid world chunk ${row.index}`);
+      for (const [key, [, fields]] of Object.entries(storage.Items ?? {})) {
+        const id = Number(JSON.parse(key).Value);
+        if (!wanted.has(id)) continue;
+        if (found.has(id)) throw new Error(`Ambiguous world object ${id}`);
+        found.set(id, { fields, mapGuid: header.id, index: Number(row.index) });
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (rawHash.digest('hex') !== 'da68e9719277fff4b2ec11ed9a4bb6bcec051be18a8c28c802771d2b96f7818b') {
+    throw new Error(`Unexpected world export for Open Beta ${gameBuild}`);
+  }
+  for (const id of wanted) {
+    if (!found.has(id)) throw new Error(`Missing world object ${id}`);
+  }
+  for (const w of whispers) {
+    const { fields, mapGuid } = found.get(w.id);
+    const p = fields.Position;
+    if (w.mapGuid !== mapGuid || w.chunkGuid !== String(fields.ContainingChunk.Id.Value) ||
+        w.isPrimary !== fields.IsPrimary || w.allowWarpToSacrament !== fields.AllowWarpToSacrament ||
+        ![p.X, p.Y, p.Z].every((v, i) => Math.abs(v.RawValue / 65536 - [w.x, w.y, w.z][i]) < 0.001)) {
+      throw new Error(`Whisper ${w.id} disagrees with Open Beta ${gameBuild}`);
+    }
+  }
+  return found;
+}
+
+function resolveFinleySpot(spot, objects) {
+  const { index, fields } = objects.get(spot.instanceGuid);
+  const trigger = spot.discoveryGuid ? objects.get(spot.discoveryGuid) : null;
+  const npc = spot.kind === 'Roaming' ? '1244250737715552569' : '1782403872403658997';
+  if (String(fields.NpcData.Id.Value) !== npc || (trigger && trigger.index !== index)) {
+    throw new Error(`Incorrect NPC or discovery trigger for ${spot.regionKey}`);
+  }
+  const fp = v => {
+    if (!Number.isSafeInteger(v?.RawValue)) throw new Error(`Invalid position or angle for ${spot.regionKey}`);
+    return Math.round(v.RawValue * 1000 / 65536) / 1000;
+  };
+  const p = fields.Position;
+  const d = trigger ? trigger.fields.Position : p;
+  return { ...spot, chunkGuid: trigger ? index : 0,
+    x: fp(p.X), y: fp(p.Y), z: fp(p.Z), rot: fp(fields.Rotation),
+    dx: fp(d.X), dy: fp(d.Y), dz: fp(d.Z) };
+}
+
+async function main() {
   const whisperRows = parseTsv(whispersTsvPath);
   const itemRows = parseTsv(itemsTsvPath);
   const catalogNames = parseItemCatalogNames(itemCatalogCppPath);
@@ -511,6 +541,7 @@ function main() {
   });
 
   const whisperIdSet = new Set(activeWhispers.map((w) => w.id));
+  const worldObjects = await readWorldObjects(activeWhispers);
   for (const spot of FINLEY_SPOTS) {
     if (!whisperIdSet.has(spot.nearestWhisperId)) {
       throw new Error(`Spot ${spot.regionKey} references unknown Whisper id ${spot.nearestWhisperId}`);
@@ -556,8 +587,8 @@ function main() {
 
 // Auto-generated by scripts/generate_world_catalogs.mjs — DO NOT EDIT MANUALLY.
 // Self-contained static catalog for Finley roaming spots (7), trapped cell,
-// Sacrament lore sign, and all 39 barter offers (16 fixed + 23 rotating across
-// 12 rotation groups), plus the calibrated Isola Sacra (X,Z) <-> (U,V) mapping.
+// and 39 barter offers (16 fixed + 23 rotating across 12 rotation groups),
+// plus the calibrated Isola Sacra (X,Z) <-> (U,V) mapping.
 // Zero dependencies on trainer_api.hpp.
 
 #include "moonknight_venompool_provenance.hpp"
@@ -612,7 +643,7 @@ inline constexpr int32_t  kDailyContentResetHour             = 7; // 07:00 realm
 enum class FinleySpotKind : uint8_t {
     Roaming       = 0, // Active rotating merchant spawn (indices 0..6)
     TrappedCell   = 1, // Nameless Pass prison cell prior to rescue (index 7)
-    SacramentSign = 2, // Readable lore sign only — NOT an NPC spawn (index 8)
+    SacramentSign = 2, // Reserved for legacy catalogs. No sign in Build ${gameBuild}.
 };
 
 struct FinleySpotEntry {
@@ -667,7 +698,7 @@ struct FinleyOfferEntry {
     const wchar_t* questGateEn;
 };
 
-// Returns all 9 catalog entries (0..6 roaming, 7 trapped cell, 8 Sacrament lore sign).
+// Returns all 8 catalog entries (0..6 roaming, 7 trapped cell).
 const FinleySpotEntry* GetFinleySpots(size_t* outCount = nullptr) noexcept;
 const FinleySpotEntry* FindFinleySpotByActivityGuid(int64_t activityGuid) noexcept;
 
@@ -679,7 +710,8 @@ const FinleyOfferEntry* FindFinleyOfferByGuid(int64_t offerGuid) noexcept;
 `;
 
   // --- Emit src/finley_catalog.cpp ---
-  const spotLines = FINLEY_SPOTS.map((s) => {
+  const spotLines = FINLEY_SPOTS.map((spot) => {
+    const s = resolveFinleySpot(spot, worldObjects);
     const { u, v } = worldToMapUV(s.x, s.z);
     return `    { ${s.index}, FinleySpotKind::${s.kind}, ${cppA(s.regionKey)}, ${cppW(s.nameZh)}, ${cppW(s.nameEn)}, ${cppW(s.regionZh)}, ${cppW(s.regionEn)}, ${cppW(s.landmarkTipZh)}, ${cppW(s.landmarkTipEn)}, ${s.activityGuid}LL, ${s.strategyGuid}LL, ${s.nuggetGuid}LL, ${s.absentNuggetGuid}LL, ${s.bucketGuid}LL, ${s.discoveryGuid}, ${s.instanceGuid}, ${s.chunkGuid}, ${fmtFloat(s.x)}, ${fmtFloat(s.y)}, ${fmtFloat(s.z)}, ${fmtFloat(s.rot)}, ${fmtFloat(s.dx)}, ${fmtFloat(s.dy)}, ${fmtFloat(s.dz)}, ${fmtFloat(u)}, ${fmtFloat(v)}, ${s.isUnderground}, ${s.isInterior}, ${s.nearestWhisperId}, ${cppW(s.questGateZh)}, ${cppW(s.questGateEn)} },`;
   }).join('\n');
@@ -857,10 +889,10 @@ int32_t FindWhisperIndexById(int32_t id) noexcept {
   const rotatingOffers = resolvedOffers.length - fixedOffers;
   const surfaceWhispers = activeWhispers.filter((w) => !w.isInterior && !w.isUnderground).length;
   console.log('[generate_world_catalogs] Done:');
-  console.log(`  Finley spots : ${FINLEY_SPOTS.length} (${roamingCount} roaming + 1 trapped + 1 Sacrament sign)`);
+  console.log(`  Finley spots : ${FINLEY_SPOTS.length} (${roamingCount} roaming + 1 trapped)`);
   console.log(`  Finley offers: ${resolvedOffers.length} (${fixedOffers} fixed + ${rotatingOffers} rotating across 12 groups)`);
   console.log(`  Whispers     : ${activeWhispers.length} active (${surfaceWhispers} surface, ${activeWhispers.length - surfaceWhispers} underground/interior)`);
   console.log(`  Wrote: ${outFinleyHpp}, ${outFinleyCpp}, ${outWhisperHpp}, ${outWhisperCpp}`);
 }
 
-main();
+await main();

@@ -110,9 +110,11 @@ test('Snout Master’s Cloak shows rolled percentages and the actual triggered b
 
 // 1. Catalog & schema integrity
 test('Catalog counts & localization completeness', () => {
-  assert.equal(items.length, 756);
-  assert.equal(affixes.length, 1010);
-  assert.equal(runes.length, 539);
+  assert.equal(rulesData.meta.build, '27653031');
+  assert.equal(rulesData.meta.gameBuild, 37072);
+  assert.equal(items.length, 761);
+  assert.equal(affixes.length, 1071);
+  assert.equal(runes.length, 535);
   assert.equal(gems.length, 63);
   assert.equal(rulesData.fusionRecipes.length, 93);
   assert.equal(Object.keys(rulesData.itemSets).length, 22);
@@ -122,6 +124,55 @@ test('Catalog counts & localization completeness', () => {
   assert.equal(rulesData.fusionRecipes.filter((r) => hasCjk(r.templateZh)).length, 93, 'All 93 fusion recipes have Chinese templates');
   const sizeBytes = Buffer.byteLength(rawJson, 'utf8');
   assert.ok(sizeBytes >= 500_000 && sizeBytes <= 2_100_000, `Compact JSON size ${sizeBytes} in range`);
+});
+
+test('37072 catalogs agree on gear, runes, gems, affixes and the complete scribe list', () => {
+  const read = file => fs.readFileSync(path.resolve(__dirname, '..', 'src', file), 'utf8');
+  const catalog = read('item_catalog.cpp');
+  const ids = new Set([...catalog.matchAll(/\{(\d+)LL, ItemCat::/g)].map(m => m[1]));
+  assert.equal(ids.size, 2246);
+  assert.ok(!rulesData.items['98486518596493540'], 'unarmed is an internal profile');
+  for (const entry of [...items, ...runes, ...gems]) assert.ok(ids.has(entry.guid), entry.internalName);
+  const affixRows = catalog.split('const CatalogAffix kCatalogAffixes[')[1].split('};')[0];
+  const affixIDs = new Set([...affixRows.matchAll(/\{(\d+)LL,/g)].map(m => m[1]));
+  assert.deepEqual(affixIDs, new Set(Object.keys(rulesData.affixes)));
+  const recipes = [...read('scribe_recipe_catalog.hpp').matchAll(/(\d+)LL/g)].map(m => m[1]);
+  assert.equal(recipes.length, 949);
+  recipes.forEach((id, i) => {
+    assert.ok(ids.has(id), id);
+    if (i) assert.ok(BigInt(recipes[i - 1]) < BigInt(id), 'sorted and unique');
+  });
+  for (const id of ['47957391997403523', '972451109800853099', '2074422313499432332',
+                    '3937520191132810478', '4017108762704977288', '4155523027755074818']) {
+    assert.ok(recipes.includes(id), id);
+  }
+});
+
+test('37072 added gear, retired traits, tool masks and removed runes', () => {
+  assert.equal(affixes.filter(a => a.retired).length, 128);
+  assert.equal(rulesData.affixes['1812091804164438958'].internalName, 'warlordButcherTraitBloodOffering');
+  assert.equal(rulesData.affixes['229540490301892281'].allowedItemMask, 8192);
+  assert.ok(items.some(i => i.internalName === 'aethericTome'));
+  for (const name of ['possess', 'revive', 'raiseMinion', 'healMinions']) {
+    assert.ok(!runes.some(r => r.internalName === name), name);
+  }
+  const list = engine.getEligibleAffixes(sword1H.guid, { itemGuid: sword1H.guid, rarity: 2 });
+  const retired = list.filter(x => x.affix.retired);
+  assert.equal(retired.length, 128);
+  assert.ok(retired.every(x => !x.compatible && x.reasonsEn.includes('Retired class trait')));
+  const draft = { itemGuid: sword1H.guid, rarity: 2, affixes: [{ guid: retired[0].affix.guid }] };
+  assert.ok(engine.validateDraft(draft).hardErrors.some(e => e.code === 'affix_retired'));
+});
+
+test('Fusion previews use socket rolls even when both drops are level 41', () => {
+  const pair = ['2248649211323206320', '4477757756196945340'];
+  for (const [a, b, expected] of [[2, 8, '7%'], [8, 2, '7%'], [10, 10, '10%'], [40, 40, '10%']]) {
+    const draft = { itemGuid: sword1H.guid, rarity: 0, potentialGemSlots: 2, fusionLinks: 1,
+      gems: pair.map((gemGuid, i) => ({gemGuid, level: i ? b : a})) };
+    const [bonus] = engine.getActiveFusionBonuses(draft);
+    assert.equal(bonus.formattedZh, '≈ 伤害增加' + expected);
+    assert.equal(bonus.formattedEn, '≈ Damage increased by ' + expected);
+  }
 });
 
 // 2. Rune compatibility across weapon classes
@@ -372,7 +423,7 @@ test('White Fusion Links invariants & synergy recipe detection', () => {
 // 6. Blue & Purple budget invariants
 test('Blue & Purple budget: nonPurple + gemSlots <= 4, gemSlots <= 3, Purple max 2 Type 1/2', () => {
   const blues = affixes.filter((a) => !a.isFacet && !a.isGemOnly && a.enchType === 0 && a.groupType === 0 && (a.allowedItemMask & sword1H.enchantableBit) !== 0);
-  const purples = affixes.filter((a) => !a.isFacet && !a.isGemOnly && (a.enchType === 1 || a.enchType === 2) && a.groupType === 0 && (a.allowedItemMask & sword1H.enchantableBit) !== 0);
+  const purples = affixes.filter((a) => !a.retired && !a.isFacet && !a.isGemOnly && (a.enchType === 1 || a.enchType === 2) && a.groupType === 0 && (a.allowedItemMask & sword1H.enchantableBit) !== 0);
   assert.ok(blues.length >= 4 && purples.length >= 3);
 
   // Blue with 3 regular + 1 gem slot = 4 -> valid

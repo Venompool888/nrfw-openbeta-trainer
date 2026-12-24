@@ -33,6 +33,11 @@ const connect = () => {
 connect();
 stream.emit('snapshot', { connected: true, inWorld: true, toggles: {} });
 assert.equal(client.freeUpgradesControl.available, false, 'older desktop version');
+stream.emit('snapshot', { ...snapshot(), freeUpgradesUnsupportedBuild: true });
+assert.equal(client.freeUpgradesControl.available, false, 'version mismatch blocks enable');
+assert.match(client.freeUpgradesControl.hint, /当前游戏版本|Unsupported game build/);
+stream.emit('snapshot', { ...snapshot(true), freeUpgradesUnsupportedBuild: true });
+assert.equal(client.freeUpgradesControl.available, true, 'must still allow switching off');
 stream.emit('snapshot', snapshot(true));
 assert.equal(client.freeUpgradesControl.available, true);
 client.disconnect();

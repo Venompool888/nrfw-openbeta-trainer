@@ -1849,6 +1849,8 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     out += "}";
     out += ",\"freeUpgradesAvailable\":";
     AppendJsonBool(out, snap.freeUpgradesAvailable);
+    out += ",\"freeUpgradesUnsupportedBuild\":";
+    AppendJsonBool(out, snap.freeUpgradesUnsupportedBuild);
     out += ",\"freeUpgradesStarting\":";
     AppendJsonBool(out, snap.freeUpgradesStarting);
     out += ",\"freeUpgradesRestorePending\":";
@@ -3984,6 +3986,8 @@ struct RemoteServer::Impl {
     static void AppendCapabilitiesObjectJson(std::string& out, const LiveSnapshot& snap) {
         out += "{\"freeUpgradesAvailable\":";
         AppendJsonBool(out, snap.freeUpgradesAvailable);
+        out += ",\"freeUpgradesUnsupportedBuild\":";
+        AppendJsonBool(out, snap.freeUpgradesUnsupportedBuild);
         out += ",\"finleyCanRestock\":";
         AppendJsonBool(out, snap.finley.canRestock);
         out += ",\"finleyCanRelocate\":";

@@ -31,8 +31,12 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     CHECK(panel.hwnd && panel.search && !w.remoteServer_.IsRunning());
     CHECK(w.activeTab_ == ActiveTab::Forge && panel.draft.ref == item.itemRef);
     auto& rules = panel.rules;
-    CHECK(rules.items.size() == 756 && rules.affixes.size() == 1010);
-    CHECK(rules.gems.size() == 63 && rules.runes.size() == 539 && rules.fusions.size() == 93);
+    CHECK(rules.items.size() == 761 && rules.affixes.size() == 1071);
+    CHECK(rules.gems.size() == 63 && rules.runes.size() == 535 && rules.fusions.size() == 93);
+    CHECK(!rules.Item(98486518596493540LL)); // unarmed
+    CHECK(rules.Item(3937520191132810478LL) && rules.Item(4155523027755074818LL));
+    const auto* retired = nrfw::forge::Lookup(rules.affixes, 3193470189492116414LL);
+    CHECK(retired && retired->retired && !retired->Selectable());
     auto* profile = rules.Item(cloak);
     CHECK(profile && profile->Armor(10) == 156 && profile->Armor(11) == 168);
     CHECK(profile->poise == 4 && profile->weight == 40 && rules.required[10] == 22);
@@ -206,6 +210,10 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     }
     CHECK(d.gear.gems.size() == 2 && d.gear.links == 2 && d.Request(*profile).setGems);
     CHECK(rules.Fusion(d.gear, 0, false).find(L"10%") != std::wstring::npos);
+    auto mixed = d.gear;
+    mixed.gems[0].level = 2;
+    mixed.gems[1].level = 8;
+    CHECK(rules.Fusion(mixed, 0, false) == L"≈ 伤害增加7%");
     nrfw::forge::Design design{L"设计 \"A\"", d.guid, d.gear}, decoded;
     design.gear.repair = false;
     std::string data = design.Encode();

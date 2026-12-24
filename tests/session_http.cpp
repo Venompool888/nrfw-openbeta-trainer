@@ -428,6 +428,17 @@ void CheckHttp(TrainerEngine& engine) {
                 assert(TryGetFloat(*proj, "offsetV", ov));
                 assert(std::fabs(scale * 866 - 1) < 1e-6f);
                 assert(std::fabs(ou - 227.f / 866) < 1e-6f && std::fabs(ov - 614.f / 866) < 1e-6f);
+                if (std::string(key) == "spots") {
+                    size_t roaming = 0, trapped = 0;
+                    for (const auto& pin : pins->arrVal) {
+                        const auto* kind = pin.Find("kind");
+                        assert(kind && kind->type == JsonValue::Type::String);
+                        if (kind->strVal == "roaming") ++roaming;
+                        else if (kind->strVal == "trapped") ++trapped;
+                        else assert(false && "unexpected Finley marker");
+                    }
+                    assert(roaming == 7 && trapped == 1);
+                }
                 for (const auto& pin : pins->arrVal) {
                     float x{}, z{}, u{}, v{};
                     assert(TryGetFloat(pin, "x", x) && TryGetFloat(pin, "z", z));
@@ -436,7 +447,7 @@ void CheckHttp(TrainerEngine& engine) {
                     assert(std::fabs(v - (ov - z * scale)) < 2e-6f);
                 }
             };
-            checkMapCatalog("/api/catalog/finley", "spots", 9);
+            checkMapCatalog("/api/catalog/finley", "spots", 8);
             checkMapCatalog("/api/catalog/whispers", "whispers", 31);
 
             // 1) /api/info and /api/capabilities report loadouts & weightless capabilities.

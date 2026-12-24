@@ -122,7 +122,7 @@ struct Profile : Named {
 
 struct Effect : Named {
     int type = 0, enchType = 0, mask = 0, group = 0, familyA = 0, familyB = 0;
-    bool percent = false, magnitude = false, doubleScaling = false;
+    bool percent = false, magnitude = false, doubleScaling = false, retired = false;
     std::wstring detailZh, detailEn, keywordZh, keywordEn;
     std::vector<std::wstring> detailStatsZh, detailStatsEn;
     const std::wstring& Keyword(bool en) const { return en ? keywordEn : keywordZh; }
@@ -134,7 +134,7 @@ struct Effect : Named {
     std::vector<std::pair<double, double>> keys;
     // Class traits have a separate display type but use a Plagued slot.
     bool Purple() const { return enchType == 1 || enchType == 2; }
-    bool Selectable() const { return mask && (type <= 2 || type == 6); }
+    bool Selectable() const { return !retired && mask && (type <= 2 || type == 6); }
     bool Read(Cursor& c, const std::string& k) {
         if (k == "detailZh") return Text(c, detailZh);
         if (k == "detailEn") return Text(c, detailEn);
@@ -144,6 +144,7 @@ struct Effect : Named {
             auto& stats = k == "detailStatsEn" ? detailStatsEn : detailStatsZh;
             return Array(c, [&](size_t) { return Text(c, stats.emplace_back()); });
         }
+        if (k == "retired") return c.ParseBool(retired);
         if (k == "uiType") return c.ParseBounded(type, 0, 6);
         if (k == "enchType") return c.ParseBounded(enchType, 0, 4);
         if (k == "groupType") return c.ParseBounded(group, 0, 255);
@@ -365,8 +366,14 @@ struct Catalog {
         if (!a || !b) return {};
         for (const auto& f : fusions) {
             if (((f.familyA & a->family) && (f.familyB & b->family)) ||
-                ((f.familyB & a->family) && (f.familyA & b->family)))
-                return f.Describe(en, (a->level + b->level) / 2, 1);
+                ((f.familyB & a->family) && (f.familyA & b->family))) {
+                // Fusion curves now use 0..10. Estimate from the two socket rolls.
+                const auto tier = [&](size_t slot) {
+                    return std::clamp<int>(g.gems[slot].level, kMinAffixTier, kMaxAffixTier);
+                };
+                const int average = (tier(link * 2) + tier(link * 2 + 1)) / 2;
+                return (f.keys.empty() ? L"" : L"≈ ") + f.Describe(en, average, 1);
+            }
         }
         return {};
     }
@@ -412,6 +419,7 @@ struct Catalog {
         for (size_t i = 0; i < g.affixes.size(); ++i) {
             const auto& a = g.affixes[i];
             auto def = Lookup(affixes, a.guid);
+            if (def && def->retired) return en ? L"Retired class trait" : L"该职业词条已退役";
             if (!def || (!p.unique && (!def->Selectable() || (strict && !(def->mask & p.bit)))))
                 return en ? L"Incompatible affix" : L"词条与装备不匹配";
             if (conflict(def->group)) return en ? L"Conflicting modifiers" : L"存在互斥词条";

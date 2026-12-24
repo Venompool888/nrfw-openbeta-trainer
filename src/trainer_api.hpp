@@ -719,6 +719,7 @@ struct LiveSnapshot {
     bool invisible = false;
     bool infiniteDurability = false;
     bool freeUpgradesAvailable = false;
+    bool freeUpgradesUnsupportedBuild = false;
     bool freeUpgrades = false;
     bool freeUpgradesStarting = false;
     bool freeUpgradesRestorePending = false;

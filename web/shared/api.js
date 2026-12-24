@@ -971,9 +971,10 @@ export class TrainerApiClient {
     const starting = s?.freeUpgradesStarting === true;
     const restoring = s?.freeUpgradesRestorePending === true;
     const available = s?.realmWriteAllowed === true && s.writeAllowed && Number.isSafeInteger(s.worldRevision) && !restoring && (on || starting ||
-      (s?.connected === true && s.inWorld === true && s.freeUpgradesAvailable === true));
+      (s?.connected === true && s.inWorld === true && !s.freeUpgradesUnsupportedBuild && s.freeUpgradesAvailable === true));
     const hint = restoring ? t('正在还原费用，请暂停交易', 'Restoring costs. Pause purchases.')
       : starting ? t('正在核验，再按一次取消', 'Checking realm. Press again to cancel.')
+      : s?.freeUpgradesUnsupportedBuild ? t('当前游戏版本不支持免费升级，仍按原价结算', 'Unsupported game build. Normal costs still apply.')
       : t('免材料和金钱 · 仅限离线单人', 'No materials or coins · Offline single-player only');
     return { on, available, next: !on && !starting, hint };
   }

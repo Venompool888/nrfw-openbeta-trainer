@@ -5424,7 +5424,9 @@ private:
             ? T(L"正在还原费用，请暂停交易", L"Restoring costs. Pause purchases.")
             : snap.freeUpgradesStarting
                 ? T(L"正在核验，再按一次取消", L"Checking realm. Press to cancel.")
-                : T(L"装备升级、附魔与达诺斯建造免费", L"Free upgrades, enchants & projects");
+                : snap.freeUpgradesUnsupportedBuild
+                    ? T(L"免费升级暂不支持当前游戏版本", L"Free upgrades unavailable on this build")
+                    : T(L"装备升级、附魔与达诺斯建造免费", L"Free upgrades, enchants & projects");
         SetButtonTitleAndEnabled(ID_TOGGLE_FREE_UPGRADES, hToggleFreeUpgrades_, costTitle,
                                  snap.realmWriteAllowed && (snap.freeUpgradesAvailable || snap.freeUpgrades || snap.freeUpgradesStarting));
     }
@@ -6408,8 +6410,11 @@ private:
                     break;
                 }
                 if (!latest.freeUpgradesAvailable && !latest.freeUpgrades && !latest.freeUpgradesStarting) {
-                    SetToast(T(L"F7 暂不可用，请进入受支持的离线单人王国",
-                               L"F7 unavailable. Enter a supported offline realm."), false);
+                    SetToast(latest.freeUpgradesUnsupportedBuild
+                        ? T(L"F7 暂不支持当前游戏版本，升级、附魔和建造仍会收费。",
+                            L"F7 does not support this game build. Normal costs still apply.")
+                        : T(L"F7 暂不可用，请进入受支持的离线单人王国",
+                            L"F7 unavailable. Enter a supported offline realm."), false);
                     break;
                 }
                 const bool target = !latest.freeUpgrades && !latest.freeUpgradesStarting;

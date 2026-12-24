@@ -521,7 +521,7 @@ function normalizeDraftFromBagItem(item) {
     ? item.gems.map((g) => ({
         gemGuid: String(g.gemGuid || '0'),
         enchGuid: String(g.enchGuid || g.enchantment?.guid || '0'),
-        level: clamp(g.level ?? g.enchantment?.level ?? item.level ?? 1, 1, 40),
+        level: clamp(g.level ?? g.enchantment?.level ?? item.level ?? 1, 1, 10),
         exaltStacks: clamp(g.exaltStacks ?? g.enchantment?.exaltStacks ?? 0, 0, 3),
       })).filter((g) => g.gemGuid && g.gemGuid !== '0')
     : [];
@@ -2317,11 +2317,12 @@ function renderGemPicker() {
   }
 
   const q = state.gemSearch.trim().toLowerCase();
+  const socketTier = clamp(state.draft.level, 1, 10);
   const families = new Map();
   for (const g of items) {
     const compat = g.eligible !== false;
     if (!state.showIncompatGem && !compat) continue;
-    const eff = g.slotEnchantment ? formatAffix(g.slotEnchantment, state.draft.level, 0, state.draft.itemGuid) : '';
+    const eff = g.slotEnchantment ? formatAffix(g.slotEnchantment, socketTier, 0, state.draft.itemGuid) : '';
     const hay = `${g.nameZh || ''} ${g.nameEn || ''} ${g.familyName || ''} ${eff}`.toLowerCase();
     if (q && !hay.includes(q)) continue;
     const fk = String(g.familyFlags ?? g.familyType ?? g.familyName ?? g.guid);
@@ -2341,7 +2342,7 @@ function renderGemPicker() {
     const compat = group.some((g) => g.eligible !== false);
     const reason = !compat ? joinReasons(rep) : '';
     const effectText = rep.slotEnchantment
-      ? formatAffix(rep.slotEnchantment, state.draft.level, 0, state.draft.itemGuid)
+      ? formatAffix(rep.slotEnchantment, socketTier, 0, state.draft.itemGuid)
       : pickLocalized(rep, 'effectZh', 'effectEn', '');
 
     const card = el('div', { className: `gem-family-card${!compat ? ' is-incompat' : ''}` });
@@ -2373,7 +2374,7 @@ function renderGemPicker() {
             return;
           }
           const enchGuid = String(gm.enchGuid || gm.slotEnchantment?.guid || '0');
-          const entry = { gemGuid: String(gm.guid), enchGuid, level: state.draft.level, exaltStacks: 0 };
+          const entry = { gemGuid: String(gm.guid), enchGuid, level: socketTier, exaltStacks: 0 };
           if (state.gemSocketTarget < state.draft.gems.length) {
             state.draft.gems[state.gemSocketTarget] = entry;
           } else {
@@ -2529,7 +2530,7 @@ async function applyForgeChanges() {
       gems: (d.gems || []).map((g) => ({
         gemGuid: String(g.gemGuid),
         enchGuid: String(g.enchGuid || '0'),
-        level: Number(g.level || d.level),
+        level: clamp(g.level ?? d.level, 1, 10),
         exaltStacks: Number(g.exaltStacks || 0),
       })),
       runes: (d.runes || []).map((r, i) => ({
@@ -2820,7 +2821,7 @@ function bindEvents() {
       af.exaltStacks = 3;
     }
     for (const gm of state.draft.gems || []) {
-      gm.level = 40;
+      gm.level = 10;
       gm.exaltStacks = 3;
     }
     if (state.draft.facet) state.draft.facet.exaltStacks = 3;

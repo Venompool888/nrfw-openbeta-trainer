@@ -2368,7 +2368,7 @@ function renderCurrencyAndRecipes() {
   }
 
   const learned = s.hasRecipeProgress ? Number(s.learnedRecipeCount) : '—';
-  const total = Number(s.totalScribeRecipeCount) || 943;
+  const total = Number(s.totalScribeRecipeCount) || '—';
   $('recipeProgress').textContent = `${learned} / ${total}`;
   $('btnUnlockRecipes').disabled = !s.writeAllowed || Boolean(s.unlockRecipesInFlight);
 }

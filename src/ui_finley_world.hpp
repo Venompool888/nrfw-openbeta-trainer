@@ -599,8 +599,10 @@ public:
                     }
                     return ev;
                 case HitRect::InsetChip: {
-                    // Finley inset chips encode -(spotIndex + 1) in [-9, -1]; Whisper IDs are int32 hashes.
-                    const bool isFinleyInset = (h.id < 0 && h.id >= -9);
+                    // Finley inset chips encode -(spotIndex + 1). Whisper IDs are int32 hashes.
+                    size_t spotCount = 0;
+                    nrfw::GetFinleySpots(&spotCount);
+                    const bool isFinleyInset = (h.id < 0 && h.id >= -static_cast<int>(spotCount));
                     if (isFinleyInset) {
                         inspectedSpot_ = (-h.id - 1);
                         if (const auto* spots = nrfw::GetFinleySpots(); spots && inspectedSpot_ >= 0 && inspectedSpot_ < 7) {

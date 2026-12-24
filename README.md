@@ -14,6 +14,10 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ---
 
+> **Development build · Steam 27653031 / game 37072** — [Offline compatibility checks](docs/build-37072.md) cover the updated catalogs and local tests. F7 stays off on this build. In-game behavior is unverified. The published v0.4.4 files are unchanged.
+>
+> **开发版 · Steam 27653031 / 游戏 37072** — [离线适配记录](docs/build-37072.md)涵盖数据目录和本地回归。此版本 F7 不可用，游戏内效果尚未验证。已发布的 v0.4.4 文件保持原样。
+
 ## Quick Overview (English)
 
 - **True Single-File `.exe` (Zero Dependencies)**: All 2,234 embedded Open Beta item icons, 25 class crests, authentic painterly UI kit sprites, 235 shortcut `InstanceGuid` entries (182 fixed world shortcuts across 56 zone bounds), device-aware LAN Web UIs, multi-res **Cerim Whisper** icon, and permanent update links live inside a single standalone `NRFW_OpenBeta_Trainer_v0.4.4.exe` (only standard Windows system DLLs — pure external with a W^X simulation bridge, zero DLL injection, zero remote threads, and zero game-folder modifications).
@@ -35,9 +39,9 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - Worn shows the active equipment slots. Gear lists unequipped items, including spare copies of a worn item.
   - Select gear to save a preset or forge the selected item. Grant creates the base item with the preset level and rarity. Re-select the target after switching characters or replacing an item.
   - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
-  - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and drops overflow at your feet in local solo play only), or transform an existing slot in place + **1,010-Affix Search & Editor** (`834` Chinese-localized; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
+  - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and drops overflow at your feet in local solo play only), or transform an existing slot in place + **1,071-Affix Search & Editor** (including 128 retired traits for identification; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
   - **Open Beta Potential System Editor**: Dedicated controls for **Gem Sockets** (`1–4` White / `0–3` Enchanted / `+0–3` Unique Extra), **Fusion Links** (`0–2`, White non-offhand Potential gear requiring `sockets >= links * 2`), and **Stored Potential** (`0–999`), with capability-aware guardrails (Pipes forced White-only for Build `27503322` safety; Rings/Quivers capped at Magic).
-  - **1-Click Scribe Table Recipe Unlock (`943` Craftable Recipes)**: Live learned-recipe progress counter + idempotent, toast-free batch unlock via `RuntimeCharacterDataAPI::MarkItemKnown` inside the W^X SimBridge (v9, 64 items/tick, immediately updates the Scribe Table UI via `KnownItemsViewAPI`).
+  - **1-Click Scribe Table Recipe Unlock (`949` entries in the development catalog)**: Live learned-recipe progress counter + idempotent, toast-free batch unlock via `RuntimeCharacterDataAPI::MarkItemKnown` inside the W^X SimBridge (v9, 64 items/tick, immediately updates the Scribe Table UI via `KnownItemsViewAPI`).
   - **Keyboard Shortcuts**: `Ctrl+F` focuses the catalog/affix search box (`Shift+Ctrl+F` focuses bag search), `Esc` clears search text or closes the quantity popover, and `Up`/`Down` navigate search results directly from the search box.
 - **Shortcuts and Radar (Tab 2)**
   - Real-time proximity scanner (active only while viewing the Radar view; paused automatically when away or minimized) detecting nearby **kick-down ladders/ropes, drawbridges, one-way shortcut doors, gate/bridge/elevator levers, trapdoors, key doors, and turnable push-cog cranks** with live Hero `(X, Y, Z)` + zone name, exact distance, 8-way compass direction, height delta (`ΔY`), and live **Closed / Open / Reusable / Locked** state badges.
@@ -106,7 +110,7 @@ The filenames below match this source revision. Check the download page for the 
 ### 核心特点
 
 - **真正单文件 `.exe` · 开箱即用**：所有图标资源、182 处全地图固定捷径双语索引（235 个运行时 `InstanceGuid`）、双端局域网网页、官方「低语」多分辨率图标与夸克/GitHub 永久更新地址均内置于单个 `NRFW_OpenBeta_Trainer_v0.4.4.exe` 中，**无需附带任何配置文件或第三方 DLL**，拷贝即运行。
-- **适配最新 Open Beta Build `27544212` (`36880`) (`v0.3.9`)**：全面校准位移的 `Quantum._globals_` / `WeatherSystemState` 偏移，重定位并拆分加固 `F7` 免费升级/附魔/达诺斯 9 处单字原子点位（32 位恢复日志）；同步带来 5 页签视觉改版、6×4 职业徽章网格、芬利仪表盘与圣地岛大地图、实验性联机、`#11` 退出清理加固与 `#14` 捷径修复。
+- **适配 Open Beta Build `27544212` (`36880`) (`v0.3.9`)**：全面校准位移的 `Quantum._globals_` / `WeatherSystemState` 偏移，重定位并拆分加固 `F7` 免费升级/附魔/达诺斯 9 处单字原子点位（32 位恢复日志）；同步带来 5 页签视觉改版、6×4 职业徽章网格、芬利仪表盘与圣地岛大地图、实验性联机、`#11` 退出清理加固与 `#14` 捷径修复。
 - **进程附加加固、管理员平滑接管与一键诊断 (`v0.3.8+`)**：提权后自动启用 `SeDebugPrivilege`，完整遍历多进程 PID（跳过僵尸进程），顶栏状态胶囊实时区分「权限被拒 / 句柄被拦截 / 进程快照失败」，修复单实例下“以管理员运行却被弹回旧普通窗口”的陷阱，并在「升级与伴侣」页签提供一键**「以管理员重启」**与**「复制诊断信息」**按钮。
 - **手机 App 与局域网/VPN 实时网页版 (`v0.3.7+`)**：远程服务默认严格关闭，手动开启后采用**系统动态随机端口 + mDNS（`_nrfw-trainer._tcp.local.`）自动发现**、可选 4 位 PIN 码、**LAN/VPN 网卡选择与多 IP 二维码**、内置 **Windows 防火墙 UAC 一键放行/移除**；提供还原桌面风格的 PC 网页版、融合 Material 3 质感的手机网页版，以及内置全量图标与低语 Adaptive Icon 的安卓伴侣 App。
 - **防多开保护 / Single-Instance Guard**：内置跨 UAC 权限单实例互斥锁与跨 UIPI 窗口唤醒机制，自动禁止同时运行两个修改器进程（若以管理员权限启动且已有普通权限窗口，会自动关闭旧窗口并由真正的管理员实例平滑接管），避免双份内存桥接与热键冲突。
@@ -153,8 +157,8 @@ The filenames below match this source revision. Check the download page for the 
 | | **点击格子快捷改数量浮层** | 点击任意可堆叠物品格子即弹出内联浮动数量条，输入数字回车（或点 `×10` / `×99`）即时生效；装备/工具类自动防误堆叠 |
 | 物品详情与潜能编辑 | 大图预览 + 双行属性/潜能编辑 | 上行一键修改等级（1–40）、稀有度（白/蓝/紫/金）、数量与满耐久；下行直接编辑 **潜能宝石槽（白装 1–4 孔 / 附魔 0–3 孔 / 独特外孔 0–3）、融合链（0–2，白装非副手且 `孔位≥链×2`）与已存潜能（0–999）**，并按游戏规则自动拦截不合法组合 |
 | 刷装备 · 凭空添加 / 原地替换 | 内置 **2,246** 项 Open Beta 全量物品库（**2,234** 个内嵌图标） | 支持**直接凭空添加到背包**（调用游戏原生 `InventoryAPI::CreateInto` 逻辑，自动堆叠/开新格/触发拾取提示，本地单人满包时溢出物品掉在脚下，联机只请求入包；烟斗自动锁定普通白品质防止断言崩溃，戒指/箭袋最高魔法蓝品质）；亦支持原地安全替换选中槽位并触发即时属性重算 |
-| 装备词条搜索与编辑 | 内置 **1,010** 条词条库（**834** 条中文汉化）+ 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（支持 `Ctrl+F` 快捷搜索、`Esc` 清空、上下方向键选结果），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并遵循潜能孔数校验（非紫词条+孔位≤4，允许 4 常规+2 紫顶配）立即写入重算 |
-| 抄写台配方全解锁 | **943** 项可制作非独特配方（Build `27503322` 校验） | 底部实时显示 `抄写台配方：X / 943`，一键通过 W^X 模拟桥（v9）调用原生 `RuntimeCharacterDataAPI::MarkItemKnown` 分批静默解锁（64 项/帧，无弹窗轰炸、幂等跳过已学配方并即时刷新游戏抄写台 UI） |
+| 装备词条搜索与编辑 | 开发版收录 **1,071** 条词条（含 128 条已退役职业词条）+ 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（支持 `Ctrl+F` 快捷搜索、`Esc` 清空、上下方向键选结果），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并遵循潜能孔数校验（非紫词条+孔位≤4，允许 4 常规+2 紫顶配）立即写入重算 |
+| 抄写台配方全解锁 | 开发版收录 **949** 项配方（按 `37072` 配置筛选） | 底部实时显示 `抄写台配方：X / 949`，一键通过 W^X 模拟桥（v9）调用原生 `RuntimeCharacterDataAPI::MarkItemKnown` 分批静默解锁（64 项/帧，无弹窗轰炸、幂等跳过已学配方并即时刷新游戏抄写台 UI） |
 
 ##### 世界与导航中的捷径与雷达 (`Radar`)
 | 模块 | 功能 | 说明 |

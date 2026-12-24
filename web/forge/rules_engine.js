@@ -11,7 +11,7 @@
 // ============================================================================
 // Pure ES module rules engine for No Rest for the Wicked (Open Beta) Gear Forge.
 // Zero DOM dependencies — runs identically in browsers and Node.js.
-// Follows docs/gear-forge-rules-spec.md (Build 27503322 / 36823).
+// See docs/gear-forge-rules-spec.md and the build stamp in forge_rules.json.
 
 const MOONKNIGHT_VENOMPOOL_AUTHOR = 'MoonKnight (Venompool888)';
 void MOONKNIGHT_VENOMPOOL_AUTHOR;
@@ -103,7 +103,7 @@ function cloneDraft(draft) {
             ? {
                 gemGuid: String(g.gemGuid || g.guid),
                 enchGuid: g.enchGuid != null ? String(g.enchGuid) : '',
-                level: clamp(g.level ?? 10, 0, 41),
+                level: clamp(g.level ?? src.level ?? 10, 1, 10),
                 exaltStacks: clamp(g.exaltStacks ?? 0, 0, 3),
               }
             : null
@@ -558,6 +558,10 @@ export function createRulesEngine(rulesData) {
         reasonsZh.push('独特装备词条为固有锁定');
         reasonsEn.push('Unique item affixes are innate/locked');
       } else {
+        if (affix.retired) {
+          reasonsZh.push('该职业词条已退役');
+          reasonsEn.push('Retired class trait');
+        }
         if (affix.isFacet) {
           reasonsZh.push('切面特质请前往切面栏配置');
           reasonsEn.push('Facets belong in the Facet slot');
@@ -772,7 +776,9 @@ export function createRulesEngine(rulesData) {
 
     const gems = Array.isArray(draft?.gems) ? draft.gems : [];
     const results = [];
-    const level = clamp(draft?.level ?? 10, 1, 41);
+    // Estimate from socket rolls, matching the native editor. Drop level is
+    // an item property and can exceed the entire 0..10 curve domain.
+    const tier = slot => clamp(gems[slot]?.level ?? draft?.level ?? 10, 1, 10);
 
     for (let linkIdx = 0; linkIdx < links; linkIdx++) {
       const slotA = linkIdx * 2;
@@ -790,7 +796,8 @@ export function createRulesEngine(rulesData) {
         const hitDirect = (fA & recipe.familyMaskA) !== 0 && (fB & recipe.familyMaskB) !== 0;
         const hitSwap = (fA & recipe.familyMaskB) !== 0 && (fB & recipe.familyMaskA) !== 0;
         if (hitDirect || hitSwap) {
-          const avgLv = Math.trunc((gA.dropLevel + gB.dropLevel) / 2) || level;
+          const avgLv = Math.trunc((tier(slotA) + tier(slotB)) / 2);
+          const prefix = recipe.valueCurve?.k?.length ? '≈ ' : '';
           const fakeAffix = {
             templateZh: recipe.templateZh,
             templateEn: recipe.templateEn,
@@ -805,8 +812,8 @@ export function createRulesEngine(rulesData) {
             gemA: gA,
             gemB: gB,
             recipe,
-            formattedZh: formatAffixText(fakeAffix, avgLv, 0, 'zh'),
-            formattedEn: formatAffixText(fakeAffix, avgLv, 0, 'en'),
+            formattedZh: prefix + formatAffixText(fakeAffix, avgLv, 0, 'zh'),
+            formattedEn: prefix + formatAffixText(fakeAffix, avgLv, 0, 'en'),
           });
           break;
         }
@@ -927,6 +934,9 @@ export function createRulesEngine(rulesData) {
     // Affixes check
     const seenAffixGuids = new Set();
     for (const { def } of getActiveAffixEntries(d)) {
+      if (def.retired) {
+        addIssue(true, '该装备包含已退役职业词条', 'Gear contains a retired class trait', 'affix_retired');
+      }
       if (seenAffixGuids.has(def.guid)) {
         addIssue(true, `词条重复：「${def.nameZh}」`, `Duplicate affix: "${def.nameEn}"`, 'affix_dup');
       }
@@ -1094,7 +1104,7 @@ export function createRulesEngine(rulesData) {
         if (!a) continue;
         const def = affixesMap[a.guid];
         if (!def) continue;
-        if (def.isFacet || def.isGemOnly || def.enchType === 3) {
+        if (def.retired || def.isFacet || def.isGemOnly || def.enchType === 3) {
           changesZh.push(`已移除不可用词条「${def.nameZh}」`);
           changesEn.push(`Removed disallowed affix "${def.nameEn}"`);
           continue;

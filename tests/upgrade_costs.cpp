@@ -278,10 +278,11 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     ++nt->FileHeader.TimeDateStamp;
     --e.gameAssembly.size;
     tick();
-    CHECK(!snap.freeUpgradesAvailable);
+    CHECK(!snap.freeUpgradesAvailable && snap.freeUpgradesUnsupportedBuild);
     ++e.gameAssembly.size;
     e.upgrades.lastProbe = 0;
     tick();
+    CHECK(!snap.freeUpgradesUnsupportedBuild);
     CHECK(trainer.SetFreeUpgrades(17, true));
     tick();
     WaitReady(e.upgradeGuard);

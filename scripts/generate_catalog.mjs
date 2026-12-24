@@ -12,7 +12,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { loadSnapshot, steamBuild } from './quantum_snapshot.mjs';
 import { resolveOpenBetaRoot } from './resolve_paths.mjs';
 import {
   resolveNrfwZhDir,
@@ -51,10 +52,7 @@ const enchPath = path.join(openBetaRoot, 'quantum', 'enchantments.tsv');
 const keysPath = path.join(openBetaRoot, 'localization', 'keys.tsv');
 const localizedMessagesRawPath = path.join(openBetaRoot, 'localization', 'localized_messages_raw.jsonl');
 const stringResourcesLegacyPath = path.join(openBetaRoot, 'localization', 'string_resources_legacy.jsonl');
-const betaAllJsonlPath = path.join(openBetaRoot, 'experimental', 'quantum', 'beta-all.jsonl');
-const patch27503322Dir = path.join(openBetaRoot, 'experimental', 'hunt', 'patch', '27503322');
-const patchDbTsvPath = path.join(openBetaRoot, 'experimental', 'hunt', 'proof', 'patch-db.tsv');
-const quantumParserPath = path.join(openBetaRoot, 'experimental', 'quantum', 'parser.mjs');
+const snapshot = await loadSnapshot(openBetaRoot);
 const cliPatchDeltaIdx = process.argv.indexOf('--patch-delta');
 const cliPatchDeltaPath = (cliPatchDeltaIdx >= 0 && process.argv[cliPatchDeltaIdx + 1])
   ? process.argv[cliPatchDeltaIdx + 1]
@@ -402,7 +400,7 @@ if (nrfwZhDir) {
 } else {
   console.warn('[generate_catalog] WARN: nrfw_zh directory not found; set NRFW_ZH_DIR or --nrfw-zh-dir <path> for latest Chinese pack overrides.');
 }
-const patchQdbPath = path.join(patch27503322Dir, 'raw', 'qdb.jsonl');
+const patchQdbPath = snapshot.qdbPath;
 const qdbIndex = await indexQdbMessages(patchQdbPath);
 console.log(`[generate_catalog] Indexed qdb.jsonl: msgs=${qdbIndex.msgByPid.size}, mods=${qdbIndex.modByGuid.size}, items=${qdbIndex.itemByGuid.size}`);
 
@@ -583,26 +581,12 @@ if (fs.existsSync(stringResourcesLegacyPath)) {
   }
 }
 
-// Optional Build 27503322 patch-db.tsv removals & changed field updates
 const removedPatchGuids = new Set();
-const changedPatchGuids = new Set();
-if (fs.existsSync(patchDbTsvPath)) {
-  const patchRows = parseTsv(patchDbTsvPath);
-  for (const pr of patchRows) {
-    if (!pr.id || !/^-?\d+$/.test(pr.id)) continue;
-    if (pr.change === 'removed') {
-      removedPatchGuids.add(pr.id);
-    } else if (pr.change === 'changed' && /(?:^|\|)(DropLevel|MaxItemsInStack|UniqueItemConfig|ItemType)(?:\||$)/.test(pr.keys || '')) {
-      changedPatchGuids.add(pr.id);
-    }
-  }
-}
-
 function isPlaceholderZh(s) {
   return !s || s === '暂无描述' || s === '暂无名称';
 }
 
-// 2. Build Open Beta Items catalog (excluding internal un-equippable 'unarmed' & 27503322 removed items)
+// 2. Build Open Beta Items catalog (excluding internal un-equippable 'unarmed' & removed items)
 const itemRows = parseTsv(itemsPath);
 const items = [];
 const seenItemGuids = new Set();
@@ -623,7 +607,7 @@ for (const r of itemRows) {
     continue;
   }
   if (!r.guid || !/^-?\d+$/.test(r.guid)) continue;
-  if (removedPatchGuids.has(r.guid)) {
+  if (!snapshot.assets.has(r.guid)) {
     removedPatchCount++;
     continue;
   }
@@ -774,42 +758,14 @@ for (const r of itemRows) {
   });
 }
 
-// 2b. Stream beta-all.jsonl to populate authoritative MaxItemsInStack & UniqueItemConfig.IsUnique
-const itemMetaByGuid = new Map();
-if (fs.existsSync(betaAllJsonlPath)) {
-  const rl = readline.createInterface({
-    input: fs.createReadStream(betaAllJsonlPath, { encoding: 'utf8', highWaterMark: 1024 * 1024 }),
-    crlfDelay: Infinity,
-  });
-  const idRe = /^\{"id":"(-?\d+)"/;
-  for await (const line of rl) {
-    if (!line) continue;
-    const m = idRe.exec(line.slice(0, 128));
-    if (!m) continue;
-    const g = m[1];
-    if (!seenItemGuids.has(g)) continue;
-    const obj = JSON.parse(line);
-    const f = obj.fields || {};
-    const rawStack = Number(f.MaxItemsInStack);
-    const maxStack = Number.isFinite(rawStack)
-      ? Math.max(1, Math.min(65535, Math.trunc(rawStack)))
-      : 1;
-    const isUnique = Boolean(f.UniqueItemConfig && f.UniqueItemConfig.IsUnique);
-    itemMetaByGuid.set(g, { maxStack, isUnique });
-  }
-} else {
-  throw new Error(`Missing required Quantum AssetDB JSONL: ${betaAllJsonlPath}`);
-}
-
+// The TSV is a localization source. Use current stack limits and item flags.
 let uniqueItemCount = 0;
 let nonStackableInStackCat = 0;
 for (const it of items) {
-  const meta = itemMetaByGuid.get(it.guid);
-  if (!meta) {
-    throw new Error(`Item GUID ${it.guid} (${it.nameEn}) not found in ${betaAllJsonlPath}`);
-  }
-  it.maxStack = meta.maxStack;
-  it.isUnique = meta.isUnique;
+  const f = snapshot.read(it.guid).fields;
+  it.maxStack = Math.max(1, Math.min(65535, Math.trunc(Number(f.MaxItemsInStack) || 1)));
+  it.isUnique = Boolean(f.UniqueItemConfig?.IsUnique);
+  it.dropLevel = Math.max(0, Math.min(255, Number(f.DropLevel) || 1));
   if (it.isUnique) uniqueItemCount++;
   const isGearOrTool = [
     'ItemCat::Weapon', 'ItemCat::Shield', 'ItemCat::Helm', 'ItemCat::Body',
@@ -818,180 +774,85 @@ for (const it of items) {
   if (!isGearOrTool && it.maxStack <= 1) nonStackableInStackCat++;
 }
 
-// 2c. Merge Build 27503322 added & changed items directly from patch/27503322 (beta.raw + raw/qdb.jsonl)
+// Include gear introduced after the original translation tables were exported.
 const EXTRA_ALIASES_BY_NAME = {
   aethericTome: ['以太宝典'],
   infernalTome: ['地狱宝典'],
 };
 let patchAddedCount = 0;
-let patchChangedAppliedCount = 0;
 const hiddenAffixGuids = new Set();
-const patchBetaRawPath = path.join(patch27503322Dir, 'beta.raw');
-if (fs.existsSync(patchBetaRawPath) && fs.existsSync(patchQdbPath) && fs.existsSync(quantumParserPath)) {
-  const { Stream, readHeader } = await import(pathToFileURL(quantumParserPath).href);
-  const patchQdbEntries = new Map();
-  const patchMsgPids = new Set();
-  const patchItemAssetRows = [];
-
-  // Stream 60MB qdb.jsonl (pass 1: collect added items + Hidden=1 affixes + message PIDs)
-  {
-    const rlQdb1 = readline.createInterface({
-      input: fs.createReadStream(patchQdbPath, { encoding: 'utf8', highWaterMark: 1024 * 1024 }),
-      crlfDelay: Infinity,
-    });
-    for await (const line of rlQdb1) {
-      if (!line) continue;
-      if (line.includes('"Hidden":1')) {
-        const gm = /"guid":"(-?\d+)"/.exec(line);
-        if (gm && gm[1] !== '0') hiddenAffixGuids.add(gm[1]);
-      }
-      if (!line.includes('"ItemIcon"') && !line.includes('"ItemNameMsg"')) continue;
-      const o = JSON.parse(line);
-      const g = String(o.guid || '');
-      if (g && g !== '0' && !seenItemGuids.has(g) && !removedPatchGuids.has(g) &&
-          o.fields && ('ItemIcon' in o.fields || 'ItemNameMsg' in o.fields)) {
-        const f = o.fields;
-        const namePid = String(f.ItemNameMsg?.m_PathID || '');
-        const descPid = String(f.DescriptionData?.Description?.m_PathID || '');
-        if (namePid && namePid !== '0') patchMsgPids.add(namePid);
-        if (descPid && descPid !== '0') patchMsgPids.add(descPid);
-        patchQdbEntries.set(g, o);
-        patchItemAssetRows.push({ guid: g, namePid, descPid, obj: o });
-      }
-    }
+for (const [guid, o] of qdbIndex.itemByGuid) {
+  if (seenItemGuids.has(guid) || removedPatchGuids.has(guid) || !snapshot.assets.has(guid)) continue;
+  const f = snapshot.read(guid).fields;
+  if (!('CraftingIngredients' in f)) continue;
+  const nameFields = qdbIndex.msgByPid.get(o.namePid) || {};
+  const descFields = qdbIndex.msgByPid.get(o.descPid) || {};
+  const pLower = String(o.path || '').toLowerCase();
+  let weaponGroup = '';
+  if (pLower.includes('/pipes/') || f.ItemType?.WeaponType === 39) weaponGroup = 'pipes';
+  else if (pLower.includes('/tomes/') || f.ItemType?.WeaponType === 38) weaponGroup = 'tomes';
+  else {
+    const gm = String(o.path || '').match(/\/(?:offHanded|1Handed|2Handed|weapons)\/([^/]+)\//i);
+    if (gm) weaponGroup = gm[1];
   }
 
-  // Stream qdb.jsonl (pass 2: resolve localized message objects for added items)
-  const patchMsgByPid = new Map();
-  if (patchMsgPids.size > 0) {
-    const rlQdb2 = readline.createInterface({
-      input: fs.createReadStream(patchQdbPath, { encoding: 'utf8', highWaterMark: 1024 * 1024 }),
-      crlfDelay: Infinity,
-    });
-    const pidRe = /"pid":"(-?\d+)"/;
-    for await (const line of rlQdb2) {
-      if (!line) continue;
-      const pm = pidRe.exec(line.slice(0, 128));
-      if (!pm || !patchMsgPids.has(pm[1])) continue;
-      const o = JSON.parse(line);
-      patchMsgByPid.set(String(o.pid), o.fields || {});
+  const cat = mapItemCat(o.cls, weaponGroup);
+  const dropLevelNum = Math.max(0, Math.min(255, Number(f.DropLevel) || 1));
+  const rawStack = Number(f.MaxItemsInStack);
+  const maxStack = Number.isFinite(rawStack) ? Math.max(1, Math.min(65535, Math.trunc(rawStack))) : 1;
+  const isUnique = Boolean(f.UniqueItemConfig && f.UniqueItemConfig.IsUnique);
+
+  let zh = stripRichText(nameFields.zh || '');
+  let en = stripRichText(nameFields.en || '');
+  const nameKey = nameFields.id || '';
+  const nrfwPatchName = nameKey ? lookupId(nameKey, zhMaps) : null;
+  if (nrfwPatchName && !isPlaceholderZh(nrfwPatchName.zh) && hasCjk(nrfwPatchName.zh)) {
+    zh = nrfwPatchName.zh;
+    if (!en && nrfwPatchName.en) en = nrfwPatchName.en;
+  } else if (isPlaceholderZh(zh) && nameKey && patchDeltaById && patchDeltaById[nameKey]) {
+    const dZh = stripRichText(patchDeltaById[nameKey]);
+    if (!isPlaceholderZh(dZh)) {
+      zh = dZh;
+      deltaLocalizedCount++;
     }
   }
+  if (zh === '暂无描述' || zh === '暂无名称') zh = '';
+  if (!en) en = humanizeCamel(o.name) || o.name;
+  if (!zh) zh = en;
 
-  const wantPatchGuids = new Set(patchQdbEntries.keys());
-  for (const g of changedPatchGuids) {
-    if (seenItemGuids.has(g)) wantPatchGuids.add(g);
+  const tagParts = [];
+  if (weaponGroup) {
+    if (WEAPON_GROUP_ZH[weaponGroup]) tagParts.push(WEAPON_GROUP_ZH[weaponGroup]);
+    tagParts.push(weaponGroup);
+  }
+  if (o.name) tagParts.push(o.name);
+  if (EXTRA_ALIASES_BY_NAME[o.name]) {
+    for (const al of EXTRA_ALIASES_BY_NAME[o.name]) tagParts.push(al);
+  }
+  let descZh = stripRichText(descFields.zh || '');
+  const nrfwPatchDesc = descFields.id ? lookupId(descFields.id, zhMaps) : null;
+  if (nrfwPatchDesc && !isPlaceholderZh(nrfwPatchDesc.zh) && hasCjk(nrfwPatchDesc.zh)) {
+    descZh = nrfwPatchDesc.zh;
+  } else if (isPlaceholderZh(descZh) && descFields.id && patchDeltaById && patchDeltaById[descFields.id]) {
+    descZh = stripRichText(patchDeltaById[descFields.id]);
+  }
+  if (descZh && !isPlaceholderZh(descZh)) {
+    tagParts.push(descZh.length <= 64 ? descZh : descZh.slice(0, 64));
   }
 
-  if (wantPatchGuids.size > 0) {
-    const rawBuf = fs.readFileSync(patchBetaRawPath);
-    const s = new Stream(rawBuf);
-    const n = s.arr();
-    const quantumByGuid = new Map();
-    for (let i = 0; i < n; i++) {
-      const r = readHeader(s);
-      if (!r || !wantPatchGuids.has(r.id)) continue;
-      const st = new Stream(rawBuf.subarray(r.start, r.end));
-      const [, fields] = st.get();
-      quantumByGuid.set(r.id, fields || {});
-    }
-
-    // Apply Build 27503322 changed field updates to existing catalog items (e.g. warlordCrimsonArc/ragingSpiral DropLevel)
-    for (const it of items) {
-      if (!changedPatchGuids.has(it.guid)) continue;
-      const f = quantumByGuid.get(it.guid);
-      if (!f) continue;
-      const newLv = Math.max(0, Math.min(255, Number(f.DropLevel) || it.dropLevel));
-      const rawStack = Number(f.MaxItemsInStack);
-      const newStack = Number.isFinite(rawStack) ? Math.max(1, Math.min(65535, Math.trunc(rawStack))) : it.maxStack;
-      const newUnique = Boolean(f.UniqueItemConfig && f.UniqueItemConfig.IsUnique);
-      if (newLv !== it.dropLevel || newStack !== it.maxStack || newUnique !== it.isUnique) {
-        console.log(`[generate_catalog] Patch 27503322 updated ${it.guid} (${it.nameEn}): lv ${it.dropLevel}->${newLv}, stack ${it.maxStack}->${newStack}, unique ${it.isUnique}->${newUnique}`);
-        it.dropLevel = newLv;
-        it.maxStack = newStack;
-        if (newUnique && !it.isUnique) uniqueItemCount++;
-        else if (!newUnique && it.isUnique) uniqueItemCount--;
-        it.isUnique = newUnique;
-        patchChangedAppliedCount++;
-      }
-    }
-
-    for (const row of patchItemAssetRows) {
-      const o = row.obj;
-      const f = quantumByGuid.get(row.guid);
-      if (!f) {
-        throw new Error(`Patch 27503322 item GUID ${row.guid} (${o.name}) not found in ${patchBetaRawPath}`);
-      }
-      const nameFields = patchMsgByPid.get(row.namePid) || {};
-      const descFields = patchMsgByPid.get(row.descPid) || {};
-      const pLower = String(o.path || '').toLowerCase();
-      let weaponGroup = '';
-      if (pLower.includes('/pipes/') || f.ItemType?.WeaponType === 39) weaponGroup = 'pipes';
-      else if (pLower.includes('/tomes/') || f.ItemType?.WeaponType === 38) weaponGroup = 'tomes';
-      else {
-        const gm = String(o.path || '').match(/\/(?:offHanded|1Handed|2Handed|weapons)\/([^/]+)\//i);
-        if (gm) weaponGroup = gm[1];
-      }
-
-      const cat = mapItemCat(o.cls, weaponGroup);
-      const dropLevelNum = Math.max(0, Math.min(255, Number(f.DropLevel) || 1));
-      const rawStack = Number(f.MaxItemsInStack);
-      const maxStack = Number.isFinite(rawStack) ? Math.max(1, Math.min(65535, Math.trunc(rawStack))) : 1;
-      const isUnique = Boolean(f.UniqueItemConfig && f.UniqueItemConfig.IsUnique);
-
-      let zh = stripRichText(nameFields.SimplifiedChinese || '');
-      let en = stripRichText(nameFields.English || '');
-      const nameKey = nameFields.Id || '';
-      const nrfwPatchName = nameKey ? lookupId(nameKey, zhMaps) : null;
-      if (nrfwPatchName && !isPlaceholderZh(nrfwPatchName.zh) && hasCjk(nrfwPatchName.zh)) {
-        zh = nrfwPatchName.zh;
-        if (!en && nrfwPatchName.en) en = nrfwPatchName.en;
-      } else if (isPlaceholderZh(zh) && nameKey && patchDeltaById && patchDeltaById[nameKey]) {
-        const dZh = stripRichText(patchDeltaById[nameKey]);
-        if (!isPlaceholderZh(dZh)) {
-          zh = dZh;
-          deltaLocalizedCount++;
-        }
-      }
-      if (zh === '暂无描述' || zh === '暂无名称') zh = '';
-      if (!en) en = humanizeCamel(o.name) || o.name;
-      if (!zh) zh = en;
-
-      const tagParts = [];
-      if (weaponGroup) {
-        if (WEAPON_GROUP_ZH[weaponGroup]) tagParts.push(WEAPON_GROUP_ZH[weaponGroup]);
-        tagParts.push(weaponGroup);
-      }
-      if (o.name) tagParts.push(o.name);
-      if (EXTRA_ALIASES_BY_NAME[o.name]) {
-        for (const al of EXTRA_ALIASES_BY_NAME[o.name]) tagParts.push(al);
-      }
-      let descZh = stripRichText(descFields.SimplifiedChinese || '');
-      const nrfwPatchDesc = descFields.Id ? lookupId(descFields.Id, zhMaps) : null;
-      if (nrfwPatchDesc && !isPlaceholderZh(nrfwPatchDesc.zh) && hasCjk(nrfwPatchDesc.zh)) {
-        descZh = nrfwPatchDesc.zh;
-      } else if (isPlaceholderZh(descZh) && descFields.Id && patchDeltaById && patchDeltaById[descFields.Id]) {
-        descZh = stripRichText(patchDeltaById[descFields.Id]);
-      }
-      if (descZh && !isPlaceholderZh(descZh)) {
-        tagParts.push(descZh.length <= 64 ? descZh : descZh.slice(0, 64));
-      }
-
-      seenItemGuids.add(row.guid);
-      items.push({
-        guid: row.guid,
-        cat,
-        dropLevel: dropLevelNum,
-        nameZh: zh,
-        nameEn: en,
-        subTag: tagParts.join(' '),
-        maxStack,
-        isUnique,
-      });
-      if (isUnique) uniqueItemCount++;
-      patchAddedCount++;
-    }
-  }
+  seenItemGuids.add(guid);
+  items.push({
+    guid,
+    cat,
+    dropLevel: dropLevelNum,
+    nameZh: zh,
+    nameEn: en,
+    subTag: tagParts.join(' '),
+    maxStack,
+    isUnique,
+  });
+  if (isUnique) uniqueItemCount++;
+  patchAddedCount++;
 }
 
 items.sort((a, b) => {
@@ -1007,36 +868,29 @@ if (!patchDeltaById) {
   console.warn(`[generate_catalog] WARN: ${itemsWithoutCjkCount} items lack CJK names without runtime_patch_delta.json (~49 extra regress without it).`);
 }
 
-// 3. Build Open Beta Active Enchantments / Affixes catalog (1,010 active)
-const enchRows = parseTsv(enchPath);
+// Retain translation hints by ID but classify the current asset path and fields.
+const enchHints = new Map(parseTsv(enchPath).map(r => [r.guid, r]));
 const affixes = [];
-const seenAffixGuids = new Set();
 let localizedZhCount = 0;
 let modResolvedAffixCount = 0;
 const FACET_FALLBACK = {
   regular: { zh: '常规：无特殊词缀效果', en: 'Regular: No special facet modifier' },
 };
 
-for (const r of enchRows) {
-  const state = r['状态'] || '';
-  const type = r['类型'] || '';
-  if (state === '离库' || type !== 'Enchantment') continue;
-
-  const guid = r['guid'] || '';
-  if (!guid || !/^-?\d+$/.test(guid)) continue;
-  if (seenAffixGuids.has(guid)) continue;
-  seenAffixGuids.add(guid);
-
-  const internalName = r['内部名'] || '';
-  const dropLevel = Math.max(0, Math.min(255, parseInt(r['新等级'] || '0', 10) || 0));
-  const groupType = Math.max(0, Math.min(255, parseInt(r['新组'] || '0', 10) || 0));
-  const rawEnchType = Math.max(0, Math.min(255, parseInt(r['新型'] || '0', 10) || 0));
-  const modGuid = r['新效果ID'] || '';
+for (const { guid, cls, hidden, name: internalName, path: rawPath } of snapshot.assets.values()) {
+  if (cls !== 'EnchantmentDataAsset') continue;
+  const f = snapshot.read(guid).fields;
+  const r = enchHints.get(guid) || {};
+  if (hidden) hiddenAffixGuids.add(guid);
+  const dropLevel = Number(f.DropLevel || 0);
+  const groupType = Number(f.GroupType || 0);
+  const rawEnchType = Number(f.Type || 0);
+  const modGuid = String(f.ModifierDataRef?.Id?.Value || '0');
   const sameClassZh = stripRichText(r['同效果职业'] || '');
   const traitName = stripRichText(r['特质名'] || '');
   const traitDesc = stripRichText(r['特质说明'] || '');
-  const rawPath = r['路径'] || '';
   const assetPath = rawPath.toLowerCase();
+  const retired = assetPath.includes('/retiredtraits/');
 
   let zh = '';
   let en = '';
@@ -1047,7 +901,7 @@ for (const r of enchRows) {
     const modNameMsg = resolveMsgByPid(mod.namePid, qdbIndex.msgByPid, zhMaps);
     const modDescMsg = resolveMsgByPid(mod.descPid, qdbIndex.msgByPid, zhMaps);
     const isFacetAsset = assetPath.includes('/facets/') || rawEnchType === 4;
-    const isTraitAsset = assetPath.includes('/traits/') || Boolean(modNameMsg && hasCjk(modNameMsg.zh));
+    const isTraitAsset = retired || assetPath.includes('/traits/') || Boolean(modNameMsg && hasCjk(modNameMsg.zh));
 
     if (isFacetAsset) {
       const facetLoc = resolveFacetFromDescMsg(modDescMsg, zhMaps);
@@ -1061,7 +915,8 @@ for (const r of enchRows) {
         modResolvedAffixCount++;
       }
     } else if (isTraitAsset) {
-      const cls = resolveClassLabel(rawPath, zhMaps);
+      const cls = resolveClassLabel(rawPath, zhMaps) ||
+        (retired && resolveClassLabel(r['路径'], zhMaps));
       const clsZh = cls?.zh || sameClassZh || '';
       const clsEn = cls?.en || '';
       const nameZh = (modNameMsg && hasCjk(modNameMsg.zh)) ? modNameMsg.zh : '';
@@ -1183,7 +1038,7 @@ for (const r of enchRows) {
     uiType = 3;
   } else if (assetPath.includes('/unique/') || rawEnchType === 4) {
     uiType = 4;
-  } else if (traitName || traitDesc || assetPath.includes('/traits/')) {
+  } else if (retired || traitName || traitDesc || assetPath.includes('/traits/')) {
     uiType = 6;
   } else if (uiType > 4) {
     uiType = 0;
@@ -1197,7 +1052,10 @@ for (const r of enchRows) {
   }
 
   // Tag Hidden=1 affixes cleanly without removing them (so testers know they are hidden/legacy)
-  if (hiddenAffixGuids.has(guid)) {
+  if (retired) {
+    zh += ' [已退役]';
+    en += ' [Retired]';
+  } else if (hiddenAffixGuids.has(guid)) {
     zh = `${zh} [隐藏]`;
     en = `${en} [Hidden]`;
   }
@@ -1539,4 +1397,4 @@ fs.writeFileSync(outCppPath, cppLines.join('\n'), 'utf8');
 
 console.log(`Generated ${outHppPath} and ${outCppPath}`);
 console.log(`Open Beta root: ${openBetaRoot}`);
-console.log(`Items: ${items.length} (JSONL matched: ${itemMetaByGuid.size}, nrfw_zh recovered: ${nrfwZhItemRecoveredCount}, nrfw_zh upgraded: ${nrfwZhItemOverrideCount}, patch 27503322 added: ${patchAddedCount}, changed: ${patchChangedAppliedCount}, removed: ${removedPatchCount}, keys zh: ${keysLocalizedCount}, delta zh: ${deltaLocalizedCount}, msgRaw zh: ${msgRawLocalizedCount}, oldZh: ${oldZhLocalizedCount}, oldZh skipped mismatch: ${oldZhMismatchSkippedCount}, oldEn filled: ${oldEnFilledCount}, no-CJK: ${itemsWithoutCjkCount}, unique: ${uniqueItemCount}, non-stackable in stackable cats: ${nonStackableInStackCat}), Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, via ModifierDataAsset: ${modResolvedAffixCount}, hidden tagged: ${hiddenAffixGuids.size}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);
+console.log(`Items: ${items.length} (nrfw_zh recovered: ${nrfwZhItemRecoveredCount}, nrfw_zh upgraded: ${nrfwZhItemOverrideCount}, patch ${steamBuild} added: ${patchAddedCount}, removed: ${removedPatchCount}, keys zh: ${keysLocalizedCount}, delta zh: ${deltaLocalizedCount}, msgRaw zh: ${msgRawLocalizedCount}, oldZh: ${oldZhLocalizedCount}, oldZh skipped mismatch: ${oldZhMismatchSkippedCount}, oldEn filled: ${oldEnFilledCount}, no-CJK: ${itemsWithoutCjkCount}, unique: ${uniqueItemCount}, non-stackable in stackable cats: ${nonStackableInStackCat}), Affixes: ${affixes.length} (localized Chinese: ${localizedZhCount}, via ModifierDataAsset: ${modResolvedAffixCount}, hidden tagged: ${hiddenAffixGuids.size}, remaining dupes ZH=${remainingDupesZh}, EN=${remainingDupesEn})`);
