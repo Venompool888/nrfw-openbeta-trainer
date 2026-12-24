@@ -71,6 +71,32 @@ const hasCjk = (s) => /[\u4e00-\u9fff]/.test(s || '');
 
 console.log('Running Gear Forge Rules Engine test suite...');
 
+test('Snout Master’s Cloak shows rolled percentages and the actual triggered buff', () => {
+  const cloak = '2305769958957602402';
+  const format = (id, level, lang = 'zh') => engine.formatAffixText(id, level, 0, lang, cloak);
+  assert.equal(format('106301669951071304', 2), '最大体力增加7');
+  assert.equal(format('451295366120013860', 3), '最大专注增加16');
+  assert.equal(format('1497191308546585326', 3), '暴击伤害增加13%');
+  assert.equal(format('876805194641067341', 4), '受到伤害时有14%几率获得棱堡');
+  assert.equal(format('661899410690664436', 5), '受到伤害后，伤害增加15%，持续10秒');
+  assert.equal(format('3677142867599688022', 1), '受到伤害后，伤害抗性减少30%，持续6秒');
+  assert.equal(format('144520586260710420', 1), '成功格挡时损失10体力');
+  assert.equal(format('141786846719563829', 1), '闪避伤害时获得5%生命值');
+  assert.equal(format('2418406567113947049', 1), '每有50点专注值，格挡抗性增加10%');
+  assert.match(format('652244846934901916', 1), /攻击速度增加[\d.]+%，持续10秒/);
+  assert.equal(format('52044926730907095', 1), rulesData.affixes['52044926730907095'].templateZh);
+  assert.match(format('876805194641067341', 7, 'en'), /17% chance to gain Bastion/);
+  assert.match(rulesData.affixes['876805194641067341'].detailZh, /20%.*8秒/);
+  assert.match(format('2568439079227084225', 4), /14%.*清明/);
+  assert.equal(format('58366624331873129', 4), '硬直抗性增加14%');
+  assert.equal(format('835275641684532551', 4), '几率类效果的触发频率提高32%');
+  assert.equal(format('2494736434154857605', 4, 'en'), 'Attack Speed increased by 15%');
+  for (const a of affixes) for (const lang of ['zh', 'en']) {
+    assert.doesNotMatch(format(a.guid, 3, lang), /\{\d+\}/, a.internalName);
+    if (!a.isClassTrait) assert.doesNotMatch(format(a.guid, 3, lang), /—/, a.internalName);
+  }
+});
+
 // 1. Catalog & schema integrity
 test('Catalog counts & localization completeness', () => {
   assert.equal(items.length, 756);

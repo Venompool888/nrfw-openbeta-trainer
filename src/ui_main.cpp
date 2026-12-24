@@ -54,7 +54,7 @@
 #include "presets_store.hpp"
 #include "qr_code.hpp"
 #include "remote_server.hpp"
-#include "ui_webview_forge.hpp"
+#include "forge_presets.hpp"
 #include "shortcut_catalog.hpp"
 #include "theme.hpp"
 #include "trainer_api.hpp"
@@ -516,7 +516,7 @@ enum class ActiveTab : int {
     Items     = 2, // 物品与锻造
     Shortcuts = 3, // 小地图
     Updates   = 4, // 升级与伴侣
-    Forge     = 5, // 装备工坊 (内嵌 WebView2)
+    Forge     = 5, // 装备工坊
 };
 
 enum class CoreSubTab : int {
@@ -558,8 +558,6 @@ enum ControlId : int {
     ID_TAB_FORGE,
     ID_TAB_SHORTCUTS,
     ID_TAB_UPDATES,
-    ID_FORGE_FALLBACK_OPEN,
-    ID_FORGE_FALLBACK_RETRY,
 
     // Tab 0: Core & Classes
     ID_TOGGLE_HP,
@@ -1376,7 +1374,10 @@ LRESULT CALLBACK EditEnterSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     : DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+#include "ui_forge.hpp"
+
 class MoonKnightVenompoolTrainerWindow {
+    friend class NativeForge<MoonKnightVenompoolTrainerWindow>;
 public:
     MoonKnightVenompoolTrainerWindow() = default;
     ~MoonKnightVenompoolTrainerWindow() {
@@ -2017,6 +2018,7 @@ private:
     }
 
     bool FocusActiveSearchBox() {
+        if (activeTab_ == ActiveTab::Forge) return forge_.FocusSearch((GetKeyState(VK_SHIFT) & 0x8000) != 0);
         if (IsWorldShortcutsActive()) {
             if (hEditScSearch_ && IsWindowVisible(hEditScSearch_)) {
                 SetFocus(hEditScSearch_);
@@ -2511,18 +2513,7 @@ private:
             UpdateLanDialogLabels();
             InvalidateRect(hLanDlg_, nullptr, FALSE);
         }
-        if (hBtnForgeFallbackOpen_) {
-            SetButtonTitleAndEnabled(ID_FORGE_FALLBACK_OPEN, hBtnForgeFallbackOpen_, T(L"在浏览器中打开", L"Open in Browser"), true);
-        }
-        if (hBtnForgeFallbackRetry_) {
-            SetButtonTitleAndEnabled(ID_FORGE_FALLBACK_RETRY, hBtnForgeFallbackRetry_, T(L"重试内嵌加载", L"Retry Embed"), true);
-        }
-        if (hForgeHost_) InvalidateRect(hForgeHost_, nullptr, FALSE);
-        if (forgeWebView_.IsReady()) {
-            forgeWebView_.ExecuteScript(isEn_
-                ? L"window.__nrfwSetLang && window.__nrfwSetLang('en')"
-                : L"window.__nrfwSetLang && window.__nrfwSetLang('zh')");
-        }
+        forge_.Language();
 
         if (hEditScSearch_) {
             SendMessageW(hEditScSearch_, EM_SETCUEBANNER, TRUE,
@@ -2602,37 +2593,6 @@ private:
         hTabShortcuts_  = CreateCustomButton(hwnd_, ID_TAB_SHORTCUTS,   L"小地图", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabShortcuts);
         hTabUpdates_    = CreateCustomButton(hwnd_, ID_TAB_UPDATES,     L"升级与伴侣", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabSettings);
         buttonMeta_[ID_TAB_CORE].active = true;
-
-        // Embedded WebView2 host container for ActiveTab::Forge (shown only when active)
-        {
-            static bool forgeHostClassReg = false;
-            if (!forgeHostClassReg) {
-                WNDCLASSEXW fwc{};
-                fwc.cbSize = sizeof(fwc);
-                fwc.lpfnWndProc = ForgeHostWndProcThunk;
-                fwc.hInstance = hInst_;
-                fwc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-                fwc.hbrBackground = nullptr;
-                fwc.lpszClassName = L"NRFWForgeHost";
-                if (RegisterClassExW(&fwc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
-                    forgeHostClassReg = true;
-                }
-            }
-            hForgeHost_ = CreateWindowExW(
-                0, L"NRFWForgeHost", L"",
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0, 0, 100, 100, hwnd_, nullptr, hInst_, this);
-            if (hForgeHost_) {
-                hBtnForgeFallbackOpen_ = CreateCustomButton(hForgeHost_, ID_FORGE_FALLBACK_OPEN, L"在浏览器中打开", ButtonStyle::PrimaryGold);
-                hBtnForgeFallbackRetry_ = CreateCustomButton(hForgeHost_, ID_FORGE_FALLBACK_RETRY, L"重试内嵌加载", ButtonStyle::Normal);
-                ShowWindow(hBtnForgeFallbackOpen_, SW_HIDE);
-                ShowWindow(hBtnForgeFallbackRetry_, SW_HIDE);
-            }
-            forgeWebView_.SetStatusCallback([this]() {
-                SyncForgeFallbackControls();
-                if (hForgeHost_) InvalidateRect(hForgeHost_, nullptr, FALSE);
-            });
-        }
 
         // ---------------- Tab 0: Core & Classes ----------------
         hToggleHp_         = CreateCustomButton(hwnd_, ID_TOGGLE_HP,         L"实时锁血",   ButtonStyle::ToggleTile, L"F1");
@@ -3067,7 +3027,7 @@ private:
         NotifyUiInteraction(0.5);
     }
 
-    void SwitchTab(ActiveTab tab) {
+    void SwitchTab(ActiveTab tab, nrfw::ItemRefHandle forgeRef = {}) {
         // Route legacy ActiveTab::Shortcuts calls straight into the merged tab
         if (tab == ActiveTab::Shortcuts) {
             tab = ActiveTab::Finley;
@@ -3113,20 +3073,8 @@ private:
             if (hBtnCheckZh_) ShowWindow(hBtnCheckZh_, SW_HIDE);
         }
 
-        if (tab != ActiveTab::Forge && tab != ActiveTab::Items) {
-            pendingForgeSelectRef_ = {};
-        }
-
-        if (tab == ActiveTab::Forge) {
-            if (hForgeHost_) {
-                ShowWindow(hForgeHost_, SW_SHOW);
-                LayoutForgeHost();
-            }
-            EnsureForgeTabActive();
-        } else {
-            forgeWebView_.SetVisible(false);
-            if (hForgeHost_) ShowWindow(hForgeHost_, SW_HIDE);
-        }
+        if (tab == ActiveTab::Forge) forge_.Open(forgeRef);
+        else forge_.Hide();
 
         UpdateShortcutsScanState();
 
@@ -3306,11 +3254,7 @@ private:
             DestroyWindow(hLanDlg_);
             hLanDlg_ = nullptr;
         }
-        forgeWebView_.Shutdown();
-        if (hForgeHost_) {
-            DestroyWindow(hForgeHost_);
-            hForgeHost_ = nullptr;
-        }
+        forge_.Destroy();
         remoteServer_.SetLangCallback(nullptr);
         remoteServer_.Stop();
         framePacer_.Stop();
@@ -3951,9 +3895,7 @@ private:
         const int contentH = std::max(S(440), contentBottom - contentTop);
         const int totalW = cw - 2 * M;
         layout_.forgeHostRc = { M, contentTop, cw - M, contentBottom };
-        if (activeTab_ == ActiveTab::Forge) {
-            LayoutForgeHost();
-        }
+        if (activeTab_ == ActiveTab::Forge) forge_.Layout();
 
         // ==================== TAB 0: CORE & CLASSES (2 COLUMNS) ====================
         {
@@ -4693,7 +4635,8 @@ private:
         const bool hasSel = (bagItem != nullptr);
         const bool isStackable = hasSel && IsBagItemStackable(*bagItem);
         const bool showQty = onItems && hasSel && isStackable;
-        const bool showForge = onItems && hasSel && !isStackable;
+        const auto* gear = hasSel ? nrfw::FindCatalogItemByGuid(bagItem->itemGuid) : nullptr;
+        const bool showForge = gear && nrfw::IsEnchantableCategory(gear->cat);
         if (hEditItemCount_) ShowWindow(hEditItemCount_, showQty ? SW_SHOW : SW_HIDE);
         if (hBtnItemStatsApply_) ShowWindow(hBtnItemStatsApply_, showQty ? SW_SHOW : SW_HIDE);
         if (hBtnOpenForge_) ShowWindow(hBtnOpenForge_, showForge ? SW_SHOW : SW_HIDE);
@@ -4703,20 +4646,7 @@ private:
     }
 
     void OpenSelectedItemInForge() {
-        const auto* bagItem = GetSelectedBagItem();
-        if (bagItem && bagItem->itemRef.Valid()) {
-            pendingForgeSelectRef_ = bagItem->itemRef;
-        } else {
-            pendingForgeSelectRef_ = {};
-        }
-        SwitchTab(ActiveTab::Forge);
-        if (forgeWebView_.IsReady() && pendingForgeSelectRef_.Valid()) {
-            std::wstring script = L"if (window.__nrfwSelectItem) window.__nrfwSelectItem(" +
-                std::to_wstring(pendingForgeSelectRef_.index) + L"," +
-                std::to_wstring(pendingForgeSelectRef_.version) + L");";
-            forgeWebView_.ExecuteScript(script);
-            pendingForgeSelectRef_ = {};
-        }
+        if (const auto* b = GetSelectedBagItem()) SwitchTab(ActiveTab::Forge, b->itemRef);
     }
 
     const nrfw::CatalogAffix* GetSelectedCatalogAffix() const noexcept {
@@ -6141,6 +6071,7 @@ private:
             rateDragIdx_ = -1;
         }
         snapshot_ = std::move(next);
+        if (activeTab_ == ActiveTab::Forge && (bagChanged || permChanged || simBridgeChanged)) forge_.Sync();
         for (int row = 0; row < 3; ++row) {
             HWND edit = hRateEdits_[row];
             if (!edit) continue;
@@ -6841,14 +6772,6 @@ private:
             }
             case ID_BTN_OPEN_FORGE: {
                 OpenSelectedItemInForge();
-                break;
-            }
-            case ID_FORGE_FALLBACK_OPEN: {
-                OpenForgeStudioInBrowser();
-                break;
-            }
-            case ID_FORGE_FALLBACK_RETRY: {
-                EnsureForgeTabActive(true);
                 break;
             }
             case ID_BTN_PRESET_FORGE: ExecutePresetForge(false); break;
@@ -8849,171 +8772,6 @@ private:
         SetToast(T(L"已在默认浏览器打开 PC Web Studio", L"Opened PC Web Studio in browser"), true);
     }
 
-    void OpenForgeStudioInBrowser() {
-        if (!remoteServer_.IsRunning()) {
-            int initPort = cliOpts_.hasPort ? cliOpts_.remotePort : 0;
-            if (initPort != 0 && (initPort < 1024 || initPort > 65535)) initPort = 0;
-            std::string initPin = cliOpts_.hasPin ? cliOpts_.remotePin : updaterSnap_.config.remotePin;
-            if (!remoteServer_.Start(static_cast<uint16_t>(initPort), initPin)) {
-                OpenOrFocusLanDialog();
-                SetToast(T(L"无法自动启动本地 Web 服务，请在局域网面板中启动", L"Could not start local web server; please start it in LAN settings"), false);
-                return;
-            }
-            SyncLanStatusButton();
-        }
-        const std::string connectUrl = remoteServer_.GetConnectUrl();
-        const size_t qPos = connectUrl.find('?');
-        const uint16_t port = remoteServer_.GetPort();
-        std::string forgeUrl = "http://127.0.0.1:" + std::to_string(port) + "/forge/";
-        if (qPos != std::string::npos) {
-            forgeUrl += connectUrl.substr(qPos);
-        }
-        const std::wstring wUrl = LanUtf8ToWide(forgeUrl);
-        ShellExecuteW(hwnd_, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        SetToast(T(L"已在浏览器打开装备定制工坊 (Forge)", L"Opened Forge Studio in browser"), true);
-    }
-
-    std::wstring BuildForgeEmbedUrl() {
-        const std::string connectUrl = remoteServer_.GetConnectUrl();
-        const size_t qPos = connectUrl.find('?');
-        const uint16_t port = remoteServer_.GetPort();
-        std::string url = "http://127.0.0.1:" + std::to_string(port) + "/forge/?embed=1";
-        if (qPos != std::string::npos) {
-            const std::string q = connectUrl.substr(qPos + 1);
-            if (!q.empty()) {
-                url += "&" + q;
-            }
-        }
-        url += (isEn_ ? "&lang=en" : "&lang=zh");
-        if (pendingForgeSelectRef_.Valid()) {
-            url += "&selectRef=" + std::to_string(pendingForgeSelectRef_.index) + ":" +
-                   std::to_string(pendingForgeSelectRef_.version);
-            pendingForgeSelectRef_ = {};
-        }
-        return LanUtf8ToWide(url);
-    }
-
-    void EnsureForgeTabActive(bool forceRetry = false) {
-        if (!remoteServer_.IsRunning()) {
-            int initPort = cliOpts_.hasPort ? cliOpts_.remotePort : 0;
-            if (initPort != 0 && (initPort < 1024 || initPort > 65535)) initPort = 0;
-            std::string initPin = cliOpts_.hasPin ? cliOpts_.remotePin : updaterSnap_.config.remotePin;
-            if (!remoteServer_.Start(static_cast<uint16_t>(initPort), initPin)) {
-                SyncForgeFallbackControls();
-                if (hForgeHost_) InvalidateRect(hForgeHost_, nullptr, FALSE);
-                SetToast(T(L"无法自动启动本地 Web 服务", L"Could not start local web server"), false);
-                return;
-            }
-            SyncLanStatusButton();
-        }
-        if (!hForgeHost_) return;
-        RECT rc{};
-        GetClientRect(hForgeHost_, &rc);
-        const std::wstring url = BuildForgeEmbedUrl();
-        if (forceRetry) {
-            forgeWebView_.Retry(hForgeHost_, url);
-        } else {
-            forgeWebView_.EnsureCreated(hForgeHost_, url);
-        }
-        forgeWebView_.SetBounds(rc);
-        forgeWebView_.SetVisible(true);
-        SyncForgeFallbackControls();
-        InvalidateRect(hForgeHost_, nullptr, FALSE);
-    }
-
-    void LayoutForgeHost() {
-        if (!hForgeHost_) return;
-        const RECT& fr = layout_.forgeHostRc;
-        const int w = std::max<int>(1, fr.right - fr.left);
-        const int h = std::max<int>(1, fr.bottom - fr.top);
-        MoveWindow(hForgeHost_, fr.left, fr.top, w, h, TRUE);
-        RECT rc{0, 0, w, h};
-        forgeWebView_.SetBounds(rc);
-        if (hBtnForgeFallbackOpen_ && hBtnForgeFallbackRetry_) {
-            const int btnW = S(160);
-            const int btnH = S(34);
-            const int gap = S(12);
-            const int bx = (w - (btnW * 2 + gap)) / 2;
-            const int by = h / 2 + S(32);
-            MoveWindow(hBtnForgeFallbackOpen_, bx, by, btnW, btnH, TRUE);
-            MoveWindow(hBtnForgeFallbackRetry_, bx + btnW + gap, by, btnW, btnH, TRUE);
-        }
-    }
-
-    void SyncForgeFallbackControls() {
-        const bool showFallback = forgeWebView_.IsFailed();
-        if (hBtnForgeFallbackOpen_) ShowWindow(hBtnForgeFallbackOpen_, showFallback ? SW_SHOW : SW_HIDE);
-        if (hBtnForgeFallbackRetry_) ShowWindow(hBtnForgeFallbackRetry_, showFallback ? SW_SHOW : SW_HIDE);
-    }
-
-    static LRESULT CALLBACK ForgeHostWndProcThunk(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-        MoonKnightVenompoolTrainerWindow* self = nullptr;
-        if (msg == WM_NCCREATE) {
-            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
-            self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(cs->lpCreateParams);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-        } else {
-            self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        }
-        if (msg == WM_SIZE && self) {
-            RECT rc{};
-            GetClientRect(hwnd, &rc);
-            self->forgeWebView_.SetBounds(rc);
-            return 0;
-        }
-        if (msg == WM_COMMAND && self) {
-            const int id = LOWORD(wParam);
-            if (id == ID_FORGE_FALLBACK_OPEN) {
-                self->OpenForgeStudioInBrowser();
-                return 0;
-            }
-            if (id == ID_FORGE_FALLBACK_RETRY) {
-                self->EnsureForgeTabActive(true);
-                return 0;
-            }
-        }
-        if (msg == WM_ERASEBKGND) {
-            return 1;
-        }
-        if (msg == WM_PAINT && self) {
-            PAINTSTRUCT ps{};
-            HDC hdc = BeginPaint(hwnd, &ps);
-            RECT cr{};
-            GetClientRect(hwnd, &cr);
-            HBRUSH bg = CreateSolidBrush(RGB(19, 18, 17));
-            FillRect(hdc, &cr, bg);
-            DeleteObject(bg);
-            if (!self->forgeWebView_.IsReady()) {
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, RGB(207, 166, 91));
-                const wchar_t* title = self->forgeWebView_.IsFailed()
-                    ? self->T(L"内嵌 WebView2 装备工坊未能加载", L"Embedded WebView2 Forge Studio unavailable")
-                    : self->T(L"正在启动内嵌装备工坊…", L"Starting embedded Forge Studio...");
-                RECT tr = cr;
-                tr.top = (cr.bottom - cr.top) / 2 - self->S(40);
-                tr.bottom = tr.top + self->S(30);
-                SelectObject(hdc, self->venompoolFonts_.section ? self->venompoolFonts_.section : GetStockObject(DEFAULT_GUI_FONT));
-                DrawTextW(hdc, title, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                const std::wstring sub = self->forgeWebView_.IsFailed()
-                    ? self->forgeWebView_.ErrorText()
-                    : self->T(L"正在初始化 Microsoft Edge WebView2 与本地工坊服务", L"Initializing Microsoft Edge WebView2 & local server");
-                SetTextColor(hdc, RGB(170, 160, 145));
-                RECT sr = cr;
-                sr.top = tr.bottom + self->S(4);
-                sr.bottom = sr.top + self->S(26);
-                SelectObject(hdc, self->venompoolFonts_.small ? self->venompoolFonts_.small : GetStockObject(DEFAULT_GUI_FONT));
-                DrawTextW(hdc, sub.c_str(), -1, &sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            }
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-        if (msg == WM_DRAWITEM && self) {
-            self->OnDrawItem(reinterpret_cast<const DRAWITEMSTRUCT*>(lParam));
-            return TRUE;
-        }
-        return DefWindowProcW(hwnd, msg, wParam, lParam);
-    }
-
     void HandleFinleyAction(const FinleyWorldView::ActionEvent& ev) {
         const auto revision = snapshot_.worldRevision;
         const bool timeReady = snapshot_.realmWriteAllowed && snapshot_.realmTime.available && snapshot_.realmTime.writable;
@@ -9340,7 +9098,7 @@ private:
         }
         cmds.push_back({ "util_lang", L"工具", L"Utility", L"切换语言 (中文 / EN)", L"Switch Language (ZH / EN)", L"", L"", L"lang chinese english", L"ZH/EN", [this]() { ApplyLanguage(!isEn_, true); } });
         cmds.push_back({ "util_web",   L"工具", L"Utility", L"打开 PC Web Studio", L"Open PC Web Studio", L"浏览器打开", L"Launch browser", L"web studio lan browser", L"WEB", [this]() { OpenWebStudioInBrowser(); } });
-        cmds.push_back({ "util_forge", L"工具", L"Utility", L"打开装备定制工坊 (Forge)", L"Open Forge Studio", L"内嵌符文/宝石/词条定制", L"Embedded Runes / Gems / Affixes", L"forge gear customizer rune gem affix 装备 定制 工坊 符文 宝石", L"FORGE", [this]() { SwitchTab(ActiveTab::Forge); } });
+        cmds.push_back({ "util_forge", L"工具", L"Utility", L"打开装备定制工坊 (Forge)", L"Open Forge Studio", L"原生符文/宝石/词条定制", L"Native Runes / Gems / Affixes", L"forge gear customizer rune gem affix 装备 定制 工坊 符文 宝石", L"FORGE", [this]() { SwitchTab(ActiveTab::Forge); } });
         cmds.push_back({ "util_lan",  L"工具", L"Utility", L"打开手机/网页伴侣设置", L"Open LAN Companion Dialog", L"二维码 / PIN", L"QR / PIN", L"lan qr mobile android", L"LAN", [this]() { OpenOrFocusLanDialog(); } });
         cmds.push_back({ "util_diag", L"工具", L"Utility", L"复制诊断信息", L"Copy Diagnostics", L"", L"", L"diag log copy", L"COPY", [this]() { CopyDiagnosticsToClipboard(); } });
         cmds.push_back({ "util_export_log", L"工具", L"Utility", L"导出诊断日志", L"Export Diagnostic Log", L"保存到本地并定位", L"Save to disk & reveal", L"diag log export bug 导出 日志", L"LOG", [this]() { ExportDiagnosticsLog(); } });
@@ -12017,7 +11775,6 @@ private:
                     if (curMon != lastMonitor_) {
                         RefreshDisplayRefreshRate(true);
                     }
-                    forgeWebView_.NotifyParentMoved();
                 }
                 return res;
             }
@@ -12319,6 +12076,10 @@ private:
             }
 
             case WM_MOUSEWHEEL: {
+                if (activeTab_ == ActiveTab::Forge) {
+                    forge_.Wheel(wParam, lParam);
+                    return 0;
+                }
                 if (IsWorldFinleyActive()) {
                     POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
                     ScreenToClient(hwnd, &pt);
@@ -12616,7 +12377,6 @@ private:
     std::vector<size_t> filteredCatalogItems_;
     std::vector<size_t> filteredCatalogAffixes_;
     nrfw::ItemRefHandle selectedBagRef_{};
-    nrfw::ItemRefHandle pendingForgeSelectRef_{};
     int catalogCatPill_ = 0;
     int catalogHoverPill_ = -1;
     int selectedCatalogIdx_ = -1;
@@ -12717,10 +12477,7 @@ private:
     HWND hTabForge_      = nullptr;
     HWND hTabShortcuts_  = nullptr;
     HWND hTabUpdates_    = nullptr;
-    HWND hForgeHost_             = nullptr;
-    HWND hBtnForgeFallbackOpen_  = nullptr;
-    HWND hBtnForgeFallbackRetry_ = nullptr;
-    nrfw::EmbeddedForgeWebView forgeWebView_{};
+    NativeForge<MoonKnightVenompoolTrainerWindow> forge_{*this};
 #ifdef NRFW_COOP_SYNC_PROTO
     HWND hBtnCoopSyncPing_ = nullptr;
     HWND hLblCoopSync_     = nullptr;

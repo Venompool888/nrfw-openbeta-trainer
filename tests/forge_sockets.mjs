@@ -190,6 +190,26 @@ preview(3);
 assert.match($('potentialRuleHint').textContent, /3.*3/);
 $('ttAffixList').querySelector('.tt-tier-btn').click();
 assert.equal((await apply(5)).affixes[0].level, 9);
+const cloak = {
+  ...gear(6, rules.items['2305769958957602402'], 3, 1, 0, 0),
+  hasDurability: true, durability: 77, maxDurability: 100,
+  affixes: [{guid: '876805194641067341', level: 4}, {guid: '1497191308546585326', level: 3}],
+};
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 4, bagItems: [cloak] });
+w.__nrfwSelectItem(6, 1);
+assert.match($('ttPrimaryStats').textContent, /156/);
+assert.doesNotMatch($('ttItemSub').textContent, /无|None|物理|Physical|猪鼻子/);
+assert.match($('ttSecondaryStats').textContent, /22/);
+$('rangeForgeLevel').value = '11';
+$('rangeForgeLevel').dispatchEvent(new w.Event('input'));
+assert.match($('ttPrimaryStats').textContent, /168/);
+assert.match($('ttSecondaryStats').textContent, /(?:Poise|韧性防御)\s*4/);
+assert.match($('ttSecondaryStats').textContent, /77\/100/);
+assert.match($('ttAffixList').textContent, /14%.*(?:棱堡|Bastion)/);
+assert.match($('ttAffixList').textContent, /13%/);
+assert.match($('ttSetDesc').textContent, /10%.*4%/);
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 5, bagItems: [{ ...cloak, durability: 0 }] });
+assert.match($('ttDurabilityText').textContent, /\b0\/100/);
 w.close();
 assert.deepEqual(errors, []);
 console.log('Forge socket controls, preview and submitted inventory requests passed.');

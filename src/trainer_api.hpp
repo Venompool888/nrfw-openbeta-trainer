@@ -452,6 +452,7 @@ struct GiveItemRequest {
 };
 
 struct EditAffixSpec {
+    bool operator==(const EditAffixSpec&) const = default;
     int64_t guid = 0;        // Enchantment AssetGuid (resolved dynamically to SmallRefId)
     int16_t exaltStacks = 0; // 0..3
     int16_t level = 10;      // 1..10
@@ -487,6 +488,7 @@ struct EditItemAffixesRequest {
 };
 
 struct EditRuneSpec {
+    bool operator==(const EditRuneSpec&) const = default;
     uint8_t slot = 0;        // 0..kMaxItemRunes-1
     int64_t runeGuid = 0;    // 0 clears slot
     bool unlocked = true;
@@ -499,6 +501,7 @@ struct EditItemRunesRequest {
 };
 
 struct EditGemSpec {
+    bool operator==(const EditGemSpec&) const = default;
     int64_t gemGuid = 0;
     int64_t enchGuid = 0;
     int16_t level = 1;       // 1..10 (or item drop-level curve for gems)

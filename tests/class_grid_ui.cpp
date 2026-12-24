@@ -70,6 +70,8 @@ static void CheckInsightLabels(MoonKnightVenompoolTrainerWindow& w) {
     DeleteDC(dc);
 }
 
+#include "forge_ui.hpp"
+
 int main() {
     MoonKnightVenompoolTrainerWindow w;
     w.hInst_ = GetModuleHandleW(nullptr);
@@ -184,6 +186,7 @@ int main() {
     w.RefreshClassGrid(next);
     CHECK(GetEditText(w.hEditClassInsight_) == L"4321" && w.GetSelectedClassId() == 4);
     CheckInsightLabels(w);
+    CheckForge(w);
     DestroyWindow(w.hwnd_);
     w.hwnd_ = nullptr;
     std::puts("PASS: 24 class tiles, Insight labels and colors, portraits, 24 layouts, affix buttons, selection, keyboard and active class");

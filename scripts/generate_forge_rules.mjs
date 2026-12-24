@@ -816,6 +816,8 @@ function lookupLoc(internalName, pathHint = '', traitName = '', traitDesc = '') 
   return { zh, en, zhTpl, enTpl };
 }
 
+// These stats are stored as fractions even for an additive modifier.
+const fractionalStats = new Set([5, 21, 22, 23, 28, 45, 52, 71, 72, 77, 81, 82, 85, 87, 88, 89, 90, 91, 109, 110, 117, 145]);
 function extractModifierCurve(modifierGuid) {
   const rec = readRec(modifierGuid);
   if (!rec || !rec.fields) return null;
@@ -830,11 +832,75 @@ function extractModifierCurve(modifierGuid) {
       const modType = Number.isInteger(payload.ModificationType) ? payload.ModificationType : 0;
       const isConstant = keys.length === 1 || keys.every((p) => p[1] === keys[0][1]);
       // Infer display unit: Percentage (1) or CompoundingPercentage (2) -> '%'
-      const unit = modType === 1 || modType === 2 ? '%' : 'flat';
+      const unit = modType === 1 || modType === 2 || payload.AmountType === 1 || fractionalStats.has(statType) ? '%' : 'flat';
       return { s: statType, m: modType, k: keys, c: isConstant ? 1 : 0, u: unit };
     }
   }
   return null;
+}
+
+// Simple enchantments either change a resource directly on the event or
+// apply a timed modifier. The duration does not scale with tier / exaltation.
+function eventCurve(internalName, modGuid, loc) {
+  if (!loc.zhTpl.includes('{0}')) return null;
+  const event = readRec(modGuid)?.fields?.Modifiers?.[0]?.[1];
+  const payloads = event?.Payload?.Payloads?.map(p => p[1]) || [];
+  for (const payload of payloads) {
+    const provider = payload?.Amount?.[1];
+    const k = decodeExt42Curve(provider?.ScalingData?.Scaling?.Keys);
+    if (!k?.length) continue;
+    const ratio = provider.AmountType === 1 || /^(deal\w*Damage|coldDamageOnBlock|takeDamage|spawnExplosion|gainHealthForFocusSpent)/.test(internalName);
+    return { s: -1, m: 0, k, c: Number(k.every(p => p[1] === k[0][1])), u: ratio ? '%' : 'flat', magnitude: true };
+  }
+  const status = event?.StatusPayload || payloads.find(p => p?.StatusTarget != null);
+  const ref = status?.ModifierRef?.Id?.Value;
+  if (!ref) return null;
+  const timeSlot = loc.zhTpl.match(/(\{[01]\})秒/)?.[1];
+  if (timeSlot) {
+    const duration = event.SprintDurationToActivate || readRec(ref)?.fields?.Duration?.[1]?.Duration;
+    const seconds = fpVal(duration);
+    if (seconds > 0) {
+      // For some Unique effects the duration precedes the rolled value.
+      for (const key of ['zhTpl', 'enTpl']) {
+        loc[key] = loc[key].replaceAll(timeSlot, String(seconds)).replaceAll('{1}', '{0}');
+      }
+      if (!loc.zhTpl.includes('{0}')) return null;
+    }
+  }
+  const curve = extractModifierCurve(ref);
+  return curve && { ...curve, magnitude: true };
+}
+
+// Keyword procs have two independent modifiers. Only the event probability
+// scales with the roll. The payload names the buff and owns its fixed effect.
+function keywordProc(internalName, modGuid, loc) {
+  const match = /^gain([A-Z]\w+?)On\w+$/.exec(internalName);
+  if (!match) return null;
+  const key = 'statusEffects.keywordModifiers.buffs.' + match[1].toLowerCase();
+  const name = locByKey.get(key + '.Name');
+  const desc = locByKey.get(key + '.Description');
+  if (!name) return null;
+  if (!internalName.endsWith('Chance') && loc.zhTpl.endsWith('获得{0}')) {
+    loc.zhTpl = loc.zhTpl.replaceAll('{0}', name.zh);
+    loc.enTpl = loc.enTpl.replaceAll('{0}', name.en || match[1]);
+    return { detailZh: desc?.zhTpl, detailEn: desc?.enTpl };
+  }
+  if (!loc.zhTpl.includes('{1}')) return null;
+  const event = readRec(modGuid)?.fields?.Modifiers?.[0]?.[1];
+  const k = decodeExt42Curve(event?.Event?.[1]?.MetaConditions?.Chance?.ChanceCurve?.Keys);
+  const buff = event?.Payload?.Payloads?.[0]?.[1]?.ModifierRef?.Id?.Value;
+  if (!k?.length || !buff) return null;
+  const effect = extractModifierCurve(buff);
+  loc.zhTpl = loc.zhTpl.replaceAll('{1}', name.zh);
+  loc.enTpl = loc.enTpl.replaceAll('{1}', name.en || match[1]);
+  const info = { valueCurve: { s: -1, m: 1, k, c: 0, u: '%', chance: true } };
+  if (desc && effect?.c) {
+    const amount = Math.abs(effect.k[0][1]);
+    const text = effect.u === '%' ? round(amount * 100, 1) + '%' : String(amount);
+    info.detailZh = desc.zhTpl.replaceAll('{0}', text);
+    info.detailEn = desc.enTpl.replaceAll('{0}', text);
+  }
+  return info;
 }
 
 // ---- Compute base weapon & armor stats ----
@@ -883,7 +949,7 @@ function computeArmorBaseStats(fields) {
   const mMods = armorCfg.MaterialTypeCoreStatModifiers?.[String(mt)] || {};
   const iMods = fields?.ItemCoreStatsModifiers || {};
 
-  function calcStat(statIdx) {
+  function calcStat(statIdx, itemLevel = level) {
     const base = armorCfg.CoreStatScaling?.[String(statIdx)];
     const am = aMods?.[String(statIdx)];
     const mm = mMods?.[String(statIdx)];
@@ -893,13 +959,16 @@ function computeArmorBaseStats(fields) {
     const gMul = (am?.GrowthMultiplier ?? 1) * (mm?.GrowthMultiplier ?? 1) * fpVal(im?.GrowthMultiplier, 1);
     const off = (am?.ValueOffset ?? 0) + (mm?.ValueOffset ?? 0) + fpVal(im?.ValueOffset, 0);
     const basePart = (base.Value + off) * valMul;
-    const growthPart = base.Growth * (Math.max(0, level - 1) / 39) * gMul;
-    return round(Math.max(0, basePart + growthPart), 1);
+    const growthPart = base.Growth * itemLevel * gMul;
+    return Math.max(0, basePart + growthPart);
   }
 
   return {
     baseArmor: Math.round(calcStat(0)),
-    poise: Math.round(calcStat(1)),
+    // Keep the level-independent components for previewing any upgrade level.
+    armorStart: round(calcStat(0, 0), 3),
+    armorGrowth: round(calcStat(0, 1) - calcStat(0, 0), 3),
+    poise: Math.round(calcStat(1) * 10),
     weight: round(calcStat(2), 1),
     durability: Math.max(0, Math.round(calcStat(3) || 100)),
   };
@@ -1217,6 +1286,8 @@ for (const [clsName, fallbackCat] of gearClasses) {
         baseDamage: 0,
         damageTypes: [],
         baseArmor: stats.baseArmor,
+        armorStart: stats.armorStart,
+        armorGrowth: stats.armorGrowth,
         poise: stats.poise,
         durability: stats.durability,
         staminaCost: 0,
@@ -1271,7 +1342,7 @@ for (const row of catByCls.EnchantmentDataAsset || []) {
   const groupType = Number(f.GroupType ?? 0);
   const loc = lookupLoc(internalName, rawPath, tsv?.['特质名'] || '', tsv?.['特质说明'] || '');
   const modGuid = String(f.ModifierDataRef?.Id?.Value || '0');
-  const valueCurve = modGuid !== '0' ? extractModifierCurve(modGuid) : null;
+  let valueCurve = modGuid !== '0' ? extractModifierCurve(modGuid) : null;
   const isGemOnly = gemEnchGuids.has(row.guid) || pathLow.includes('/gems/');
   const isClassTrait = Boolean(tsv?.['特质名'] || tsv?.['特质说明'] || pathLow.includes('/traits/'));
   const isFacet = enchType === 4;
@@ -1335,6 +1406,21 @@ for (const row of catByCls.EnchantmentDataAsset || []) {
   else if (enchType === 3 || pathLow.includes('/unique/')) uiType = 4;
   else if (isClassTrait) uiType = 6;
 
+  const proc = keywordProc(internalName, modGuid, loc);
+  if (!proc && !valueCurve && !isClassTrait && !isFacet) valueCurve = eventCurve(internalName, modGuid, loc);
+  if (!isClassTrait && loc.zhTpl.includes('每有{1}')) {
+    const threshold = readRec(modGuid)?.fields?.Modifiers?.[1]?.[1];
+    const keys = decodeExt42Curve(threshold?.ScalingData?.Scaling?.Keys);
+    if (threshold?.StatType === 13 && keys?.length && keys.every(p => p[1] === keys[0][1])) {
+      loc.zhTpl = loc.zhTpl.replaceAll('{1}', String(keys[0][1]));
+      loc.enTpl = loc.enTpl.replaceAll('{1}', String(keys[0][1]));
+    }
+  }
+  // A localized increase/reduction already expresses the direction. For
+  // resistance in particular the raw stat is damage taken, with inverse sign.
+  if (valueCurve && /增加|提高|降低|减少|缩短|延长|几率/.test(loc.zhTpl)) {
+    valueCurve.magnitude = true;
+  }
   affixes[row.guid] = {
     guid: row.guid,
     internalName,
@@ -1351,6 +1437,7 @@ for (const row of catByCls.EnchantmentDataAsset || []) {
     dropFreq: round(fpVal(f.DropFrequency, 0), 4),
     element: inferElement(internalName + ' ' + loc.en),
     valueCurve,
+    ...proc,
     isFacet,
     twoHandedDoubleScaling: Boolean(f.TwoHandedDoubleScaling),
     isGemOnly,
@@ -1535,6 +1622,8 @@ for (const row of catByCls.ItemSetDataAsset || []) {
     nameEn: lbl.en,
     modifierGuid: modGuid,
     valueCurve: curve,
+    // An equipment card shows the contribution of one piece of the set.
+    piecePct: curve ? round(evalCurve(curve.k, 1) * 100, 1) : null,
     pieceCount,
     category,
   };
@@ -1543,12 +1632,14 @@ for (const row of catByCls.ItemSetDataAsset || []) {
 fs.closeSync(fd);
 
 // ---- 7. Assemble final JSON ----
+const requiredLevelCurve = Object.values(betaConfig).find(x => x.name === 'LootConfigData').data.LevelRequirementsScalingCurve.Keys;
 const output = {
   meta: {
     schemaVersion: 1,
     build: '27503322',
     author: 'MoonKnight (Venompool888 / venompool)',
     exaltBonusPct: [0, 20, 50, 100],
+    requiredLevels: Array.from({ length: 40 }, (_, i) => Math.round(evalCurve(requiredLevelCurve, i + 1))),
     fusionPointCost: Number(rarityCfg.Potential?.FusionPointCost ?? 2),
     minExaltItemLevel: Number(rarityCfg.Potential?.MinimumExaltItemLevel ?? 13),
     maxExaltations: Number(rarityCfg.Potential?.MaxExaltations ?? 3),

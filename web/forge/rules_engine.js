@@ -369,13 +369,15 @@ export function createRulesEngine(rulesData) {
         : affixOrGuid;
     if (!affix) return '';
 
-    const tpl = lang === 'en'
+    const template = lang === 'en'
       ? (affix.templateEn || affix.nameEn || affix.internalName || '')
       : (affix.templateZh || affix.nameZh || affix.templateEn || affix.internalName || '');
 
+    // Never display raw localization tokens when an effect has no numeric data.
+    const tpl = template.replace(/\{[1-9]\d*\}/g, '—').replace(/(^|[^a-zA-Z])X(?![a-zA-Z])/g, '$1—');
     const curve = affix.valueCurve;
     if (!curve || !Array.isArray(curve.k) || curve.k.length === 0) {
-      return tpl.replace(/\{0\}/g, 'X');
+      return tpl.replace(/\{0\}/g, '—');
     }
 
     const keys = curve.k;
@@ -395,20 +397,22 @@ export function createRulesEngine(rulesData) {
       }
     }
 
+    if (curve.magnitude) val = Math.abs(val);
     let numStr;
+    const sign = val > 0 && !curve.chance && !curve.magnitude &&
+      !/增加|提高|降低|减少|increased|reduced|decreased/i.test(tpl) ? '+' : '';
     if (curve.u === '%') {
       const pct = val * 100;
-      const sign = pct > 0 && !/增加|提高|降低|减少|increased|reduced|decreased/i.test(tpl) ? '+' : '';
       numStr = `${sign}${formatNumber(pct, Math.abs(pct) < 10 ? 1 : 0)}%`;
     } else {
-      const sign = val > 0 && !/增加|提高|降低|减少|increased|reduced|decreased/i.test(tpl) ? '+' : '';
       numStr = `${sign}${formatNumber(val, 1)}`;
     }
 
     if (tpl.includes('{0}')) {
-      return tpl.replace(/\{0\}/g, numStr).replace(/\{1\}/g, 'X');
+      return tpl.replace(/\{0\}/g, numStr);
     }
-    return `${tpl} (${numStr})`;
+    // Localized class trait descriptions often already contain their fixed amount.
+    return affix.isClassTrait ? tpl : `${tpl} (${numStr})`;
   }
 
   // Collect all active GroupType owners from affixes, facet, and gems
