@@ -34,6 +34,7 @@ import {
   getLang,
   setLang,
   t,
+  weatherReadout,
   rarityName,
   itemCatName,
   affixTypeName,
@@ -59,6 +60,7 @@ import {
   TrainerApiClient,
   TRENCH_MAP_SCALE,
   canEditRealm,
+  canSetWeatherPreset,
   frameLabel,
   inBlackTrench,
   PERSONAL_TOGGLES,
@@ -840,9 +842,11 @@ function applyTranslations() {
   $('btn-w-auto').textContent = t('自动', 'Auto');
   $('btn-w-clear').textContent = t('晴朗', 'Clear');
   $('btn-w-rain').textContent = t('小雨', 'Rain');
-  $('btn-w-storm').textContent = t('暴雨', 'Storm');
+  $('btn-w-storm').textContent = t('雷暴', 'Storm');
   $('btn-w-fog').textContent = t('浓雾', 'Fog');
   $('btn-w-plague').textContent = t('疫穹', 'Plague');
+  $('btn-w-snow').textContent = t('雪天', 'Snow');
+  $('btn-w-heavy-rain').textContent = t('暴雨', 'Heavy Rain');
   $('lbl-danos-title').textContent = t('达诺斯建造项目', 'Danos Projects');
   $('btn-danos-finish').textContent = t('一键完成', 'Finish All');
   if ($('btn-cleanse-pestilence')) $('btn-cleanse-pestilence').textContent = t('一键消除灾地', 'Cleanse');
@@ -2380,6 +2384,17 @@ function renderFinleyOffersCarousel(liveOffers, catOffers) {
   track.appendChild(frag);
 }
 
+function renderWeatherControls(snap) {
+  const { selectedId, label } = weatherReadout(snap.weather);
+  $('val-weather-preset').textContent = label;
+  for (const btn of document.querySelectorAll('.weather-btn')) {
+    const id = Number(btn.dataset.weather);
+    btn.disabled = !canSetWeatherPreset(snap, id);
+    btn.classList.toggle('is-active', id === selectedId);
+    btn.setAttribute('aria-pressed', String(id === selectedId));
+  }
+}
+
 function renderWorldControls(snap, force = false) {
   const realm = canEditRealm(snap);
   const rt = snap.realmTime || {};
@@ -2401,13 +2416,7 @@ function renderWorldControls(snap, force = false) {
     btn.classList.toggle('is-active', rt.available && btn.dataset.tod === todActive);
   }
 
-  const w = snap.weather || {};
-  const wLabel = getLang() === 'en' ? (w.presetNameEn || '') : (w.presetNameZh || '');
-  $('val-weather-preset').textContent = w.available ? (wLabel || (w.dynamicEnabled ? t('动态', 'Dynamic') : t('锁定', 'Locked'))) : '--';
-  for (const btn of document.querySelectorAll('.weather-btn')) {
-    btn.disabled = !realm || !w.writable;
-    btn.classList.toggle('is-active', w.available && wLabel && btn.textContent === wLabel);
-  }
+  renderWeatherControls(snap);
 
   // Plague / Pestilence
   const p = snap.pestilence || {};
@@ -5342,9 +5351,11 @@ function bindEvents() {
   // Weather Presets
   for (const btn of document.querySelectorAll('.weather-btn')) {
     btn.addEventListener('click', () => {
+      const preset = Number(btn.dataset.weather);
+      if (!canSetWeatherPreset(api.lastSnapshot, preset)) return;
       playSfx('tap');
       haptic('click');
-      api.setWorldWeather({ preset: Number(btn.dataset.weather) }).catch(() => {});
+      api.setWorldWeather({ preset }).catch(() => {});
     });
   }
 
@@ -6140,6 +6151,8 @@ function bindEvents() {
     }
     renderVitals(snap);
     renderFinleyWorld(snap, false);
+    // On disconnect there is no lastSnapshot to refresh from when this tab reopens.
+    if (state.activeTab !== 'finley') renderWeatherControls(snap);
     renderClasses(snap);
     renderBag(snap, false);
     renderShortcuts(snap, false);

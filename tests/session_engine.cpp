@@ -1270,6 +1270,63 @@ struct EngineFixture {
         std::puts("PASS solo loading recovery keeps toggle intent only for the same uninterrupted identity");
     }
 
+    void soloWeather() {
+        Block globalsV, globalsP;
+        verified.frame.link(kOffFrameGlobals, globalsV);
+        predicted.frame.link(kOffFrameGlobals, globalsP);
+        for (auto* g : {&globalsV, &globalsP}) {
+            g->put(0xADC, uint8_t{1});
+            g->put(0xAD0, 12345); // WeatherSeed, directly after the snapshot
+            g->put(0xADD, uint8_t{1}); // ProjectSplashActive
+        }
+        const auto solo = tick();
+        assert(solo.weather.writable && solo.weather.dynamicEnabled);
+        const auto rev = solo.worldRevision;
+        assert(!engine.RequestSetWeatherPreset(rev, -1));
+        assert(!engine.RequestSetWeatherPreset(rev, 8));
+        assert(!engine.RequestSetWeatherPreset(rev + 1, 6));
+        assert(worker.commandQueue.empty());
+
+        // Independent Q16.16 values from the two builds' WeatherPresetData.
+        auto check = [&](int32_t id, const wchar_t* zh, const wchar_t* en, std::array<int32_t, 8> raw) {
+            assert(engine.RequestSetWeatherPreset(rev, id));
+            const auto w = tick().weather;
+            assert(!w.dynamicEnabled && w.presetId == id);
+            assert(w.presetNameZh == zh && w.presetNameEn == en);
+            for (auto* g : {&globalsV, &globalsP}) {
+                assert(g->data[0xADC] == 0 && g->data[0xADD] == 1 && g->number(0xAD0) == 12345);
+                for (size_t i = 0; i < raw.size(); ++i)
+                    assert(g->number(0xAB0 + 4 * i) == raw[i]);
+            }
+        };
+        check(3, L"雷暴", L"Storm",      {65536, 0, 0, 65536, 65536, 65536, 44315, 58982});
+        check(6, L"雪天", L"Snow",       {32768, 0, 0, 16384,     0,     0, 44315, 22938});
+        check(2, L"小雨", L"Light Rain", {32768, 0, 0, 16384, 65536,     0, 44315, 22938});
+        check(7, L"暴雨", L"Heavy Rain", {32768, 0, 0, 49152, 65536,     0, 44315, 22938});
+        assert(engine.RequestSetWeatherPreset(rev, 0));
+        assert(tick().weather.dynamicEnabled);
+        for (auto* g : {&globalsV, &globalsP})
+            assert(g->data[0xADC] == 1 && g->number(0xABC) == 49152);
+
+        // Read back natural conditions independently of the last requested preset.
+        globalsV.put(0xAC0, 32767);
+        assert(tick().weather.presetId == 6);
+        globalsV.put(0xAC0, 32768);
+        assert(tick().weather.presetId == 7);
+        globalsV.put(0xAC0, 0);
+        globalsV.put(0xABC, 0);
+        assert(tick().weather.presetId == 1);
+        for (int32_t id : {1, 4, 5}) {
+            assert(engine.RequestSetWeatherPreset(rev, id));
+            assert(tick().weather.presetId == id);
+        }
+        engine.SetAccessMode(AccessMode::ReadOnly);
+        const auto ro = tick();
+        assert(!ro.weather.writable && !engine.RequestSetWeatherPreset(ro.worldRevision, 7));
+        assert(worker.commandQueue.empty());
+        std::puts("PASS solo snow, heavy rain, storm and light rain in both frames, weather readback and auto");
+    }
+
     void soloControls() {
         auto setLossless = [&](uint64_t rev, bool on) {
             TogglePatch p{};
@@ -2716,12 +2773,14 @@ int main() {
     std::make_unique<nrfw::EngineFixture>()->pollFrameChanges();
     std::make_unique<nrfw::EngineFixture>()->soloLoadingRecovery();
     std::make_unique<nrfw::EngineFixture>()->soloControls();
+    std::make_unique<nrfw::EngineFixture>()->soloWeather();
     std::make_unique<nrfw::EngineFixture>()->accessModeOverrides();
     std::make_unique<nrfw::EngineFixture>()->forgedItemIdentity();
     checkDemo();
     std::make_unique<nrfw::EngineFixture>()->fourPlayers();
     std::make_unique<nrfw::EngineFixture>()->sharedHero();
     const auto& current = nrfw::upgrade_costs::kBuild37072;
+    std::make_unique<nrfw::EngineFixture>(current)->soloWeather();
     std::make_unique<nrfw::EngineFixture>(current)->soloInventory37072();
     std::make_unique<nrfw::EngineFixture>(current)->potentialAffixCapAndSockets();
     std::make_unique<nrfw::EngineFixture>(current)->forgedItemIdentity();

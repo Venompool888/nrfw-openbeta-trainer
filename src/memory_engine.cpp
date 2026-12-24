@@ -419,25 +419,33 @@ inline void ClassifyTimePhase(float hourOfDay, std::wstring& zh, std::wstring& e
     }
 }
 
-inline void ClassifyWeatherPreset(const WeatherSnapshot& w, std::wstring& zh, std::wstring& en) {
-    if (w.plagued >= 0.45f) {
-        zh = L"瘟疫天幕"; en = L"Plague Sky";
-    } else if (w.precipitation >= 0.5f && w.windStrength >= 0.5f) {
-        zh = L"暴雨雷暴"; en = L"Heavy Storm";
-    } else if (w.precipitation >= 0.5f) {
-        zh = L"大雨"; en = L"Heavy Rain";
-    } else if (w.precipitation > 0.05f) {
-        zh = L"小雨"; en = L"Light Rain";
-    } else if (w.fogginess >= 0.5f) {
-        zh = L"浓雾"; en = L"Dense Fog";
-    } else if (w.cloudCover >= 0.5f) {
-        zh = L"阴天"; en = L"Overcast";
-    } else {
-        zh = L"晴朗"; en = L"Clear";
-    }
+inline int32_t ClassifyWeatherPreset(const WeatherSnapshot& w) noexcept {
+    // DynamicWeatherSnapshot.IsSnowing uses a strict temperature threshold.
+    // Both snow and light rain have 0.25 precipitation in the game data.
+    constexpr float stormThreshold = 0xB336 / 65536.0f;
+    if (w.plagued >= 0.45f) return 5;
+    if (w.precipitation > 0.0f && w.temperature < 0.5f) return 6;
+    if (w.precipitation >= 0.5f)
+        return (w.thunderness >= 0.5f || w.windStrength >= stormThreshold) ? 3 : 7;
+    if (w.precipitation > 0.0f) return 2;
+    if (w.fogginess >= 0.5f) return 4;
+    return w.cloudCover >= stormThreshold ? 0 : 1;
+}
+
+inline WeatherPresetLabel WeatherConditionLabel(int32_t id) noexcept {
+    return id > 0 && IsWeatherPresetId(id) ? kWeatherPresets[id] : WeatherPresetLabel{L"阴天", L"Overcast"};
+}
+
+inline void DescribeWeather(WeatherSnapshot& w) {
+    w.presetId = ClassifyWeatherPreset(w);
+    const auto label = WeatherConditionLabel(w.presetId);
+    w.presetNameZh = label.zh;
+    w.presetNameEn = label.en;
 }
 
 inline void FillWeatherPreset(int32_t presetId, WeatherSnapshot& w) {
+    w.dynamicEnabled = (presetId == 0);
+    if (w.dynamicEnabled) return; // Auto resumes generation without replacing the current channels.
     w.cloudCover = 0.0f;
     w.fogginess = 0.0f;
     w.plagued = 0.0f;
@@ -450,46 +458,40 @@ inline void FillWeatherPreset(int32_t presetId, WeatherSnapshot& w) {
         case 1: // Clear
             w.cloudCover = 0.12f;
             w.windStrength = 0.12f;
-            w.dynamicEnabled = false;
             break;
-        case 2: // Light Rain
-            w.cloudCover = 0.68f;
-            w.fogginess = 0.22f;
-            w.precipitation = 0.35f;
-            w.temperature = 0.42f;
-            w.windStrength = 0.38f;
-            w.dynamicEnabled = false;
+        case 2: // LightRain
+        case 6: // Snow
+        case 7: // HeavyRain
+            // WeatherPresetData.Snapshot, identical in 36880 and 37072.
+            w.cloudCover = 0.5f;
+            w.precipitation = presetId == 7 ? 0.75f : 0.25f;
+            w.temperature = presetId == 6 ? 0.0f : 1.0f;
+            w.windDirection = Q16ToFloat(44315);
+            w.windStrength = Q16ToFloat(22938);
             break;
-        case 3: // Heavy Storm
-            w.cloudCover = 0.96f;
-            w.fogginess = 0.40f;
-            w.precipitation = 0.95f;
-            w.temperature = 0.32f;
-            w.thunderness = 0.88f;
-            w.windStrength = 0.85f;
-            w.dynamicEnabled = false;
+        case 3: // ThunderStorm
+            w.cloudCover = 1.0f;
+            w.precipitation = 1.0f;
+            w.temperature = 1.0f;
+            w.thunderness = 1.0f;
+            w.windDirection = Q16ToFloat(44315);
+            w.windStrength = Q16ToFloat(58982);
             break;
         case 4: // Dense Fog
             w.cloudCover = 0.72f;
             w.fogginess = 0.92f;
             w.temperature = 0.40f;
             w.windStrength = 0.18f;
-            w.dynamicEnabled = false;
             break;
         case 5: // Plague Sky
             w.cloudCover = 0.85f;
             w.fogginess = 0.58f;
             w.plagued = 0.90f;
             w.precipitation = 0.20f;
-            w.temperature = 0.46f;
             w.windStrength = 0.45f;
-            w.dynamicEnabled = false;
-            break;
-        default: // 0 = Auto/Dynamic
-            w.dynamicEnabled = true;
             break;
     }
-    ClassifyWeatherPreset(w, w.presetNameZh, w.presetNameEn);
+    DescribeWeather(w);
 }
 
 // RuntimeCharacterData / KnownItemsCollection (Build 27544212 verified)
@@ -13044,11 +13046,10 @@ struct TrainerEngine::Impl {
             proc.Write<uint8_t>(predGlobals + kOffGlobalsWeatherState + kOffWeatherEnabled, dyn) &&
             (target.dynamicEnabled || proc.WriteBytes(predGlobals + kOffGlobalsWeatherState + kOffWeatherSnapshot, snap, sizeof(snap)));
         if (okVer && okPred) {
-            std::wstring pZh, pEn;
-            ClassifyWeatherPreset(target, pZh, pEn);
+            const auto label = WeatherConditionLabel(ClassifyWeatherPreset(target));
             PublishActionFeedback(true, target.dynamicEnabled
                 ? Tr(L"已恢复动态天气系统", L"Dynamic weather resumed")
-                : (IsEnglish() ? (L"Weather locked: " + pEn) : (L"已锁定天气：" + pZh)));
+                : (IsEnglish() ? std::wstring(L"Weather locked: ") + label.en : std::wstring(L"已锁定天气：") + label.zh));
         } else {
             PublishActionFeedback(false, Tr(L"写入天气状态失败", L"Failed to update weather state"));
         }
@@ -14779,7 +14780,7 @@ struct TrainerEngine::Impl {
                 out.weather.thunderness = Q16ToFloat(wSnap[5]);
                 out.weather.windDirection = Q16ToFloat(wSnap[6]);
                 out.weather.windStrength = Q16ToFloat(wSnap[7]);
-                ClassifyWeatherPreset(out.weather, out.weather.presetNameZh, out.weather.presetNameEn);
+                DescribeWeather(out.weather);
             }
         }
 
@@ -15213,14 +15214,16 @@ struct TrainerEngine::Impl {
                     demoSnap.weather = cmd.weatherReq;
                     demoSnap.weather.available = true;
                     demoSnap.weather.writable = true;
-                    ClassifyWeatherPreset(demoSnap.weather, demoSnap.weather.presetNameZh, demoSnap.weather.presetNameEn);
+                    DescribeWeather(demoSnap.weather);
                     PublishActionFeedback(true, Tr(L"[演示] 天气已更新", L"[DEMO] Weather updated"));
                     break;
                 case TrainerCommand::Type::SetWeatherPreset:
                     FillWeatherPreset(cmd.value, demoSnap.weather);
                     demoSnap.weather.available = true;
                     demoSnap.weather.writable = true;
-                    PublishActionFeedback(true, IsEnglish()
+                    PublishActionFeedback(true, demoSnap.weather.dynamicEnabled
+                        ? Tr(L"[演示] 已恢复动态天气", L"[DEMO] Dynamic weather resumed")
+                        : IsEnglish()
                         ? (L"[DEMO] Weather: " + demoSnap.weather.presetNameEn)
                         : (L"[演示] 天气：" + demoSnap.weather.presetNameZh));
                     break;
@@ -16458,12 +16461,12 @@ bool TrainerEngine::RequestSetWeather(uint64_t revision, const WeatherSnapshot& 
 }
 
 bool TrainerEngine::RequestSetWeatherPreset(uint64_t revision, int32_t presetId) {
-    if (!impl_->running.load()) {
+    if (!impl_->running.load() || !IsWeatherPresetId(presetId)) {
         return false;
     }
     TrainerCommand cmd{};
     cmd.type = TrainerCommand::Type::SetWeatherPreset;
-    cmd.value = std::clamp(presetId, 0, 5);
+    cmd.value = presetId;
     return impl_->EnqueueWorldCommand(revision, std::move(cmd));
 }
 

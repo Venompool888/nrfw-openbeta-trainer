@@ -3523,13 +3523,15 @@ dialog.bottom-sheet::backdrop {
 
 .weather-chip-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .weather-btn {
   min-height: 40px;
-  padding: 0 8px;
+  padding: 3px 4px;
+  line-height: 1.2;
+  text-wrap: balance;
   border-radius: var(--m3-r-pill);
   border: 1px solid var(--m3-outline-var);
   background: var(--m3-surf-low);

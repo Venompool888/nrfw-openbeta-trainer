@@ -68,6 +68,9 @@ const originals = labels();
 assert.match(originals[0], /锁血|Lock HP/i);
 assert.match(originals[3], /无敌|Invinc/i);
 assert.ok(tiles.every(el => button(el).disabled));
+const weatherButtons = () => [...document.querySelectorAll(mobile ? '[data-weather]' : '[data-wpreset]')];
+assert.equal(weatherButtons().length, 8);
+assert.ok(weatherButtons().every(btn => btn.disabled), 'weather must be disabled before entering a realm');
 assert.equal(sent.length, 0);
 if (mobile) {
   const btn = document.getElementById('btn-fab-spawn');
@@ -273,8 +276,11 @@ const afterRisk = sent.length;
 closeLadder.click();
 assert.equal(sent.length, afterRisk);
 assert.ok(actions().every(el => el.disabled));
+api._handleSnapshot({ ...solo, weather: { available: true, writable: true, presetId: 6 } });
+assert.ok(weatherButtons().every(btn => !btn.disabled));
 api.disconnect();
 assert.ok(tiles.every(el => button(el).disabled));
+assert.ok(weatherButtons().every(btn => btn.disabled && btn.getAttribute('aria-pressed') === 'false'));
 api._stopped = false;
 api.connectionState = 'sse';
 api._handleSnapshot({ ...input, worldRevision: 25, coopAvailable: false, writeAllowed: true, realmWriteAllowed: true, freeUpgradesAvailable: true });
@@ -312,11 +318,63 @@ const noon = document.querySelector(mobile ? '[data-tod="noon"]' : '[data-preset
 const rain = document.querySelector(mobile ? '[data-weather="2"]' : '[data-wpreset="2"]');
 clickPost(noon, '/api/world/time', { preset: 'noon' });
 clickPost(rain, '/api/world/weather', { preset: 2 });
-api._handleSnapshot({ ...coop, worldRevision: 3002, isSoloRealm: false, danosProjects: [{ completed: false }] });
-for (const control of [qolButton(), noon, rain, id('btn-finley-restock', 'btnFinleyRestock'),
+api._handleSnapshot({ ...coop, worldRevision: 3002, isSoloRealm: false, danosProjects: [{ completed: false }],
+  weather: { available: true, writable: true, presetId: 7 } });
+for (const control of [qolButton(), noon, ...weatherButtons(), id('btn-finley-restock', 'btnFinleyRestock'),
     id('btn-restock-all-vendors', 'btnRestockAllWorld'), id('btn-danos-finish', 'btnDanosFinish'),
     id('btn-unlock-whispers', 'btnUnlockAllWhispers')]) {
   assert.equal(control.disabled, true, control.id + ' must be disabled in co-op');
+}
+
+// Weather state comes from the host. A dynamic downpour selects Auto, not both rain presets.
+{
+  const update = weather => api._handleSnapshot({ ...world, weather: { available: true, writable: true, ...weather } });
+  const selected = expected => {
+    for (const [i, btn] of weatherButtons().entries()) {
+      assert.equal(Number(btn.dataset.weather ?? btn.dataset.wpreset), i);
+      assert.equal(btn.getAttribute('aria-pressed'), String(i === expected), btn.textContent);
+      if (mobile) assert.equal(btn.classList.contains('is-active'), i === expected);
+    }
+    if (!mobile) assert.equal(document.getElementById('btnWeatherDynamic').getAttribute('aria-pressed'), String(expected === 0));
+  };
+  const label = id('val-weather-preset', 'valWeatherPreset');
+  update({ presetNameZh: '暴雨雷暴', presetNameEn: 'Heavy Storm' });
+  selected(3);
+  update({ presetNameEn: 'Heavy Rain' });
+  selected(7);
+  assert.ok(weatherButtons().slice(0, 6).every(btn => !btn.disabled));
+  assert.ok(weatherButtons().slice(6).every(btn => btn.disabled), 'legacy host accepts IDs 0–5 only');
+  update({ presetId: 0, presetNameZh: '阴天', presetNameEn: 'Overcast' });
+  selected(-1);
+  for (const [preset, zh, en] of [[3, '雷暴', 'Storm'], [6, '雪天', 'Snow'], [7, '暴雨', 'Heavy Rain']]) {
+    const btn = weatherButtons()[preset];
+    assert.equal(btn.textContent, zh);
+    clickPost(btn, '/api/world/weather', { preset });
+    update({ presetId: preset, presetNameZh: zh, presetNameEn: en });
+    selected(preset);
+    assert.equal(label.textContent, zh);
+  }
+  id('btn-lang-toggle', 'btnLang').click();
+  assert.deepEqual([3, 6, 7].map(i => weatherButtons()[i].textContent), ['Storm', 'Snow', 'Heavy Rain']);
+  assert.equal(label.textContent, 'Heavy Rain');
+  selected(7);
+  id('btn-lang-toggle', 'btnLang').click();
+  clickPost(weatherButtons()[0], '/api/world/weather', { preset: 0 });
+  selected(7);
+  update({ presetId: 7, dynamicEnabled: true, presetNameZh: '暴雨', presetNameEn: 'Heavy Rain' });
+  selected(0);
+  assert.equal(label.textContent, '暴雨');
+  update({ presetId: 6, writable: false });
+  selected(6);
+  const count = sent.length;
+  for (const btn of weatherButtons()) {
+    assert.ok(btn.disabled);
+    btn.click();
+  }
+  assert.equal(sent.length, count);
+  update({ presetId: 6, available: false });
+  selected(-1);
+  assert.ok(weatherButtons().every(btn => btn.disabled));
 }
 await flush();
 document.querySelector(mobile ? '[data-tab="inventory"]' : '[data-tab="items"]').click();
@@ -474,6 +532,15 @@ if (!mobile) {
   api._handleVitals({ worldRevision: 3004, freeUpgradesStarting: true });
   search('F7').click();
   assert.deepEqual(sent.at(-1), ['/api/toggles', { freeUpgrades: false, worldRevision: 3004 }]);
+  assert.equal(search('heavy_rain'), null);
+  api._handleSnapshot({ ...world, weather: { writable: true, presetId: 0 } });
+  clickPost(search('snow'), '/api/world/weather', { preset: 6 });
+  clickPost(search('heavy_rain'), '/api/world/weather', { preset: 7 });
+  const staleWeather = search('Heavy Rain');
+  api._handleSnapshot({ ...world, weather: { writable: false, presetId: 7 } });
+  const beforeWeather = sent.length;
+  staleWeather.click();
+  assert.equal(sent.length, beforeWeather, 'weather became read-only with palette open');
 }
 // Verify shared Black Trench projection/bounds helpers and live UI map switching.
 assert.equal(TRENCH_MAP_SCALE, 1 / 500);

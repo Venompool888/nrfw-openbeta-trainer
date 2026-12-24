@@ -14,6 +14,7 @@ import {
   TrainerApiClient,
   TRENCH_MAP_SCALE,
   canEditRealm,
+  canSetWeatherPreset,
   frameLabel,
   inBlackTrench,
   itemCapabilities,
@@ -31,6 +32,7 @@ import {
   QOL_TOGGLE_DEFS,
   TIME_PRESETS,
   WEATHER_PRESETS,
+  weatherReadout,
   affixTypeName,
   compassBearing,
   compassDirection,
@@ -255,7 +257,7 @@ const I18N_DICT = {
   unlockAllWhispers: ['解锁全部低语', 'Unlock All Whispers'],
   secTime: ['昼夜时间', 'Time of Day'],
   clockPause: ['暂停', 'Pause'],
-  secWeather: ['动态天气', 'Dynamic Weather'],
+  secWeather: ['天气', 'Weather'],
   weatherDyn: ['动态', 'Dynamic'],
   secPlague: ['瘟疫蔓延度', 'Global Plague'],
   secDanos: ['达诺斯工程 & 商人补货', 'Danos & Vendors'],
@@ -1376,12 +1378,12 @@ function renderTimeAndWeatherChips() {
         type: 'button',
         className: 'weather-chip',
         dataset: { wpreset: String(wp.id) },
+        disabled: !canSetWeatherPreset(state.snapshot, wp.id),
         'aria-pressed': 'false',
         onclick: () => {
+          if (!canSetWeatherPreset(state.snapshot, wp.id)) return;
           playSfx('tap');
           api.setWorldWeather({ preset: wp.id }).catch(() => {});
-          const block = $('wsWeatherBlock');
-          if (block) block.style.background = `linear-gradient(135deg, ${wp.tint}, rgba(20, 18, 16, 0.85))`;
         },
       }, getLang() === 'en' ? wp.labelEn : wp.labelZh));
     }
@@ -1547,21 +1549,24 @@ function renderFinleyAndWorld() {
     ch.disabled = !realm || !rt.writable;
   }
 
-  const w = s?.weather || {};
-  $('valWeatherPreset').textContent = (getLang() === 'en' ? w.presetNameEn : w.presetNameZh) || '—';
+  const { selectedId, label } = weatherReadout(s?.weather);
+  $('valWeatherPreset').textContent = label;
+  const block = $('wsWeatherBlock');
+  if (block.dataset.selected !== String(selectedId)) {
+    block.dataset.selected = String(selectedId);
+    const preset = WEATHER_PRESETS[selectedId];
+    block.style.background = preset
+      ? `linear-gradient(135deg, ${preset.tint}, rgba(20, 18, 16, 0.85))` : '';
+  }
   const wDyn = $('btnWeatherDynamic');
   if (wDyn) {
-    wDyn.setAttribute('aria-pressed', w.dynamicEnabled ? 'true' : 'false');
-    wDyn.disabled = !realm || !w.writable;
+    wDyn.setAttribute('aria-pressed', String(selectedId === 0));
+    wDyn.disabled = !canSetWeatherPreset(s, 0);
   }
   for (const ch of document.querySelectorAll('#weatherPresetChips .weather-chip')) {
-    const wp = WEATHER_PRESETS[Number(ch.dataset.wpreset)];
-    const active = wp && (
-      (w.presetNameEn || '').toLowerCase().includes(wp.key) ||
-      (w.presetNameZh || '').includes(wp.labelZh.slice(0, 2))
-    );
-    ch.setAttribute('aria-pressed', active ? 'true' : 'false');
-    ch.disabled = !realm || !w.writable;
+    const id = Number(ch.dataset.wpreset);
+    ch.setAttribute('aria-pressed', String(id === selectedId));
+    ch.disabled = !canSetWeatherPreset(s, id);
   }
 
   const plague = s?.pestilence || {};
@@ -3702,8 +3707,11 @@ function buildCommandList() {
   if (realm) for (const tp of TIME_PRESETS) {
     add(gAct, `${t('时间', 'Time')} → ${getLang() === 'en' ? tp.labelEn : tp.labelZh}`, `${tp.hour}:00`, 'TIME', `time ${tp.id} ${tp.labelZh} 时间 昼夜`, () => api.setWorldTime({ preset: tp.id }).catch(() => {}));
   }
-  if (realm) for (const wp of WEATHER_PRESETS) {
-    add(gAct, `${t('天气', 'Weather')} → ${getLang() === 'en' ? wp.labelEn : wp.labelZh}`, wp.key, 'WEATHER', `weather ${wp.key} ${wp.labelZh} 天气`, () => api.setWorldWeather({ preset: wp.id }).catch(() => {}));
+  for (const wp of WEATHER_PRESETS) {
+    if (!canSetWeatherPreset(state.snapshot, wp.id)) continue;
+    add(gAct, `${t('天气', 'Weather')} → ${t(wp.labelZh, wp.labelEn)}`, wp.key, 'WEATHER', `weather ${wp.key} ${wp.labelZh} ${wp.labelEn} 天气`, () => {
+      if (canSetWeatherPreset(state.snapshot, wp.id)) api.setWorldWeather({ preset: wp.id }).catch(() => {});
+    });
   }
 
   // Toggles
@@ -4253,6 +4261,7 @@ function bindEvents() {
   $('rangeRealmHour')?.addEventListener('input', (e) => { $('valRealmTime').textContent = formatHourHHMM(e.target.value); });
   $('rangeRealmHour')?.addEventListener('change', (e) => { api.setWorldTime({ hour: Number(e.target.value) }).catch(() => {}); });
   $('btnWeatherDynamic')?.addEventListener('click', () => {
+    if (!canSetWeatherPreset(state.snapshot, 0)) return;
     const next = $('btnWeatherDynamic').getAttribute('aria-pressed') !== 'true';
     api.setWorldWeather({ enabled: next }).catch(() => {});
   });

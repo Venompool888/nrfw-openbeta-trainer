@@ -2069,6 +2069,8 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
         AppendJsonBool(out, w.writable);
         out += ",\"dynamicEnabled\":";
         AppendJsonBool(out, w.dynamicEnabled);
+        out += ",\"presetId\":";
+        AppendJsonI64(out, w.presetId);
         out += ",\"cloudCover\":";
         AppendJsonFloatExact(out, w.cloudCover);
         out += ",\"fogginess\":";
@@ -5195,7 +5197,7 @@ struct RemoteServer::Impl {
             }
             if (const JsonValue* pv = root.Find("preset")) {
                 if (pv->type == JsonValue::Type::Number) {
-                    if (!TryGetInt32(root, "preset", presetId) || presetId < 0 || presetId > 5) {
+                    if (!TryGetInt32(root, "preset", presetId) || !IsWeatherPresetId(presetId)) {
                         SendJsonError(s, 400, "Bad Request", "invalid_weather_preset");
                         return;
                     }
@@ -5208,6 +5210,8 @@ struct RemoteServer::Impl {
                     else if (p == "storm" || p == "heavystorm" || p == "heavy_storm") presetId = 3;
                     else if (p == "fog" || p == "densefog" || p == "dense_fog") presetId = 4;
                     else if (p == "plague" || p == "plaguesky" || p == "plague_sky") presetId = 5;
+                    else if (p == "snow") presetId = 6;
+                    else if (p == "heavyrain" || p == "heavy_rain" || p == "heavy rain") presetId = 7;
                     else {
                         SendJsonError(s, 400, "Bad Request", "invalid_weather_preset");
                         return;

@@ -35,6 +35,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 - **Tab 2 — World & Nav**
   - **v0.4.4 map hotfix** aligns the player, Whispers and Finley with the Isola Sacra terrain on Windows, web and Android. Update both apps and reopen any browser tabs. Black Trench retains its separate map.
   - View Finley locations and Whisper points on the Isola Sacra map. Vendor restocking, clock and weather controls require a local solo realm.
+  - The development build adds **Snow** and **Heavy Rain** to World & Nav. Heavy Rain has no thunder. Choose **Storm** for lightning and strong wind. Turn automatic weather back on to let the game control the forecast.
 - **Tab 3 — Items & Bag**
   - Worn shows the active equipment slots. Gear lists unequipped items, including spare copies of a worn item.
   - Select gear to save a preset or forge the selected item. Grant creates the base item with the preset level and rarity. Re-select the target after switching characters or replacing an item.
@@ -144,6 +145,8 @@ The filenames below match this source revision. Check the download page for the 
 **v0.4.4 地图热修复** 修正电脑、网页和安卓端圣地岛地图上玩家、低语和芬利标记的偏移。请同步更新电脑端与安卓伴侣，重新打开网页。黑沟渠继续使用独立地图。
 
 在圣地岛地图上查看芬利和低语点。图鉴会列出候选位置，实际位置以当前王国读取结果为准。商人补货、调整时间和天气仅限本地单人王国。
+
+开发版在「世界与导航」加入了**雪天**和**暴雨**。暴雨不带雷电，想要雷电和强风可选「雷暴」。电脑端点击「固定天气」可恢复动态天气，网页或安卓伴侣点击「自动」即可恢复。
 
 #### 3. 物品与背包页签 (`Items & Bag`)
 

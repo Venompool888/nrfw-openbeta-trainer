@@ -6001,6 +6001,7 @@ private:
 
         const bool finleyPanelChanged =
             (next.inWorld != snapshot_.inWorld) ||
+            (next.realmWriteAllowed != snapshot_.realmWriteAllowed) ||
             (next.finley.state != snapshot_.finley.state) ||
             (next.finley.activeSpotIndex != snapshot_.finley.activeSpotIndex) ||
             (next.finley.dailyResetSecondsRemaining != snapshot_.finley.dailyResetSecondsRemaining) ||
@@ -6008,7 +6009,10 @@ private:
             (next.vendorsCanRestock != snapshot_.vendorsCanRestock) ||
             (next.realmTime.paused != snapshot_.realmTime.paused) ||
             (q10(next.realmTime.normalizedTime * 100.0f) != q10(snapshot_.realmTime.normalizedTime * 100.0f)) ||
+            (next.weather.available != snapshot_.weather.available) ||
+            (next.weather.writable != snapshot_.weather.writable) ||
             (next.weather.dynamicEnabled != snapshot_.weather.dynamicEnabled) ||
+            (next.weather.presetId != snapshot_.weather.presetId) ||
             (next.pestilence.available != snapshot_.pestilence.available) ||
             (next.pestilence.outbreakActive != snapshot_.pestilence.outbreakActive) ||
             (next.pestilence.cleanseAvailable != snapshot_.pestilence.cleanseAvailable) ||
@@ -8780,7 +8784,7 @@ private:
     void HandleFinleyAction(const FinleyWorldView::ActionEvent& ev) {
         const auto revision = snapshot_.worldRevision;
         const bool timeReady = snapshot_.realmWriteAllowed && snapshot_.realmTime.available && snapshot_.realmTime.writable;
-        const bool weatherReady = snapshot_.realmWriteAllowed && snapshot_.weather.available && snapshot_.weather.writable;
+        const bool weatherReady = FinleyWorldView::CanSetWeather(snapshot_);
         bool accepted = false;
         switch (ev.kind) {
             case FinleyWorldView::ActionKind::RestockAll:
@@ -8992,21 +8996,26 @@ private:
             cmds.push_back({ "tod_noon",  L"时间", L"Time", L"切换至正午 (12:00)", L"Time → Noon",  L"12:00", L"12:00", L"time noon day",      L"12:00", worldAction(WorldAction::SetTimeNormalized, 12) });
             cmds.push_back({ "tod_dusk",  L"时间", L"Time", L"切换至黄昏 (18:00)", L"Time → Dusk",  L"18:00", L"18:00", L"time dusk evening",  L"18:00", worldAction(WorldAction::SetTimeNormalized, 18) });
             cmds.push_back({ "tod_night", L"时间", L"Time", L"切换至深夜 (01:00)", L"Time → Night", L"01:00", L"01:00", L"time night dark",    L"01:00", worldAction(WorldAction::SetTimeNormalized, 1) });
-            cmds.push_back({
-                "wx_clear", L"天气", L"Weather", L"天气 → 晴朗", L"Weather → Clear",
-                L"关闭雨雾", L"Clear sky", L"weather clear sun", L"WX",
-                worldAction(WorldAction::SetWeatherPreset, 1)
-            });
-            cmds.push_back({
-                "wx_rain", L"天气", L"Weather", L"天气 → 小雨", L"Weather → Rain",
-                L"开启细雨", L"Light rain", L"weather rain", L"WX",
-                worldAction(WorldAction::SetWeatherPreset, 2)
-            });
-            cmds.push_back({
-                "wx_storm", L"天气", L"Weather", L"天气 → 暴风雨", L"Weather → Storm",
-                L"雷暴天气", L"Heavy storm", L"weather storm thunder", L"WX",
-                worldAction(WorldAction::SetWeatherPreset, 3)
-            });
+        }
+        if (FinleyWorldView::CanSetWeather(snapshot_)) {
+            auto addWeather = [&](int id, const char* key, const wchar_t* keywords) {
+                const auto& label = nrfw::kWeatherPresets[id];
+                cmds.push_back({
+                    key, L"天气", L"Weather",
+                    std::wstring(L"天气 → ") + label.zh, std::wstring(L"Weather → ") + label.en,
+                    id == 0 ? L"恢复动态天气" : L"固定为此天气",
+                    id == 0 ? L"Resume dynamic weather" : L"Lock to this weather",
+                    keywords, L"WX", worldAction(WorldAction::SetWeatherPreset, id)
+                });
+            };
+            addWeather(0, "wx_auto", L"weather auto dynamic 动态");
+            addWeather(1, "wx_clear", L"weather clear sun");
+            addWeather(2, "wx_rain", L"weather light rain 细雨");
+            addWeather(3, "wx_storm", L"weather storm thunder 雷雨 暴风雨");
+            addWeather(4, "wx_fog", L"weather dense fog");
+            addWeather(5, "wx_plague", L"weather plague sky");
+            addWeather(6, "wx_snow", L"weather snow snowfall 下雪 降雪");
+            addWeather(7, "wx_heavy_rain", L"weather heavy rain downpour 大雨");
         }
 
         // 5. All 7 Finley Spots

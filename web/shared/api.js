@@ -11,7 +11,7 @@
  * ============================================================================ */
 
 import { initSprites, setSpriteMap } from './sprites.js';
-import { t } from './i18n.js';
+import { t, WEATHER_PRESETS } from './i18n.js';
 import { ISOLA_MAP_PROJECTION, worldToMapUV, mapUVToWorld } from './isola.js';
 import { CLIENT_VERSION, evaluateVersionCompatibility, normalizeVersion } from './version.js';
 
@@ -42,6 +42,14 @@ const NON_GAME_ACTIONS = new Set([
 export function canEditRealm(snap) {
   return !!(snap?.inWorld && snap.writeAllowed && snap.realmWriteAllowed === true &&
     (!snap.coopAvailable || snap.riskModeActive));
+}
+
+export function canSetWeatherPreset(snap, preset) {
+  if (!Number.isInteger(preset) || !WEATHER_PRESETS[preset]) return false;
+  const weather = snap?.weather;
+  // Hosts predating presetId accept only IDs 0–5, even if they report heavy rain.
+  return canEditRealm(snap) && !!weather?.writable && weather.available !== false &&
+    (preset <= 5 || Number.isInteger(weather.presetId));
 }
 
 export function frameLabel(snap, fallback) {

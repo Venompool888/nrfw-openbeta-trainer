@@ -412,6 +412,41 @@ void CheckHttp(TrainerEngine& engine) {
             DeleteFileW(demoLoadoutsFile.c_str());
             demoServer.SetLoadoutsPath(demoLoadoutsFile);
 
+            // Weather presets round trip through the real API and the demo worker.
+            {
+                const auto setWeather = [&](const char* preset, int status) {
+                    postOn(demoServer, "/api/world/weather",
+                        R"({"worldRevision":)" + demoRev + R"(,"preset":)" + preset + "}", status);
+                };
+                for (const char* invalid : {"-1", "8", "6.5", R"("unknown")"})
+                    setWeather(invalid, 400);
+                const auto checkWeather = [&](const char* preset, int id, const char* label, bool automatic = false) {
+                    setWeather(preset, 200);
+                    for (int tries = 0; tries < 20; ++tries) {
+                        const auto w = demoEngine.GetSnapshot().weather;
+                        if (w.dynamicEnabled == automatic && w.presetId == id) break;
+                        seq = demoEngine.WaitForSnapshotSeq(seq, 100);
+                    }
+                    JsonValue response{};
+                    assert(ParseJson(getOn(demoServer, "/api/snapshot", 200), response));
+                    const auto* weather = response.Find("weather");
+                    int32_t actualId{};
+                    std::string actualLabel;
+                    bool dynamic{};
+                    assert(weather && TryGetInt32(*weather, "presetId", actualId) && actualId == id);
+                    assert(TryGetString(*weather, "presetNameEn", actualLabel) && actualLabel == label);
+                    assert(TryGetBool(*weather, "dynamicEnabled", dynamic) && dynamic == automatic);
+                };
+                checkWeather("6", 6, "Snow");
+                checkWeather("7", 7, "Heavy Rain");
+                checkWeather(R"("Snow")", 6, "Snow");
+                checkWeather(R"("heavy_rain")", 7, "Heavy Rain");
+                checkWeather(R"("storm")", 3, "Storm");
+                checkWeather(R"("HeavyRain")", 7, "Heavy Rain");
+                checkWeather("0", 7, "Heavy Rain", true);
+                std::puts("PASS HTTP weather numeric IDs, names, readback, invalid values and auto");
+            }
+
             // Both catalogs drive desktop web and Android. Pin UVs must agree with
             // the live hero projection, including at the far edge of the mosaic.
             auto checkMapCatalog = [&](const char* path, const char* key, size_t count) {

@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -351,19 +352,34 @@ struct RealmTimeSnapshot {
     std::wstring phaseZh, phaseEn;
 };
 
-// --- Wave 2: Dynamic Weather (_globals_+0xB28 WeatherSystemState) ---
+// Preset IDs are part of the companion API. Keep the original IDs stable.
+struct WeatherPresetLabel {
+    const wchar_t* zh;
+    const wchar_t* en;
+};
+inline constexpr WeatherPresetLabel kWeatherPresets[] = {
+    {L"自动", L"Auto"}, {L"晴朗", L"Clear"}, {L"小雨", L"Light Rain"},
+    {L"雷暴", L"Storm"}, {L"浓雾", L"Dense Fog"}, {L"瘟疫天幕", L"Plague Sky"},
+    {L"雪天", L"Snow"}, {L"暴雨", L"Heavy Rain"},
+};
+inline constexpr bool IsWeatherPresetId(int32_t id) noexcept {
+    return id >= 0 && static_cast<size_t>(id) < std::size(kWeatherPresets);
+}
+
+// Dynamic weather. The eight channels are stored as Q16.16 in the game.
 struct WeatherSnapshot {
     bool available = false;
     bool writable = false;
-    bool dynamicEnabled = true;  // _globals_+0xB7C
-    float cloudCover = 0.0f;     // +0xB50 Q16.16
-    float fogginess = 0.0f;      // +0xB54 Q16.16
-    float plagued = 0.0f;        // +0xB58 Q16.16
-    float precipitation = 0.0f;  // +0xB5C Q16.16
-    float temperature = 0.0f;    // +0xB60 Q16.16
-    float thunderness = 0.0f;    // +0xB64 Q16.16
-    float windDirection = 0.0f;  // +0xB68 Q16.16
-    float windStrength = 0.0f;   // +0xB6C Q16.16
+    bool dynamicEnabled = true;
+    float cloudCover = 0.0f;
+    float fogginess = 0.0f;
+    float plagued = 0.0f;
+    float precipitation = 0.0f;
+    float temperature = 0.0f;
+    float thunderness = 0.0f;
+    float windDirection = 0.0f;
+    float windStrength = 0.0f;
+    int32_t presetId = 0; // Observed conditions, 0 if unmatched. Auto is tracked separately.
     std::wstring presetNameZh, presetNameEn;
 };
 
@@ -892,7 +908,7 @@ public:
     bool RequestSetTimeOfDayHour(uint64_t revision, float hourOfDay);  // 0.0..24.0
     bool RequestSetClockPaused(uint64_t revision, bool paused);
     bool RequestSetWeather(uint64_t revision, const WeatherSnapshot& target);
-    bool RequestSetWeatherPreset(uint64_t revision, int32_t presetId); // 0=Auto, 1=Clear, 2=LightRain, 3=HeavyStorm, 4=DenseFog, 5=PlagueSky
+    bool RequestSetWeatherPreset(uint64_t revision, int32_t presetId); // index in kWeatherPresets
     bool RequestSetWeatherEnabled(uint64_t revision, bool enabled);
     // A preset validates stats and affixes together against one selected item.
     bool RequestForgeGodRoll(uint64_t revision, const ItemRefHandle& ref, int64_t expectedGuid,
