@@ -367,6 +367,9 @@ private:
         const wchar_t* zh[] = {L"", L"布甲", L"皮甲", L"锁甲", L"板甲"};
         const wchar_t* english[] = {L"", L"Cloth", L"Leather", L"Mesh", L"Plate"};
         auto s = Category(p.GemIndex());
+        if (p.weaponClass > 0) {
+            if (auto cls = rules.WeaponClassName(p.weaponClass, en()); !cls.empty()) s = cls;
+        }
         if (p.material) s = std::wstring(T(zh[p.material], english[p.material])) + L"  ·  " + s;
         if (p.twoHanded) s += T(L"  ·  双手", L"  ·  2H");
         return s;
@@ -904,9 +907,9 @@ private:
             CardStat(dc, x, y, half, Sprite::StatArmor, T(L"护甲", L"Armor"), N(p->Armor(g.level)));
             CardStat(dc, x + half, y, half, Sprite::StatPoiseDefense, T(L"韧性防御", L"Poise defense"), nrfw::forge::Decimal(p->poise));
             y += S(44);
-        } else if (p->damage || p->poise) {
-            CardStat(dc, x, y, half, Sprite::StatDamage, T(L"基础伤害", L"Base damage"), nrfw::forge::Decimal(p->damage));
-            CardStat(dc, x + half, y, half, Sprite::StatPoiseDamage, T(L"削韧", L"Poise damage"), nrfw::forge::Decimal(p->poise));
+        } else if (p->damage || p->damageBase || p->poise) {
+            CardStat(dc, x, y, half, Sprite::StatDamage, T(L"攻击伤害", L"Attack damage"), N(rules.WeaponDamage(*p, g.level)));
+            CardStat(dc, x + half, y, half, Sprite::StatPoiseDamage, T(L"韧性伤害", L"Poise damage"), N(int(std::lround(p->poise))));
             y += S(44);
         }
         if (p->sets.size() == 2) {
@@ -921,8 +924,8 @@ private:
             forge_ink::Draw(dc, Box(x, y, w, S(26)), rules.PieceBonuses(*p, en()), Fonts().body, forge_ink::label, nullptr, en());
             y += S(28);
         } else if (p->focus || p->stamina) {
-            forge_ink::Draw(dc, Box(x, y, w, S(25)), T(L"专注获取  ", L"Focus gain  ") + nrfw::forge::Decimal(p->focus)
-                + T(L"     ·     体力消耗  ", L"     ·     Stamina cost  ") + nrfw::forge::Decimal(p->stamina),
+            forge_ink::Draw(dc, Box(x, y, w, S(25)), T(L"专注获取  ", L"Focus gain  ") + N(int(std::lround(p->focus)))
+                + T(L"     ·     体力消耗  ", L"     ·     Stamina cost  ") + N(int(std::lround(p->stamina))),
                 Fonts().body, forge_ink::label, nullptr, en());
             y += S(26);
         }

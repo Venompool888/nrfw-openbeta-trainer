@@ -886,41 +886,39 @@ function keywordProc(internalName, modGuid, loc) {
   return info;
 }
 
+const WEAPON_STAT_TO_ITEM_STAT = { 0: '1', 1: '2', 2: '3', 3: '4', 4: '0', 5: '12' };
+const ARMOR_STAT_TO_ITEM_STAT = { 0: '5', 1: '6', 2: '0', 3: '12' };
+
 // ---- Compute base weapon & armor stats ----
 function computeWeaponBaseStats(fields) {
   const wt = fields?.ItemType?.WeaponType ?? 0;
   const level = Math.max(1, Number(fields?.DropLevel || 1));
   const wMods = weaponCfg.CoreStatModifiers?.[String(wt)] || weaponCfg.CoreStatModifiers?.['0'] || {};
   const iMods = fields?.ItemCoreStatsModifiers || {};
+  const weaponDmgCurve = weaponCfg.CoreStatScaling?.['0']?.PercentageGrowthCurve?.Keys || [];
 
   function calcStat(statIdx) {
     const base = weaponCfg.CoreStatScaling?.[String(statIdx)];
     const wm = wMods?.[String(statIdx)];
-    const im = iMods?.[String(statIdx)];
+    const im = iMods?.[WEAPON_STAT_TO_ITEM_STAT[statIdx]];
     if (!base || im?.IgnoreValue) return 0;
     if (statIdx === 4 && base.Value === 0) {
       return round(Math.max(0, (wm?.ValueMultiplier ?? 0) * fpVal(im?.ValueMultiplier, 1) + fpVal(im?.ValueOffset, 0)), 1);
     }
     const valMul = (wm?.ValueMultiplier ?? 1) * fpVal(im?.ValueMultiplier, 1);
     const valOff = (wm?.ValueOffset ?? 0) + fpVal(im?.ValueOffset, 0);
-    const growthMul = (wm?.GrowthMultiplier ?? 1) * fpVal(im?.GrowthMultiplier, 1);
-    let raw = (base.Value + valOff) * valMul;
-    const curve = base.PercentageGrowthCurve?.Keys;
-    if (Array.isArray(curve) && curve.length > 0 && growthMul !== 0) {
-      raw += base.Value * evalCurve(curve, level) * (growthMul / 10);
-    } else if (base.Growth && growthMul !== 0) {
-      raw += base.Growth * (level - 1) * growthMul * 0.05;
-    }
-    return round(Math.max(0, raw), 1);
+    return Math.max(0, base.Value * valMul + valOff);
   }
 
+  const damageBase = wt === 0 ? 0 : round(calcStat(0), 2);
   return {
-    baseDamage: wt === 0 ? 0 : calcStat(0),
-    poise: calcStat(1),
-    weight: calcStat(4),
+    damageBase,
+    baseDamage: wt === 0 ? 0 : round(Math.max(0, calcStat(0) * (1 + evalCurve(weaponDmgCurve, level))), 1),
+    poise: Math.round(calcStat(1) * 10),
+    weight: round(calcStat(4), 1),
     durability: Math.max(0, Math.round(calcStat(5) || 100)),
-    staminaCost: calcStat(2),
-    focusGain: calcStat(3),
+    staminaCost: round(calcStat(2), 1),
+    focusGain: round(calcStat(3), 1),
   };
 }
 
@@ -936,12 +934,12 @@ function computeArmorBaseStats(fields) {
     const base = armorCfg.CoreStatScaling?.[String(statIdx)];
     const am = aMods?.[String(statIdx)];
     const mm = mMods?.[String(statIdx)];
-    const im = iMods?.[String(statIdx)];
+    const im = iMods?.[ARMOR_STAT_TO_ITEM_STAT[statIdx]];
     if (!base || im?.IgnoreValue) return 0;
     const valMul = (am?.ValueMultiplier ?? 1) * (mm?.ValueMultiplier ?? 1) * fpVal(im?.ValueMultiplier, 1);
     const gMul = (am?.GrowthMultiplier ?? 1) * (mm?.GrowthMultiplier ?? 1) * fpVal(im?.GrowthMultiplier, 1);
     const off = (am?.ValueOffset ?? 0) + (mm?.ValueOffset ?? 0) + fpVal(im?.ValueOffset, 0);
-    const basePart = (base.Value + off) * valMul;
+    const basePart = base.Value * valMul + off;
     const growthPart = base.Growth * itemLevel * gMul;
     return Math.max(0, basePart + growthPart);
   }
@@ -1173,6 +1171,7 @@ for (const [clsName, fallbackCat] of gearClasses) {
         isUnique,
         uniqueRarity,
         weight: stats.weight,
+        damageBase: stats.damageBase,
         baseDamage: stats.baseDamage,
         damageTypes: ds === 'none' ? [] : [ds],
         baseArmor: 0,
@@ -1185,7 +1184,9 @@ for (const [clsName, fallbackCat] of gearClasses) {
         innateRunes: [],
         innateAffixes,
         itemSet,
-        maxRuneSlots: info.capabilities.canHaveRunes ? 4 : 0,
+        maxRuneSlots: info.capabilities.canHaveRunes
+          ? ((Number(f.HandType || 0) === 2 || Number(f.HandType || 0) === 5) ? 8 : 4)
+          : 0,
         capabilities: info.capabilities,
       };
     } else if (clsName === 'RingsDataAsset') {
@@ -1626,6 +1627,8 @@ const output = {
     author: 'MoonKnight (Venompool888 / venompool)',
     exaltBonusPct: [0, 20, 50, 100],
     requiredLevels: Array.from({ length: 40 }, (_, i) => Math.round(evalCurve(requiredLevelCurve, i + 1))),
+    weaponDamageCurve: (weaponCfg.CoreStatScaling?.['0']?.PercentageGrowthCurve?.Keys || [])
+      .map(([x, y]) => [round(x, 3), round(y, 4)]),
     fusionPointCost: Number(rarityCfg.Potential?.FusionPointCost ?? 2),
     minExaltItemLevel: Number(rarityCfg.Potential?.MinimumExaltItemLevel ?? 13),
     maxExaltations: Number(rarityCfg.Potential?.MaxExaltations ?? 3),

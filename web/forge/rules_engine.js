@@ -390,13 +390,6 @@ export function createRulesEngine(rulesData) {
     const bonusPct = Number(exaltBonusPct[eIdx] || 0);
     val *= 1 + bonusPct / 100;
 
-    if (itemGuid && affix.twoHandedDoubleScaling && !affix.isFacet && !affix.isGemOnly) {
-      const item = getItemProfile(itemGuid);
-      if (item && item.handedness === '2H') {
-        val *= 2;
-      }
-    }
-
     if (curve.magnitude) val = Math.abs(val);
     let numStr;
     const sign = val > 0 && !curve.chance && !curve.magnitude &&
@@ -1260,6 +1253,18 @@ export function createRulesEngine(rulesData) {
     return { draft: d, changesZh, changesEn };
   }
 
+  function getWeaponDamageAtLevel(itemOrGuid, level = 1) {
+    const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+    if (!item) return 0;
+    const base = Number(item.damageBase || 0);
+    if (base > 0) {
+      const curve = rulesData.meta?.weaponDamageCurve || [];
+      const growth = curve.length > 0 ? evalCurveKeys(curve, clamp(Number(level) || 1, 1, 40)) : 0;
+      return Math.round(base * (1 + growth));
+    }
+    return Math.round(Number(item.baseDamage || 0));
+  }
+
   return {
     getItemProfile,
     getAllowedRarities,
@@ -1272,6 +1277,7 @@ export function createRulesEngine(rulesData) {
     validateDraft,
     autoNormalizeDraft,
     formatAffixText,
+    getWeaponDamageAtLevel,
     getItemSets: (itemGuid) => {
       const item = getItemProfile(itemGuid);
       if (!item || !Array.isArray(item.itemSet)) return [];

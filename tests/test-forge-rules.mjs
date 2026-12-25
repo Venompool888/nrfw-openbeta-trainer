@@ -548,8 +548,8 @@ test('All 63 gems resolve valid enchantments across all 8 GemEnchantSlots', () =
   }
 });
 
-// 9. Value curve interpolation (Level 1..10, ExaltStacks 0..3, twoHandedDoubleScaling)
-test('formatAffixText interpolates real curves, Exalt bonus, and 2H double scaling', () => {
+// 9. Value curve interpolation (Level 1..10, ExaltStacks 0..3; 2H double scaling removed in Open Beta)
+test('formatAffixText interpolates real curves and Exalt bonus without legacy 2H doubling', () => {
   const maxStam = affixes.find((a) => a.internalName === 'maxStaminaIncreased');
   assert.ok(maxStam);
   const t10_e0_1H = engine.formatAffixText(maxStam, 10, 0, 'zh', sword1H.guid);
@@ -559,12 +559,37 @@ test('formatAffixText interpolates real curves, Exalt bonus, and 2H double scali
   assert.ok(t0_e0_1H.includes('5'), `Level 0 expected 5, got: ${t0_e0_1H}`);
   assert.ok(t10_e0_1H.includes('15'), `Level 10 expected 15, got: ${t10_e0_1H}`);
   assert.ok(t10_e3_1H.includes('30'), `Level 10 Exalt 3 expected 30, got: ${t10_e3_1H}`);
-  assert.ok(t10_e0_2H.includes('30'), `Level 10 2H double scaling expected 30, got: ${t10_e0_2H}`);
+  assert.ok(t10_e0_2H.includes('15'), `Level 10 2H expected 15 (no double scaling), got: ${t10_e0_2H}`);
   assert.ok(!t10_e0_1H.includes('X') && !t10_e0_1H.includes('{0}'), 'No raw placeholders left');
 
   // Exalt 1 (+20%) & Exalt 2 (+50%)
   assert.ok(engine.formatAffixText(maxStam, 10, 1, 'zh', sword1H.guid).includes('18'));
   assert.ok(engine.formatAffixText(maxStam, 10, 2, 'zh', sword1H.guid).includes('22.5'));
+});
+
+test('Spliced Hammer matches in-game level scaling, poise scale, rounding, affixes and 8 rune slots', () => {
+  const hammerGuid = '4220696937069008185';
+  const hammer = rulesData.items[hammerGuid];
+  assert.ok(hammer);
+  assert.equal(hammer.maxRuneSlots, 8);
+  assert.equal(sword1H.maxRuneSlots, 4);
+  assert.equal(bow.maxRuneSlots, 8);
+  assert.equal(shield.maxRuneSlots, 4);
+  const doubleDagger = findItem((x) => x.subType === 'doubleDagger' && !x.isUnique);
+  const gauntlet = findItem((x) => x.subType === 'gauntlet' && !x.isUnique);
+  assert.equal(doubleDagger.maxRuneSlots, 8);
+  assert.equal(gauntlet.maxRuneSlots, 8);
+
+  assert.equal(hammer.damageBase, 30);
+  assert.equal(engine.getWeaponDamageAtLevel(hammerGuid, 11), 90);
+  assert.equal(engine.getWeaponDamageAtLevel(hammerGuid, 1), 30);
+  assert.equal(engine.getWeaponDamageAtLevel(hammerGuid, 40), 420);
+  assert.equal(hammer.poise, 30);
+  assert.equal(Math.round(hammer.staminaCost), 23);
+  assert.equal(hammer.focusGain, 10);
+
+  assert.equal(engine.formatAffixText('4425643603318192696', 2, 0, 'zh', hammerGuid), '背刺时获得14体力');
+  assert.equal(engine.formatAffixText('106301669951071304', 4, 0, 'zh', hammerGuid), '最大体力增加9');
 });
 
 // 10. autoNormalizeDraft transitions

@@ -76,7 +76,7 @@ struct Profile : Named {
     bool twoHanded = false, unique = false, sockets = false, links = false, potential = false;
     std::string cat;
     std::wstring subtype;
-    double start = 0, growth = 0, weight = 0, poise = 0, damage = 0, focus = 0, stamina = 0;
+    double start = 0, growth = 0, weight = 0, poise = 0, damageBase = 0, damage = 0, focus = 0, stamina = 0;
     std::vector<int64_t> sets, innate;
     int Armor(int level) const { return int(std::lround(start + growth * level)); }
     int GemIndex() const {
@@ -104,6 +104,7 @@ struct Profile : Named {
         if (k == "weight") return Number(c, weight);
         if (k == "armorStart") return Number(c, start);
         if (k == "armorGrowth") return Number(c, growth);
+        if (k == "damageBase") return Number(c, damageBase);
         if (k == "baseDamage") return Number(c, damage);
         if (k == "poise") return Number(c, poise);
         if (k == "staminaCost") return Number(c, stamina);
@@ -304,6 +305,8 @@ struct Catalog {
     std::vector<Effect> fusions;
     std::array<int, kMaxItemLevel + 1> required{};
     std::array<int, kMaxAffixExalt + 1> exalt{};
+    std::vector<std::pair<double, double>> weaponDamageCurve;
+    std::map<int, Named> weaponClasses;
     const Profile* Item(int64_t guid) const { return Lookup(items, guid); }
     bool Load() {
         if (!items.empty()) return true;
@@ -326,6 +329,21 @@ struct Catalog {
                 if (name == "exaltBonusPct") return Array(c, [&](size_t i) {
                     return i < exalt.size() && c.ParseBounded(exalt[i], 0, 1000);
                 });
+                if (name == "weaponDamageCurve") return Array(c, [&](size_t) {
+                    auto& [x, y] = weaponDamageCurve.emplace_back();
+                    return c.Consume('[') && Number(c, x) && c.Consume(',') && Number(c, y) && c.Consume(']');
+                });
+                if (name == "weaponClassLabels") return Object(c, [&](const std::string& k) {
+                    int id = 0;
+                    const auto [ptr, ec] = std::from_chars(k.data(), k.data() + k.size(), id);
+                    if (ec != std::errc{} || ptr != k.data() + k.size()) return c.SkipValue();
+                    auto& row = weaponClasses[id];
+                    return Object(c, [&](const std::string& field) {
+                        if (field == "zh") return Text(c, row.zh);
+                        if (field == "en") return Text(c, row.en);
+                        return c.SkipValue();
+                    });
+                });
                 return c.SkipValue();
             });
             if (key == "fusionRecipes") return Array(c, [&](size_t) {
@@ -341,6 +359,24 @@ struct Catalog {
         return true;
     }
 
+    double WeaponDamageGrowth(int level) const {
+        if (weaponDamageCurve.empty()) return 0;
+        if (level <= weaponDamageCurve.front().first) return weaponDamageCurve.front().second;
+        for (size_t i = 1; i < weaponDamageCurve.size(); ++i) {
+            const auto [x, y] = weaponDamageCurve[i];
+            const auto [a, b] = weaponDamageCurve[i - 1];
+            if (level <= x && x > a) return b + (y - b) * (level - a) / (x - a);
+        }
+        return weaponDamageCurve.back().second;
+    }
+    int WeaponDamage(const Profile& p, int level) const {
+        if (p.damageBase > 0) return int(std::lround(p.damageBase * (1.0 + WeaponDamageGrowth(level))));
+        return int(std::lround(p.damage));
+    }
+    std::wstring WeaponClassName(int cls, bool en) const {
+        const auto it = weaponClasses.find(cls);
+        return it == weaponClasses.end() ? std::wstring{} : it->second.Name(en);
+    }
     std::wstring PieceBonuses(const Profile& p, bool en) const {
         std::wstring result;
         for (auto id : p.sets) if (auto s = Lookup(sets, id)) {
@@ -349,10 +385,8 @@ struct Catalog {
         }
         return result;
     }
-    double Scale(const Profile& p, const Effect& effect, int stacks) const {
-        double scale = 1 + exalt[std::clamp(stacks, 0, kMaxAffixExalt)] / 100.0;
-        if (p.twoHanded && effect.doubleScaling && effect.type != 3 && effect.type != 5) scale *= 2;
-        return scale;
+    double Scale(const Profile&, const Effect&, int stacks) const {
+        return 1 + exalt[std::clamp(stacks, 0, kMaxAffixExalt)] / 100.0;
     }
     std::wstring Format(const Profile& p, EditAffixSpec a, bool en) const {
         auto effect = Lookup(affixes, a.guid);

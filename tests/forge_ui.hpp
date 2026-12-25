@@ -241,6 +241,53 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     press(UI::Pick, 0);
     CHECK(d.Request(*staff).runes.size() == 1 && d.Request(*staff).runes[0].slot == 1);
     for (const auto& opt : panel.options) CHECK(opt.id != d.gear.runes[1].runeGuid);
+
+    // Spliced Hammer (2H Great Hammer) regression: level-scaled dmg, 10x poise, rounded stamina, no 2H affix doubling, 8 rune slots.
+    constexpr int64_t hammerGuid = 4220696937069008185LL;
+    auto hammer = rules.Item(hammerGuid);
+    CHECK(hammer);
+    CHECK(rules.WeaponDamage(*hammer, 11) == 90);
+    CHECK(std::lround(hammer->poise) == 30);
+    CHECK(std::lround(hammer->stamina) == 23);
+    CHECK(std::lround(hammer->focus) == 10);
+    CHECK(hammer->runeSlots == 8);
+    CHECK(rules.WeaponClassName(hammer->weaponClass, false) == L"巨锤");
+    CHECK(rules.Format(*hammer, {4425643603318192696LL, 0, 2}, false) == L"背刺时获得14体力");
+    CHECK(rules.Format(*hammer, {106301669951071304LL, 0, 4}, false) == L"最大体力增加9");
+    item.itemGuid = hammerGuid;
+    item.level = 11;
+    item.rarity = 1;
+    item.extraGemSlots = 0;
+    item.potentialGemSlots = 1;
+    item.affixCount = 2;
+    item.affixes[0] = {4425643603318192696LL, 10, 0, 2};
+    item.affixes[1] = {106301669951071304LL, 11, 0, 4};
+    for (uint8_t r = 0; r < kMaxItemRunes; ++r) item.runes[r] = {r, 0, 0, 2};
+    item.runes[0].runeGuid = 1216265613624828253LL; // sample rune slots 0..5 filled
+    item.runes[5].runeGuid = 841940324454559628LL;
+    refresh();
+    panel.Open(item.itemRef);
+    CHECK(d.gear.level == 11 && d.gear.affixes.size() == 2);
+    press(UI::ConfigTab, UI::Runes);
+    for (int dpi : {72, 96, 144, 192}) {
+        w.dpi_ = dpi;
+        w.venompoolFonts_.CreateForDpi(dpi);
+        CHECK(MoveWindow(w.hwnd_, 0, 0, w.S(kMinClientW), w.S(kMinClientH), FALSE));
+        w.LayoutControls();
+        render();
+        for (int s = 0; s < 8; ++s) {
+            auto it = std::find_if(panel.targets.begin(), panel.targets.end(),
+                [&](const auto& t) { return t.action == UI::SelectSlot && t.arg == s; });
+            CHECK(it != panel.targets.end());
+        }
+    }
+    press(UI::SelectSlot, 5);
+    CHECK(panel.slot == 5 && d.gear.runes[5].runeGuid == 841940324454559628LL);
+    press(UI::SelectSlot, 6);
+    CHECK(panel.slot == 6 && d.gear.runes[6].runeGuid == 0);
+    press(UI::SelectSlot, 7);
+    CHECK(panel.slot == 7 && d.gear.runes[7].runeGuid == 0);
+
     CHECK(!w.remoteServer_.IsRunning());
     w.SwitchTab(ActiveTab::Core);
     CHECK(!w.remoteServer_.IsRunning());

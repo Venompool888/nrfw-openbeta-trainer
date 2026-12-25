@@ -501,11 +501,17 @@ function liveDraftItem(d) {
     String(item.itemGuid) === String(d.itemGuid));
 }
 
+function maxRuneSlotsFor(prof) {
+  return Math.max(0, Math.min(8, Number(prof?.maxRuneSlots ?? (prof?.canHaveRunes ? 4 : 0))));
+}
+
 function normalizeDraftFromBagItem(item) {
   const guid = String(item.itemGuid || item.guid || '0');
   const prof = getProfile(guid);
   const rarity = clamp(item.rarity ?? 0, 0, 3);
-  const runes = Array.from({ length: 4 }, (_, i) => {
+  const hasHighRuneSlot = Array.isArray(item.runes) && item.runes.some((r) => Number(r?.slot) >= 4);
+  const runeSlotCount = hasHighRuneSlot ? 8 : (maxRuneSlotsFor(prof) || 4);
+  const runes = Array.from({ length: runeSlotCount }, (_, i) => {
     const found = Array.isArray(item.runes) ? item.runes.find((r) => Number(r.slot) === i) : null;
     if (found) {
       return {
@@ -588,7 +594,7 @@ function createDraftFromCatalogItem(item) {
     facet: null,
     affixes: [],
     gems: [],
-    runes: Array.from({ length: 4 }, (_, i) => ({
+    runes: Array.from({ length: maxRuneSlotsFor(prof) || 4 }, (_, i) => ({
       slot: i,
       runeGuid: '0',
       unlocked: true,
@@ -1319,7 +1325,9 @@ function renderTooltipStats(prof, draft) {
   const ds = damageSchoolInfo(prof?.damageSchool ?? 9);
 
   if (bs) {
-    const dmg = bs.damage ?? bs.attack;
+    const dmg = (prof?.damageBase > 0 && state.engine && typeof state.engine.getWeaponDamageAtLevel === 'function')
+      ? state.engine.getWeaponDamageAtLevel(prof, draft.level)
+      : (bs.damage ?? bs.attack);
     if (dmg != null && Number(dmg) > 0) {
       prim.appendChild(el('div', { className: 'tt-pstat' }, [
         el('img', { src: sUrl('StatDamage'), alt: '' }),
@@ -1343,7 +1351,7 @@ function renderTooltipStats(prof, draft) {
         el('strong', { textContent: String(val) }),
       ]));
     };
-    addSec('StatPoiseDamage', bs.poiseDamage ? Math.round(bs.poiseDamage) : null, t('削韧', 'Poise Dmg'));
+    addSec('StatPoiseDamage', bs.poiseDamage ? Math.round(bs.poiseDamage) : null, t('韧性伤害', 'Poise Dmg'));
     addSec('StatPoiseDefense', bs.poiseDefense ? Math.round(bs.poiseDefense) : null, t('韧性防御', 'Poise'));
     addSec('StatWeight', bs.weight != null ? Number(bs.weight).toFixed(1) : null, t('重量', 'Wt'));
     addSec('StatFocusGain', bs.focusGain ? `+${Math.round(bs.focusGain)}` : null, t('专注获取', 'Focus'));
@@ -1416,7 +1424,9 @@ function renderTooltipRunes(prof, draft) {
   strip.hidden = false;
 
   const runes = Array.isArray(draft.runes) ? draft.runes : [];
-  for (let i = 0; i < 4; i++) {
+  const slotCount = Math.max(maxRuneSlotsFor(prof) || 4, runes.length > 4 ? 8 : 4);
+  if (state.runeSlotTarget >= slotCount) state.runeSlotTarget = 0;
+  for (let i = 0; i < slotCount; i++) {
     const slotObj = runes[i] || { slot: i, runeGuid: '0', unlocked: true, isStatic: false };
     const rGuid = String(slotObj.runeGuid || '0');
     const hasRune = rGuid !== '0';
@@ -2142,9 +2152,13 @@ function renderRunePicker() {
   const cnt = $('runePickerCount');
   if (!box) return;
 
+  const prof = state.draft ? getProfile(state.draft.itemGuid) : null;
+  const slotCount = maxRuneSlotsFor(prof) || 4;
+  if (state.runeSlotTarget >= slotCount) state.runeSlotTarget = 0;
+
   if (selBar) {
     clearEl(selBar);
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < slotCount; i++) {
       selBar.appendChild(el('button', {
         type: 'button',
         className: 'slot-sel-btn',
@@ -2236,7 +2250,7 @@ function renderRunePicker() {
           return;
         }
         if (!Array.isArray(state.draft.runes)) {
-          state.draft.runes = Array.from({ length: 4 }, (_, i) => ({ slot: i, runeGuid: '0', unlocked: true }));
+          state.draft.runes = Array.from({ length: slotCount }, (_, i) => ({ slot: i, runeGuid: '0', unlocked: true }));
         }
         state.draft.runes[state.runeSlotTarget] = {
           slot: state.runeSlotTarget,
