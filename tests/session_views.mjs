@@ -379,6 +379,61 @@ for (const control of [qolButton(), noon, ...weatherButtons(), id('btn-finley-re
 await flush();
 document.querySelector(mobile ? '[data-tab="inventory"]' : '[data-tab="items"]').click();
 
+// The host distinguishes gathering tools from farm tools in the same category.
+const pickaxe = { ...stack, itemGuid: '4493727730268945488', count: 1, hasStats: true, hasEnchantment: false };
+const hoe = { ...pickaxe, itemGuid: '749825899546659772', hasEnchantment: true };
+for (const tool of [pickaxe, hoe]) {
+  api.itemsByGuid.set(tool.itemGuid, { guid: tool.itemGuid, cat: 12, icon: -1, nameEn: tool === hoe ? 'Hoe' : 'Pickaxe',
+    cap: { stats: true, enchantable: tool === pickaxe, maxRarity: tool === pickaxe ? 2 : -1, sockets: false, potential: false } });
+}
+const damage = { guid: '4071462994323852596', nameEn: 'Double tool damage', enchType: 0 };
+api.affixes = [damage];
+api.affixesByGuid.set(damage.guid, damage);
+api._handleSnapshot({ ...world, bagRevision: 74, bagItems: [pickaxe] });
+bagTab(1).click();
+pick();
+if (mobile) {
+  assert.equal(document.getElementById('sec-insp-affixes').hidden, false);
+  assert.ok(document.getElementById('sec-insp-potential').hidden);
+  assert.ok(document.getElementById('insp-facet-box').hidden);
+  document.getElementById('btn-affix-add').click();
+  document.querySelector('#affix-results button').click();
+} else {
+  assert.ok(document.getElementById('selectPotSockets').disabled);
+  assert.ok(document.getElementById('selectForgeSlots').disabled);
+  assert.ok(document.getElementById('selectForgeLinks').disabled);
+  assert.ok(document.getElementById('selectForgeRar').options[3].disabled);
+  assert.ok(document.getElementById('btnAffixSetFacet').disabled);
+  document.getElementById('btnModeAffix').click();
+  document.getElementById('inputAffixSearch').dispatchEvent(new w.Event('input'));
+  document.querySelector('#affixCatalogList button').click();
+  document.getElementById('btnAffixAdd').click();
+}
+clickPost(id('btn-insp-save-affixes', 'btnAffixApply'), '/api/inventory/edit-affixes', {
+  refIndex: 5, refVersion: 1, expectedGuid: pickaxe.itemGuid, autoUpgradeRarity: true,
+  affixes: [{ guid: damage.guid, level: 10, exaltStacks: 0 }],
+});
+await flush();
+if (mobile) document.getElementById('btn-close-sheet-item').click();
+else {
+  document.getElementById('btnModeForge').click();
+  clickPost(document.getElementById('btnForgeGodRoll'), '/api/inventory/forge', {
+    refIndex: 5, refVersion: 1, expectedGuid: pickaxe.itemGuid, level: 40, rarity: 2,
+    potentialGemSlots: 0, fusionLinks: 0, affixes: [{ guid: damage.guid, level: 10, exaltStacks: 3 }],
+  });
+  await flush();
+}
+api._handleSnapshot({ ...world, bagRevision: 75, bagItems: [hoe] });
+pick();
+if (mobile) {
+  assert.ok(document.getElementById('sec-insp-affixes').hidden);
+  assert.ok(document.getElementById('btn-insp-open-forge').hidden);
+  document.getElementById('btn-close-sheet-item').click();
+} else {
+  assert.ok(document.getElementById('btnAffixApply').disabled);
+  assert.ok(document.getElementById('btnForgeGodRoll').disabled);
+}
+
 // Regular inventory controls use the same single extra socket for Unique 2+1.
 const blade = { ...stack, itemGuid: '3220022798894100568', rarity: 3, count: 1,
   hasStats: true, extraGemSlots: 0, fusionLinks: 0 };

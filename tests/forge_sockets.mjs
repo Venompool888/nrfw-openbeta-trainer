@@ -12,6 +12,9 @@ const { JSDOM } = createRequire(new URL('../obj/dom/package.json', import.meta.u
 const read = file => readFileSync(new URL('../web/forge/' + file, import.meta.url), 'utf8');
 const rules = JSON.parse(read('forge_rules.json'));
 const fallingSky = rules.items['3044636054273618990'];
+const pickaxeGuid = '4493727730268945488';
+const rodGuid = '3281884552852974859';
+const hoeGuid = '749825899546659772';
 const dom = new JSDOM(read('index.html'), { url: 'http://localhost/forge/' });
 const w = dom.window;
 const errors = [];
@@ -38,7 +41,8 @@ localStorage.setItem('nrfw_forge_presets_v1', JSON.stringify([{
 const sent = [];
 TrainerApiClient.prototype.getInfo = async () => ({});
 TrainerApiClient.prototype.loadCatalogs = async function () {
-  this.items = [{ ...fallingSky, cat: 0 }];
+  this.items = [{ ...fallingSky, cat: 0 }, { guid: hoeGuid, cat: 12 },
+    ...Object.values(rules.items).filter(i => i.cat === 'tool').map(i => ({ ...i, cat: 12 }))];
 };
 const ready = new Promise(resolve => {
   TrainerApiClient.prototype.connectSSE = function () { resolve(this); };
@@ -216,6 +220,115 @@ assert.deepEqual(rolled(), ['15%', '20%', '8', '13%']);
 assert.match($('ttSetDesc').textContent, /10%.*4%/);
 api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 5, bagItems: [{ ...cloak, durability: 0 }] });
 assert.match($('ttDurabilityText').textContent, /\b0\/100/);
+
+// Four regular affixes leave only the two Plagued slots. The picker must
+// preview promotion without editing the draft until a compatible row is used.
+if (!$('chkStrictMode').checked) $('chkStrictMode').click();
+const regular = ['106301669951071304', '876805194641067341', '451295366120013860', '1497191308546585326'];
+const trait = '296866293315070988';
+const curse = '87294062165085640';
+const affixRow = guid => {
+  const name = rules.affixes[guid].internalName;
+  $('inputAffixSearch').value = name;
+  $('inputAffixSearch').dispatchEvent(new w.Event('input'));
+  const row = $('affixPickerList').querySelector(`button[data-affix-guid="${guid}"]`);
+  assert.ok(row, name);
+  return row;
+};
+const four = { ...cloak, affixes: regular.map(guid => ({ guid, level: 7 })) };
+const emptySocket = { ...four, refIndex: 7, affixes: four.affixes.slice(0, 3), potentialGemSlots: 1 };
+const gem = rules.gems['2248649211323206320'];
+const filledSocket = { ...emptySocket, refIndex: 8, gems: [{ gemGuid: gem.guid, enchGuid: gem.slotEnchMap['3'] }] };
+const linked = { ...gear(12, sword, 0, 0, 4, 0), fusionLinks: 2 };
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 6, bagItems: [four, emptySocket, filledSocket, linked] });
+w.__nrfwSelectItem(6, 1);
+$('ttAffixList').querySelector('.tt-affix-body').click();
+affixRow(trait).click();
+const unchanged = await apply(6);
+assert.equal(unchanged.rarity, 1, 'Replacing an affix must not trigger promotion');
+assert.deepEqual(unchanged.affixes.map(a => a.guid), regular);
+$('btnQuickAddAffix').click();
+assert.match($('affixTargetBanner').textContent, /瘟疫|Plagued/);
+const fifth = affixRow(trait);
+assert.ok(!fifth.classList.contains('is-incompat'), 'offer promotion from four Magic affixes');
+assert.match(fifth.textContent, /染疫|瘟疫|Plagued/);
+assert.equal($('rarityCards').querySelector('.r-1').getAttribute('aria-pressed'), 'true');
+fifth.click();
+assert.equal($('ttBudgetPlagued').textContent, '1 / 2');
+affixRow(curse).click();
+const six = await apply(6);
+assert.equal(six.rarity, 2);
+assert.deepEqual(six.affixes.map(a => a.guid), [...regular, trait, curse]);
+assert.equal(six.potentialGemSlots, 0);
+assert.match($('affixTargetBanner').textContent, /替换|replace/);
+affixRow('58366624331873129').click();
+assert.equal($('ttAffixList').children.length, 6);
+
+w.__nrfwSelectItem(7, 1);
+const fourth = affixRow(regular[3]);
+assert.match(fourth.textContent, /空孔|空宝石孔|empty socket/i);
+fourth.click();
+const reclaimed = await apply(7);
+assert.equal(reclaimed.rarity, 1);
+assert.equal(reclaimed.potentialGemSlots, 0);
+assert.equal(reclaimed.gems, undefined, 'Reclaiming an empty socket must not request clearing live gems');
+assert.deepEqual(reclaimed.affixes.map(a => a.guid), regular);
+w.__nrfwSelectItem(8, 1);
+affixRow(regular[3]).click();
+const protectedGem = await apply(8);
+assert.equal(protectedGem.potentialGemSlots, 1);
+assert.equal(protectedGem.gems[0].gemGuid, gem.guid);
+assert.equal(protectedGem.affixes.length, 3);
+affixRow(trait).click();
+const promotedWithGem = await apply(8);
+assert.equal(promotedWithGem.rarity, 2);
+assert.equal(promotedWithGem.potentialGemSlots, 1);
+assert.deepEqual(promotedWithGem.gems, protectedGem.gems);
+
+w.__nrfwSelectItem(12, 1);
+const swordAffix = Object.values(rules.affixes).find(a => a.enchType === 0 && (a.allowedItemMask & sword.enchantableBit));
+const linkedOption = affixRow(swordAffix.guid);
+assert.match(linkedOption.textContent, /融合链接|Fusion links/);
+linkedOption.click();
+const keptLinks = await apply(12);
+assert.equal(keptLinks.rarity, 0);
+assert.equal(keptLinks.fusionLinks, 2);
+assert.equal(keptLinks.affixes.length, 0);
+
+// Only tools with a real enchantment pool may enter Forge. Old picks lack
+// an enchantment component and have to start from Common.
+const tool = (id, guid) => ({ ...gear(id, { guid }, 12, 0, 0, 0), hasEnchantment: false });
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 7,
+  bagItems: [tool(9, pickaxeGuid), { ...tool(10, rodGuid), cat: 'tool' }, tool(11, hoeGuid)] });
+assert.equal($('bagGearCount').textContent, '2');
+w.__nrfwSelectItem(9, 1);
+assert.ok($('ttGemSection').hidden && $('ttRuneSection').hidden && $('cfgPotentialGroup').hidden);
+assert.ok($('facetList').closest('[hidden]'));
+for (const tab of ['gems', 'runes']) assert.ok(document.querySelector('[data-cfg-tab="' + tab + '"]').hidden);
+const damage = '2754115586588700025';
+const normalToolAffix = affixRow(damage);
+assert.match(normalToolAffix.textContent, /魔法|Magic/);
+normalToolAffix.click();
+const pick = await apply(9);
+assert.equal(pick.rarity, 1);
+assert.deepEqual(pick.affixes, [{ guid: damage, level: 10, exaltStacks: 0 }]);
+for (const key of ['gems', 'runes', 'potentialGemSlots', 'extraGemSlots', 'storedPotential', 'fusionLinks', 'facet', 'hasFacet'])
+  assert.equal(pick[key], undefined, key);
+affixRow('4278976926337886529').click();
+assert.equal((await apply(9)).rarity, 2);
+w.__nrfwSelectItem(10, 1);
+assert.ok($('rarityCards').querySelector('.r-2').disabled);
+affixRow('1508787641482892059').click();
+assert.equal($('ttAffixList').children.length, 0, 'A rod cannot be promoted to Plagued');
+affixRow('2718944201058858275').click();
+assert.equal((await apply(10)).rarity, 1);
+$('btnModeNew').click();
+[...$('catalogCatPills').children].find(b => /工具|Tool/.test(b.textContent)).click();
+assert.equal($('catalogGearCount').textContent, '12');
+$('catalogGearGrid').querySelector('button').click();
+const newTool = await apply();
+assert.equal(rules.items[newTool.targetGuid].cat, 'tool');
+assert.equal(newTool.gems, undefined);
 w.close();
 assert.deepEqual(errors, []);
-console.log('Forge socket controls, preview and submitted inventory requests passed.');
+console.log('Forge sockets, tool enchantments, six-affix previews and submitted inventory requests passed.');

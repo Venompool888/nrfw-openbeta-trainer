@@ -112,7 +112,8 @@ test('Snout Master’s Cloak shows rolled percentages and the actual triggered b
 test('Catalog counts & localization completeness', () => {
   assert.equal(rulesData.meta.build, '27657695');
   assert.equal(rulesData.meta.gameBuild, 37081);
-  assert.equal(items.length, 761);
+  assert.equal(items.length, 773);
+  assert.equal(rulesData.meta.counts.items, items.length);
   assert.equal(affixes.length, 1071);
   assert.equal(runes.length, 535);
   assert.equal(gems.length, 63);
@@ -148,6 +149,40 @@ test('37081 catalogs agree on gear, runes, gems, affixes and the complete scribe
   for (const id of ['47957391997403523', '972451109800853099', '2074422313499432332',
                     '3937520191132810478', '4017108762704977288', '4155523027755074818']) {
     assert.ok(recipes.includes(id), id);
+  }
+});
+
+test('Gathering tools use their own affix pools and have no sockets, facets or runes', () => {
+  const tools = items.filter(i => i.cat === 'tool');
+  assert.equal(tools.length, 12);
+  for (const [subType, bit] of [
+    ['pickaxe', 0x08000], ['shovel', 0x10000], ['woodcuttingAxe', 0x40000], ['fishingRod', 0x02000],
+  ]) {
+    const group = tools.filter(i => i.subType === subType);
+    assert.deepEqual(group.map(i => i.dropLevel).sort((a, b) => a - b), [1, 8, 21]);
+    const pools = new Set(affixes.filter(a => !a.retired && a.dropFreq > 0 && (a.allowedItemMask & bit)).map(a => a.enchType));
+    const maxRarity = subType === 'fishingRod' ? 1 : 2;
+    assert.ok(pools.has(0));
+    assert.equal(pools.has(1) && pools.has(2), maxRarity === 2);
+    for (const tool of group) {
+      const cap = tool.capabilities;
+      assert.equal(tool.enchantableBit, bit);
+      assert.ok(cap.isEnchantable && cap.hasStatsAndDurability);
+      assert.ok(!cap.usesPotential && !cap.canHaveSockets && !cap.canHaveRunes && !cap.canAddFusionLinks);
+      assert.equal(cap.maxSafeForcedRarity, maxRarity);
+      assert.equal(tool.maxRuneSlots, 0);
+      assert.ok(!engine.getEligibleFacets(tool.guid).some(x => x.compatible));
+      assert.ok(!engine.getEligibleGems(tool.guid).some(x => x.compatible));
+      assert.ok(!engine.getEligibleRunes(tool.guid).some(x => x.compatible));
+    }
+  }
+  for (const guid of ['3809816377762620217', '4493727730268945488', '71153730994955898']) {
+    assert.equal(rulesData.items[guid].subType, 'pickaxe');
+    const draft = { itemGuid: guid, rarity: 1, level: 10 };
+    const choices = engine.getEligibleAffixes(guid, draft).filter(x => x.compatible).map(x => x.affix.guid);
+    assert.ok(choices.includes('4071462994323852596'), 'pickaxe allows double tool damage');
+    assert.ok(!choices.includes('229540490301892281'), 'reel speed is only for fishing rods');
+    assert.ok(engine.validateDraft({ ...draft, affixes: [{ guid: '4071462994323852596' }] }).valid);
   }
 });
 

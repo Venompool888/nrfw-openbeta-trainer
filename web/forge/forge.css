@@ -1921,7 +1921,8 @@ body.is-embedded .forge-panel {
 /* ==================== RIGHT PANEL: SMART CONFIGURATOR ==================== */
 .config-tabs {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   border-bottom: 1px solid var(--fg-line);
   background: var(--fg-surface-deep);
   flex-shrink: 0;

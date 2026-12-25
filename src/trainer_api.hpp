@@ -101,6 +101,7 @@ inline constexpr bool IsWeaponOrShieldCategory(ItemCat cat) noexcept {
     return cat == ItemCat::Weapon || cat == ItemCat::Shield;
 }
 
+// Tools require a per-item affix pool. Use QueryItemCapabilities for an individual item.
 inline constexpr bool IsEnchantableCategory(ItemCat cat) noexcept {
     return IsWeaponOrShieldCategory(cat) || IsArmorCategory(cat) || cat == ItemCat::Ring;
 }
@@ -117,7 +118,7 @@ struct ItemCapabilities {
     bool hasStatsAndDurability = false; // true for gear + Tools (IsEquipmentPiece @ 0x180A0E27C)
     bool usesPotential = false;         // false for Unique, Ring, lights, orbs, hooks, plagueWhip
     bool canAddFusionLinks = false;     // true for non-Unique Potential non-offhand (excludes Shields, Quivers, Tomes, Pipes)
-    bool canHaveSockets = false;        // false for Ring & non-enchantable
+    bool canHaveSockets = false;        // false for rings, tools & non-enchantable items
     int8_t maxSafeForcedRarity = -1;    // -1=don't force, 0=White only (Pipes), 1=Magic max (Rings/Quivers), 2=Plagued max
 };
 ItemCapabilities QueryItemCapabilities(int64_t itemGuid, ItemCat fallbackCat) noexcept;

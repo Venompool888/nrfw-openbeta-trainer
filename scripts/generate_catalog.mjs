@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { loadSnapshot, steamBuild } from './quantum_snapshot.mjs';
+import { gatheringTools, loadSnapshot, steamBuild } from './quantum_snapshot.mjs';
 import { resolveOpenBetaRoot } from './resolve_paths.mjs';
 import {
   resolveNrfwZhDir,
@@ -1198,6 +1198,7 @@ struct CatalogItem {
     const wchar_t* subTag;
     uint16_t maxStack;
     bool isUnique;
+    int8_t toolMaxRarity = -1; // Only gathering tools with a known affix pool.
 };
 
 // enchType values:
@@ -1267,8 +1268,10 @@ cppLines.push('};');
 cppLines.push('');
 cppLines.push(`const CatalogItem kCatalogItems[${items.length}] = {`);
 for (const it of items) {
+  const tool = snapshot.assets.get(it.guid)?.cls === 'GenericToolItemDataAsset'
+    ? gatheringTools[snapshot.read(it.guid).fields.ItemType?.ToolType] : null;
   cppLines.push(
-    `    {${it.guid}LL, ${it.cat}, ${it.dropLevel}u, ${escapeWideLiteral(it.nameZh)}, ${escapeWideLiteral(it.nameEn)}, ${escapeWideLiteral(it.subTag)}, ${it.maxStack}u, ${it.isUnique ? 'true' : 'false'}},`
+    `    {${it.guid}LL, ${it.cat}, ${it.dropLevel}u, ${escapeWideLiteral(it.nameZh)}, ${escapeWideLiteral(it.nameEn)}, ${escapeWideLiteral(it.subTag)}, ${it.maxStack}u, ${it.isUnique ? 'true' : 'false'}${tool ? ', ' + tool.maxRarity : ''}},`
   );
 }
 cppLines.push('};');

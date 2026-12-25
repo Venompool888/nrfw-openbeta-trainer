@@ -2538,6 +2538,17 @@ function renderInspector() {
   const btnStats = $('btnItemStatsApply'), btnRepair = $('btnItemRepair');
   const sockSel = $('selectPotSockets'), lblSock = $('lblSockets'), linkSel = $('selectFusionLinks'), potIn = $('inputStoredPot'), btnPot = $('btnPotentialApply');
 
+  const meta = bi && api.itemsByGuid.get(String(bi.itemGuid));
+  const cap = itemCapabilities(meta, bi || {});
+  const unsupportedTool = cap.tool && !cap.enchantable;
+  $('btnAffixApply').disabled = $('btnForgeGodRoll').disabled = !bi || !state.snapshot?.writeAllowed || unsupportedTool;
+  $('btnAffixAdd').disabled = $('btnAffixReplace').disabled = unsupportedTool;
+  $('btnAffixSetFacet').disabled = $('btnFacetClear').disabled = cap.tool;
+  $('selectForgeSlots').disabled = $('selectForgeLinks').disabled = cap.tool;
+  const forgeRarity = $('selectForgeRar');
+  for (const option of forgeRarity.options) option.disabled = cap.tool && Number(option.value) > cap.maxRarity;
+  if (cap.tool && cap.canSetRarity && Number(forgeRarity.value) > cap.maxRarity) forgeRarity.value = String(cap.maxRarity);
+
   if (!bi) {
     slotBox.style.backgroundImage = ''; iconEl.hidden = true;
     nameEl.textContent = t('请从左侧背包选择物品', 'Select an item from the bag');
@@ -2547,8 +2558,6 @@ function renderInspector() {
     sockSel.disabled = linkSel.disabled = potIn.disabled = btnPot.disabled = true;
     return;
   }
-  const meta = api.itemsByGuid.get(String(bi.itemGuid));
-  const cap = itemCapabilities(meta, bi);
   const { stackable } = cap;
   const bgUrl = spriteUrl(rarityBgSprite(bi.rarity));
   slotBox.style.backgroundImage = bgUrl ? `url("${bgUrl}")` : '';
@@ -4549,11 +4558,12 @@ function bindEvents() {
       showToast(t('请先从左侧选择装备', 'Select an item from the bag first'), false);
       return;
     }
+    const cap = itemCapabilities(api.itemsByGuid.get(String(bi.itemGuid)), bi);
+    if (cap.tool && !cap.enchantable) return;
     api.editItemAffixes({
       ...itemTarget(bi),
       autoUpgradeRarity: $('chkAutoUpgradeRarity').checked,
-      setFacet: true,
-      facet: state.draftFacet || { guid: '0', exaltStacks: 0, level: 1 },
+      ...(!cap.tool && { setFacet: true, facet: state.draftFacet || { guid: '0', exaltStacks: 0, level: 1 } }),
       affixes: state.draftAffixes,
     }).catch(() => {});
   });
@@ -4562,13 +4572,15 @@ function bindEvents() {
   $('btnForgeGodRoll').addEventListener('click', async () => {
     const bi = getSelectedBagItem();
     if (!bi) return showToast(t('请先从左侧选择一件装备', 'Select a bag item first'), false);
+    const cap = itemCapabilities(api.itemsByGuid.get(String(bi.itemGuid)), bi);
+    if (cap.tool && !cap.enchantable) return;
     try {
       await api.forgeItem({
         ...itemTarget(bi),
         level: clamp($('inputForgeLvl').value, 1, 40),
-        rarity: clamp($('selectForgeRar').value, 0, 3),
-        potentialGemSlots: clamp($('selectForgeSlots').value, 0, 4),
-        fusionLinks: clamp($('selectForgeLinks').value, 0, 2),
+        rarity: clamp($('selectForgeRar').value, 0, cap.tool ? cap.maxRarity : 3),
+        potentialGemSlots: cap.tool ? 0 : clamp($('selectForgeSlots').value, 0, 4),
+        fusionLinks: cap.tool ? 0 : clamp($('selectForgeLinks').value, 0, 2),
         affixes: state.draftAffixes.map((af) => ({ guid: af.guid, level: 10, exaltStacks: 3 })),
       });
       $('inspectorCard')?.classList.remove('shimmer');

@@ -294,7 +294,7 @@ private:
         rows.clear();
         int selected = -1;
         auto add = [&](const Profile& p, const nrfw::BagItemSnapshot* b) {
-            if (filter >= 0 && p.GemIndex() != filter) return;
+            if (filter >= 0 && p.CategoryIndex() != filter) return;
             for (const auto& t : tokens) {
                 if (Match(p, t) || ContainsAsciiICase(p.subtype.c_str(), t)) continue;
                 const auto* item = nrfw::FindCatalogItemByGuid(p.guid);
@@ -340,11 +340,11 @@ private:
     }
     bool Insert(Gear& g, const Profile& p, Id id) const {
         if (page == Affixes) {
-            if (p.unique || !g.rarity) return false;
-            if (slot >= 0 && slot < int(g.affixes.size())) g.affixes[slot].guid = id;
-            else g.affixes.push_back({id, 0, 10});
-        } else if (page == Facets) {
             if (p.unique) return false;
+            if (slot >= 0 && slot < int(g.affixes.size())) g.affixes[slot].guid = id;
+            else if (!rules.AppendAffix(p, g, id)) return false;
+        } else if (page == Facets) {
+            if (!p.CanSetFacet()) return false;
             g.facet = {id, 0, 1};
         } else if (page == Runes) {
             if (slot < 0 || slot >= p.runeSlots || RuneLocked(slot)) return false;
@@ -359,14 +359,14 @@ private:
         return !rules.Check(p, g, strict, en());
     }
     std::wstring Category(int index) const {
-        const wchar_t* zh[] = {L"武器", L"盾牌", L"副手", L"身体护甲", L"头盔", L"护腿", L"手套", L"戒指"};
-        const wchar_t* english[] = {L"Weapon", L"Shield", L"Offhand", L"Chest", L"Helm", L"Legs", L"Gloves", L"Ring"};
-        return index < 0 || index > 7 ? T(L"全部", L"All") : T(zh[index], english[index]);
+        const wchar_t* zh[] = {L"武器", L"盾牌", L"副手", L"身体护甲", L"头盔", L"护腿", L"手套", L"戒指", L"采集工具"};
+        const wchar_t* english[] = {L"Weapon", L"Shield", L"Offhand", L"Chest", L"Helm", L"Legs", L"Gloves", L"Ring", L"Gathering tools"};
+        return index < 0 || index >= int(std::size(zh)) ? T(L"全部", L"All") : T(zh[index], english[index]);
     }
     std::wstring Type(const Profile& p) const {
         const wchar_t* zh[] = {L"", L"布甲", L"皮甲", L"锁甲", L"板甲"};
         const wchar_t* english[] = {L"", L"Cloth", L"Leather", L"Mesh", L"Plate"};
-        auto s = Category(p.GemIndex());
+        auto s = Category(p.CategoryIndex());
         if (p.material) s = std::wstring(T(zh[p.material], english[p.material])) + L"  ·  " + s;
         if (p.twoHanded) s += T(L"  ·  双手", L"  ·  2H");
         return s;
@@ -383,14 +383,20 @@ private:
         } else if (p && Picker()) {
             const auto tokens = SplitSearchTokens(GetEditText(query));
             const auto& g = draft.gear;
-            auto matches = [&](Id id, const nrfw::forge::Named& row, const std::wstring& extra = {}) {
+            auto matches = [&](Id id, const nrfw::forge::Named& row, const std::wstring& extra = {}, std::wstring* note = nullptr) {
                 for (const auto& t : tokens) if (!Match(row, t) && !ContainsAsciiICase(extra.c_str(), t)) return false;
                 Gear test = g;
-                return Insert(test, *p, id);
+                if (!Insert(test, *p, id)) return false;
+                if (note && test.rarity != g.rarity)
+                    *note = T(L"升为", L"Upgrade to ") + std::wstring(RarityName(uint8_t(test.rarity), en())) + L" · ";
+                if (note && test.sockets < g.sockets)
+                    *note += T(L"收回空孔 ×", L"Use empty sockets ×") + N(g.sockets - test.sockets) + L" · ";
+                return true;
             };
             if (page == Affixes || page == Facets) {
                 for (const auto& [id, a] : rules.affixes) {
-                    if ((page == Facets ? a.type != 3 : !a.Selectable()) || !matches(id, a)) continue;
+                    std::wstring note;
+                    if ((page == Facets ? a.type != 3 : !a.Selectable()) || !matches(id, a, {}, &note)) continue;
                     nrfw::EditAffixSpec roll{id, 0, int16_t(page == Facets ? 1 : 10)};
                     if (page == Affixes && slot >= 0 && slot < int(g.affixes.size())) {
                         roll.level = g.affixes[slot].level;
@@ -399,7 +405,14 @@ private:
                     auto sub = a.Detail(en());
                     if (sub.empty()) sub = std::wstring(en() ? nrfw::AffixTypeNameEn(a.type) : nrfw::AffixTypeNameZh(a.type))
                         + L"   ·   T" + N(roll.level) + (a.group ? L"   ·   " + std::wstring(T(L"互斥组 ", L"Group ")) + N(a.group) : L"");
-                    options.push_back({id, rules.Format(*p, roll, en()), sub});
+                    options.push_back({id, rules.Format(*p, roll, en()), note + sub});
+                }
+                // Keep regular choices above the much larger class-trait pool.
+                if (page == Affixes && slot < 0 && g.rarity < 2) {
+                    std::stable_partition(options.begin(), options.end(), [&](const Option& o) {
+                        const auto def = nrfw::forge::Lookup(rules.affixes, o.id);
+                        return def && !def->Purple();
+                    });
                 }
             } else if (page == Gems) {
                 for (const auto& [id, gem] : rules.gems) {
@@ -433,7 +446,7 @@ private:
         if (!draft.New() && !draft.Dirty()) return T(L"尚未修改", L"No changes");
         if (const auto* b = draft.Live(Snap()); b && !b->hasEnchantment && !p->unique) {
             auto r = draft.Request(*p);
-            if (r.setAffixes || r.hasFacet || r.setGems || r.setStoredPotential || r.setPotentialGemSlots || r.setFusionLinks)
+            if ((r.setAffixes && !p->Tool()) || r.hasFacet || r.setGems || r.setStoredPotential || r.setPotentialGemSlots || r.setFusionLinks)
                 return T(L"该装备没有附魔数据", L"No enchantment data");
         }
         return rules.Check(*p, draft.gear, strict, en());
@@ -546,7 +559,7 @@ private:
         case Filter: {
             HMENU menu = CreatePopupMenu();
             if (!menu) return;
-            for (int i = -1; i < 8; ++i) AppendMenuW(menu, MF_STRING | (filter == i ? MF_CHECKED : 0), i + 2, Category(i).c_str());
+            for (int i = -1; i <= 8; ++i) AppendMenuW(menu, MF_STRING | (filter == i ? MF_CHECKED : 0), i + 2, Category(i).c_str());
             POINT pos{nameBox.right, nameBox.bottom};
             ClientToScreen(hwnd, &pos);
             int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pos.x, pos.y, 0, hwnd, nullptr);
@@ -760,7 +773,7 @@ private:
         auto p = Selected();
         for (int i = 0; i < 6; ++i) {
             bool enabled = i == Presets || (p && (i == Base || (i == Gems && p->sockets) || (i == Runes && p->runeSlots) ||
-                ((i == Affixes || i == Facets) && !p->unique && p->bit)));
+                (i == Affixes && !p->unique && p->bit && p->maxRarity >= 1) || (i == Facets && p->CanSetFacet())));
             Button(dc, Segment(x, S(44), end, S(30), i, 6), tabs[i], ConfigTab, i, page == i, enabled);
         }
         if (page == Base) {
@@ -778,7 +791,7 @@ private:
         } else if (p) {
             bool aff = page == Affixes, rune = page == Runes, gem = page == Gems;
             int count = aff ? int(g.affixes.size()) : rune ? p->runeSlots : gem ? int(g.gems.size()) : 0;
-            bool add = aff || (gem && count < g.sockets);
+            bool add = (aff && count < rules.AffixCapacity(*p, g)) || (gem && count < g.sockets);
             int n = count + int(add);
             for (int i = 0; i < n; ++i) {
                 int pos = i == count ? -1 : i;
@@ -801,13 +814,16 @@ private:
                     if (rune && RuneLocked(slot)) empty = T(L"固有符文已锁定", L"Innate rune is locked");
                 } else if (gem && !g.sockets) empty = T(L"请先在基础页开启宝石孔", L"Open a socket in Base first");
                 else if (gem && !add) empty = T(L"选择一个孔位替换宝石", L"Select a socket to replace a gem");
-            } else if (aff && !g.rarity) empty = T(L"请先选择魔法或染疫品质", L"Choose Magic or Plagued first");
-            else if (aff && slot < 0 && options.empty() && GetWindowTextLengthW(query) == 0)
-                empty = T(L"请先选择要替换的词条", L"Select an affix to replace");
+            } else if (aff && g.links) empty = T(L"已有融合链接，请先在基础页调整品质", L"Fusion links present. Change rarity in Base first.");
+            else if (aff && slot < 0 && !add)
+                empty = !g.gems.empty() ? T(L"请先卸下宝石，或选择词条替换", L"Remove a gem or select an affix to replace") :
+                    T(L"词条已满，选择已有词条可替换", L"Full. Select an affix to replace");
             else if (page == Facets) {
                 removable = g.facet.guid != 0;
                 text = removable ? rules.Format(*p, g.facet, en()) : T(L"未设置切面", L"No facet selected");
             }
+            if (aff && slot < 0 && add && rules.Regular(g) == nrfw::kMaxNonPurplePotentialAffixes)
+                text = T(L"可新增瘟疫词条", L"Add a Plagued affix");
             if (text.empty()) text = (slot < 0 ? T(L"新增", L"Add") : T(L"替换", L"Replace")) +
                 std::wstring(L"   ·   ") + N(int(options.size())) + T(L" 个可选", L" available");
             Label(dc, {x, S(155), end - S(98), S(185)}, text, Fonts().body, kTextSection);
@@ -944,9 +960,9 @@ private:
         y += S(31);
         host.DrawPainterlyDivider(dc, Box(x, y, w, S(5)), 184);
         y += S(9);
-        int capacity = p->unique ? int(g.affixes.size()) : !g.rarity ? 0 : (g.rarity == 2 ? 6 : 4) - g.sockets;
+        const int capacity = rules.AffixCapacity(*p, g);
         Label(dc, Box(x, y, half, S(26)), T(L"附魔   ", L"Enchantments   ") + N(int(g.affixes.size())) +
-              L" / " + N(std::max(0, capacity)), Fonts().bodyBold, forge_ink::white);
+              L" / " + N(capacity), Fonts().bodyBold, forge_ink::white);
         if (!p->unique && p->bit && capacity > int(g.affixes.size()))
             Button(dc, Box(last - S(104), y, S(104), S(25)), T(L"+ 添加词条", L"+ Add affix"), ConfigTab, Affixes);
         y += S(32);
@@ -970,7 +986,7 @@ private:
             y += step;
         }
         if (!lines && y + S(45) < bottom) {
-            Label(dc, Box(x, y, w, S(39)), g.rarity == 0 ? T(L"普通装备可在基础页更改品质", L"Choose a rarity in Base to enchant") :
+            Label(dc, Box(x, y, w, S(39)), g.rarity == 0 && capacity ? T(L"添加词条时自动提升品质", L"Adding an affix raises rarity") :
                   T(L"暂无附魔", L"No enchantments"), Fonts().body, kTextSecondary, DT_CENTER);
             y += S(43);
         }
@@ -995,14 +1011,14 @@ private:
                 y += S(28);
             }
         }
-        const int tabs = int(p->sockets) + int(p->runeSlots > 0) + int(p->bit && !p->unique);
+        const int tabs = int(p->sockets) + int(p->runeSlots > 0) + int(p->CanSetFacet());
         int col = 0;
         auto link = [&](Page target, const std::wstring& title, const std::wstring& hint = {}) {
             const auto box = Segment(x, bottom + S(3), last, S(30), col++, tabs);
             Button(dc, box, title, ConfigTab, target, page == target);
             if (!hint.empty()) hoverText.emplace_back(box, hint);
         };
-        if (p->bit && !p->unique) link(Facets, g.facet.guid ? T(L"已选切面", L"Facet ✓") : T(L"+ 切面", L"+ Facet"));
+        if (p->CanSetFacet()) link(Facets, g.facet.guid ? T(L"已选切面", L"Facet ✓") : T(L"+ 切面", L"+ Facet"));
         if (p->sockets) link(Gems, T(L"宝石 ", L"Gems ") + N(int(g.gems.size())) + L"/" + N(g.sockets), gemInfo);
         if (p->runeSlots) {
             int used = 0;

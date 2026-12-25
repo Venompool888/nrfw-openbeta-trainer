@@ -18,6 +18,15 @@ import { pathToFileURL } from 'node:url';
 export const steamBuild = '27657695';
 export const gameBuild = 37081;
 
+// Quantum.ToolType values do not correspond to the enchantment mask bits.
+// Farming tools lack an affix pool. Rods lack a weighted Plagued buff.
+export const gatheringTools = {
+  1: { subType: 'shovel', mask: 'Shovel', maxRarity: 2 },
+  2: { subType: 'pickaxe', mask: 'Pickaxe', maxRarity: 2 },
+  3: { subType: 'fishingRod', mask: 'FishingRod', maxRarity: 1 },
+  4: { subType: 'woodcuttingAxe', mask: 'WoodcuttingAxe', maxRarity: 2 },
+};
+
 export function getSnapshotDir(root) {
   return process.env.NRFW_QUANTUM_DIR
     ? path.resolve(process.env.NRFW_QUANTUM_DIR)

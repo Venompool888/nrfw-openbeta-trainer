@@ -53,6 +53,8 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - Desktop, web and Android use the same controls. The host rechecks the live target and linked states in the verified frame before calling `TriggerEntity` or `UntriggerEntity` through SimBridge v9. Back up the realm before changing persistent shortcuts.
 - **Tab 4 — Forge**
   - Press **Ctrl+4** for the native Windows editor, or select **Forge** on a gear item in Inventory. The tab works without WebView2 or a running LAN service. The optional browser editor remains available at `/forge/`.
+  - Select **Gathering tools** to enchant a pickaxe, shovel, woodcutter’s axe or fishing rod. Start with **Add affix** even on a Common tool. Fishing rods support up to Magic rarity.
+  - **Add affix** also works when all four regular slots are full. On eligible gear, choose a Plagued buff, class trait or curse to add a fifth or sixth affix. The picker previews any rarity increase or empty socket used. Each socket shares a slot with a regular affix. Socketed gems stay in place. If the item has fusion links, change its rarity manually first.
   - Pick worn gear, a bag item or **New**. Check the level-scaled armor preview, current durability and effects before applying. Hover over **T** or **+** to preview the available tiers and exaltation stacks. Click to cycle them. The game calculates each roll from its tier and scaling curve. **Saved** stores local desktop designs separately from browser presets.
 - **Tab 5 — Updates**:
   - Checks **GitHub Releases API** directly; displays the **Update (GitHub)** button **only when GitHub is reachable** (clicking it opens the latest GitHub Release page).
@@ -174,6 +176,9 @@ The filenames below match this source revision. Check the download page for the 
 #### 4. 装备工坊页签 (`Forge`)
 
 按 **Ctrl+4** 打开原生工坊，或在背包选中装备后点「工坊精修」。桌面工坊无需 WebView2，也不会自动启动局域网服务。浏览器版仍可通过 `/forge/` 访问。
+
+- 在「采集工具」中选择镐、铲、樵夫斧或钓竿。普通品质的工具可直接点「添加词条」。钓竿最高为魔法品质。
+- 已有四条常规词条时，点「添加词条」选择瘟疫增益、职业特质或诅咒。支持瘟疫（紫）品质的装备最多可加到六条。常规词条与宝石孔共用四格，候选列表会提示需要提升的品质和要收回的空孔。已镶嵌的宝石会保留。已有融合链接时，请先在「基础」页手动调整品质。
 
 从「穿戴」「背包」选择已有装备，或点「新锻造」浏览图鉴。中间显示按装备等级计算的护甲预览、当前耐久和附魔效果。点词条可替换，点 **T** 调整阶级，点 **+** 调整升华。悬停可预览各档数值。游戏按词条曲线计算效果，例如「猪鼻子大师的斗篷」的暴击伤害词条未升华时，T3 为 13%，T4 为 14%。核对装备后再点「应用修改」或「锻造新装备」。桌面预设保存在本机，与浏览器预设分开。
 

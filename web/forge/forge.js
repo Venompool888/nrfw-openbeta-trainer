@@ -43,9 +43,10 @@ import {
 const PRESET_STORAGE_KEY = 'nrfw_forge_presets_v1';
 const CATALOG_PAGE_SIZE = 60;
 const GEAR_CATS = new Set([0, 1, 2, 3, 4, 5, 6]); // Weapon, Shield, Helm, Body, Gloves, Pants, Ring
+const TOOL_CAT = 12;
 
 function catToNumber(cat) {
-  if (typeof cat === 'number' && Number.isFinite(cat)) return cat;
+  if (cat != null && Number.isFinite(Number(cat))) return Number(cat);
   switch (String(cat || '').toLowerCase()) {
     case 'weapon': return 0;
     case 'shield':
@@ -55,6 +56,7 @@ function catToNumber(cat) {
     case 'gloves': return 4;
     case 'pants': return 5;
     case 'ring': return 6;
+    case 'tool': return TOOL_CAT;
     default: return 15;
   }
 }
@@ -145,6 +147,7 @@ const CATALOG_CATS = [
   { id: 'gloves', zh: '手套', en: 'Gloves' },
   { id: 'pants', zh: '护腿', en: 'Pants' },
   { id: 'ring', zh: '戒指', en: 'Ring' },
+  { id: 'tool', zh: '采集工具', en: 'Tools' },
 ];
 
 const WEAPON_SUB_FILTERS = [
@@ -609,7 +612,7 @@ function computeBudget(draft) {
   if (state.engine && typeof state.engine.getSlotBudget === 'function') {
     const b = state.engine.getSlotBudget(draft);
     if (b) {
-      if (rarity === 0) {
+      if (rarity === 0 && b.canHaveSockets) {
         return {
           isWhite: true,
           regularUsed: Number(b.gemSlots ?? draft.potentialGemSlots ?? 0),
@@ -622,7 +625,7 @@ function computeBudget(draft) {
       return {
         isWhite: false,
         regularUsed: Number(b.usedBudget ?? b.usedNonPurple ?? 0),
-        regularMax: Math.max(Number(b.maxNonPurple ?? 4), 1),
+        regularMax: rarity === 0 ? 4 : Math.max(Number(b.maxNonPurple ?? 4), 1),
         gemSlots: Number(b.gemSlots ?? draft.potentialGemSlots ?? 0),
         plaguedUsed: Number(b.usedPurple ?? 0),
         plaguedMax: rarity === 2 ? 2 : 0,
@@ -831,19 +834,23 @@ function renderConnectionPill() {
 }
 
 // ==================== BAG & CATALOG FILTERING ====================
+function forgeableCategory(cat, guid) {
+  // Farming tools share the catalog category but have no enchantment pool.
+  return GEAR_CATS.has(cat) || (cat === TOOL_CAT && state.rules?.items?.[guid]?.cat === 'tool');
+}
+
 function rebuildBagGearList() {
   const raw = Array.isArray(api.lastSnapshot?.bagItems) ? api.lastSnapshot.bagItems : [];
   state.bagGear = raw.filter((it) => {
-    const cat = Number(it?.cat ?? api.itemsByGuid.get(String(it?.itemGuid))?.cat ?? 15);
-    return GEAR_CATS.has(cat);
+    return forgeableCategory(resolveBagItemCat(it), it.itemGuid);
   });
 }
 
 function rebuildCatalogGearList() {
   const list = [];
   for (const it of api.items) {
-    const cat = Number(it?.cat ?? 15);
-    if (!GEAR_CATS.has(cat)) continue;
+    const cat = catToNumber(it?.cat);
+    if (!forgeableCategory(cat, it.guid)) continue;
     list.push(it);
   }
   state.catalogGear = list;
@@ -879,7 +886,7 @@ function matchesCatalogSubFilter(item, prof, catFilter, subFilter) {
 
 function itemMatchesCatTab(item, prof, catFilter) {
   if (catFilter === 'all') return true;
-  const cat = Number(item?.cat ?? prof?.cat ?? 15);
+  const cat = catToNumber(item?.cat ?? prof?.cat);
   const isOff = Boolean(prof?.isOffhand) || cat === 1;
   switch (catFilter) {
     case 'weapon': return cat === 0 && !isOff;
@@ -889,19 +896,14 @@ function itemMatchesCatTab(item, prof, catFilter) {
     case 'gloves': return cat === 4;
     case 'pants': return cat === 5;
     case 'ring': return cat === 6;
+    case 'tool': return cat === TOOL_CAT;
     default: return true;
   }
 }
 
 // ==================== LEFT PANEL RENDERING ====================
 function resolveBagItemCat(it) {
-  if (it?.cat !== undefined && it?.cat !== null && Number.isFinite(Number(it.cat))) {
-    return Number(it.cat);
-  }
-  const catItem = api.itemsByGuid.get(String(it?.itemGuid));
-  if (catItem && Number.isFinite(Number(catItem.cat))) return Number(catItem.cat);
-  const p = getProfile(it?.itemGuid);
-  return p ? Number(p.cat) : 15;
+  return catToNumber(it?.cat ?? api.itemsByGuid.get(String(it?.itemGuid))?.cat ?? getProfile(it?.itemGuid)?.cat);
 }
 
 function findEquippedItem(groupKey, def) {
@@ -1581,6 +1583,7 @@ function renderTooltipAffixes(prof, draft) {
     const regLbl = regEl.parentElement.querySelector('span');
     if (regLbl) {
       regLbl.textContent = prof?.isUnique ? t('词条', 'Affixes')
+        : prof?.canHaveGems === false ? t('常规词条', 'Regular affixes')
         : budget.isWhite ? t('宝石槽位', 'Gem Sockets') : t('常规+宝石槽', 'Reg + Gems');
     }
     regEl.textContent = `${budget.regularUsed} / ${budget.regularMax}`;
@@ -1604,7 +1607,7 @@ function renderTooltipAffixes(prof, draft) {
   const facetSlot = $('ttFacetSlot');
   if (facetSlot) {
     clearEl(facetSlot);
-    if (draft.facet && draft.facet.guid && draft.facet.guid !== '0') {
+    if (prof?.cat !== TOOL_CAT && draft.facet && draft.facet.guid && draft.facet.guid !== '0') {
       const fMeta = lookupAffixMeta(draft.facet.guid);
       facetSlot.hidden = false;
       facetSlot.onclick = () => setConfigTab('base');
@@ -1817,6 +1820,13 @@ function setMobilePane(pane) {
 function renderBaseTab() {
   const d = state.draft;
   const prof = d ? getProfile(d.itemGuid) : null;
+  const tool = prof?.cat === TOOL_CAT;
+  $('cfgPotentialGroup').hidden = tool;
+  $('cfgFacetGroup').hidden = tool;
+  for (const btn of document.querySelectorAll('.cfg-tab[data-cfg-tab="gems"], .cfg-tab[data-cfg-tab="runes"]')) {
+    btn.hidden = tool;
+  }
+  if (tool && (state.cfgTab === 'gems' || state.cfgTab === 'runes')) setConfigTab('affixes');
   $('readoutLevel').textContent = `Lv. ${d ? d.level : 1}`;
   $('rangeForgeLevel').value = String(d ? d.level : 1);
   $('inputForgeLevel').value = String(d ? d.level : 1);
@@ -1861,7 +1871,7 @@ function renderBaseTab() {
 
   for (let r = 0; r <= 3; r++) {
     const ok = Boolean(allowedMap[r]);
-    const disabled = state.strictMode && !ok;
+    const disabled = (tool || state.strictMode) && !ok;
     const btn = el('button', {
       type: 'button',
       className: `rarity-card-btn r-${r}`,
@@ -1886,6 +1896,7 @@ function renderBaseTab() {
     rWrap.appendChild(btn);
   }
 
+  if (tool) return;
   // Gem Slot Buttons
   const gsWrap = $('gemSlotBtns');
   clearEl(gsWrap);
@@ -2056,9 +2067,15 @@ function renderAffixPicker() {
   }
 
   if (banner) {
+    const budget = state.draft && state.engine?.getSlotBudget(state.draft);
     if (state.selectedAffixIndex >= 0 && state.draft?.affixes?.[state.selectedAffixIndex]) {
       banner.hidden = false;
       banner.textContent = t(`当前将替换第 ${state.selectedAffixIndex + 1} 条词条`, `Replacing affix slot #${state.selectedAffixIndex + 1}`);
+    } else if (budget && !budget.isUnique && budget.maxNonPurple && budget.usedNonPurple >= budget.maxNonPurple) {
+      banner.hidden = false;
+      banner.textContent = budget.usedPurple < 2 && getProfile(state.draft.itemGuid)?.maxSafeForcedRarity === 2
+        ? t('常规词条已满，仍可添加瘟疫增益或诅咒。', 'Regular slots full. Add a Plagued buff or curse.')
+        : t('词条已满，点选已有词条可替换。', 'All slots full. Select an affix to replace it.');
     } else {
       banner.hidden = true;
     }
@@ -2069,8 +2086,8 @@ function renderAffixPicker() {
 
   let items = [];
   if (state.engine && typeof state.engine.getEligibleAffixes === 'function') {
-    const raw = state.engine.getEligibleAffixes(state.draft.itemGuid, state.draft, state.selectedAffixIndex) || [];
-    items = raw.map((e) => (e.affix ? { ...e.affix, eligible: Boolean(e.compatible), reasonsZh: e.reasonsZh, reasonsEn: e.reasonsEn, formattedZh: e.formattedZh, formattedEn: e.formattedEn } : e));
+    const raw = state.engine.getEligibleAffixes(state.draft.itemGuid, state.draft, state.selectedAffixIndex, { adjustOnAdd: true }) || [];
+    items = raw.map(({ affix, compatible, ...info }) => ({ ...affix, ...info, eligible: compatible }));
   } else {
     items = api.affixes.filter((a) => Number(a.type) !== 4).map((a) => ({ ...a, eligible: true }));
   }
@@ -2092,18 +2109,33 @@ function renderAffixPicker() {
     return;
   }
 
+  // Keep compatible entries visible even for tools with just a few matching
+  // modifiers near the end of the catalog.
+  filtered.sort((a, b) => Number(b.eligible) - Number(a.eligible) ||
+    Number(Boolean(a.adjustment)) - Number(Boolean(b.adjustment)) ||
+    (a.adjustment?.rarity ?? 0) - (b.adjustment?.rarity ?? 0));
   for (const a of filtered.slice(0, 120)) {
     const compat = a.eligible !== false;
     const tp = Number(a.enchType ?? a.type ?? 0);
     const grp = Number(a.groupType ?? 0);
     const reason = !compat ? joinReasons(a) : '';
+    const changes = [];
+    if (a.adjustment && (compat || !state.strictMode)) {
+      if (a.adjustment.rarity !== state.draft.rarity) {
+        const name = forgeRarityLabel(a.adjustment.rarity);
+        changes.push(t(`升至${name}`, `Upgrade to ${name}`));
+      }
+      const removed = state.draft.potentialGemSlots - a.adjustment.slots;
+      if (removed > 0) changes.push(t(`收回 ${removed} 个空孔`, `Remove ${removed} empty socket${removed > 1 ? 's' : ''}`));
+    }
+    const notice = changes.join(' · ');
     const displayTxt = getLang() === 'en' ? (a.formattedEn || formatAffix(a, 10, 0, state.draft.itemGuid)) : (a.formattedZh || formatAffix(a, 10, 0, state.draft.itemGuid));
     const row = el('button', {
       type: 'button',
       className: `pick-row${!compat ? ' is-incompat' : ''}`,
-      dataset: { sfx: 'tap' },
+      dataset: { sfx: 'tap', affixGuid: a.guid },
       onClick: () => {
-        if (state.strictMode && !compat) {
+        if (a.blocked || (state.strictMode && !compat)) {
           playSfx('error');
           showToast(reason || t('该词条不兼容', 'Incompatible affix'), 'error');
           return;
@@ -2113,6 +2145,11 @@ function renderAffixPicker() {
           state.draft.affixes[state.selectedAffixIndex] = entry;
           state.selectedAffixIndex = -1;
         } else {
+          if (a.adjustment) {
+            state.draft.rarity = a.adjustment.rarity;
+            setSocketCount(state.draft, a.adjustment.slots);
+            showToast(t('草稿已调整 · ', 'Draft updated · ') + notice);
+          }
           state.draft.affixes.push(entry);
         }
         renderAll();
@@ -2127,6 +2164,7 @@ function renderAffixPicker() {
     row.appendChild(el('div', { className: 'pick-body' }, [
       el('div', { className: 'pick-title-line' }, [
         el('span', { className: `pick-title t-${tp}`, textContent: displayTxt }),
+        notice ? el('span', { className: 'meta-pill', textContent: notice }) : null,
       ]),
       el('div', { className: 'pick-sub', textContent: `${enchantGroupLabel(grp)}${a.internalName ? ` · ${a.internalName}` : ''}` }),
       reason ? el('span', { className: 'reason-pill', textContent: reason }) : null,
@@ -2539,6 +2577,13 @@ async function applyForgeChanges() {
         unlocked: Boolean(r.unlocked),
       })),
     };
+    if (getProfile(d.itemGuid)?.cat === TOOL_CAT) {
+      for (const key of ['gems', 'runes', 'potentialGemSlots', 'storedPotential', 'fusionLinks', 'hasFacet']) delete payload[key];
+    }
+    // Socket reclamation must let the host recheck occupancy. An explicit
+    // empty gem list would also clear gems inserted after opening the draft.
+    if (state.mode === 'edit' && !sockets.unique && sockets.count < state.baselineDraft?.potentialGemSlots &&
+        JSON.stringify(d.gems) === JSON.stringify(state.baselineDraft.gems)) delete payload.gems;
     const live = sockets.unique && liveDraftItem(d);
     if (live) {
       // Do not clear or rewrite unrelated components when only the socket count changed.
@@ -2553,7 +2598,7 @@ async function applyForgeChanges() {
       payload.runes = payload.runes.filter(r => r.runeGuid !== '0');
       if (!payload.runes.length) delete payload.runes;
     }
-    if (hasValidFacet) {
+    if (payload.hasFacet) {
       payload.facet = {
         guid: String(d.facet.guid),
         level: Number(d.facet.level),
@@ -3009,7 +3054,7 @@ async function boot() {
     const itemsArr = Array.isArray(state.rules.items) ? state.rules.items : Object.values(state.rules.items);
     state.catalogGear = itemsArr
       .map((it) => ({ ...it, cat: catToNumber(it?.cat) }))
-      .filter((it) => GEAR_CATS.has(it.cat));
+      .filter((it) => forgeableCategory(it.cat, it.guid));
   }
 
   renderAll();

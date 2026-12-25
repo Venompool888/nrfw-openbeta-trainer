@@ -2128,6 +2128,7 @@ int32_t MaxSafeForcedRarity(const CatalogItem* item, ItemCat fallbackCat) noexce
         return -1;
     }
     const ItemCat cat = item ? item->cat : fallbackCat;
+    if (cat == ItemCat::Tool) return item ? item->toolMaxRarity : -1;
     if (!IsEnchantableCategory(cat)) {
         return -1;
     }
@@ -11260,6 +11261,10 @@ struct TrainerEngine::Impl {
                 uint8_t newSock = req.setPotentialGemSlots
                     ? static_cast<uint8_t>(std::clamp<int32_t>(req.potentialGemSlots, effRarity == 0 ? 1 : 0, maxSock))
                     : static_cast<uint8_t>(std::clamp<int32_t>(proposed[itemLayout.potentialGemSlots], effRarity == 0 ? 1 : 0, maxSock));
+                if (!req.setGems && proposed[itemLayout.gemCount] > newSock) {
+                    PublishActionFeedback(false, Tr(L"请先卸下多余宝石，再减少孔数", L"Remove excess gems before reducing sockets."));
+                    return false;
+                }
                 edit.Write<uint8_t>(itemLayout.potentialGemSlots, newSock);
                 uint8_t newLinks = 0;
                 if (effRarity == 0 && caps.canAddFusionLinks) {
@@ -11475,8 +11480,9 @@ struct TrainerEngine::Impl {
         int64_t curGuid = 0;
         std::memcpy(&curGuid, verSlot.data() + kOffItemDataGuid, sizeof(curGuid));
         const CatalogItem* curInfo = FindCatalogItemByGuid(curGuid);
-        const bool canEnchant = (verSlot[itemLayout.hasEnchantment] != 0) ||
-                                (curInfo && IsEnchantableCategory(curInfo->cat));
+        const ItemCapabilities caps = QueryItemCapabilities(curGuid, curInfo ? curInfo->cat : ItemCat::Other);
+        const bool tool = curInfo && curInfo->cat == ItemCat::Tool;
+        const bool canEnchant = caps.isEnchantable || (!tool && verSlot[itemLayout.hasEnchantment] != 0);
         if (!canEnchant) {
             PublishActionFeedback(false, Tr(L"该物品类型不支持附魔词条", L"This item type does not support affixes"));
             return false;
@@ -11512,8 +11518,12 @@ struct TrainerEngine::Impl {
             ++newCount;
         }
 
-        const ItemCapabilities caps = QueryItemCapabilities(curGuid, curInfo ? curInfo->cat : ItemCat::Other);
         const bool isUnique = curInfo ? curInfo->isUnique : (verSlot[kOffItemRarity] == 3u);
+        if (tool && ((req.setFacet && req.facet.guid) || nonPurpleCount > kMaxNonPurplePotentialAffixes ||
+                     newCount - nonPurpleCount > (caps.maxSafeForcedRarity == 2 ? 2 : 0))) {
+            PublishActionFeedback(false, Tr(L"该工具不支持所选切面或词条组合", L"This tool cannot use the selected facet or affix combination"));
+            return false;
+        }
         if (caps.usesPotential && caps.maxSafeForcedRarity == 0 && newCount > 0) {
             PublishActionFeedback(
                 false,
@@ -11587,12 +11597,7 @@ struct TrainerEngine::Impl {
             }
         }
 
-        if (prevHasEnch == 0) {
-            const uint8_t one = 1;
-            uint8_t zeros[kItemEnchantmentCompSize]{};
-            edit.Write<uint8_t>(itemLayout.hasEnchantment, one);
-            edit.WriteBytes(itemLayout.enchantmentComp, zeros, sizeof(zeros));
-        }
+        if (prevHasEnch == 0) StageEmptyEnchantment(edit);
         edit.WriteBytes(itemLayout.enchantments, rawAffixes.data(), sizeof(rawAffixes));
         edit.Write<uint8_t>(itemLayout.enchantCount, newCount);
         if (req.setFacet) {
@@ -15936,12 +15941,13 @@ ItemCapabilities QueryItemCapabilities(int64_t itemGuid, ItemCat fallbackCat) no
     const CatalogItem* item = (itemGuid != 0) ? FindCatalogItemByGuid(itemGuid) : nullptr;
     const ItemCat cat = item ? item->cat : fallbackCat;
     caps.isStackable = IsItemStackable(item, cat);
-    caps.isEnchantable = IsEnchantableCategory(cat);
+    caps.maxSafeForcedRarity = static_cast<int8_t>(MaxSafeForcedRarity(item, cat));
+    caps.isEnchantable = IsEnchantableCategory(cat) || (cat == ItemCat::Tool && caps.maxSafeForcedRarity > 0);
     caps.hasStatsAndDurability = caps.isEnchantable || (cat == ItemCat::Tool);
     caps.usesPotential = UsesPotentialGemSlots(item, cat);
-    caps.canHaveSockets = item && item->isUnique ? CanSocketUnique(item) : caps.isEnchantable && cat != ItemCat::Ring;
+    caps.canHaveSockets = item && item->isUnique ? CanSocketUnique(item) :
+        caps.isEnchantable && cat != ItemCat::Ring && cat != ItemCat::Tool;
     caps.canAddFusionLinks = caps.usesPotential && !IsPotentialOffhandItem(item, cat);
-    caps.maxSafeForcedRarity = static_cast<int8_t>(MaxSafeForcedRarity(item, cat));
     return caps;
 }
 

@@ -79,6 +79,9 @@ struct Profile : Named {
     double start = 0, growth = 0, weight = 0, poise = 0, damage = 0, focus = 0, stamina = 0;
     std::vector<int64_t> sets, innate;
     int Armor(int level) const { return int(std::lround(start + growth * level)); }
+    bool Tool() const { return cat == "tool"; }
+    bool CanSetFacet() const { return bit && !unique && !Tool(); }
+    int CategoryIndex() const { return Tool() ? 8 : GemIndex(); }
     int GemIndex() const {
         constexpr std::string_view names[] = {"weapon","shield","offhand","body","helm","pants","gloves","ring"};
         for (int i = 0; i < 8; ++i) if (cat == names[i]) return i;
@@ -390,6 +393,25 @@ struct Catalog {
         return p.unique || g.rarity == 0 ? 4 : std::clamp(4 - Regular(g), 0, 3);
     }
 
+    // Additions can promote the draft and trade unused sockets for regular
+    // affixes. Never remove gems or links, or change rarity on replacement.
+    int AffixCapacity(const Profile& p, const Gear& g) const {
+        if (p.unique) return int(g.affixes.size());
+        if (!p.bit || p.maxRarity < 1 || g.links || g.gems.size() >= kMaxItemGems) return 0;
+        const int limit = p.maxRarity == 2 ? int(kMaxItemAffixes) : kMaxNonPurplePotentialAffixes;
+        return std::max(0, limit - int(g.gems.size()));
+    }
+    bool AppendAffix(const Profile& p, Gear& g, int64_t id) const {
+        const auto def = Lookup(affixes, id);
+        if (!def || int(g.affixes.size()) >= AffixCapacity(p, g)) return false;
+        const int required = def->Purple() ? 2 : 1;
+        if (required > p.maxRarity) return false;
+        g.rarity = std::max(g.rarity, required);
+        g.affixes.push_back({id, 0, 10});
+        g.SetSockets(p, std::min(g.sockets, MaxSockets(p, g)));
+        return true; // Check validates the complete candidate, including occupied sockets.
+    }
+
     // Structural limits always apply. Strict mode also checks the game's
     // equipment masks, modifier groups, gem families and weapon classes.
     const wchar_t* Check(const Profile& p, const Gear& g, bool strict, bool en) const {
@@ -412,7 +434,7 @@ struct Catalog {
         };
         if (g.facet.guid) {
             auto f = Lookup(affixes, g.facet.guid);
-            if (!f || f->type != 3 || (strict && !(f->mask & p.bit)))
+            if (p.Tool() || !f || f->type != 3 || (strict && !(f->mask & p.bit)))
                 return en ? L"Incompatible facet" : L"切面与部位不匹配";
             conflict(f->group);
         }

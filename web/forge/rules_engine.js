@@ -523,7 +523,7 @@ export function createRulesEngine(rulesData) {
     });
   }
 
-  function getEligibleAffixes(itemGuid, draft = null, slotIndex = -1) {
+  function getEligibleAffixes(itemGuid, draft = null, slotIndex = -1, { adjustOnAdd = false } = {}) {
     const item = getItemProfile(itemGuid);
     const cap = item?.capabilities || defaultCapabilities();
     const d = draft || { itemGuid, rarity: 1, level: 10, affixes: [], gems: [] };
@@ -546,10 +546,31 @@ export function createRulesEngine(rulesData) {
 
     const level = clamp(d.level ?? 10, 1, 40);
     const itemBit = item?.enchantableBit ?? 0;
+    // Preview the smallest change needed for an addition. Replacing an existing
+    // affix must never change rarity, sockets or any other part of the draft.
+    const adding = slotIndex < 0;
+    const adjust = adjustOnAdd && adding && cap.isEnchantable && !cap.isUnique && !d.fusionLinks;
+    const occupied = Array.isArray(d.gems) ? d.gems.filter(Boolean).length : 0;
+    const regularLimit = meta.enchantmentsMax ?? 4;
+    const replacingPurple = isPurpleEnchType(replacingDef?.enchType);
+    const regular = budget.usedNonPurple - Number(replacingDef && !replacingPurple);
+    const plagued = budget.usedPurple - Number(replacingPurple);
 
     return affixList.map((affix) => {
       const reasonsZh = [];
       const reasonsEn = [];
+      const purple = isPurpleEnchType(affix.enchType);
+      const required = purple ? 2 : 1;
+      const nextRarity = adjust && required <= cap.maxSafeForcedRarity ? Math.max(rarity, required) : rarity;
+      const nextRegular = regular + Number(!purple);
+      const socketLimit = Math.max(0, Math.min(meta.enchantedGemSlotsMax ?? 3, regularLimit - nextRegular));
+      const nextSlots = adjust ? Math.min(budget.gemSlots, socketLimit) : budget.gemSlots;
+      const overBudget = nextRegular + nextSlots > regularLimit;
+      const overPurple = plagued + Number(purple) > 2;
+      const blocked = !cap.isEnchantable || cap.isUnique || nextRarity < required ||
+        nextRarity > cap.maxSafeForcedRarity || overBudget || overPurple || nextSlots < occupied ||
+        (adding && d.affixes?.length >= 6) || existingGuidSet.has(affix.guid) ||
+        affix.retired || affix.isFacet || affix.isGemOnly || affix.enchType === 3;
 
       if (!item || !cap.isEnchantable) {
         reasonsZh.push('该装备不可附魔');
@@ -574,22 +595,15 @@ export function createRulesEngine(rulesData) {
           reasonsZh.push(`不适用于当前部位（${item.nameZh}）`);
           reasonsEn.push(`Not allowed on ${item.subType || item.cat}`);
         }
-        if (rarity === 0) {
-          reasonsZh.push('白装不可附加常规词条（仅支持宝石与融合链接）');
-          reasonsEn.push('Common gear cannot hold regular affixes');
-        } else if (rarity === 1) {
-          if (isPurpleEnchType(affix.enchType)) {
-            reasonsZh.push('魔法(蓝装)不可携带瘟疫增益/诅咒词条');
-            reasonsEn.push('Magic gear cannot hold Plagued buff/curse affixes');
-          } else if (affix.enchType === 3) {
-            reasonsZh.push('独特词条仅限独特装备');
-            reasonsEn.push('Unique affixes are restricted to Unique gear');
-          }
-        } else if (rarity === 2) {
-          if (affix.enchType === 3) {
-            reasonsZh.push('独特词条仅限独特装备');
-            reasonsEn.push('Unique affixes are restricted to Unique gear');
-          }
+        if (nextRarity === 0) {
+          reasonsZh.push(d.fusionLinks ? '已有融合链接，请先手动调整品质' : '普通装备需先提升品质才能添加词条');
+          reasonsEn.push(d.fusionLinks ? 'Fusion links present. Change rarity manually first.' : 'Raise rarity before adding affixes');
+        } else if (nextRarity === 1 && purple) {
+          reasonsZh.push('魔法(蓝装)不可携带瘟疫增益/诅咒词条');
+          reasonsEn.push('Magic gear cannot hold Plagued buff/curse affixes');
+        } else if (affix.enchType === 3) {
+          reasonsZh.push('独特词条仅限独特装备');
+          reasonsEn.push('Unique affixes are restricted to Unique gear');
         }
 
         if (existingGuidSet.has(affix.guid)) {
@@ -607,29 +621,27 @@ export function createRulesEngine(rulesData) {
           reasonsEn.push(`Conflicts with ${srcEn} "${owner.nameEn}" (${gLabelEn})`);
         }
 
-        // Budget checks
-        const isNewPurple = isPurpleEnchType(affix.enchType);
-        const wasReplacingPurple = replacingDef ? isPurpleEnchType(replacingDef.enchType) : false;
-        const wasReplacingNonPurple = replacingDef ? !isPurpleEnchType(replacingDef.enchType) : false;
-
-        if (rarity >= 1 && !isNewPurple && !wasReplacingNonPurple) {
-          if (budget.usedNonPurple + budget.gemSlots >= 4) {
-            reasonsZh.push(`常规词条+宝石槽已满（${budget.usedNonPurple}+${budget.gemSlots}/4）`);
-            reasonsEn.push(`Regular affix + gem slots full (${budget.usedNonPurple}+${budget.gemSlots}/4)`);
-          }
+        if (nextRarity && overBudget) {
+          reasonsZh.push(`常规词条+宝石槽已满（${budget.usedNonPurple}+${budget.gemSlots}/4）`);
+          reasonsEn.push(`Regular affix + gem slots full (${budget.usedNonPurple}+${budget.gemSlots}/4)`);
         }
-        if (rarity === 2 && isNewPurple && !wasReplacingPurple) {
-          if (budget.usedPurple >= 2) {
-            reasonsZh.push('瘟疫增益/诅咒词条已满（2/2）');
-            reasonsEn.push('Plagued buff/curse slots full (2/2)');
-          }
+        if (nextRarity === 2 && overPurple) {
+          reasonsZh.push('瘟疫增益/诅咒词条已满（2/2）');
+          reasonsEn.push('Plagued buff/curse slots full (2/2)');
+        }
+        if (nextRarity && nextSlots < occupied) {
+          reasonsZh.push('请先卸下多余宝石');
+          reasonsEn.push('Remove excess gems first');
         }
       }
 
       const dispLv = Math.min(10, Math.max(1, level));
       return {
         affix,
-        compatible: reasonsZh.length === 0,
+        compatible: !blocked && reasonsZh.length === 0,
+        blocked,
+        adjustment: !blocked && (rarity !== nextRarity || budget.gemSlots !== nextSlots)
+          ? { rarity: nextRarity, slots: nextSlots } : null,
         reasonsZh,
         reasonsEn,
         formattedZh: formatAffixText(affix, dispLv, 0, 'zh', itemGuid),

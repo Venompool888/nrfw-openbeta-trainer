@@ -3429,7 +3429,9 @@ function openItemInspector(bagItem) {
     potNote.hidden = false;
   }
 
-  const showAffixes = cap.enchantable || bagItem.hasEnchantment;
+  const showAffixes = cap.enchantable || (!cap.tool && bagItem.hasEnchantment);
+  $('btn-insp-open-forge').hidden = cap.tool && !cap.enchantable;
+  $('insp-facet-box').hidden = cap.tool;
   $('sec-insp-affixes').hidden = !showAffixes;
   if (showAffixes) {
     state.inspAffixesDraft = Array.isArray(bagItem.affixes)
@@ -5944,12 +5946,13 @@ function bindEvents() {
   });
   $('btn-insp-save-affixes').addEventListener('click', () => {
     if (!state.inspItem) return;
+    const cap = itemCapabilities(api.itemsByGuid.get(String(state.inspItem.itemGuid)), state.inspItem);
+    if (cap.tool && !cap.enchantable) return;
     playSfx('primary'); haptic('success');
     api.editItemAffixes({
       ...itemTarget(state.inspItem),
       autoUpgradeRarity: true,
-      setFacet: true,
-      facet: state.inspFacetDraft,
+      ...(!cap.tool && { setFacet: true, facet: state.inspFacetDraft }),
       affixes: state.inspAffixesDraft,
     }).catch(() => {});
   });

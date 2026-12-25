@@ -188,13 +188,15 @@ export function itemCapabilities(item, live = {}) {
   const raw = item?.cap || {};
   const cat = Number(item?.cat ?? 15);
   const gear = cat >= 0 && cat <= 6;
-  const stats = raw.stats ?? raw.hasStatsAndDurability ?? (gear || cat === 12 || !!(live.hasStats || live.hasDurability || live.hasEnchantment));
-  const enchantable = raw.enchantable ?? raw.isEnchantable ?? (gear || !!live.hasEnchantment);
+  const tool = cat === 12;
+  const stats = raw.stats ?? raw.hasStatsAndDurability ?? (gear || tool || !!(live.hasStats || live.hasDurability || live.hasEnchantment));
+  // Only tools with a catalogued enchantment pool can be enchanted.
+  const enchantable = raw.enchantable ?? raw.isEnchantable ?? (gear || (!tool && !!live.hasEnchantment));
   const stackable = !stats && !live.hasWeapon && (raw.stackable ?? raw.isStackable ?? (item?.maxStack == null || item.maxStack > 1));
   const maxRarity = raw.maxRarity ?? raw.maxSafeForcedRarity ?? (enchantable ? 2 : -1);
   const potential = raw.potential ?? raw.usesPotential ?? (gear && cat !== 6 && !item?.isUnique);
   return {
-    stackable, enchantable, stats, potential, maxRarity,
+    stackable, enchantable, stats, potential, maxRarity, tool,
     canSetRarity: enchantable && !item?.isUnique && maxRarity > 0,
     links: raw.links ?? raw.canAddFusionLinks ?? (potential && cat !== 1),
     sockets: raw.sockets ?? raw.canHaveSockets ?? (gear && cat !== 6),

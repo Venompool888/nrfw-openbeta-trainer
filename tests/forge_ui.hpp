@@ -31,7 +31,7 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     CHECK(panel.hwnd && panel.search && !w.remoteServer_.IsRunning());
     CHECK(w.activeTab_ == ActiveTab::Forge && panel.draft.ref == item.itemRef);
     auto& rules = panel.rules;
-    CHECK(rules.items.size() == 761 && rules.affixes.size() == 1071);
+    CHECK(rules.affixes.size() == 1071);
     CHECK(rules.gems.size() == 63 && rules.runes.size() == 535 && rules.fusions.size() == 93);
     CHECK(!rules.Item(98486518596493540LL)); // unarmed
     CHECK(rules.Item(3937520191132810478LL) && rules.Item(4155523027755074818LL));
@@ -130,6 +130,44 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     CHECK(tiers.find(L"T1  11%") != tiers.npos && tiers.find(L"T10  20%") != tiers.npos);
     CHECK(hint(UI::Exalt, 3).find(L"+3  26%") != tiers.npos);
     CHECK(!d.Dirty());
+    auto pick = [&](int64_t id) {
+        auto it = std::find_if(panel.options.begin(), panel.options.end(), [&](const auto& o) { return o.id == id; });
+        CHECK(it != panel.options.end());
+        SendMessageW(panel.choices, LB_SETCURSEL, it - panel.options.begin(), 0);
+        press(UI::Pick, 0);
+    };
+    // A full Magic cloak still has room for two Plagued effects. Browsing
+    // suggestions must not change the draft until a choice is made.
+    press(UI::ConfigTab, UI::Affixes);
+    CHECK(!panel.options.empty() && !d.Dirty());
+    for (const auto& o : panel.options) CHECK(nrfw::forge::Lookup(rules.affixes, o.id)->Purple());
+    pick(296866293315070988LL);
+    CHECK(d.gear.rarity == 2 && d.gear.affixes.size() == 5 && panel.CanSubmit());
+    pick(87294062165085640LL);
+    auto six = d.Request(*profile);
+    CHECK(six.setRarity && six.rarity == 2 && six.setAffixes && six.affixes.size() == 6);
+    CHECK(six.affixes[0].guid == item.affixes[0].guid && panel.options.empty() && panel.CanSubmit());
+    // The last empty socket can be traded for a fourth regular affix.
+    item.affixCount = 3;
+    item.potentialGemSlots = 1;
+    refresh();
+    panel.Open(item.itemRef);
+    press(UI::ConfigTab, UI::Affixes);
+    pick(item.affixes[3].guid);
+    CHECK(d.gear.sockets == 0 && d.gear.rarity == 1 && d.Request(*profile).setPotentialGemSlots);
+    press(UI::Reset, 0);
+    press(UI::ConfigTab, UI::Gems);
+    press(UI::Pick, 0);
+    CHECK(d.gear.gems.size() == 1);
+    auto socketed = d.gear.gems;
+    press(UI::ConfigTab, UI::Affixes);
+    for (const auto& o : panel.options) CHECK(o.id != item.affixes[3].guid);
+    pick(296866293315070988LL);
+    CHECK(d.gear.sockets == 1 && d.gear.gems == socketed && panel.CanSubmit());
+    item.affixCount = 4;
+    item.potentialGemSlots = 0;
+    refresh();
+    panel.Open(item.itemRef);
     press(UI::Roll, 1);
     CHECK(hint(UI::EditEffect, 1).find(L"15%") != tiers.npos);
     CHECK(hint(UI::EditEffect, 1).find(L"20%。持续8秒") != tiers.npos);
@@ -241,6 +279,33 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     press(UI::Pick, 0);
     CHECK(d.Request(*staff).runes.size() == 1 && d.Request(*staff).runes[0].slot == 1);
     for (const auto& opt : panel.options) CHECK(opt.id != d.gear.runes[1].runeGuid);
+    CHECK(rules.items.size() == 773);
+    for (const auto& [id, p] : rules.items) {
+        if (p.cat != "tool") continue;
+        const auto caps = QueryItemCapabilities(id, ItemCat::Tool);
+        CHECK(caps.isEnchantable && caps.maxSafeForcedRarity == p.maxRarity);
+        CHECK(!caps.usesPotential && !caps.canHaveSockets && !caps.canAddFusionLinks);
+    }
+    item = {};
+    item.itemGuid = 4493727730268945488LL; // Plain iron pickaxe without an enchantment component
+    item.itemRef = {415, 1};
+    item.level = 8;
+    item.hasStats = item.hasDurability = true;
+    refresh();
+    w.SwitchTab(ActiveTab::Items);
+    w.selectedBagRef_ = item.itemRef;
+    w.SyncSelectedSlotBarControls();
+    CHECK(GetWindowLongPtrW(w.hBtnOpenForge_, GWL_STYLE) & WS_VISIBLE);
+    w.OpenSelectedItemInForge();
+    CHECK(d.guid == item.itemGuid && !d.New() && panel.Type(*panel.Selected()) == L"采集工具");
+    press(UI::ConfigTab, UI::Affixes);
+    CHECK(!panel.options.empty() && !nrfw::forge::Lookup(rules.affixes, panel.options.front().id)->Purple());
+    for (const auto& opt : panel.options) CHECK(opt.id != 229540490301892281LL); // Rod only
+    pick(4071462994323852596LL);
+    CHECK(panel.CanSubmit());
+    const auto tool = d.Request(*panel.Selected());
+    CHECK(tool.setAffixes && tool.affixes.size() == 1 && tool.setRarity && tool.rarity == 1);
+    CHECK(!tool.setPotentialGemSlots && !tool.setGems && !tool.setRunes && !tool.hasFacet);
     CHECK(!w.remoteServer_.IsRunning());
     w.SwitchTab(ActiveTab::Core);
     CHECK(!w.remoteServer_.IsRunning());

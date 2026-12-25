@@ -32,6 +32,7 @@ struct CatalogItem {
     const wchar_t* subTag;
     uint16_t maxStack;
     bool isUnique;
+    int8_t toolMaxRarity = -1; // Only gathering tools with a known affix pool.
 };
 
 // enchType values:

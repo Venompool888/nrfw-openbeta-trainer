@@ -4636,7 +4636,7 @@ private:
         const bool isStackable = hasSel && IsBagItemStackable(*bagItem);
         const bool showQty = onItems && hasSel && isStackable;
         const auto* gear = hasSel ? nrfw::FindCatalogItemByGuid(bagItem->itemGuid) : nullptr;
-        const bool showForge = gear && nrfw::IsEnchantableCategory(gear->cat);
+        const bool showForge = gear && nrfw::QueryItemCapabilities(gear->guid, gear->cat).isEnchantable;
         if (hEditItemCount_) ShowWindow(hEditItemCount_, showQty ? SW_SHOW : SW_HIDE);
         if (hBtnItemStatsApply_) ShowWindow(hBtnItemStatsApply_, showQty ? SW_SHOW : SW_HIDE);
         if (hBtnOpenForge_) ShowWindow(hBtnOpenForge_, showForge ? SW_SHOW : SW_HIDE);

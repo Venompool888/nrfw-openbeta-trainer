@@ -1928,6 +1928,61 @@ struct EngineFixture {
         rawSlot.assign(verified.items.data, verified.items.data + itemLayout.stride);
         assert(CountNonPurpleAffixesInRawSlot(itemLayout, rawSlot, worker.itemTables) == 3);
 
+        // Adding the fourth regular affix may reclaim an empty socket. Reject
+        // the entire edit if a gem was inserted after the draft was opened.
+        CustomizeGearRequest promote{};
+        promote.mode = "edit";
+        promote.itemRef = {1, 1};
+        promote.expectedGuid = kItemMayhem;
+        promote.setPotentialGemSlots = promote.setRarity = promote.setAffixes = true;
+        promote.potentialGemSlots = 0;
+        promote.rarity = 2;
+        promote.affixes = affixReq.affixes;
+        seedItem(1, 1, {1, 2, 3});
+        for (auto* f : {&verified, &predicted}) f->items.put(itemLayout.gemCount, uint8_t(1));
+        assert(!worker.ApplyCustomizeGearToRef(w, promote.itemRef, kItemMayhem, promote, false));
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->items.data[kOffItemRarity] == 1 && f->items.data[itemLayout.enchantCount] == 3);
+            assert(f->items.data[itemLayout.potentialGemSlots] == 1 && f->items.data[itemLayout.gemCount] == 1);
+        }
+        seedItem(1, 0, {1, 2, 3, 4});
+        assert(worker.ApplyCustomizeGearToRef(w, promote.itemRef, kItemMayhem, promote, false));
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->items.data[kOffItemRarity] == 2 && f->items.data[itemLayout.enchantCount] == 6);
+        }
+
+        // A plain gathering tool starts without an enchantment component.
+        // Apply the same request that the Forge emits for the first affix.
+        constexpr int64_t pickaxe = 4493727730268945488LL, toolDamage = 4071462994323852596LL;
+        const auto pickCaps = QueryItemCapabilities(pickaxe, ItemCat::Tool);
+        assert(pickCaps.isEnchantable && pickCaps.hasStatsAndDurability && pickCaps.maxSafeForcedRarity == 2);
+        assert(!pickCaps.isStackable && !pickCaps.usesPotential && !pickCaps.canHaveSockets && !pickCaps.canAddFusionLinks);
+        assert(QueryItemCapabilities(3281884552852974859LL, ItemCat::Tool).maxSafeForcedRarity == 1); // Rod
+        assert(!QueryItemCapabilities(749825899546659772LL, ItemCat::Tool).isEnchantable); // Hoe
+        assert(!QueryItemCapabilities(0, ItemCat::Tool).isEnchantable);
+        addEnch(10, toolDamage, 0, true);
+        CustomizeGearRequest tool{};
+        tool.mode = "edit";
+        tool.itemRef = {1, 1};
+        tool.expectedGuid = pickaxe;
+        tool.setRarity = tool.setAffixes = true;
+        tool.rarity = 1;
+        tool.affixes = {{toolDamage, 0, 10}};
+        seedItem(0, 0, {});
+        for (auto* f : {&verified, &predicted}) {
+            f->items.put(kOffItemDataGuid, pickaxe);
+            f->items.put(itemLayout.hasEnchantment, uint8_t(0));
+            f->items.put(itemLayout.gemCount, uint8_t(3)); // unused bytes must be reset
+        }
+        assert(worker.ApplyCustomizeGearToRef(w, tool.itemRef, pickaxe, tool, false));
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->items.data[kOffItemRarity] == 1 && f->items.data[itemLayout.hasEnchantment] == 1);
+            assert(f->items.data[itemLayout.enchantCount] == 1 && f->items.data[itemLayout.gemCount] == 0);
+            RawEnchantment first{};
+            std::memcpy(&first, f->items.data + itemLayout.enchantments, sizeof(first));
+            assert(first.smallRefId == 10 && first.level == 10);
+        }
+
         // Falling Sky uses one base socket plus extras, even when the nullable
         // enchantment component needs to be initialized by this same edit.
         constexpr int64_t fallingSky = 3044636054273618990LL;

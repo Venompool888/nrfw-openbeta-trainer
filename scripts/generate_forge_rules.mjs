@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadSnapshot, steamBuild, gameBuild } from './quantum_snapshot.mjs';
+import { gatheringTools, loadSnapshot, steamBuild, gameBuild } from './quantum_snapshot.mjs';
 import { resolveOpenBetaRoot } from './resolve_paths.mjs';
 import {
   resolveNrfwZhDir,
@@ -1126,6 +1126,7 @@ const gearClasses = [
   ['GlovesDataAsset', 'gloves'],
   ['PantsDataAsset', 'pants'],
   ['RingsDataAsset', 'ring'],
+  ['GenericToolItemDataAsset', 'tool'],
 ];
 
 for (const [clsName, fallbackCat] of gearClasses) {
@@ -1188,22 +1189,25 @@ for (const [clsName, fallbackCat] of gearClasses) {
         maxRuneSlots: info.capabilities.canHaveRunes ? 4 : 0,
         capabilities: info.capabilities,
       };
-    } else if (clsName === 'RingsDataAsset') {
+    } else if (fallbackCat === 'ring' || fallbackCat === 'tool') {
+      const tool = fallbackCat === 'tool' ? gatheringTools[f.ItemType?.ToolType] : null;
+      if (fallbackCat === 'tool' && !tool) continue;
+      const maxSafeForcedRarity = isUnique ? -1 : (tool?.maxRarity ?? 1);
       items[row.guid] = {
         guid: row.guid,
         internalName: row.name,
         nameZh,
         nameEn,
-        cat: 'ring',
+        cat: fallbackCat,
         weaponClass: 0,
         weaponType: 0,
         shieldType: 0,
         quiverType: 0,
-        subType: 'ring',
-        handedness: 'Ring',
+        subType: tool?.subType ?? 'ring',
+        handedness: tool ? 'Tool' : 'Ring',
         armorClass: 0,
         materialType: 0,
-        enchantableBit: ENCHANTABLE_BITS.Ring,
+        enchantableBit: tool ? ENCHANTABLE_BITS[tool.mask] : ENCHANTABLE_BITS.Ring,
         dropLevel,
         isUnique,
         uniqueRarity,
@@ -1230,10 +1234,10 @@ for (const [clsName, fallbackCat] of gearClasses) {
           canHaveRunes: false,
           isPotentialOffhand: false,
           isUnique,
-          maxSafeForcedRarity: isUnique ? -1 : 1,
+          maxSafeForcedRarity,
           maxGemSlots: 0,
           maxFusionLinks: 0,
-          maxAffixes: 4,
+          maxAffixes: maxSafeForcedRarity === 2 ? 6 : 4,
           maxNonPurple: 4,
         },
       };
