@@ -3536,7 +3536,13 @@ struct SharedState {
             }
         }
 
-        // Prepare replacement target path & detached PowerShell helper
+        RestartWithVerifiedTrainer(stagedExe, remoteVer);
+    }
+
+    void RestartWithVerifiedTrainer(const std::wstring& stagedExe, const std::wstring& remoteVer) {
+        const bool en = englishUi.load(std::memory_order_acquire);
+        const DWORD pid = GetCurrentProcessId();
+        const std::wstring tempDir = DirectoryOfPath(stagedExe);
         const std::wstring curExe = GetCurrentExePath();
         const std::wstring curDir = DirectoryOfPath(curExe);
         const size_t slash = curExe.find_last_of(L"\\/");
@@ -3546,25 +3552,60 @@ struct SharedState {
         const std::wstring targetExe = isVersionedName
             ? JoinPath(curDir, L"NRFW_OpenBeta_Trainer_v" + remoteVer + L".exe")
             : curExe;
-        const bool deleteOld = isVersionedName && (_wcsicmp(curExe.c_str(), targetExe.c_str()) != 0);
-
+        const std::wstring eventName = L"Local\\NRFW_UpdateReady_" + std::to_wstring(pid) +
+                                       L"_" + std::to_wstring(GetTickCount64());
+        ScopedHandle ready(CreateEventW(nullptr, TRUE, FALSE, eventName.c_str()));
+        wchar_t sysDir[MAX_PATH]{};
+        const UINT sysLen = GetSystemDirectoryW(sysDir, MAX_PATH);
+        if (!ready.Valid() || sysLen == 0 || sysLen >= MAX_PATH || curDir.empty()) {
+            DeleteFileW(stagedExe.c_str());
+            SetChannelError(UpdateChannel::Trainer,
+                            LText(en, L"无法准备更新重启程序", L"Could not prepare the update helper"));
+            return;
+        }
         const std::wstring helperPs1 = JoinPath(tempDir, L"nrfw_apply_update_" + std::to_wstring(pid) + L".ps1");
-        std::wstring ps;
-        ps += L"$ErrorActionPreference = 'SilentlyContinue'\r\n";
-        ps += L"$pidToWait = " + std::to_wstring(pid) + L"\r\n";
-        ps += L"for ($i = 0; $i -lt 50; $i++) {\r\n";
-        ps += L"  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }\r\n";
-        ps += L"  Start-Sleep -Milliseconds 200\r\n";
-        ps += L"}\r\n";
+        std::wstring ps = L"$ErrorActionPreference = 'Stop'\r\n";
+        ps += L"$parentId = " + std::to_wstring(pid) + L"\r\n";
+        ps += L"$eventName = '" + eventName + L"'\r\n";
         ps += L"$src = '" + EscapePsSingleQuote(stagedExe) + L"'\r\n";
         ps += L"$dst = '" + EscapePsSingleQuote(targetExe) + L"'\r\n";
         ps += L"$old = '" + EscapePsSingleQuote(curExe) + L"'\r\n";
-        ps += L"Move-Item -LiteralPath $src -Destination $dst -Force\r\n";
-        if (deleteOld) {
-            ps += L"if ($old -ne $dst -and (Test-Path -LiteralPath $old)) { Remove-Item -LiteralPath $old -Force }\r\n";
-        }
-        ps += L"if (Test-Path -LiteralPath $dst) { Start-Process -FilePath $dst -WorkingDirectory (Split-Path -Parent $dst) }\r\n";
-        ps += L"Remove-Item -LiteralPath $PSCommandPath -Force\r\n";
+        // Stage beside the destination before allowing the UI to close. This also
+        // keeps the final rename on one volume when TEMP is on another drive.
+        ps += LR"ps(
+$dir = [IO.Path]::GetDirectoryName($dst)
+$pending = [IO.Path]::Combine($dir, [IO.Path]::GetRandomFileName())
+$backup = $pending + '.bak'
+try {
+    $parent = [Diagnostics.Process]::GetProcessById($parentId)
+    if ([IO.Directory]::Exists($dst)) { throw 'Invalid update destination' }
+    if ($old -ne $dst -and [IO.File]::Exists($dst)) {
+        [IO.File]::Open($dst, 'Open', 'ReadWrite', 'None').Dispose()
+    }
+    [IO.File]::Move($src, $pending)
+    $ready = [Threading.EventWaitHandle]::OpenExisting($eventName)
+    [void]$ready.Set()
+    $ready.Dispose()
+    if (!$parent.WaitForExit(30000)) { throw 'Trainer did not exit' }
+
+    if ([IO.File]::Exists($dst)) {
+        [IO.File]::Replace($pending, $dst, $backup)
+    } else {
+        [IO.File]::Move($pending, $dst)
+    }
+    try {
+        Start-Process -FilePath $dst -WorkingDirectory $dir -WindowStyle Normal
+    } catch {
+        if ([IO.File]::Exists($backup)) { [IO.File]::Replace($backup, $dst, $pending) }
+        throw
+    }
+    if ($old -ne $dst) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+} finally {
+    Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+}
+)ps";
 
         std::string psUtf8 = "\xEF\xBB\xBF" + WideToUtf8(ps);
         if (!WriteUtf8FileAtomic(helperPs1, psUtf8)) {
@@ -3574,17 +3615,16 @@ struct SharedState {
             return;
         }
 
-        const std::wstring psExe = L"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-        std::wstring cmdLine = L"\"" + psExe + L"\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + helperPs1 + L"\"";
-        std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
-        cmdBuf.push_back(L'\0');
+        const std::wstring psExe = JoinPath(sysDir, L"WindowsPowerShell\\v1.0\\powershell.exe");
+        std::wstring cmdLine = L"\"" + psExe + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + helperPs1 + L"\"";
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         si.dwFlags = STARTF_USESHOWWINDOW;
         si.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(psExe.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE,
-                            CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, tempDir.c_str(), &si, &pi)) {
+        // DETACHED_PROCESS can make Windows PowerShell exit 0 without running -File.
+        if (!CreateProcessW(psExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
+                            CREATE_NO_WINDOW, nullptr, tempDir.c_str(), &si, &pi)) {
             DeleteFileW(helperPs1.c_str());
             DeleteFileW(stagedExe.c_str());
             SetChannelError(UpdateChannel::Trainer,
@@ -3592,7 +3632,16 @@ struct SharedState {
             return;
         }
         CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+        ScopedHandle helper(pi.hProcess);
+        const HANDLE waits[] = {helper.h, ready.h};
+        if (WaitForMultipleObjects(2, waits, FALSE, 10000) != WAIT_OBJECT_0 + 1) {
+            DeleteFileW(helperPs1.c_str());
+            DeleteFileW(stagedExe.c_str());
+            SetChannelError(UpdateChannel::Trainer,
+                            LText(en, L"更新脚本未就绪，请检查目录写入权限或手动下载新版",
+                                      L"Update helper not ready. Check folder permissions or download manually."));
+            return;
+        }
 
         SrwExclusiveLock guard(lock);
         snapshot.trainer.phase = UpdatePhase::Restarting;
