@@ -836,6 +836,8 @@ struct ComponentIds {
     int32_t poise = -1;
     int32_t activityAttachments = -1;
     int32_t cerimWhisperInstanceData = -1;
+    int32_t lootContainer = -1;
+    int32_t respawnableEntity = -1;
 
     void Reset() noexcept {
         *this = {};
@@ -1516,39 +1518,40 @@ bool PushItemPendingStatsUpdate(const ProcessMemory& proc, uintptr_t frame, Item
     return proc.Write<int32_t>(hdrAddr, hdr.count + 1);
 }
 
-bool ResolveHeroInventory(
-    const ProcessMemory& proc,
-    const FrameEcsCache& ecs,
-    int32_t invCompId,
-    ResolvedInventory& out) {
-    out = {};
-    if (invCompId <= 0) {
-        return false;
-    }
-    const ComponentLoc invComp = GetHeroComponentLoc(proc, ecs, invCompId, 0x20);
-    if (!invComp.Valid()) {
-        return false;
-    }
-    InventoryRef invRef{};
-    if (!proc.Read<InventoryRef>(invComp.addr + kOffInvCompInventoryRef, invRef)) {
-        return false;
-    }
-
-    uintptr_t sharedPred = 0;
-    uintptr_t invList = 0;
+struct InventoryTableView {
     uintptr_t entriesArr = 0;
     uint64_t arrLen = 0;
-    if (!proc.ReadPointer(ecs.frame + kOffFrameSharedPredictedData, sharedPred) ||
-        !proc.ReadPointer(sharedPred + 0x18, invList) ||
-        !proc.ReadPointer(invList + 0x10, entriesArr) ||
-        !proc.Read<uint64_t>(entriesArr + kOffIl2CppArrLength, arrLen)) {
-        return false;
+    bool valid = false;
+
+    bool Load(const ProcessMemory& proc, uintptr_t frame) {
+        valid = false;
+        entriesArr = 0;
+        arrLen = 0;
+        uintptr_t sharedPred = 0;
+        uintptr_t invList = 0;
+        if (!proc.ReadPointer(frame + kOffFrameSharedPredictedData, sharedPred) ||
+            !proc.ReadPointer(sharedPred + 0x18, invList) ||
+            !proc.ReadPointer(invList + 0x10, entriesArr) ||
+            !proc.Read<uint64_t>(entriesArr + kOffIl2CppArrLength, arrLen) ||
+            arrLen == 0 || arrLen > 65536) {
+            return false;
+        }
+        valid = true;
+        return true;
     }
-    if (invRef.index >= arrLen || arrLen > 65536) {
+};
+
+bool ResolveInventoryByRef(
+    const ProcessMemory& proc,
+    const InventoryTableView& table,
+    InventoryRef invRef,
+    ResolvedInventory& out) {
+    out = {};
+    if (!table.valid || invRef.index >= table.arrLen) {
         return false;
     }
 
-    const uintptr_t entryPtr = entriesArr + kOffIl2CppArrData + static_cast<size_t>(invRef.index) * 0x20;
+    const uintptr_t entryPtr = table.entriesArr + kOffIl2CppArrData + static_cast<size_t>(invRef.index) * 0x20;
     uint64_t hdr = 0;
     if (!proc.Read<uint64_t>(entryPtr, hdr) || hdr != static_cast<uint64_t>(invRef.version) * 2ULL) {
         return false;
@@ -1574,6 +1577,28 @@ bool ResolveHeroInventory(
     out.inventoryIndex = invRef.index;
     out.inventoryVersion = invRef.version;
     return out.Valid();
+}
+
+bool ResolveHeroInventory(
+    const ProcessMemory& proc,
+    const FrameEcsCache& ecs,
+    int32_t invCompId,
+    ResolvedInventory& out) {
+    out = {};
+    if (invCompId <= 0) {
+        return false;
+    }
+    const ComponentLoc invComp = GetHeroComponentLoc(proc, ecs, invCompId, 0x20);
+    if (!invComp.Valid()) {
+        return false;
+    }
+    InventoryRef invRef{};
+    if (!proc.Read<InventoryRef>(invComp.addr + kOffInvCompInventoryRef, invRef)) {
+        return false;
+    }
+
+    InventoryTableView table{};
+    return table.Load(proc, ecs.frame) && ResolveInventoryByRef(proc, table, invRef, out);
 }
 
 bool ReadEquipmentSlots(
@@ -4709,10 +4734,15 @@ struct TrainerEngine::Impl {
         int32_t lastMax = 1;
     };
     std::vector<GatherLootTarget> gatherLootTargets;
-    bool gatherLootTargetsResolved = false;
+    std::unordered_set<int64_t> gatherLootResolvedSourceGuids;
+    std::unordered_set<uintptr_t> gatherLootSeenAmtAddrs;
+    bool gatherLootTargetsResolved = false; // true once all kResourceLootSourceCount sources resolved (or test fixture pre-populated)
     int32_t gatherLootAppliedMult = 1;
+    size_t gatherLootDriftCursor = 0;
     ULONGLONG lastGatherLootResolveAttemptMs = 0;
     bool gatherLootOffsetsResolved = false;
+    bool gatherLootOffsetWarned = false;
+    bool gatherLootResolveWarned = false;
     uintptr_t clsSpecificItemLoot = 0;
     uintptr_t clsFilteredItemLoot = 0;
     uintptr_t clsGoldLoot = 0;
@@ -4722,6 +4752,37 @@ struct TrainerEngine::Impl {
     int32_t offLootProviderAmount = 0x10;
     int32_t offSpecificLootItem = 0x18;
     int32_t offFilteredLootFilter = 0x18;
+
+    // Optional Plan B dynamic offsets & tracking for pre-rolled StaticPickup container scaling.
+    // Never fatal to LootSourceData.Amount patching if absent on a future game build.
+    bool staticPickupOffsetsResolved = false;
+    bool staticPickupOffsetWarned = false;
+    uintptr_t clsStaticPickupStaticInstanceData = 0;
+    int32_t offStaticPickupLootSource = 0x58;         // managed class field (Quantum.LootSource struct)
+    int32_t offLootSourceSources = 0x00;              // unboxed Quantum.LootSource.Sources (AssetRefLootSourceData[])
+    int32_t offLootContainerRoll = 0x34;              // unboxed LootContainerComponent.Roll (int32)
+    int32_t offRespawnLastDespawnRealTime = 0x08;     // unboxed RespawnableEntityComponent.LastDespawnRealTime (int64)
+    int32_t offRespawnForcePending = 0x10;            // unboxed RespawnableEntityComponent.ForceRespawnPending (uint8)
+    int32_t offLinkedDataIndexDyn = 0x08;             // unboxed LinkedEntityComponent.DataIndex (int32)
+    int32_t offInvCompInventoryRefDyn = 0x18;         // unboxed InventoryComponent.InventoryRef (InventoryRef)
+
+    struct ScaledPickupItem {
+        EntityRef pickupEnt{};
+        ItemRefHandle itemRef{};
+        int64_t itemGuid = 0;
+        uint16_t origCount = 1;
+        uint16_t lastCount = 1;
+        uint16_t maxStack = 99;
+    };
+    std::unordered_map<uint64_t, ScaledPickupItem> scaledPickupItems; // key = PackItemRefKey(itemRef)
+    std::unordered_set<uint64_t> rolledWhileScaledPickups;            // key = PackEntityKey(pickupEnt)
+    std::unordered_map<uintptr_t, bool> staticPickupWhitelistCache;
+    int32_t lastPickupAppliedMult = 1;
+    ULONGLONG lastPickupScaleScanMs = 0;
+    std::vector<uintptr_t> gatherLinkedObjsBuf;
+    std::vector<uintptr_t> gatherLinkedBlkPtrsBuf;
+    std::vector<uint8_t> gatherLinkedBlkRawBuf;
+    std::vector<uint8_t> gatherPickupSlotBuf;
 
     bool attrCoreMetaOffsetsResolved = false;
     uintptr_t clsAttributeCoreMeta = 0;
@@ -5758,7 +5819,7 @@ struct TrainerEngine::Impl {
                qolRareOnlyFishing.load() || qolInstagib.load() ||
                qolWeightless.load() || publishedWeightless != 0 ||
                qolParryWindowMult.load() > 1.005f || parryAppliedMult > 1.005f ||
-               qolGatherDropMult.load() > 1 || gatherLootAppliedMult > 1 ||
+               qolGatherDropMult.load() > 1 || gatherLootAppliedMult > 1 || !scaledPickupItems.empty() || !rolledWhileScaledPickups.empty() ||
                qolExpMult.load() > 1.0f || qolInsightMult.load() > 1.0f || publishedMultipliers != 0 ||
                bakIgnoreTraitReqs.saved || bakLosslessFishing.saved || bakRareOnlyFishing.saved ||
                publishedQolToggles != 0 || toggleRequestPublished;
@@ -5917,9 +5978,7 @@ struct TrainerEngine::Impl {
         parryTargetsResolved = false;
         lastParryResolveAttemptMs = 0;
         RestoreGatherDropTargets();
-        gatherLootTargets.clear();
-        gatherLootTargetsResolved = false;
-        lastGatherLootResolveAttemptMs = 0;
+        ClearGatherLootCache();
         RestoreGlobalsByteToggle(kOffGlobalsIgnoreTraitReqs, bakIgnoreTraitReqs);
         RestoreGlobalsByteToggle(kOffGlobalsLosslessFishing, bakLosslessFishing);
         RestoreGlobalsByteToggle(kOffGlobalsRareOnlyFishing, bakRareOnlyFishing);
@@ -6049,14 +6108,22 @@ struct TrainerEngine::Impl {
         parryAppliedMult = 1.0f;
         lastParryResolveAttemptMs = 0;
         parryFieldOffsetsResolved = false;
-        gatherLootTargets.clear();
-        gatherLootTargetsResolved = false;
-        gatherLootAppliedMult = 1;
-        lastGatherLootResolveAttemptMs = 0;
+        ClearGatherLootCache();
         gatherLootOffsetsResolved = false;
+        gatherLootOffsetWarned = false;
         clsSpecificItemLoot = 0;
         clsFilteredItemLoot = 0;
         clsGoldLoot = 0;
+        staticPickupOffsetsResolved = false;
+        staticPickupOffsetWarned = false;
+        clsStaticPickupStaticInstanceData = 0;
+        offStaticPickupLootSource = 0x58;
+        offLootSourceSources = 0x00;
+        offLootContainerRoll = 0x34;
+        offRespawnLastDespawnRealTime = 0x08;
+        offRespawnForcePending = 0x10;
+        offLinkedDataIndexDyn = 0x08;
+        offInvCompInventoryRefDyn = 0x18;
         attrCoreMetaOffsetsResolved = false;
         clsAttributeCoreMeta = 0;
         staggerCfgClass = 0;
@@ -6187,6 +6254,8 @@ struct TrainerEngine::Impl {
             compIds.poise              = LookupComponentId(idMap, "PoiseComponent");
             compIds.activityAttachments = LookupComponentId(idMap, "ActivityAttachments");
             compIds.cerimWhisperInstanceData = LookupComponentId(idMap, "CerimWhisperInstanceData");
+            compIds.lootContainer      = LookupComponentId(idMap, "LootContainerComponent");
+            compIds.respawnableEntity  = LookupComponentId(idMap, "RespawnableEntityComponent");
 
             if (!compIds.AllCoreValid()) {
                 lastResolveStage = RuntimeResolveStage::ComponentIdsMap;
@@ -6320,6 +6389,7 @@ struct TrainerEngine::Impl {
             }
         }
         weightlessOffsetsResolved = true;
+        ResolveGatherLootFieldOffsets();
     }
 
     bool EnsureAttributeFieldResolved() {
@@ -6671,8 +6741,112 @@ struct TrainerEngine::Impl {
         return true;
     }
 
+    void ClearGatherLootCache() {
+        gatherLootTargets.clear();
+        gatherLootResolvedSourceGuids.clear();
+        gatherLootSeenAmtAddrs.clear();
+        gatherLootTargetsResolved = false;
+        gatherLootAppliedMult = 1;
+        gatherLootDriftCursor = 0;
+        lastGatherLootResolveAttemptMs = 0;
+        gatherLootResolveWarned = false;
+        scaledPickupItems.clear();
+        rolledWhileScaledPickups.clear();
+        staticPickupWhitelistCache.clear();
+        lastPickupAppliedMult = 1;
+        lastPickupScaleScanMs = 0;
+    }
+
+    void ResolveStaticPickupFieldOffsets() {
+        if (staticPickupOffsetsResolved || !il2cpp.IsInitialized()) {
+            return;
+        }
+        auto findQClass = [&](const char* name) -> uintptr_t {
+            uintptr_t c = il2cpp.FindClass(proc, "moon.quantum.forsaken.dll", "Quantum", name);
+            if (c == 0) c = il2cpp.FindClass(proc, "", "Quantum", name);
+            return c;
+        };
+        int32_t off = 0;
+        int32_t tmpSpLootSrc = 0x58;
+        int32_t tmpSources = 0x00;
+        int32_t tmpRoll = 0x34;
+        int32_t tmpDespawnReal = 0x08;
+        int32_t tmpForceRespawn = 0x10;
+        int32_t tmpDataIdx = 0x08;
+        int32_t tmpInvRef = 0x18;
+
+        // StaticPickupStaticInstanceData is a managed reference class -> boxed offset directly.
+        const uintptr_t spCls = findQClass("StaticPickupStaticInstanceData");
+        const bool okSpLootSrc = spCls != 0 &&
+            il2cpp.GetFieldOffset(proc, spCls, "LootSource", off, true) && off >= 0x10 && off < 0x200;
+        if (okSpLootSrc) tmpSpLootSrc = off;
+
+        // Quantum.LootSource, LootContainerComponent, RespawnableEntityComponent, LinkedEntityComponent,
+        // InventoryComponent are Quantum ECS value-type structs -> subtract 0x10 from boxed GetFieldOffset.
+        const uintptr_t lsStructCls = findQClass("LootSource");
+        const bool okSources = lsStructCls != 0 &&
+            il2cpp.GetFieldOffset(proc, lsStructCls, "Sources", off, false) && off >= 0x10 && off < 0x100;
+        if (okSources) tmpSources = off - 0x10;
+
+        const uintptr_t lcCls = findQClass("LootContainerComponent");
+        const bool okRoll = lcCls != 0 &&
+            il2cpp.GetFieldOffset(proc, lcCls, "Roll", off, false) && off >= 0x10 && off < 0x200;
+        if (okRoll) tmpRoll = off - 0x10;
+
+        const uintptr_t respCls = findQClass("RespawnableEntityComponent");
+        const bool okDespawnReal = respCls != 0 &&
+            il2cpp.GetFieldOffset(proc, respCls, "LastDespawnRealTime", off, false) && off >= 0x10 && off < 0x100;
+        if (okDespawnReal) tmpDespawnReal = off - 0x10;
+
+        const bool okForceRespawn = respCls != 0 &&
+            il2cpp.GetFieldOffset(proc, respCls, "ForceRespawnPending", off, false) && off >= 0x10 && off < 0x100;
+        if (okForceRespawn) tmpForceRespawn = off - 0x10;
+
+        const uintptr_t linkCls = findQClass("LinkedEntityComponent");
+        const bool okDataIdx = linkCls != 0 &&
+            il2cpp.GetFieldOffset(proc, linkCls, "DataIndex", off, false) && off >= 0x10 && off < 0x100;
+        if (okDataIdx) tmpDataIdx = off - 0x10;
+
+        const uintptr_t invCls = findQClass("InventoryComponent");
+        const bool okInvRef = invCls != 0 &&
+            il2cpp.GetFieldOffset(proc, invCls, "InventoryRef", off, false) && off >= 0x10 && off < 0x100;
+        if (okInvRef) tmpInvRef = off - 0x10;
+
+        if (!okSpLootSrc || !okSources || !okRoll || !okDespawnReal || !okForceRespawn || !okDataIdx || !okInvRef) {
+            clsStaticPickupStaticInstanceData = 0;
+            staticPickupOffsetsResolved = false;
+            if (!staticPickupOffsetWarned) {
+                staticPickupOffsetWarned = true;
+                std::wstring missing;
+                if (!okSpLootSrc) missing += L" StaticPickupStaticInstanceData.LootSource";
+                if (!okSources) missing += L" LootSource.Sources";
+                if (!okRoll) missing += L" LootContainerComponent.Roll";
+                if (!okDespawnReal) missing += L" RespawnableEntityComponent.LastDespawnRealTime";
+                if (!okForceRespawn) missing += L" RespawnableEntityComponent.ForceRespawnPending";
+                if (!okDataIdx) missing += L" LinkedEntityComponent.DataIndex";
+                if (!okInvRef) missing += L" InventoryComponent.InventoryRef";
+                AppendDiag("GATHER", "WARN",
+                           L"StaticPickup ECS offsets unavailable (pre-rolled pickup scaling disabled); missing:" + missing);
+            }
+            return;
+        }
+        clsStaticPickupStaticInstanceData = spCls;
+        offStaticPickupLootSource = tmpSpLootSrc;
+        offLootSourceSources = tmpSources;
+        offLootContainerRoll = tmpRoll;
+        offRespawnLastDespawnRealTime = tmpDespawnReal;
+        offRespawnForcePending = tmpForceRespawn;
+        offLinkedDataIndexDyn = tmpDataIdx;
+        offInvCompInventoryRefDyn = tmpInvRef;
+        staticPickupOffsetsResolved = true;
+        staticPickupOffsetWarned = false;
+    }
+
     bool ResolveGatherLootFieldOffsets() {
         if (gatherLootOffsetsResolved) {
+            if (!staticPickupOffsetsResolved && il2cpp.IsInitialized()) {
+                ResolveStaticPickupFieldOffsets();
+            }
             return clsSpecificItemLoot != 0 && clsFilteredItemLoot != 0 && clsGoldLoot != 0;
         }
         if (!il2cpp.IsInitialized()) {
@@ -6728,6 +6902,19 @@ struct TrainerEngine::Impl {
             clsFilteredItemLoot = 0;
             clsGoldLoot = 0;
             gatherLootOffsetsResolved = false;
+            if (!gatherLootOffsetWarned) {
+                gatherLootOffsetWarned = true;
+                std::wstring missing;
+                if (!okEntries) missing += L" LootSourceData.LootEntries";
+                if (!okLoots) missing += L" LootEntry.Loots";
+                if (!okWeightLoot) missing += L" WeightSelectionLoot.Loot";
+                if (!okAmount) missing += L" LootProvider.Amount";
+                if (!okSpecificItem) missing += L" SpecificItemLoot.SpecificItem";
+                if (!okFilteredFilter) missing += L" FilteredItemLoot.Filter";
+                if (goldCls == 0) missing += L" GoldLoot";
+                AppendDiag("GATHER", "WARN",
+                           L"ResolveGatherLootFieldOffsets failed; missing:" + missing);
+            }
             return false;
         }
         offLootSourceEntries = tmpOffLootSourceEntries;
@@ -6740,6 +6927,8 @@ struct TrainerEngine::Impl {
         clsFilteredItemLoot = filtCls;
         clsGoldLoot = goldCls;
         gatherLootOffsetsResolved = true;
+        gatherLootOffsetWarned = false;
+        ResolveStaticPickupFieldOffsets();
         return true;
     }
 
@@ -12714,11 +12903,383 @@ struct TrainerEngine::Impl {
         parryAppliedMult = effective;
     }
 
-    void RestoreGatherDropTargets() {
+    static constexpr uint64_t PackEntityKey(EntityRef e) noexcept {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(e.version)) << 32) |
+               static_cast<uint32_t>(e.index);
+    }
+
+    bool IsWhitelistedStaticPickupObject(uintptr_t staticObj) {
+        if (!ProcessMemory::IsValidUserAddress(staticObj) || clsStaticPickupStaticInstanceData == 0) {
+            return false;
+        }
+        if (auto it = staticPickupWhitelistCache.find(staticObj); it != staticPickupWhitelistCache.end()) {
+            return it->second;
+        }
+        bool allowed = false;
+        uintptr_t klass = 0;
+        if (proc.ReadPointer(staticObj, klass) && klass == clsStaticPickupStaticInstanceData) {
+            uintptr_t sourcesArr = 0;
+            const size_t sourcesOff = static_cast<size_t>(offStaticPickupLootSource + offLootSourceSources);
+            if (proc.ReadPointer(staticObj + sourcesOff, sourcesArr) &&
+                ProcessMemory::IsValidUserAddress(sourcesArr)) {
+                uintptr_t bounds = 0;
+                int32_t len = 0;
+                if (proc.ReadPointer(sourcesArr + 0x10, bounds) && bounds == 0 &&
+                    proc.Read<int32_t>(sourcesArr + 0x18, len) && len >= 1 && len <= 16) {
+                    int64_t guids[16]{};
+                    if (proc.ReadBytes(sourcesArr + kOffIl2CppArrData, guids, static_cast<size_t>(len) * sizeof(int64_t))) {
+                        bool anyNonZero = false;
+                        bool allWhitelisted = true;
+                        for (int32_t i = 0; i < len; ++i) {
+                            if (guids[i] == 0) continue;
+                            anyNonZero = true;
+                            if (!IsResourceLootSourceGuid(guids[i])) {
+                                allWhitelisted = false;
+                                break;
+                            }
+                        }
+                        allowed = anyNonZero && allWhitelisted;
+                    }
+                }
+            }
+        }
+        if (staticPickupWhitelistCache.size() > 65536) {
+            staticPickupWhitelistCache.clear();
+        }
+        staticPickupWhitelistCache[staticObj] = allowed;
+        return allowed;
+    }
+
+    void RestoreScaledPickupItems(const ActiveWorldContext* world = nullptr) {
+        if (scaledPickupItems.empty() && rolledWhileScaledPickups.empty()) {
+            return;
+        }
+        if (!proc.IsAttached() || !proc.IsProcessAlive()) {
+            scaledPickupItems.clear();
+            rolledWhileScaledPickups.clear();
+            lastPickupAppliedMult = 1;
+            lastPickupScaleScanMs = 0;
+            return;
+        }
+        const ActiveWorldContext* w = (world && world->verEcs.valid)
+            ? world
+            : (lastKnownWorld.verEcs.valid ? &lastKnownWorld : nullptr);
+        if (w != nullptr && compIds.inventory > 0 && !scaledPickupItems.empty()) {
+            InventoryTableView verTable{}, predTable{};
+            const bool hasVerTable = verTable.Load(proc, w->verifiedFrame);
+            const bool hasPredTable = w->predEcs.valid && w->predEcs.frame == w->predictedFrame &&
+                                      predTable.Load(proc, w->predictedFrame);
+            const int32_t minInvStride = offInvCompInventoryRefDyn + static_cast<int32_t>(sizeof(InventoryRef));
+            std::vector<uint8_t> rawSlot;
+            if (hasVerTable) {
+                for (const auto& kv : scaledPickupItems) {
+                    const ScaledPickupItem& rec = kv.second;
+                    if (rec.lastCount == rec.origCount) continue;
+                    const ComponentLoc verLoc = GetEntityComponentLoc(
+                        proc, w->verEcs, rec.pickupEnt, compIds.inventory, minInvStride);
+                    InventoryRef verRef{};
+                    ResolvedInventory verInv{};
+                    if (verLoc.Valid() &&
+                        proc.Read<InventoryRef>(verLoc.addr + static_cast<size_t>(offInvCompInventoryRefDyn), verRef) &&
+                        ResolveInventoryByRef(proc, verTable, verRef, verInv)) {
+                        rawSlot.clear();
+                        const uintptr_t verItemAddr = FindInventoryItemAddrByRef(
+                            proc, itemLayout, verInv, rec.itemRef, &rawSlot);
+                        if (verItemAddr != 0 && rawSlot.size() >= itemLayout.stride &&
+                            rawSlot[kOffItemPendingDestroy] == 0 &&
+                            ReadSlot<int64_t>(rawSlot.data(), kOffItemDataGuid) == rec.itemGuid &&
+                            ReadSlot<uint16_t>(rawSlot.data(), kOffItemCount) == rec.lastCount) {
+                            if (proc.Write<uint16_t>(verItemAddr + kOffItemCount, rec.origCount)) {
+                                BumpInventoryDirtyVersion(proc, verInv, true);
+                            }
+                        }
+                    }
+                    if (hasPredTable) {
+                        const ComponentLoc predLoc = GetEntityComponentLoc(
+                            proc, w->predEcs, rec.pickupEnt, compIds.inventory, minInvStride);
+                        InventoryRef predRef{};
+                        ResolvedInventory predInv{};
+                        if (predLoc.Valid() &&
+                            proc.Read<InventoryRef>(predLoc.addr + static_cast<size_t>(offInvCompInventoryRefDyn), predRef) &&
+                            ResolveInventoryByRef(proc, predTable, predRef, predInv)) {
+                            rawSlot.clear();
+                            const uintptr_t predItemAddr = FindInventoryItemAddrByRef(
+                                proc, itemLayout, predInv, rec.itemRef, &rawSlot);
+                            if (predItemAddr != 0 && rawSlot.size() >= itemLayout.stride &&
+                                rawSlot[kOffItemPendingDestroy] == 0 &&
+                                ReadSlot<int64_t>(rawSlot.data(), kOffItemDataGuid) == rec.itemGuid &&
+                                ReadSlot<uint16_t>(rawSlot.data(), kOffItemCount) == rec.lastCount) {
+                                if (proc.Write<uint16_t>(predItemAddr + kOffItemCount, rec.origCount)) {
+                                    BumpInventoryDirtyVersion(proc, predInv, false);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        scaledPickupItems.clear();
+        rolledWhileScaledPickups.clear();
+        lastPickupAppliedMult = 1;
+        lastPickupScaleScanMs = 0;
+    }
+
+    void ApplyStaticPickupScaling(
+        const ActiveWorldContext& world,
+        int32_t requested,
+        bool forceScan,
+        bool isInitialTransition) {
+        if (requested <= 1 || !staticPickupOffsetsResolved || clsStaticPickupStaticInstanceData == 0 ||
+            compIds.linkedEntity <= 0 || compIds.lootContainer <= 0 || compIds.inventory <= 0 ||
+            !world.verEcs.valid || world.verEcs.frame != world.verifiedFrame) {
+            return;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (!forceScan && lastPickupScaleScanMs != 0 && now - lastPickupScaleScanMs < 250) {
+            return;
+        }
+        lastPickupScaleScanMs = now;
+
+        const auto& verEcs = world.verEcs;
+        uintptr_t storage = 0, holder = 0;
+        if (compIds.linkedEntity >= verEcs.ssLen ||
+            !proc.ReadPointer(world.verifiedFrame + kOffFrameInstanceDataStorage, storage) ||
+            !ProcessMemory::IsValidUserAddress(storage) ||
+            !proc.ReadPointer(storage + kOffStorageLinkedEntityData, holder) ||
+            !ReadManagedPointerList(proc, holder, gatherLinkedObjsBuf, 65536)) {
+            return;
+        }
+
+        SparseSetReader lootContReader{}, verInvReader{}, predInvReader{}, respawnReader{};
+        const int32_t minRollStride = offLootContainerRoll + static_cast<int32_t>(sizeof(int32_t));
+        const int32_t minInvStride = offInvCompInventoryRefDyn + static_cast<int32_t>(sizeof(InventoryRef));
+        if (!lootContReader.Load(proc, verEcs, compIds.lootContainer, minRollStride, true) ||
+            !verInvReader.Load(proc, verEcs, compIds.inventory, minInvStride, true)) {
+            return;
+        }
+        if (compIds.respawnableEntity > 0) {
+            const int32_t minRespStride = std::max<int32_t>(
+                offRespawnLastDespawnRealTime + static_cast<int32_t>(sizeof(int64_t)),
+                offRespawnForcePending + 1);
+            respawnReader.Load(proc, verEcs, compIds.respawnableEntity, minRespStride, true);
+        }
+        InventoryTableView verInvTable{}, predInvTable{};
+        if (!verInvTable.Load(proc, world.verifiedFrame)) {
+            return;
+        }
+        const bool hasPred = world.predEcs.valid && world.predEcs.frame == world.predictedFrame &&
+                             predInvReader.Load(proc, world.predEcs, compIds.inventory, minInvStride, true) &&
+                             predInvTable.Load(proc, world.predictedFrame);
+
+        SparseSetRaw ss{};
+        if (!proc.Read<SparseSetRaw>(
+                verEcs.pSparseSets + static_cast<size_t>(compIds.linkedEntity) * kSparseSetStride, ss)) {
+            return;
+        }
+        const int32_t minLinkedStride = offLinkedDataIndexDyn + static_cast<int32_t>(sizeof(int32_t));
+        if (ss.componentId != compIds.linkedEntity || ss.componentStride < minLinkedStride || ss.componentStride > 4096 ||
+            ss.denseBlockCapacity <= 0 || ss.denseBlockCapacity > 4096 || ss.denseBlockOffset < 0 ||
+            ss.count <= 0 || ss.count > 262144 || ss.denseBlockArrayCount <= 0 || ss.denseBlockArrayCount > 8192 ||
+            !ProcessMemory::IsValidUserAddress(static_cast<uintptr_t>(ss.denseBlockArray))) {
+            return;
+        }
+
+        gatherLinkedBlkPtrsBuf.resize(static_cast<size_t>(ss.denseBlockArrayCount));
+        if (!proc.ReadBytes(
+                static_cast<uintptr_t>(ss.denseBlockArray),
+                gatherLinkedBlkPtrsBuf.data(),
+                gatherLinkedBlkPtrsBuf.size() * sizeof(uintptr_t))) {
+            return;
+        }
+
+        std::unordered_set<uint64_t> seenActivePickupEnts;
+        std::unordered_set<uint64_t> seenItemKeys;
+        const size_t objCount = gatherLinkedObjsBuf.size();
+        const uintptr_t* objData = gatherLinkedObjsBuf.data();
+        const size_t stride = static_cast<size_t>(ss.componentStride);
+        const size_t blockOff = static_cast<size_t>(ss.denseBlockOffset);
+        std::vector<uint8_t> predRawSlot;
+
+        int32_t remaining = ss.count;
+        for (int32_t b = 0; b < ss.denseBlockArrayCount && remaining > 0; ++b) {
+            const uintptr_t blk = gatherLinkedBlkPtrsBuf[static_cast<size_t>(b)];
+            const int32_t slots = std::min<int32_t>(ss.denseBlockCapacity, remaining);
+            remaining -= slots;
+            if (!ProcessMemory::IsValidUserAddress(blk)) continue;
+            const size_t entsBytes = static_cast<size_t>(slots) * sizeof(EntityRef);
+            const size_t compsBytes = static_cast<size_t>(slots) * stride;
+            size_t compOffsetInBuf = 0;
+            if (blockOff >= entsBytes && blockOff <= entsBytes + 4096 && blockOff + compsBytes <= 262144) {
+                gatherLinkedBlkRawBuf.resize(blockOff + compsBytes);
+                if (!proc.ReadBytes(blk, gatherLinkedBlkRawBuf.data(), gatherLinkedBlkRawBuf.size())) continue;
+                compOffsetInBuf = blockOff;
+            } else {
+                gatherLinkedBlkRawBuf.resize(entsBytes + compsBytes);
+                if (!proc.ReadBytes(blk, gatherLinkedBlkRawBuf.data(), entsBytes) ||
+                    !proc.ReadBytes(blk + blockOff, gatherLinkedBlkRawBuf.data() + entsBytes, compsBytes)) continue;
+                compOffsetInBuf = entsBytes;
+            }
+            const uint8_t* rawBase = gatherLinkedBlkRawBuf.data();
+            const uint8_t* compsBase = rawBase + compOffsetInBuf;
+            for (int32_t s = 0; s < slots; ++s) {
+                EntityRef ent{};
+                std::memcpy(&ent, rawBase + static_cast<size_t>(s) * sizeof(EntityRef), sizeof(EntityRef));
+                if (!ent.IsActive() || ent.index < 0 || ent.index >= verEcs.capacity) continue;
+                const uint8_t* compData = compsBase + static_cast<size_t>(s) * stride;
+                int32_t dataIdx = 0;
+                std::memcpy(&dataIdx, compData + static_cast<size_t>(offLinkedDataIndexDyn), sizeof(dataIdx));
+                if (dataIdx <= 0 || static_cast<size_t>(dataIdx) > objCount) continue;
+                const uintptr_t staticObj = objData[static_cast<size_t>(dataIdx - 1)];
+                if (!IsWhitelistedStaticPickupObject(staticObj)) continue;
+
+                int32_t roll = 0;
+                if (!lootContReader.ReadComp<int32_t>(proc, ent, static_cast<size_t>(offLootContainerRoll), roll)) {
+                    continue;
+                }
+                const uint64_t entKey = PackEntityKey(ent);
+                seenActivePickupEnts.insert(entKey);
+
+                // Layer 2 of 3-layer double-scale guard: any pickup with Roll != 0 while requested > 1
+                // has not rolled yet and will be scaled by LootSourceData.Amount when approached.
+                if (roll != 0) {
+                    rolledWhileScaledPickups.insert(entKey);
+                    continue;
+                }
+                if (rolledWhileScaledPickups.count(entKey) != 0) {
+                    continue;
+                }
+
+                // Respect respawn state: skip currently despawned / collected pickups.
+                if (respawnReader.valid) {
+                    int64_t lastDespawnRealTime = 0;
+                    uint8_t forceRespawnPending = 0;
+                    if (respawnReader.ReadComp<int64_t>(
+                            proc, ent, static_cast<size_t>(offRespawnLastDespawnRealTime), lastDespawnRealTime) &&
+                        respawnReader.ReadComp<uint8_t>(
+                            proc, ent, static_cast<size_t>(offRespawnForcePending), forceRespawnPending)) {
+                        if (lastDespawnRealTime != 0 || forceRespawnPending != 0) {
+                            continue;
+                        }
+                    }
+                }
+
+                InventoryRef verInvRef{};
+                ResolvedInventory verInv{};
+                if (!verInvReader.ReadComp<InventoryRef>(
+                        proc, ent, static_cast<size_t>(offInvCompInventoryRefDyn), verInvRef) ||
+                    !ResolveInventoryByRef(proc, verInvTable, verInvRef, verInv) ||
+                    verInv.count <= 0) {
+                    continue;
+                }
+
+                ResolvedInventory predInv{};
+                bool hasPredInv = false;
+                if (hasPred) {
+                    InventoryRef predInvRef{};
+                    if (predInvReader.ReadComp<InventoryRef>(
+                            proc, ent, static_cast<size_t>(offInvCompInventoryRefDyn), predInvRef) &&
+                        ResolveInventoryByRef(proc, predInvTable, predInvRef, predInv)) {
+                        hasPredInv = true;
+                    }
+                }
+
+                gatherPickupSlotBuf.resize(static_cast<size_t>(verInv.count) * itemLayout.stride);
+                if (!proc.ReadBytes(verInv.itemsPtr, gatherPickupSlotBuf.data(), gatherPickupSlotBuf.size())) {
+                    continue;
+                }
+
+                bool verDirty = false;
+                bool predDirty = false;
+                for (int32_t i = 0; i < verInv.count; ++i) {
+                    const uint8_t* slot = gatherPickupSlotBuf.data() + static_cast<size_t>(i) * itemLayout.stride;
+                    if (slot[kOffItemPendingDestroy] != 0) continue;
+                    const ItemRefHandle itemRef = ReadSlot<ItemRefHandle>(slot, kOffItemRef);
+                    if (!itemRef.Valid()) continue;
+                    const int64_t itemGuid = ReadSlot<int64_t>(slot, kOffItemDataGuid);
+                    const uint16_t curCount = ReadSlot<uint16_t>(slot, kOffItemCount);
+                    if (itemGuid == 0 || curCount == 0) continue;
+
+                    const CatalogItem* cat = FindCatalogItemByGuid(itemGuid);
+                    if (cat == nullptr || !IsItemStackable(cat, cat->cat)) continue;
+                    const uint16_t maxAllowed = static_cast<uint16_t>(std::clamp<uint32_t>(cat->maxStack, 1u, 99u));
+
+                    const uint64_t itemKey = PackItemRefKey(itemRef);
+                    seenItemKeys.insert(itemKey);
+
+                    auto it = scaledPickupItems.find(itemKey);
+                    if (it == scaledPickupItems.end()) {
+                        // Layer 3 of 3-layer double-scale guard: for newly encountered Roll==0 pickups
+                        // after LootSourceData.Amount is already scaled (M > 1), only scale if curCount < M.
+                        if (!isInitialTransition && gatherLootAppliedMult > 1 &&
+                            curCount >= static_cast<uint16_t>(requested)) {
+                            continue;
+                        }
+                        auto [inserted, ok] = scaledPickupItems.emplace(
+                            itemKey,
+                            ScaledPickupItem{ent, itemRef, itemGuid, curCount, curCount, maxAllowed});
+                        if (!ok) continue;
+                        it = inserted;
+                    } else {
+                        if (it->second.pickupEnt != ent || it->second.itemGuid != itemGuid ||
+                            (curCount != it->second.origCount && curCount != it->second.lastCount)) {
+                            continue;
+                        }
+                    }
+
+                    const uint16_t targetCount = static_cast<uint16_t>(std::clamp<int32_t>(
+                        static_cast<int32_t>(it->second.origCount) * requested,
+                        1,
+                        static_cast<int32_t>(it->second.maxStack)));
+                    const uintptr_t verItemAddr = verInv.itemsPtr + static_cast<size_t>(i) * itemLayout.stride;
+                    if (curCount != targetCount) {
+                        if (!proc.Write<uint16_t>(verItemAddr + kOffItemCount, targetCount)) {
+                            continue;
+                        }
+                        it->second.lastCount = targetCount;
+                        verDirty = true;
+                    }
+                    if (hasPredInv) {
+                        predRawSlot.clear();
+                        const uintptr_t predItemAddr = FindInventoryItemAddrByRef(
+                            proc, itemLayout, predInv, itemRef, &predRawSlot);
+                        if (predItemAddr != 0 && predRawSlot.size() >= itemLayout.stride &&
+                            predRawSlot[kOffItemPendingDestroy] == 0 &&
+                            ReadSlot<int64_t>(predRawSlot.data(), kOffItemDataGuid) == itemGuid) {
+                            const uint16_t predCount = ReadSlot<uint16_t>(predRawSlot.data(), kOffItemCount);
+                            if (predCount != targetCount &&
+                                (predCount == it->second.origCount || predCount == curCount || predCount == it->second.lastCount)) {
+                                if (proc.Write<uint16_t>(predItemAddr + kOffItemCount, targetCount)) {
+                                    predDirty = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (verDirty) BumpInventoryDirtyVersion(proc, verInv, true);
+                if (predDirty) BumpInventoryDirtyVersion(proc, predInv, false);
+            }
+        }
+
+        // Prune tracked items/entities that were collected or unloaded.
+        for (auto it = scaledPickupItems.begin(); it != scaledPickupItems.end();) {
+            if (seenItemKeys.count(it->first) == 0) it = scaledPickupItems.erase(it);
+            else ++it;
+        }
+        for (auto it = rolledWhileScaledPickups.begin(); it != rolledWhileScaledPickups.end();) {
+            if (seenActivePickupEnts.count(*it) == 0) it = rolledWhileScaledPickups.erase(it);
+            else ++it;
+        }
+        lastPickupAppliedMult = requested;
+    }
+
+    void RestoreGatherLootAmountTargets() {
         if (!proc.IsAttached() || !proc.IsProcessAlive()) {
             gatherLootTargets.clear();
+            gatherLootResolvedSourceGuids.clear();
+            gatherLootSeenAmtAddrs.clear();
             gatherLootTargetsResolved = false;
             gatherLootAppliedMult = 1;
+            gatherLootDriftCursor = 0;
             return;
         }
         struct IntPair { int32_t minVal; int32_t maxVal; };
@@ -12738,57 +13299,88 @@ struct TrainerEngine::Impl {
         gatherLootAppliedMult = 1;
     }
 
+    void RestoreGatherDropTargets(const ActiveWorldContext* world = nullptr) {
+        RestoreScaledPickupItems(world);
+        RestoreGatherLootAmountTargets();
+    }
+
     bool EnsureGatherLootTargetsResolved(const ActiveWorldContext& world) {
         if (gatherLootTargetsResolved) {
             return !gatherLootTargets.empty();
         }
         const ULONGLONG now = GetTickCount64();
-        if (lastGatherLootResolveAttemptMs != 0 && now - lastGatherLootResolveAttemptMs < 500) {
-            return false;
+        const ULONGLONG retryIntervalMs = gatherLootTargets.empty() ? 500ULL : 2000ULL;
+        if (lastGatherLootResolveAttemptMs != 0 && now - lastGatherLootResolveAttemptMs < retryIntervalMs) {
+            return !gatherLootTargets.empty();
         }
         lastGatherLootResolveAttemptMs = now;
         if (!simBridgeInstalled || simTargets.fnFindAsset == 0 || simTargets.findAssetSlot == 0) {
-            return false;
+            if (!gatherLootResolveWarned) {
+                gatherLootResolveWarned = true;
+                AppendDiag("GATHER", "WARN",
+                           L"EnsureGatherLootTargetsResolved: SimBridge/FindAsset not ready (installed=" +
+                           std::to_wstring(simBridgeInstalled ? 1 : 0) + L")");
+            }
+            return !gatherLootTargets.empty();
         }
         if (!ResolveGatherLootFieldOffsets()) {
-            return false;
+            return !gatherLootTargets.empty();
         }
 
-        std::vector<uintptr_t> lootSourceObjs;
-        lootSourceObjs.reserve(kResourceLootSourceCount);
-        for (size_t offset = 0; offset < kResourceLootSourceCount; offset += kSimBridgeMaxRecipeBatch) {
-            const size_t chunk = std::min<size_t>(kSimBridgeMaxRecipeBatch, kResourceLootSourceCount - offset);
+        std::vector<int64_t> pendingGuids;
+        pendingGuids.reserve(kResourceLootSourceCount);
+        for (size_t i = 0; i < kResourceLootSourceCount; ++i) {
+            const int64_t g = kResourceLootSources[i].guid;
+            if (gatherLootResolvedSourceGuids.count(g) == 0) {
+                pendingGuids.push_back(g);
+            }
+        }
+        if (pendingGuids.empty()) {
+            gatherLootTargetsResolved = true;
+            return !gatherLootTargets.empty();
+        }
+
+        std::vector<std::pair<int64_t, uintptr_t>> newlyResolvedSources;
+        newlyResolvedSources.reserve(pendingGuids.size());
+        for (size_t offset = 0; offset < pendingGuids.size(); offset += kSimBridgeMaxRecipeBatch) {
+            const size_t chunk = std::min<size_t>(kSimBridgeMaxRecipeBatch, pendingGuids.size() - offset);
             SimBridgeMailbox req{}, out{};
             req.op = kSimOpResolveAssets;
             req.count = static_cast<int32_t>(chunk);
             std::memcpy(&req.heroEntity, &world.hero, sizeof(world.hero));
             for (size_t i = 0; i < chunk; ++i) {
-                req.recipeGuids[i] = kResourceLootSources[offset + i].guid;
+                req.recipeGuids[i] = pendingGuids[offset + i];
             }
-            if (InvokeSimBridge(req, out, 1500) != SimInvokeStatus::Completed || out.resultCode != kSimResOk) {
-                return false;
+            const SimInvokeStatus st = InvokeSimBridge(req, out, 1500);
+            if (st != SimInvokeStatus::Completed || out.resultCode != kSimResOk) {
+                if (!gatherLootResolveWarned) {
+                    gatherLootResolveWarned = true;
+                    AppendDiag("GATHER", "WARN",
+                               L"EnsureGatherLootTargetsResolved: kSimOpResolveAssets failed (status=" +
+                               std::to_wstring(static_cast<int>(st)) +
+                               L", res=" + std::to_wstring(out.resultCode) + L")");
+                }
+                return !gatherLootTargets.empty();
             }
             for (size_t i = 0; i < chunk; ++i) {
                 const uintptr_t ptr = static_cast<uintptr_t>(out.recipeGuids[i]);
                 if (ProcessMemory::IsValidUserAddress(ptr)) {
-                    lootSourceObjs.push_back(ptr);
+                    newlyResolvedSources.emplace_back(pendingGuids[offset + i], ptr);
                 }
             }
         }
 
         struct IntPair { int32_t minVal; int32_t maxVal; };
-        std::vector<GatherLootTarget> found;
-        found.reserve(1024);
-        std::unordered_set<uintptr_t> seenAmtAddrs;
-        seenAmtAddrs.reserve(1024);
         std::vector<uintptr_t> entries, weightLoots;
+        size_t addedTargets = 0;
 
-        for (uintptr_t lsObj : lootSourceObjs) {
+        for (const auto& [srcGuid, lsObj] : newlyResolvedSources) {
             uintptr_t entriesContainer = 0;
             if (!proc.ReadPointer(lsObj + static_cast<size_t>(offLootSourceEntries), entriesContainer) ||
                 !ReadManagedRefListOrArray(entriesContainer, entries, 256)) {
                 continue;
             }
+            gatherLootResolvedSourceGuids.insert(srcGuid);
             for (uintptr_t leObj : entries) {
                 if (!ProcessMemory::IsValidUserAddress(leObj)) continue;
                 uintptr_t lootsContainer = 0;
@@ -12830,27 +13422,38 @@ struct TrainerEngine::Impl {
                         continue;
                     }
                     const uintptr_t amtAddr = lpObj + static_cast<size_t>(offLootProviderAmount);
-                    if (!seenAmtAddrs.insert(amtAddr).second) {
+                    if (!gatherLootSeenAmtAddrs.insert(amtAddr).second) {
                         continue;
                     }
                     IntPair amt{};
                     if (proc.Read<IntPair>(amtAddr, amt) &&
                         amt.minVal >= 1 && amt.maxVal >= amt.minVal && amt.maxVal <= 999) {
-                        found.push_back({amtAddr, amt.minVal, amt.maxVal, amt.minVal, amt.maxVal});
+                        gatherLootTargets.push_back({amtAddr, amt.minVal, amt.maxVal, amt.minVal, amt.maxVal});
+                        ++addedTargets;
                     }
                 }
             }
         }
 
-        if (found.empty()) {
-            return false;
+        if (gatherLootResolvedSourceGuids.size() >= kResourceLootSourceCount) {
+            gatherLootTargetsResolved = true;
         }
-        gatherLootTargets = std::move(found);
-        gatherLootTargetsResolved = true;
-        AppendDiag("GATHER", "INFO",
-                   L"GatherLootTargets resolved: " + std::to_wstring(gatherLootTargets.size()) +
-                   L" stackable providers across " + std::to_wstring(lootSourceObjs.size()) + L" resource LootSources");
-        return true;
+
+        if (addedTargets > 0) {
+            gatherLootResolveWarned = false;
+            AppendDiag("GATHER", "INFO",
+                       L"GatherLootTargets resolved: +" + std::to_wstring(addedTargets) +
+                       L" (total " + std::to_wstring(gatherLootTargets.size()) +
+                       L" stackable providers across " + std::to_wstring(gatherLootResolvedSourceGuids.size()) +
+                       L"/" + std::to_wstring(kResourceLootSourceCount) + L" resource LootSources)");
+        } else if (gatherLootTargets.empty() && !gatherLootResolveWarned) {
+            gatherLootResolveWarned = true;
+            AppendDiag("GATHER", "WARN",
+                       L"EnsureGatherLootTargetsResolved: 0 stackable providers found (resolvedSources=" +
+                       std::to_wstring(gatherLootResolvedSourceGuids.size()) +
+                       L"/" + std::to_wstring(kResourceLootSourceCount) + L")");
+        }
+        return !gatherLootTargets.empty();
     }
 
     void ApplyGatherDropMultiplier(const ActiveWorldContext& world, bool isSolo) {
@@ -12858,11 +13461,19 @@ struct TrainerEngine::Impl {
             ? std::clamp(qolGatherDropMult.load(), kMinGatherDropMultiplier, kMaxGatherDropMultiplier)
             : 1;
         if (requested <= 1) {
-            if (gatherLootAppliedMult > 1) {
-                RestoreGatherDropTargets();
+            if (gatherLootAppliedMult > 1 || !scaledPickupItems.empty() || !rolledWhileScaledPickups.empty()) {
+                RestoreGatherDropTargets(&world);
             }
             return;
         }
+
+        // Layer 1 of 3-layer double-scale guard: on 1 -> M transition, snapshot/scale existing Roll==0
+        // StaticPickup containers BEFORE patching LootSourceData.Amount.
+        const bool isInitialTransition = (gatherLootAppliedMult <= 1);
+        const bool forcePickupScan = (requested != lastPickupAppliedMult);
+        ApplyStaticPickupScaling(world, requested, forcePickupScan, isInitialTransition);
+
+        const size_t prevTargetCount = gatherLootTargets.size();
         if (!gatherLootTargetsResolved && !EnsureGatherLootTargetsResolved(world)) {
             return;
         }
@@ -12871,14 +13482,23 @@ struct TrainerEngine::Impl {
         }
 
         struct IntPair { int32_t minVal; int32_t maxVal; };
-        bool needsWrite = (gatherLootAppliedMult != requested);
+        bool needsWrite = (gatherLootAppliedMult != requested) || (gatherLootTargets.size() != prevTargetCount);
         if (!needsWrite) {
-            const auto& first = gatherLootTargets.front();
-            IntPair cur{};
-            if (!proc.Read<IntPair>(first.amountAddr, cur) ||
-                cur.minVal != first.lastMin || cur.maxVal != first.lastMax) {
-                needsWrite = true;
+            // Rolling drift detection across ALL targets (32/tick -> sweeps ~860 targets every ~430ms at 60Hz).
+            const size_t total = gatherLootTargets.size();
+            const size_t batch = std::min<size_t>(total, 32u);
+            if (gatherLootDriftCursor >= total) gatherLootDriftCursor = 0;
+            for (size_t k = 0; k < batch; ++k) {
+                const size_t idx = (gatherLootDriftCursor + k) % total;
+                const auto& tgt = gatherLootTargets[idx];
+                IntPair cur{};
+                if (!proc.Read<IntPair>(tgt.amountAddr, cur) ||
+                    cur.minVal != tgt.lastMin || cur.maxVal != tgt.lastMax) {
+                    needsWrite = true;
+                    break;
+                }
             }
+            gatherLootDriftCursor = (gatherLootDriftCursor + batch) % total;
         }
         if (!needsWrite) {
             return;
@@ -12894,11 +13514,14 @@ struct TrainerEngine::Impl {
                   (cur.minVal == tgt.lastMin && cur.maxVal == tgt.lastMax))) {
                 // Asset reloaded or moved; restore any previously scaled siblings and invalidate cache cleanly.
                 if (gatherLootAppliedMult > 1) {
-                    RestoreGatherDropTargets();
+                    RestoreGatherLootAmountTargets();
                 }
                 gatherLootTargets.clear();
+                gatherLootResolvedSourceGuids.clear();
+                gatherLootSeenAmtAddrs.clear();
                 gatherLootTargetsResolved = false;
                 gatherLootAppliedMult = 1;
+                gatherLootDriftCursor = 0;
                 return;
             }
             currentVals[i] = cur;
@@ -12928,8 +13551,11 @@ struct TrainerEngine::Impl {
                         }
                     }
                     gatherLootTargets.clear();
+                    gatherLootResolvedSourceGuids.clear();
+                    gatherLootSeenAmtAddrs.clear();
                     gatherLootTargetsResolved = false;
                     gatherLootAppliedMult = 1;
+                    gatherLootDriftCursor = 0;
                     return;
                 }
             }
@@ -14918,7 +15544,12 @@ struct TrainerEngine::Impl {
         out.qol.parryWindowMultiplier = std::clamp(qolParryWindowMult.load(), 1.0f, 3.0f);
         out.qol.parryWindowAvailable = qolBridgeOk && simTargets.fnFindAsset != 0 && simTargets.findAssetSlot != 0;
         out.qol.gatherDropMultiplier = std::clamp(qolGatherDropMult.load(), kMinGatherDropMultiplier, kMaxGatherDropMultiplier);
-        out.qol.gatherDropAvailable = qolBridgeOk && simTargets.fnFindAsset != 0 && simTargets.findAssetSlot != 0;
+        if (!gatherLootOffsetsResolved && il2cpp.IsInitialized()) {
+            ResolveGatherLootFieldOffsets();
+        }
+        out.qol.gatherDropAvailable = qolBridgeOk &&
+            simTargets.fnFindAsset != 0 && simTargets.findAssetSlot != 0 &&
+            gatherLootOffsetsResolved;
         const bool canEditPersonal = EffectiveCanEditHero(world.access, activeAccessMode);
         out.qol.expMultiplier = std::clamp(qolExpMult.load(), kMinExpMultiplier, kMaxExpMultiplier);
         out.qol.expMultiplierAvailable = canEditPersonal && compIds.hero > 0;
@@ -15690,6 +16321,7 @@ struct TrainerEngine::Impl {
             ReleaseQolToggleRequest();
             ReleaseWeightlessRequest();
             RestoreParryWindowTargets();
+            RestoreGatherDropTargets();
             RestoreGlobalsByteToggle(kOffGlobalsIgnoreTraitReqs, bakIgnoreTraitReqs);
             RestoreGlobalsByteToggle(kOffGlobalsLosslessFishing, bakLosslessFishing);
             RestoreGlobalsByteToggle(kOffGlobalsRareOnlyFishing, bakRareOnlyFishing);

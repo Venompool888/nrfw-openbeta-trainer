@@ -2664,7 +2664,12 @@ void CheckNewFeaturesRiskLockAndDemo() {
         assert(activeCount == 0);
     }
 
-    // C4: ApplyGatherDropMultiplier two-phase validation & mid-loop write-failure rollback + fail-closed/dedup checks.
+    // C4: ApplyGatherDropMultiplier two-phase validation & mid-loop write-failure rollback + catalog checks.
+    static_assert(kResourceLootSourceCount == 49u, "Expected 49 Build 37081 resource LootSources");
+    static_assert(IsResourceLootSourceGuid(1147639769189290294LL), "horseshoeCrabLootSourceData must be whitelisted");
+    static_assert(IsResourceLootSourceGuid(4555293537027968619LL), "copperOreLootSourceData must be whitelisted");
+    static_assert(!IsResourceLootSourceGuid(0LL) && !IsResourceLootSourceGuid(201659223859094910LL),
+                  "Non-resource LootSources must not be whitelisted");
     {
         auto fxG = std::make_unique<EngineFixture>();
         auto soloW = fxG->tick();

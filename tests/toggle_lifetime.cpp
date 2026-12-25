@@ -1430,7 +1430,10 @@ void SimBridgeV12BoundsAndHelpers() {
     CHECK(!IsEligibleCerimCoreForUnlockAll({false, 0, 0, false}));                    // Zero-cost non-ichor rejected
 
     // 3) Gather Drop catalog & LootItemFilter stackability rules
-    CHECK(kResourceLootSourceCount == 48u);
+    CHECK(kResourceLootSourceCount == 49u);
+    CHECK(IsResourceLootSourceGuid(1147639769189290294LL));  // horseshoeCrabLootSourceData
+    CHECK(IsResourceLootSourceGuid(4555293537027968619LL));  // copperOreLootSourceData
+    CHECK(!IsResourceLootSourceGuid(201659223859094910LL));  // lootSourceDefaultDestructible
     CHECK(!IsStackableGatherLootFilter(1));   // Weapon
     CHECK(!IsStackableGatherLootFilter(25));  // Helm
     CHECK(!IsStackableGatherLootFilter(27));  // Gloves
@@ -2188,6 +2191,478 @@ void GatherLootFailClosedAndDedup() {
     t.engine.UninstallSimBridge();
     std::puts("PASS: GatherLoot fail-closed whitelist (Specific/Filtered/Gold only) and amtAddr deduplication");
 }
+
+void GatherLootPartialResolveAndRollingDrift() {
+    size_t catCnt = 0;
+    const CatalogItem* catItems = GetCatalogItems(catCnt);
+    CHECK(catItems != nullptr && catCnt > 0);
+    int64_t stackableGuid = 0;
+    for (size_t i = 0; i < catCnt; ++i) {
+        if (catItems[i].maxStack >= 50) { stackableGuid = catItems[i].guid; break; }
+    }
+    CHECK(stackableGuid != 0);
+
+    struct alignas(8) FakeObj { uint8_t data[0x60]{}; };
+    struct alignas(8) FakePtrArr {
+        uint64_t klass = 0, monitor = 0, bounds = 0, maxLen = 0;
+        uintptr_t items[4]{};
+    };
+
+    constexpr uintptr_t kClsSpecific = 0x11110000ULL;
+    constexpr uintptr_t kClsFiltered = 0x22220000ULL;
+    constexpr uintptr_t kClsGold     = 0x33330000ULL;
+
+    auto makeSource = [&](FakeObj& lp, FakeObj& wl, FakePtrArr& wlArr, FakeObj& le, FakePtrArr& leArr, FakeObj& ls,
+                          int32_t minV, int32_t maxV) {
+        lp = {}; wl = {}; wlArr = {}; le = {}; leArr = {}; ls = {};
+        std::memcpy(lp.data + 0x00, &kClsSpecific, 8);
+        std::memcpy(lp.data + 0x10, &minV, 4);
+        std::memcpy(lp.data + 0x14, &maxV, 4);
+        std::memcpy(lp.data + 0x18, &stackableGuid, 8);
+        uintptr_t p = reinterpret_cast<uintptr_t>(&lp);
+        std::memcpy(wl.data + 0x28, &p, 8);
+        wlArr.maxLen = 1;
+        wlArr.items[0] = reinterpret_cast<uintptr_t>(&wl);
+        p = reinterpret_cast<uintptr_t>(&wlArr);
+        std::memcpy(le.data + 0x38, &p, 8);
+        leArr.maxLen = 1;
+        leArr.items[0] = reinterpret_cast<uintptr_t>(&le);
+        p = reinterpret_cast<uintptr_t>(&leArr);
+        std::memcpy(ls.data + 0x20, &p, 8);
+    };
+
+    static FakeObj gLpA{}, gWlA{}, gLeA{}, gLsA{};
+    static FakePtrArr gWlArrA{}, gLeArrA{};
+    static FakeObj gLpB{}, gWlB{}, gLeB{}, gLsB{};
+    static FakePtrArr gWlArrB{}, gLeArrB{};
+    makeSource(gLpA, gWlA, gWlArrA, gLeA, gLeArrA, gLsA, 1, 2);
+    makeSource(gLpB, gWlB, gWlArrB, gLeB, gLeArrB, gLsB, 2, 3);
+
+    static std::atomic<int> gPhase{1};
+    gPhase.store(1);
+    auto fnFindAsset = +[](uintptr_t, int64_t guid, uintptr_t) -> uintptr_t {
+        if (guid == kResourceLootSources[0].guid) return reinterpret_cast<uintptr_t>(&gLsA);
+        if (gPhase.load() >= 2 && guid == kResourceLootSources[1].guid) return reinterpret_cast<uintptr_t>(&gLsB);
+        return 0ULL;
+    };
+
+    LocalTest t;
+    t.engine.running = true;
+    t.engine.stopRequested = false;
+    t.engine.RestoreAllToggledFlags();
+    t.game.tick();
+    t.game.lookup = reinterpret_cast<uintptr_t>(fnFindAsset);
+    CHECK(t.engine.RefreshAssetLookupTarget());
+
+    // Honest gatherDropAvailable: false while gatherLootOffsetsResolved == false!
+    t.engine.gatherLootOffsetsResolved = false;
+    {
+        LiveSnapshot snap{};
+        t.engine.ReadHeroSnapshot(t.world, snap);
+        CHECK(!snap.qol.gatherDropAvailable);
+    }
+
+    t.engine.clsSpecificItemLoot = kClsSpecific;
+    t.engine.clsFilteredItemLoot = kClsFiltered;
+    t.engine.clsGoldLoot = kClsGold;
+    t.engine.offLootSourceEntries = 0x20;
+    t.engine.offLootEntryLoots = 0x38;
+    t.engine.offWeightLoot = 0x28;
+    t.engine.offLootProviderAmount = 0x10;
+    t.engine.offSpecificLootItem = 0x18;
+    t.engine.offFilteredLootFilter = 0x18;
+    t.engine.gatherLootOffsetsResolved = true;
+    {
+        LiveSnapshot snap{};
+        t.engine.ReadHeroSnapshot(t.world, snap);
+        CHECK(snap.qol.gatherDropAvailable);
+    }
+
+    std::atomic<bool> stopTicker{false};
+    std::thread ticker([&] {
+        while (!stopTicker.load(std::memory_order_acquire)) {
+            t.game.slot(&t.game, t.game.verified.data, nullptr);
+            Sleep(2);
+        }
+    });
+
+    auto readPair = [](const FakeObj& lp) {
+        int32_t mn = 0, mx = 0;
+        std::memcpy(&mn, lp.data + 0x10, 4);
+        std::memcpy(&mx, lp.data + 0x14, 4);
+        return std::pair<int32_t, int32_t>{mn, mx};
+    };
+
+    // Phase 1: only source 0 resolves -> must NOT latch gatherLootTargetsResolved = true!
+    t.engine.qolGatherDropMult.store(5);
+    t.engine.ApplyGatherDropMultiplier(t.world, true);
+    CHECK(t.engine.gatherLootTargets.size() == 1u);
+    CHECK(!t.engine.gatherLootTargetsResolved);
+    CHECK(t.engine.gatherLootAppliedMult == 5);
+    CHECK((readPair(gLpA) == std::pair<int32_t, int32_t>{5, 10}));
+    CHECK((readPair(gLpB) == std::pair<int32_t, int32_t>{2, 3}));
+
+    // Phase 2: source 1 becomes loaded -> throttled retry discovers and immediately scales it without double-scaling A!
+    gPhase.store(2);
+    t.engine.lastGatherLootResolveAttemptMs = 0;
+    t.engine.ApplyGatherDropMultiplier(t.world, true);
+    CHECK(t.engine.gatherLootTargets.size() == 2u);
+    CHECK((readPair(gLpA) == std::pair<int32_t, int32_t>{5, 10}));
+    CHECK((readPair(gLpB) == std::pair<int32_t, int32_t>{10, 15}));
+
+    // Non-front drift detection: reset gLpB (target #1) back to orig while gLpA (front) stays 5..10!
+    {
+        int32_t mn = 2, mx = 3;
+        std::memcpy(gLpB.data + 0x10, &mn, 4);
+        std::memcpy(gLpB.data + 0x14, &mx, 4);
+    }
+    t.engine.ApplyGatherDropMultiplier(t.world, true);
+    CHECK((readPair(gLpA) == std::pair<int32_t, int32_t>{5, 10}));
+    CHECK((readPair(gLpB) == std::pair<int32_t, int32_t>{10, 15}));
+
+    // Disable -> restores both cleanly.
+    t.engine.qolGatherDropMult.store(1);
+    t.engine.ApplyGatherDropMultiplier(t.world, true);
+    CHECK((readPair(gLpA) == std::pair<int32_t, int32_t>{1, 2}));
+    CHECK((readPair(gLpB) == std::pair<int32_t, int32_t>{2, 3}));
+
+    stopTicker.store(true, std::memory_order_release);
+    ticker.join();
+    t.engine.UninstallSimBridge();
+    std::puts("PASS: GatherLoot partial-resolve retry, non-front rolling drift, and honest availability");
+}
+
+void StaticPickupScalingAndThreeLayerGuard() {
+    size_t catCnt = 0;
+    const CatalogItem* catItems = GetCatalogItems(catCnt);
+    CHECK(catItems != nullptr && catCnt > 0);
+    int64_t stack99Guid = 0, stackSmallGuid = 0, nonStackGuid = 0;
+    uint32_t smallMaxStack = 0;
+    for (size_t i = 0; i < catCnt; ++i) {
+        if (!stack99Guid && catItems[i].maxStack >= 99) stack99Guid = catItems[i].guid;
+        if (!stackSmallGuid && catItems[i].maxStack > 1 && catItems[i].maxStack <= 25) {
+            stackSmallGuid = catItems[i].guid;
+            smallMaxStack = catItems[i].maxStack;
+        }
+        if (!nonStackGuid && catItems[i].maxStack <= 1) nonStackGuid = catItems[i].guid;
+    }
+    CHECK(stack99Guid != 0 && stackSmallGuid != 0 && nonStackGuid != 0);
+
+    // Build synthetic verified & predicted frames with LinkedEntity, LootContainer, RespawnableEntity, Inventory.
+    constexpr int kCap = 16;
+    constexpr int kCompLinked = 20;
+    constexpr int kCompLootCont = 21;
+    constexpr int kCompRespawn = 22;
+    constexpr int kCompInv = 23;
+    constexpr uintptr_t kClsStaticPickup = 0x55550000ULL;
+    constexpr int64_t kHorseshoeCrabLoot = 1147639769189290294LL;
+    constexpr int64_t kMushroomLoot = 823578215697629511LL;
+    constexpr int64_t kNonResourceLoot = 201659223859094910LL; // lootSourceDefaultDestructible
+
+    struct alignas(8) GuidArr {
+        uint64_t klass = 0, monitor = 0, bounds = 0, maxLen = 1;
+        int64_t guids[2]{};
+    };
+    struct alignas(8) FakeStaticPickupObj {
+        uint8_t data[0x70]{};
+    };
+    auto makeStaticObj = [&](FakeStaticPickupObj& obj, GuidArr& arr, int64_t lootGuid) {
+        obj = {}; arr = {};
+        arr.maxLen = 1;
+        arr.guids[0] = lootGuid;
+        std::memcpy(obj.data + 0x00, &kClsStaticPickup, 8);
+        uintptr_t pArr = reinterpret_cast<uintptr_t>(&arr);
+        std::memcpy(obj.data + 0x58, &pArr, 8);
+    };
+
+    GuidArr arrCrab{}, arrMush{}, arrBad{};
+    FakeStaticPickupObj objCrab{}, objMush{}, objBad{};
+    makeStaticObj(objCrab, arrCrab, kHorseshoeCrabLoot);
+    makeStaticObj(objMush, arrMush, kMushroomLoot);
+    makeStaticObj(objBad, arrBad, kNonResourceLoot);
+
+    struct alignas(8) PtrArray {
+        uint64_t klass = 0, monitor = 0, bounds = 0, maxLen = 8;
+        uintptr_t items[8]{};
+    };
+    struct alignas(8) ManagedList {
+        uint64_t klass = 0, monitor = 0;
+        uintptr_t items = 0;
+        int32_t size = 0, version = 0;
+    };
+    PtrArray linkedObjArr{};
+    linkedObjArr.maxLen = 3;
+    linkedObjArr.items[0] = reinterpret_cast<uintptr_t>(&objCrab); // DataIndex = 1
+    linkedObjArr.items[1] = reinterpret_cast<uintptr_t>(&objMush); // DataIndex = 2
+    linkedObjArr.items[2] = reinterpret_cast<uintptr_t>(&objBad);  // DataIndex = 3
+    ManagedList linkedList{};
+    linkedList.items = reinterpret_cast<uintptr_t>(&linkedObjArr);
+    linkedList.size = 3;
+    uintptr_t storageHolder[4]{};
+    storageHolder[2] = reinterpret_cast<uintptr_t>(&linkedList); // +0x10 -> List<StaticInstanceData>
+    uint8_t instStorage[0x60]{};
+    {
+        uintptr_t pHolder = reinterpret_cast<uintptr_t>(storageHolder);
+        std::memcpy(instStorage + kOffStorageLinkedEntityData, &pHolder, 8);
+    }
+
+    struct PickupFrame {
+        alignas(8) uint8_t frameBuf[0x300]{};
+        EntityRef info[kCap * 2]{}; // stride 0x10 (kEntityInfoStride)
+        uint64_t masks[kCap]{};     // maskShift = 0 -> 1 word (64 bits) per entity
+        SparseSetRaw sets[32]{};
+        uintptr_t shared[4]{}, invList[3]{};
+        // 16 inventory entries, stride 0x20 (+0x20 header in Il2CppArray)
+        alignas(8) uint8_t invEntriesArr[0x20 + 16 * 0x20]{};
+        alignas(8) uint8_t itemSlots[16][kItems36880.stride]{};
+
+        // Dense blocks for up to 16 entities per component (entities at +0, comps at +0x80)
+        struct alignas(8) CompBlock {
+            EntityRef ents[kCap]{};
+            uint8_t comps[kCap][0x40]{};
+            uint16_t lookup[kCap]{};
+            uintptr_t blkPtr = 0;
+        } blkLinked{}, blkLoot{}, blkRespawn{}, blkInv{};
+
+        void init(bool verified, uintptr_t storagePtr) {
+            std::memset(frameBuf, 0, sizeof(frameBuf));
+            frameBuf[0x18] = verified ? 1 : 0;
+            int32_t cap = kCap;
+            std::memcpy(frameBuf + 0x94, &cap, 4);
+            uintptr_t pInfo = reinterpret_cast<uintptr_t>(info);
+            std::memcpy(frameBuf + 0xA0, &pInfo, 8);
+            uintptr_t pSets = reinterpret_cast<uintptr_t>(sets);
+            int32_t ssLen = 32;
+            std::memcpy(frameBuf + 0xC8, &pSets, 8);
+            std::memcpy(frameBuf + 0xD0, &ssLen, 4);
+            uintptr_t pShared = reinterpret_cast<uintptr_t>(shared);
+            std::memcpy(frameBuf + 0x1B0, &pShared, 8);
+            std::memcpy(frameBuf + kOffFrameInstanceDataStorage, &storagePtr, 8);
+
+            shared[3] = reinterpret_cast<uintptr_t>(invList);
+            invList[2] = reinterpret_cast<uintptr_t>(invEntriesArr);
+            uint64_t arrLen = 16;
+            std::memcpy(invEntriesArr + kOffIl2CppArrLength, &arrLen, 8);
+
+            auto initBlock = [&](CompBlock& blk, int32_t compId) {
+                blk = {};
+                for (int i = 0; i < kCap; ++i) blk.lookup[i] = 0xFFFF;
+                blk.blkPtr = reinterpret_cast<uintptr_t>(&blk);
+                auto& ss = sets[compId];
+                ss = {};
+                ss.componentId = compId;
+                ss.componentStride = 0x40;
+                ss.denseBlockCapacity = kCap;
+                ss.denseBlockOffset = static_cast<int32_t>(offsetof(CompBlock, comps));
+                ss.denseBlockSize = ss.denseBlockOffset + kCap * 0x40;
+                ss.lookupPtr = reinterpret_cast<uintptr_t>(blk.lookup);
+                ss.denseBlockArray = reinterpret_cast<uintptr_t>(&blk.blkPtr);
+                ss.denseBlockArrayCount = 1;
+                ss.count = 0;
+            };
+            initBlock(blkLinked, kCompLinked);
+            initBlock(blkLoot, kCompLootCont);
+            initBlock(blkRespawn, kCompRespawn);
+            initBlock(blkInv, kCompInv);
+        }
+
+        int addPickup(EntityRef ent, int32_t dataIdx, int32_t roll, int64_t despawnReal, uint8_t forceRespawn,
+                      int invIdx, ItemRefHandle itemRef, int64_t itemGuid, uint16_t count) {
+            info[ent.index * 2] = ent;
+            masks[ent.index] |= (1ULL << kCompLinked) | (1ULL << kCompLootCont) |
+                                (1ULL << kCompRespawn) | (1ULL << kCompInv);
+            auto appendComp = [&](CompBlock& blk, int32_t compId) -> uint8_t* {
+                const int slot = sets[compId].count++;
+                blk.ents[slot] = ent;
+                blk.lookup[ent.index] = static_cast<uint16_t>(slot);
+                return blk.comps[slot];
+            };
+            uint8_t* lc = appendComp(blkLinked, kCompLinked);
+            std::memcpy(lc + 0x08, &dataIdx, 4);
+            uint8_t* cont = appendComp(blkLoot, kCompLootCont);
+            std::memcpy(cont + 0x34, &roll, 4);
+            uint8_t* resp = appendComp(blkRespawn, kCompRespawn);
+            std::memcpy(resp + 0x08, &despawnReal, 8);
+            resp[0x10] = forceRespawn;
+            uint8_t* invc = appendComp(blkInv, kCompInv);
+            InventoryRef iref{static_cast<uint32_t>(invIdx), 1u};
+            std::memcpy(invc + 0x18, &iref, sizeof(iref));
+
+            uint8_t* entry = invEntriesArr + kOffIl2CppArrData + static_cast<size_t>(invIdx) * 0x20;
+            uint64_t hdr = static_cast<uint64_t>(iref.version) * 2ULL;
+            std::memcpy(entry + 0x00, &hdr, 8);
+            uint32_t dirty = 1u;
+            uintptr_t pItems = reinterpret_cast<uintptr_t>(itemSlots[invIdx]);
+            int32_t cnt = 1, cap = 1;
+            std::memcpy(entry + 0x08 + 0x04, &dirty, 4);
+            std::memcpy(entry + 0x08 + 0x08, &pItems, 8);
+            std::memcpy(entry + 0x08 + 0x10, &cnt, 4);
+            std::memcpy(entry + 0x08 + 0x14, &cap, 4);
+
+            std::memset(itemSlots[invIdx], 0, kItems36880.stride);
+            std::memcpy(itemSlots[invIdx] + kOffItemRef, &itemRef, sizeof(itemRef));
+            std::memcpy(itemSlots[invIdx] + kOffItemCount, &count, sizeof(count));
+            std::memcpy(itemSlots[invIdx] + kOffItemDataGuid, &itemGuid, sizeof(itemGuid));
+            return sets[kCompLootCont].count - 1;
+        }
+
+        uint16_t itemCount(int invIdx) const {
+            uint16_t c = 0;
+            std::memcpy(&c, itemSlots[invIdx] + kOffItemCount, sizeof(c));
+            return c;
+        }
+        uint32_t dirtyVer(int invIdx) const {
+            uint32_t v = 0;
+            const uint8_t* entry = invEntriesArr + kOffIl2CppArrData + static_cast<size_t>(invIdx) * 0x20;
+            std::memcpy(&v, entry + 0x08 + 0x04, 4);
+            return v;
+        }
+    };
+
+    auto verFrame = std::make_unique<PickupFrame>();
+    auto predFrame = std::make_unique<PickupFrame>();
+    verFrame->init(true, reinterpret_cast<uintptr_t>(instStorage));
+    predFrame->init(false, reinterpret_cast<uintptr_t>(instStorage));
+
+    const EntityRef eCrab   {2, INT32_MIN + 1};
+    const EntityRef eSmall  {3, INT32_MIN + 1};
+    const EntityRef eBad    {4, INT32_MIN + 1};
+    const EntityRef eNonStk {5, INT32_MIN + 1};
+    const EntityRef eUnroll {6, INT32_MIN + 1};
+    const EntityRef eDespwn {7, INT32_MIN + 1};
+    const EntityRef eLateHi {8, INT32_MIN + 1};
+    const EntityRef eLateLo {9, INT32_MIN + 1};
+
+    auto addBoth = [&](EntityRef e, int32_t dIdx, int32_t roll, int64_t desp, uint8_t fp,
+                       int invIdx, ItemRefHandle ir, int64_t guid, uint16_t cnt) {
+        const int s = verFrame->addPickup(e, dIdx, roll, desp, fp, invIdx, ir, guid, cnt);
+        predFrame->addPickup(e, dIdx, roll, desp, fp, invIdx, ir, guid, cnt);
+        return s;
+    };
+    addBoth(eCrab,   1,  0,     0, 0, 1, {101, 1}, stack99Guid,    1); // whitelisted horseshoeCrab, pre-rolled
+    addBoth(eSmall,  2,  0,     0, 0, 2, {102, 1}, stackSmallGuid, 3); // whitelisted mushroom, maxStack clamp test
+    addBoth(eBad,    3,  0,     0, 0, 3, {103, 1}, stack99Guid,    1); // non-whitelisted -> untouched
+    addBoth(eNonStk, 2,  0,     0, 0, 4, {104, 1}, nonStackGuid,   1); // non-stackable -> untouched
+    const int unrollSlot = addBoth(eUnroll, 2, 42, 0, 0, 5, {105, 1}, stack99Guid, 1); // Roll!=0 initially -> Layer 2
+    addBoth(eDespwn, 2,  0, 99999, 0, 6, {106, 1}, stack99Guid,    1); // despawned -> untouched
+
+    LocalTest t;
+    t.engine.running = true;
+    t.engine.stopRequested = false;
+    t.engine.RestoreAllToggledFlags();
+    t.engine.itemLayout = kItems36880;
+    t.engine.compIds.linkedEntity = kCompLinked;
+    t.engine.compIds.lootContainer = kCompLootCont;
+    t.engine.compIds.respawnableEntity = kCompRespawn;
+    t.engine.compIds.inventory = kCompInv;
+    t.engine.clsStaticPickupStaticInstanceData = kClsStaticPickup;
+    t.engine.offStaticPickupLootSource = 0x58;
+    t.engine.offLootSourceSources = 0x00;
+    t.engine.offLootContainerRoll = 0x34;
+    t.engine.offRespawnLastDespawnRealTime = 0x08;
+    t.engine.offRespawnForcePending = 0x10;
+    t.engine.offLinkedDataIndexDyn = 0x08;
+    t.engine.offInvCompInventoryRefDyn = 0x18;
+    t.engine.staticPickupOffsetsResolved = true;
+
+    // Pre-populate 1 LootSourceData target so ApplyGatherDropMultiplier advances gatherLootAppliedMult cleanly.
+    struct IntPair { int32_t mn; int32_t mx; };
+    IntPair fakeAmt{1, 1};
+    t.engine.gatherLootTargets = {{reinterpret_cast<uintptr_t>(&fakeAmt), 1, 1, 1, 1}};
+    t.engine.gatherLootTargetsResolved = true;
+    t.engine.gatherLootAppliedMult = 1;
+
+    ActiveWorldContext w{};
+    w.access = WorldAccess::Local;
+    w.verifiedFrame = reinterpret_cast<uintptr_t>(verFrame->frameBuf);
+    w.predictedFrame = reinterpret_cast<uintptr_t>(predFrame->frameBuf);
+    w.verEcs.valid = true;
+    w.verEcs.frame = w.verifiedFrame;
+    w.verEcs.capacity = kCap;
+    w.verEcs.pInfo = reinterpret_cast<uintptr_t>(verFrame->info);
+    w.verEcs.pMasks = reinterpret_cast<uintptr_t>(verFrame->masks);
+    w.verEcs.maskShift = 0;
+    w.verEcs.pSparseSets = reinterpret_cast<uintptr_t>(verFrame->sets);
+    w.verEcs.ssLen = 32;
+    w.predEcs.valid = true;
+    w.predEcs.frame = w.predictedFrame;
+    w.predEcs.capacity = kCap;
+    w.predEcs.pInfo = reinterpret_cast<uintptr_t>(predFrame->info);
+    w.predEcs.pMasks = reinterpret_cast<uintptr_t>(predFrame->masks);
+    w.predEcs.maskShift = 0;
+    w.predEcs.pSparseSets = reinterpret_cast<uintptr_t>(predFrame->sets);
+    w.predEcs.ssLen = 32;
+    t.engine.lastKnownWorld = w;
+
+    // 1) Initial 1 -> 10 transition: scales pre-rolled whitelisted pickups in BOTH frames, clamps smallMaxStack!
+    t.engine.qolGatherDropMult.store(10);
+    t.engine.ApplyGatherDropMultiplier(w, true);
+    CHECK(fakeAmt.mn == 10 && fakeAmt.mx == 10);
+    CHECK(verFrame->itemCount(1) == 10 && predFrame->itemCount(1) == 10);
+    CHECK(verFrame->dirtyVer(1) == 2u && (predFrame->dirtyVer(1) & 0x80000000u) != 0);
+    const uint16_t expectedSmall10 = static_cast<uint16_t>(std::min<uint32_t>(3u * 10u, std::min<uint32_t>(smallMaxStack, 99u)));
+    CHECK(verFrame->itemCount(2) == expectedSmall10 && predFrame->itemCount(2) == expectedSmall10);
+    CHECK(verFrame->itemCount(3) == 1 && predFrame->itemCount(3) == 1); // non-whitelisted untouched
+    CHECK(verFrame->itemCount(4) == 1 && predFrame->itemCount(4) == 1); // non-stackable untouched
+    CHECK(verFrame->itemCount(5) == 1 && predFrame->itemCount(5) == 1); // Roll!=0 untouched
+    CHECK(verFrame->itemCount(6) == 1 && predFrame->itemCount(6) == 1); // despawned untouched
+    CHECK(t.engine.rolledWhileScaledPickups.count(TrainerEngine::Impl::PackEntityKey(eUnroll)) == 1u);
+
+    // 2) Layer 2 + Layer 3 double-scale guard:
+    //    - eUnroll flips Roll -> 0 with count=10 (lazy-gen at 10x): MUST stay 10!
+    //    - eLateHi appears newly with Roll==0 and count=10 (already >= M): MUST stay 10!
+    //    - eLateLo appears newly with Roll==0 and count=1 (old 1x saved chunk, < M): MUST scale to 10!
+    {
+        int32_t zero = 0;
+        uint16_t ten = 10;
+        std::memcpy(verFrame->blkLoot.comps[unrollSlot] + 0x34, &zero, 4);
+        std::memcpy(predFrame->blkLoot.comps[unrollSlot] + 0x34, &zero, 4);
+        std::memcpy(verFrame->itemSlots[5] + kOffItemCount, &ten, 2);
+        std::memcpy(predFrame->itemSlots[5] + kOffItemCount, &ten, 2);
+    }
+    addBoth(eLateHi, 2, 0, 0, 0, 7, {107, 1}, stack99Guid, 10);
+    addBoth(eLateLo, 2, 0, 0, 0, 8, {108, 1}, stack99Guid, 1);
+    t.engine.lastPickupScaleScanMs = 0;
+    t.engine.ApplyGatherDropMultiplier(w, true);
+    CHECK(verFrame->itemCount(1) == 10 && predFrame->itemCount(1) == 10); // no double-scale!
+    CHECK(verFrame->itemCount(5) == 10 && predFrame->itemCount(5) == 10); // Layer 2 blocked!
+    CHECK(verFrame->itemCount(7) == 10 && predFrame->itemCount(7) == 10); // Layer 3 blocked!
+    CHECK(verFrame->itemCount(8) == 10 && predFrame->itemCount(8) == 10); // old 1x chunk scaled!
+
+    // 3) Live multiplier change 10x -> 5x: rescales from origCount (not from 10)!
+    t.engine.qolGatherDropMult.store(5);
+    t.engine.ApplyGatherDropMultiplier(w, true);
+    CHECK(verFrame->itemCount(1) == 5 && predFrame->itemCount(1) == 5);
+    CHECK(verFrame->itemCount(8) == 5 && predFrame->itemCount(8) == 5);
+    const uint16_t expectedSmall5 = static_cast<uint16_t>(std::min<uint32_t>(3u * 5u, std::min<uint32_t>(smallMaxStack, 99u)));
+    CHECK(verFrame->itemCount(2) == expectedSmall5 && predFrame->itemCount(2) == expectedSmall5);
+
+    // 4) Prune collected pickup (pendingDestroy == 1 on eLateLo):
+    verFrame->itemSlots[8][kOffItemPendingDestroy] = 1;
+    t.engine.lastPickupScaleScanMs = 0;
+    t.engine.ApplyGatherDropMultiplier(w, true);
+    CHECK(t.engine.scaledPickupItems.count(TrainerEngine::Impl::PackItemRefKey({108, 1})) == 0u);
+
+    // 5) Disable (5x -> 1x): restores all remaining unpicked scaled pickups back to origCount in BOTH frames!
+    t.engine.qolGatherDropMult.store(1);
+    t.engine.ApplyGatherDropMultiplier(w, true);
+    CHECK(verFrame->itemCount(1) == 1 && predFrame->itemCount(1) == 1);
+    CHECK(verFrame->itemCount(2) == 3 && predFrame->itemCount(2) == 3);
+    CHECK(t.engine.scaledPickupItems.empty() && t.engine.rolledWhileScaledPickups.empty());
+
+    // 6) Re-enable 4x and verify RestoreAllToggledFlags() restores unpicked counts via lastKnownWorld!
+    t.engine.qolGatherDropMult.store(4);
+    t.engine.ApplyGatherDropMultiplier(w, true);
+    CHECK(verFrame->itemCount(1) == 4 && predFrame->itemCount(1) == 4);
+    t.engine.RestoreAllToggledFlags();
+    CHECK(verFrame->itemCount(1) == 1 && predFrame->itemCount(1) == 1);
+    CHECK(verFrame->itemCount(2) == 3 && predFrame->itemCount(2) == 3);
+    CHECK(fakeAmt.mn == 1 && fakeAmt.mx == 1);
+    CHECK(t.engine.scaledPickupItems.empty());
+
+    t.engine.UninstallSimBridge();
+    std::puts("PASS: StaticPickup scaling, 3-layer no-double-scale guard, pruning, and dual-frame restore");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2212,7 +2687,8 @@ int main(int argc, char** argv) {
         CASE(SoloNoPredictedUpdateDeadlock), CASE(RebuildSameVersionBridgeReplacement),
         CASE(SimBridgeV12BoundsAndHelpers), CASE(MultipliersLifecycle),
         CASE(CerimCoreFilterAndCleanseDispatch), CASE(InvokeSimBridgeCoreAndCleanse),
-        CASE(MultipliersOnlyOwnerAndDrain), CASE(GatherLootFailClosedAndDedup)
+        CASE(MultipliersOnlyOwnerAndDrain), CASE(GatherLootFailClosedAndDedup),
+        CASE(GatherLootPartialResolveAndRollingDrift), CASE(StaticPickupScalingAndThreeLayerGuard)
     };
 #undef CASE
     int ran = 0;
