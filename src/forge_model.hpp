@@ -72,12 +72,13 @@ struct Named {
 
 struct Profile : Named {
     int64_t guid = 0;
-    int bit = 0, material = 0, weaponClass = 0, runeSlots = 0, durability = 0, maxRarity = 0;
+    int bit = 0, material = 0, weaponClass = 0, charClass = 0, runeSlots = 0, durability = 0, maxRarity = 0;
     bool twoHanded = false, unique = false, sockets = false, links = false, potential = false;
-    std::string cat;
-    std::wstring subtype;
+    std::string cat, hand;
+    std::wstring subtype, descZh, descEn;
     double start = 0, growth = 0, weight = 0, poise = 0, damageBase = 0, damage = 0, focus = 0, stamina = 0;
     std::vector<int64_t> sets, innate;
+    const std::wstring& Desc(bool english) const { return english || descZh.empty() ? descEn : descZh; }
     int Armor(int level) const { return int(std::lround(start + growth * level)); }
     int GemIndex() const {
         constexpr std::string_view names[] = {"weapon","shield","offhand","body","helm","pants","gloves","ring"};
@@ -88,12 +89,16 @@ struct Profile : Named {
         if (k == "guid") return c.ParseInt64(guid);
         if (k == "cat") return c.ParseString(cat);
         if (k == "subType") return Text(c, subtype);
+        if (k == "descZh") return Text(c, descZh);
+        if (k == "descEn") return Text(c, descEn);
         if (k == "handedness") {
-            std::string hand;
             if (!c.ParseString(hand)) return false;
             twoHanded = hand == "2H";
             return true;
         }
+        if (k == "scaling") return Object(c, [&](const std::string& field) {
+            return field == "charClass" ? c.ParseBounded(charClass, 0, 128) : c.SkipValue();
+        });
         if (k == "enchantableBit") return c.ParseBounded(bit, 0, 1 << 22);
         if (k == "weaponClass") return c.ParseBounded(weaponClass, 0, 63);
         if (k == "materialType") return c.ParseBounded(material, 0, 4);

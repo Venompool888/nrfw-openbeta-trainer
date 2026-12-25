@@ -14,7 +14,7 @@ template<class Host> class NativeForge {
     enum Action {
         Refresh, SourceTab, Filter, ConfigTab, Strict, Reset, Submit, Maximize, Normalize,
         Level, Rarity, Sockets, Links, Repair, Points, SelectSlot, ClearSlot, Roll, Exalt,
-        Remove, Pick, Save, Erase, Unlock, EditEffect
+        Remove, Pick, Save, Erase, Unlock, EditEffect, EditRune, EditGem
     };
     enum Control { Search = 1, Query, Items, Options, LevelEdit, PointEdit, EnterSearch, EnterQuery, EnterNumber };
     struct Target { RECT rect; Action action; int arg; };
@@ -42,7 +42,7 @@ template<class Host> class NativeForge {
     Source source = Worn;
     int filter = -1, slot = -1;
     int left = 0, mid = 0, right = 0, width = 0, height = 0;
-    RECT nameBox{}, queryBox{}, levelBox{}, pointBox{};
+    RECT nameBox{}, queryBox{}, levelBox{}, pointBox{}, cardRect{};
     POINT mouse{-1, -1};
     std::vector<Row> rows;
     std::vector<Option> options;
@@ -172,7 +172,7 @@ public:
         width = W(rc); height = H(rc);
         left = width * 24 / 100;
         mid = left + S(10);
-        right = width - width * 33 / 100;
+        right = width - width * 34 / 100;
         Move(hwnd, rc);
         if (tips) SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, S(380));
         for (auto h : {search, query, level, points, list, choices})
@@ -245,7 +245,7 @@ private:
         place(points, pointBox, page == Base && p && p->potential, L"");
         if (GetFocus() != level) SetWindowTextW(level, N(draft.gear.level).c_str());
         if (GetFocus() != points) SetWindowTextW(points, N(draft.gear.points).c_str());
-        Move(choices, {right + S(10), S(page == Presets ? 169 : 195), width - S(10), height - S(62)});
+        Move(choices, {right + S(10), S(page == Presets ? 168 : 196), width - S(10), height - S(98)});
         ShowWindow(list, rows.empty() ? SW_HIDE : SW_SHOW);
         ShowWindow(choices, page != Base && !options.empty() ? SW_SHOW : SW_HIDE);
         updating = false;
@@ -559,6 +559,8 @@ private:
         }
         case ConfigTab: ChangePage(Page(arg)); return;
         case EditEffect: ChangePage(Affixes, arg); return;
+        case EditRune: ChangePage(Runes, arg); return;
+        case EditGem: ChangePage(Gems, arg); return;
         case Strict: strict = !strict; Update(); return;
         case Pick: PickOption(); return;
         case Save: case Erase: SaveDesign(action == Erase); return;
@@ -747,10 +749,25 @@ private:
         Button(dc, Segment(x, S(417), end, S(33), 0, 2), T(L"一键满强化", L"Max rolls"), Maximize);
         Button(dc, Segment(x, S(417), end, S(33), 1, 2), T(L"修正冲突", L"Fix conflicts"), Normalize);
         host.DrawPainterlyDivider(dc, {x, S(463), end, S(469)});
-        Label(dc, {x, S(476), end, S(502)}, T(L"点词条可以替换，点 T 调整阶级。", L"Select an effect to replace it. T changes tier."),
-              Fonts().small, kTextSecondary);
-        Label(dc, {x, S(501), end, S(525)}, T(L"点 + 调整升华，× 移除。悬停 T 或 + 查看各档数值。", L"Use + to exalt, × to remove. Hover T or + for values."),
-              Fonts().small, kTextSecondary);
+        if (height - S(64) >= S(496)) {
+            Label(dc, {x, S(474), end, S(496)}, T(L"点左侧卡片词条、宝石或符文即可直接编辑。", L"Click affixes, gems or runes on the card to edit."),
+                  Fonts().small, kTextSecondary);
+        }
+    }
+    void PaintFooter(HDC dc, int x, int end) {
+        const auto error = Blocker();
+        const bool fresh = draft.New();
+        const int btnW = en() ? S(116) : S(96);
+        const int resetW = S(64);
+        const int bx = end - btnW - S(6) - resetW;
+        host.DrawPainterlyDivider(dc, {x, height - S(60), end, height - S(55)}, 150);
+        if (error) hoverText.emplace_back(Box(x, height - S(52), std::max(0, bx - x - S(6)), S(40)), error);
+        Button(dc, {bx, height - S(48), bx + resetW, height - S(12)}, T(L"重置", L"Reset"), Reset, 0, false, Selected() != nullptr);
+        Button(dc, {end - btnW, height - S(48), end, height - S(12)}, fresh ?
+            T(L"锻造新装备", L"Forge new") : T(L"应用修改", L"Apply changes"), Submit, 0, false, !error, true);
+        Label(dc, {x, height - S(50), bx - S(6), height - S(12)}, error ? error :
+             (fresh ? T(L"新锻造 · 加入背包", L"New item") : T(L"改造中 · 未应用", L"Unsaved changes")),
+             Fonts().smallBold, error ? (draft.stale ? kTextAlert : kTextSecondary) : kAccentGoldHover);
     }
     void PaintOptions(HDC dc) {
         const int x = right + S(13), end = width - S(13);
@@ -768,6 +785,7 @@ private:
         }
         if (page == Base) {
             if (p) PaintBase(dc, *p);
+            PaintFooter(dc, x, end);
             return;
         }
         Well(dc, queryBox, query);
@@ -777,7 +795,7 @@ private:
         if (page == Presets) {
             Button(dc, {x, S(124), end, S(156)}, T(L"保存当前预设", L"Save current design"), Save, 0, false, designsReady && p);
             empty = designsReady ? T(L"尚未保存预设", L"No saved designs") : T(L"无法读取预设文件", L"Cannot load saved designs");
-            Button(dc, {x, height - S(48), x + S(88), height - S(14)}, T(L"删除", L"Delete"), Erase, 0, false, selected);
+            Button(dc, {x, height - S(92), x + S(88), height - S(62)}, T(L"删除", L"Delete"), Erase, 0, false, selected);
         } else if (p) {
             bool aff = page == Affixes, rune = page == Runes, gem = page == Gems;
             int count = aff ? int(g.affixes.size()) : rune ? p->runeSlots : gem ? int(g.gems.size()) : 0;
@@ -789,6 +807,9 @@ private:
                        SelectSlot, pos, slot == pos);
             }
             bool removable = false;
+            bool showRollControls = false;
+            int rollIndex = 0;
+            nrfw::EditAffixSpec rollSpec{};
             std::wstring text;
             if (gem || rune) {
                 if (slot >= 0 && slot < count) {
@@ -804,21 +825,96 @@ private:
                     if (rune && RuneLocked(slot)) empty = T(L"固有符文已锁定", L"Innate rune is locked");
                 } else if (gem && !g.sockets) empty = T(L"请先在基础页开启宝石孔", L"Open a socket in Base first");
                 else if (gem && !add) empty = T(L"选择一个孔位替换宝石", L"Select a socket to replace a gem");
-            } else if (aff && !g.rarity) empty = T(L"请先选择魔法或染疫品质", L"Choose Magic or Plagued first");
-            else if (aff && slot < 0 && options.empty() && GetWindowTextLengthW(query) == 0)
-                empty = T(L"请先选择要替换的词条", L"Select an affix to replace");
-            else if (page == Facets) {
-                removable = g.facet.guid != 0;
-                text = removable ? rules.Format(*p, g.facet, en()) : T(L"未设置切面", L"No facet selected");
+            } else if (aff) {
+                if (!g.rarity) empty = T(L"请先选择魔法或染疫品质", L"Choose Magic or Plagued first");
+                else if (slot >= 0 && slot < int(g.affixes.size())) {
+                    showRollControls = true;
+                    rollIndex = slot;
+                    rollSpec = g.affixes[slot];
+                    text = rules.Format(*p, rollSpec, en());
+                } else if (slot < 0 && options.empty() && GetWindowTextLengthW(query) == 0) {
+                    empty = T(L"请先选择要替换的词条", L"Select an affix to replace");
+                }
+            } else if (page == Facets) {
+                if (g.facet.guid != 0) {
+                    showRollControls = true;
+                    rollIndex = -1;
+                    rollSpec = g.facet;
+                    text = rules.Format(*p, g.facet, en());
+                } else {
+                    text = T(L"未设置切面", L"No facet selected");
+                }
             }
             if (text.empty()) text = (slot < 0 ? T(L"新增", L"Add") : T(L"替换", L"Replace")) +
                 std::wstring(L"   ·   ") + N(int(options.size())) + T(L" 个可选", L" available");
-            Label(dc, {x, S(155), end - S(98), S(185)}, text, Fonts().body, kTextSection);
-            if (removable) Button(dc, {end - S(80), S(156), end, S(184)}, T(L"移除", L"Remove"), ClearSlot);
+            if (showRollControls) {
+                int cx = end;
+                auto ctrl = [&](int sz, const std::wstring& s, Action act, bool gold = false) {
+                    Button(dc, {cx - S(sz), S(156), cx, S(184)}, s, act, rollIndex, gold);
+                    cx -= S(sz + 4);
+                };
+                if (!p->unique) ctrl(48, T(L"移除", L"Remove"), rollIndex < 0 ? ClearSlot : Remove);
+                ctrl(34, L"+" + N(rollSpec.exaltStacks), Exalt, rollSpec.exaltStacks > 0);
+                ctrl(38, L"T" + N(rollSpec.level), Roll);
+                Label(dc, {x, S(155), std::max(x, cx - S(4)), S(185)}, text, Fonts().small, kTextSection);
+                hoverText.emplace_back(RECT{x, S(155), std::max(x, cx - S(4)), S(185)}, text);
+            } else {
+                Label(dc, {x, S(155), end - S(98), S(185)}, text, Fonts().body, kTextSection);
+                if (removable) Button(dc, {end - S(80), S(156), end, S(184)}, T(L"移除", L"Remove"), ClearSlot);
+            }
         }
         if (options.empty()) Label(dc, {x, S(205), end, S(260)}, empty, Fonts().body, kTextSecondary, DT_CENTER);
-        Button(dc, {page == Presets ? x + S(94) : x, height - S(48), end, height - S(14)},
+        Button(dc, {page == Presets ? x + S(94) : x, height - S(92), end, height - S(62)},
             page == Presets ? T(L"载入预设", L"Load design") : T(L"选用此项", L"Use selection"), Pick, 0, false, selected);
+        PaintFooter(dc, x, end);
+    }
+
+    static void BlendRect(HDC dc, RECT r, COLORREF color, BYTE alpha) {
+        const int w = W(r), h = H(r);
+        if (!dc || w <= 0 || h <= 0 || alpha == 0) return;
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = 1;
+        bmi.bmiHeader.biHeight = -1;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        void* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!bmp || !bits) { if (bmp) DeleteObject(bmp); return; }
+        const uint32_t px = (uint32_t(0xFF) << 24) | (uint32_t(GetRValue(color)) << 16) |
+                            (uint32_t(GetGValue(color)) << 8) | uint32_t(GetBValue(color));
+        *static_cast<uint32_t*>(bits) = px;
+        HDC mem = CreateCompatibleDC(dc);
+        if (mem) {
+            auto old = SelectObject(mem, bmp);
+            BLENDFUNCTION bf{AC_SRC_OVER, 0, alpha, 0};
+            GdiAlphaBlend(dc, r.left, r.top, w, h, mem, 0, 0, 1, 1, bf);
+            SelectObject(mem, old);
+            DeleteDC(mem);
+        }
+        DeleteObject(bmp);
+    }
+    static void Hairline(HDC dc, int x1, int x2, int y, COLORREF color, BYTE alpha = 190) {
+        BlendRect(dc, {x1, y, x2, y + 1}, color, alpha);
+    }
+    std::wstring CardSubtitle(const Profile& p) const {
+        if (p.material) {
+            const wchar_t* zh[] = {L"", L"布甲", L"皮甲", L"锁甲", L"板甲"};
+            const wchar_t* english[] = {L"", L"Cloth", L"Leather", L"Mesh", L"Plate"};
+            return std::wstring(T(zh[p.material], english[p.material])) + L" | " + Category(p.GemIndex());
+        }
+        if (p.cat == "ring") return T(L"戒指", L"Ring");
+        std::wstring prefix;
+        if (p.hand == "2H") prefix = T(L"双手用", L"Two-Handed");
+        else if (p.hand == "1H") prefix = T(L"单手用", L"One-Handed");
+        else if (p.hand == "DualWield") prefix = T(L"双持", L"Dual Wield");
+        else if (p.hand == "Ranged") prefix = T(L"远程", L"Ranged");
+        else if (p.hand == "Shield") prefix = T(L"盾牌", L"Shield");
+        else if (p.hand == "Offhand") prefix = T(L"副手", L"Off-Hand");
+        std::wstring cls = p.weaponClass > 0 ? rules.WeaponClassName(p.weaponClass, en()) : std::wstring{};
+        if (cls.empty()) return prefix.empty() ? Category(p.GemIndex()) : prefix;
+        if (prefix.empty() || prefix == cls) return cls;
+        return prefix + L" | " + cls;
     }
 
     static Sprite StatIcon(int stat) {
@@ -839,198 +935,309 @@ private:
         }
     }
     void CardStat(HDC dc, int x, int y, int w, Sprite sprite, const wchar_t* caption, const std::wstring& value) {
-        SpriteAt(dc, sprite, x, y + S(6), S(26));
-        Label(dc, Box(x + S(32), y, w - S(34), S(17)), caption, Fonts().small, forge_ink::label);
-        Label(dc, Box(x + S(32), y + S(16), w - S(34), S(23)), value, Fonts().title, forge_ink::white);
-    }
-    void PaintEffect(HDC dc, RECT rc, const Profile& p, int index, const nrfw::EditAffixSpec& a, bool expanded = false) {
-        const bool facet = index == -1;
-        const bool active = facet ? page == Facets : page == Affixes && slot == index;
-        const bool canChange = !p.unique && (facet || draft.gear.rarity);
-        const auto def = nrfw::forge::Lookup(rules.affixes, a.guid);
-        const auto color = forge_ink::EffectColor(def);
-        std::wstring detail = def ? def->Detail(en()) : L"";
-        const int top = rc.top + S(2), bottom = rc.bottom - S(expanded ? 20 : 2);
-        const int cy = (top + bottom) / 2;
-        if (active) DrawRoundRect(dc, rc, S(6), RGB(23, 48, 61), RGB(74, 128, 146));
-        DrawDiamond(dc, rc.left + S(10), cy, S(4), color);
-        DrawDiamond(dc, rc.left + S(10), cy, S(2), forge_ink::white);
-        int end = rc.right - S(5);
-        auto control = [&](int size, const std::wstring& s, Action act, bool gold = false) {
-            Button(dc, Box(end - S(size), cy - S(12), S(size), S(24)), s, act, index, gold);
-            end -= S(size + 4);
-        };
-        if (!p.unique && !facet) control(25, L"×", Remove);
-        control(33, L"+" + N(a.exaltStacks), Exalt, a.exaltStacks > 0);
-        control(36, L"T" + N(a.level), Roll);
-        RECT name{rc.left + S(21), top, end, bottom};
-        if (canChange) targets.push_back({name, facet ? ConfigTab : EditEffect, facet ? int(Facets) : index});
-        const auto text = rules.Format(p, a, en());
-        hoverText.emplace_back(rc, detail.empty() ? text : text + L"\n" + detail);
-        HFONT font = host.MeasureSingleLineWidth(dc, text.c_str(), Fonts().body) > W(name) ? Fonts().small : Fonts().body;
-        forge_ink::Draw(dc, name, text, font, color, def, en());
-        if (expanded) forge_ink::Draw(dc, {name.left, bottom, rc.right - S(5), rc.bottom},
-                                     detail, Fonts().small, forge_ink::cyan, def, en(), true);
+        const int ic = S(24);
+        SpriteAt(dc, sprite, x, y + S(7), ic);
+        Label(dc, Box(x + ic + S(7), y + S(1), w - ic - S(9), S(16)), caption, Fonts().small, forge_ink::label);
+        Label(dc, Box(x + ic + S(7), y + S(16), w - ic - S(9), S(22)), value, Fonts().title, forge_ink::white);
     }
     void PaintCard(HDC dc) {
         const auto* p = Selected();
         const auto& g = draft.gear;
-        const int end = right - S(10), x = mid + S(15), last = end - S(15);
-        const int w = last - x, half = w / 2;
-        const RECT card{mid, 0, end, height};
-        host.DrawPainterlySurface(dc, card, S(9), kBgCard, false);
+        const int areaL = mid, areaR = right - S(10), areaW = areaR - areaL;
+        cardRect = {};
         if (!p) {
-            const int cx = (mid + end) / 2, cy = height / 2;
+            const RECT emptyRc{areaL, 0, areaR, height};
+            host.DrawPainterlySurface(dc, emptyRc, S(9), kBgCard, false);
+            const int cx = (areaL + areaR) / 2, cy = height / 2;
+            const int x = areaL + S(16), w = std::max(S(60), areaW - S(32));
             SpriteAt(dc, Sprite::ExaltedTierCrest, cx - S(34), cy - S(90), S(68));
             Label(dc, Box(x, cy - S(13), w, S(30)), T(L"选择一件装备开始定制", L"Choose a piece of equipment"), Fonts().title, kTextPrimary, DT_CENTER);
             Label(dc, Box(x, cy + S(20), w, S(24)), T(L"可从图鉴选择新装备进行预览", L"Use New to preview catalog gear."), Fonts().body, kTextSecondary, DT_CENTER);
             Button(dc, Box(cx - S(74), cy + S(64), S(148), S(34)), T(L"浏览图鉴", L"Browse catalog"), SourceTab, Catalog);
             return;
         }
+        // Exact in-game vertical tooltip aspect ratio (W / H ~= 0.58), centered with zero extra chrome.
+        const int topOverhang = S(10), botMargin = S(4);
+        const int availH = std::max(S(240), height - topOverhang - botMargin);
+        const int cardH = std::min(availH, areaW * 172 / 100);
+        const int cardW = std::min(areaW, cardH * 58 / 100);
+        const int cardL = areaL + (areaW - cardW) / 2;
+        const int cardR = cardL + cardW;
+        const int cardT = topOverhang + (availH - cardH) / 2;
+        const int cardB = cardT + cardH;
+        cardRect = {cardL, cardT, cardR, cardB};
+
+        const int classBarH = p->charClass > 0 ? S(24) : 0;
+        const RECT bodyRc{cardL, cardT + classBarH, cardR, cardB};
+        if (classBarH > 0) {
+            FillSolidRect(dc, {cardL, cardT, cardR, cardT + classBarH}, RGB(11, 15, 18));
+        }
+
         const Sprite bg[] = {Sprite::TooltipPanelWhite, Sprite::TooltipPanelMagical,
                              Sprite::TooltipPanelPlagued, Sprite::TooltipPanelUnique};
+        const COLORREF frameColors[] = {RGB(78, 82, 84), RGB(58, 92, 106), RGB(88, 60, 96), RGB(118, 96, 58)};
+        const COLORREF bandTints[] = {RGB(48, 52, 56), RGB(26, 78, 108), RGB(76, 36, 86), RGB(98, 72, 30)};
+        const COLORREF bandEdges[] = {RGB(96, 102, 106), RGB(66, 124, 150), RGB(122, 64, 114), RGB(150, 114, 54)};
         const int rarity = std::clamp(g.rarity, 0, 3);
         host.moonknightAssets_.DrawSpriteStretchRounded(dc, nrfw::GetUiSpriteAssetIndex(bg[rarity]),
-            card, S(9), 246, true);
-        Icon(dc, p->guid, Box(x, S(14), S(60), S(60)), rarity);
-        hoverText.emplace_back(Box(x, S(12), w, S(62)), p->Name(en()) + L"\n" + Type(*p));
-        Label(dc, {x + S(71), S(12), last - S(57), S(45)}, p->Name(en()), Fonts().title, forge_ink::white);
-        Label(dc, {x + S(71), S(44), last - S(49), S(69)}, RarityName(uint8_t(rarity), en()) +
-              std::wstring(L"  ·  ") + Type(*p), Fonts().body, forge_ink::label);
-        const int cx = last - S(24);
-        DrawDiamond(dc, cx, S(43), S(25), RGB(164, 155, 148));
-        DrawDiamond(dc, cx, S(43), S(23), RGB(15, 25, 29));
-        Label(dc, Box(cx - S(22), S(22), S(44), S(42)), N(g.level), Fonts().title, forge_ink::white, DT_CENTER);
-        host.DrawPainterlyDivider(dc, {x, S(80), last, S(85)}, 184);
-        int y = S(91);
+            bodyRc, S(2), 255, true);
+
+        // Crisp 1px outer frame around tooltip body.
+        HBRUSH frameBrush = CreateSolidBrush(frameColors[rarity]);
+        if (frameBrush) { FrameRect(dc, &bodyRc, frameBrush); DeleteObject(frameBrush); }
+
+        if (classBarH > 0) {
+            Hairline(dc, cardL, cardR, bodyRc.top, RGB(96, 114, 120), 210);
+            const int clsIdx = nrfw::FindClassIconAssetIndex(p->charClass);
+            const int iconSz = S(32);
+            const int iconRight = cardR - S(4);
+            const int textRight = clsIdx >= 0 ? iconRight - iconSz - S(4) : cardR - S(10);
+            const wchar_t* clsName = en() ? trainer::GetClassNameEn(p->charClass) : trainer::GetClassNameZh(p->charClass);
+            Label(dc, {cardL + S(10), cardT, textRight, bodyRc.top}, clsName, Fonts().small, RGB(222, 226, 228), DT_RIGHT);
+            if (clsIdx >= 0) {
+                const int iconTop = std::max(0, cardT - S(7));
+                host.moonknightAssets_.DrawSprite(dc, uint32_t(clsIdx), Box(iconRight - iconSz, iconTop, iconSz, iconSz), 255, true);
+            }
+        }
+
+        const int padX = std::max(S(14), cardW * 55 / 1000);
+        const int x = cardL + padX, last = cardR - padX;
+        const int w = last - x, half = w / 2;
+
+        // Header: Title + Subtitle + Level diamond (no left thumbnail).
+        int y = bodyRc.top + S(11);
+        const int diamR = S(20);
+        const int cx = last - diamR, cy = y + diamR;
+        DrawDiamond(dc, cx, cy, diamR, RGB(154, 158, 160));
+        DrawDiamond(dc, cx, cy, diamR - S(2), RGB(14, 20, 23));
+        Label(dc, Box(cx - diamR, cy - diamR, diamR * 2, diamR * 2), N(g.level), Fonts().title, forge_ink::white, DT_CENTER);
+        targets.push_back({Box(cx - diamR, cy - diamR, diamR * 2, diamR * 2), ConfigTab, Base});
+
+        const auto subtitle = CardSubtitle(*p);
+        Label(dc, {x, y + S(1), cx - diamR - S(8), y + S(27)}, p->Name(en()), Fonts().title, forge_ink::white);
+        Label(dc, {x, y + S(25), cx - diamR - S(8), y + S(43)}, subtitle, Fonts().small, RGB(165, 178, 184));
+        hoverText.emplace_back(Box(x, y, w - diamR * 2 - S(6), S(44)), p->Name(en()) + L"\n" + subtitle);
+        y += S(47);
+
+        // Core stats block matching in-game 2x2 weapon grid or armor stats.
         if (p->material) {
             CardStat(dc, x, y, half, Sprite::StatArmor, T(L"护甲", L"Armor"), N(p->Armor(g.level)));
-            CardStat(dc, x + half, y, half, Sprite::StatPoiseDefense, T(L"韧性防御", L"Poise defense"), nrfw::forge::Decimal(p->poise));
-            y += S(44);
+            CardStat(dc, x + half, y, half, Sprite::StatPoiseDefense, T(L"韧性防御", L"Poise Defense"), N(int(std::lround(p->poise))));
+            y += S(40);
+            if (p->weight > 0) {
+                Hairline(dc, x, last, y, RGB(60, 76, 82), 160);
+                y += S(3);
+                CardStat(dc, x, y, half, Sprite::StatWeight, T(L"重量", L"Weight"), nrfw::forge::Decimal(p->weight, true));
+                y += S(40);
+            }
         } else if (p->damage || p->damageBase || p->poise) {
-            CardStat(dc, x, y, half, Sprite::StatDamage, T(L"攻击伤害", L"Attack damage"), N(rules.WeaponDamage(*p, g.level)));
-            CardStat(dc, x + half, y, half, Sprite::StatPoiseDamage, T(L"韧性伤害", L"Poise damage"), N(int(std::lround(p->poise))));
-            y += S(44);
+            CardStat(dc, x, y, half, Sprite::StatDamage, T(L"攻击伤害", L"Attack Damage"), N(rules.WeaponDamage(*p, g.level)));
+            CardStat(dc, x + half, y, half, Sprite::StatPoiseDamage, T(L"韧性伤害", L"Poise Damage"), N(int(std::lround(p->poise))));
+            y += S(41);
+            Hairline(dc, x, last, y, RGB(52, 68, 74), 150);
+            y += S(3);
+            CardStat(dc, x, y, half, Sprite::StatStaminaCost, T(L"基础体力消耗", L"Base Stamina Cost"), N(int(std::lround(p->stamina))));
+            CardStat(dc, x + half, y, half, Sprite::StatFocusGain, T(L"基础专注获取率", L"Base Focus Gain"), N(int(std::lround(p->focus))));
+            y += S(41);
         }
         if (p->sets.size() == 2) {
-            host.DrawPainterlyDivider(dc, Box(x, y - S(3), w, S(4)), 145);
+            Hairline(dc, x, last, y, RGB(60, 76, 82), 160);
+            y += S(3);
             for (int i = 0; i < 2; ++i) {
                 if (auto bonus = nrfw::forge::Lookup(rules.sets, p->sets[i]))
-                    CardStat(dc, x + half * i, y + S(3), half, StatIcon(bonus->stat), bonus->Name(en()).c_str(), bonus->Amount());
+                    CardStat(dc, x + half * i, y, half, StatIcon(bonus->stat), bonus->Name(en()).c_str(), bonus->Amount());
             }
-            hoverText.emplace_back(Box(x, y, w, S(46)), rules.PieceBonuses(*p, en()));
-            y += S(46);
+            hoverText.emplace_back(Box(x, y, w, S(40)), rules.PieceBonuses(*p, en()));
+            y += S(40);
         } else if (!p->sets.empty()) {
-            forge_ink::Draw(dc, Box(x, y, w, S(26)), rules.PieceBonuses(*p, en()), Fonts().body, forge_ink::label, nullptr, en());
-            y += S(28);
-        } else if (p->focus || p->stamina) {
-            forge_ink::Draw(dc, Box(x, y, w, S(25)), T(L"专注获取  ", L"Focus gain  ") + N(int(std::lround(p->focus)))
-                + T(L"     ·     体力消耗  ", L"     ·     Stamina cost  ") + N(int(std::lround(p->stamina))),
-                Fonts().body, forge_ink::label, nullptr, en());
-            y += S(26);
+            forge_ink::Draw(dc, Box(x, y, w, S(24)), rules.PieceBonuses(*p, en()), Fonts().small, forge_ink::label, nullptr, en());
+            y += S(24);
         }
+        Hairline(dc, x, last, y, RGB(70, 88, 96), 170);
+        y += S(6);
+
+        // Pre-compute bottom footer anchored to bodyRc.bottom (Req Lv, Durability, Flavor text).
         auto condition = draft.Condition(Snap());
-        if (draft.New() && p->durability) condition = N(p->durability);
-        if (!condition.empty()) {
-            SpriteAt(dc, Sprite::StatDurability, x, y + S(5), S(17));
-            forge_ink::Draw(dc, Box(x + S(21), y, w / 3 - S(19), S(27)),
-                  T(L"耐久 ", L"Dur ") + condition, Fonts().body, forge_ink::label, nullptr, en());
-        }
-        if (p->weight > 0) {
-            SpriteAt(dc, Sprite::StatWeight, x + w / 3, y + S(5), S(17));
-            forge_ink::Draw(dc, Box(x + w / 3 + S(21), y, w / 3 - S(20), S(27)),
-                  T(L"重量 ", L"Wt ") + nrfw::forge::Decimal(p->weight, true), Fonts().body, forge_ink::label, nullptr, en());
-        }
-        const auto req = T(L"需要等级 ", L"Req. Lv. ") + N(rules.required[g.level]);
-        const int reqW = std::min(w / 3, host.MeasureSingleLineWidth(dc, req.c_str(), Fonts().body) + S(2));
-        forge_ink::Draw(dc, Box(last - reqW, y, reqW, S(27)), req, Fonts().body, forge_ink::label, nullptr, en());
-        y += S(31);
-        host.DrawPainterlyDivider(dc, Box(x, y, w, S(5)), 184);
-        y += S(9);
-        int capacity = p->unique ? int(g.affixes.size()) : !g.rarity ? 0 : (g.rarity == 2 ? 6 : 4) - g.sockets;
-        Label(dc, Box(x, y, half, S(26)), T(L"附魔   ", L"Enchantments   ") + N(int(g.affixes.size())) +
-              L" / " + N(std::max(0, capacity)), Fonts().bodyBold, forge_ink::white);
-        if (!p->unique && p->bit && capacity > int(g.affixes.size()))
-            Button(dc, Box(last - S(104), y, S(104), S(25)), T(L"+ 添加词条", L"+ Add affix"), ConfigTab, Affixes);
-        y += S(32);
-        int details = 0;
-        for (const auto& a : g.affixes)
-            if (auto e = nrfw::forge::Lookup(rules.affixes, a.guid); e && !e->detailZh.empty()) ++details;
-        int bottom = height - S(107);
-        const int lines = int(g.affixes.size()) + int(g.facet.guid != 0);
-        const bool expand = bottom - y >= S(30) * lines + S(19) * details;
-        const int step = std::min((bottom - y - (expand ? S(19) * details : 0)) / std::max(1, lines), S(46));
-        for (int i = 0; i < int(g.affixes.size()); ++i) {
-            const auto& a = g.affixes[i];
-            auto e = nrfw::forge::Lookup(rules.affixes, a.guid);
-            bool show = expand && e && !e->detailZh.empty();
-            int rh = step + (show ? S(19) : 0);
-            PaintEffect(dc, Box(x, y, w, rh - S(3)), *p, i, a, show);
-            y += rh;
-        }
-        if (g.facet.guid) {
-            PaintEffect(dc, Box(x, y, w, step - S(3)), *p, -1, g.facet);
-            y += step;
-        }
-        if (!lines && y + S(45) < bottom) {
-            Label(dc, Box(x, y, w, S(39)), g.rarity == 0 ? T(L"普通装备可在基础页更改品质", L"Choose a rarity in Base to enchant") :
-                  T(L"暂无附魔", L"No enchantments"), Fonts().body, kTextSecondary, DT_CENTER);
-            y += S(43);
-        }
-        for (int i = 0; i < g.links && y + S(25) <= bottom; ++i) {
-            auto bonus = rules.Fusion(g, i, en());
-            if (bonus.empty()) continue;
-            forge_ink::Draw(dc, Box(x, y, w, S(25)), T(L"融合  ·  ", L"Fusion  ·  ") + bonus, Fonts().bodyBold, forge_ink::cyan, nullptr, en());
-            y += S(25);
-        }
-        std::wstring gemInfo, runeInfo;
-        for (const auto& m : g.gems) {
-            auto gem = nrfw::forge::Lookup(rules.gems, m.gemGuid);
-            if (!gem) continue;
-            const auto effect = rules.Format(*p, {m.enchGuid, m.exaltStacks, m.level}, en());
-            const auto line = gem->Name(en()) + L"  ·  " + effect;
-            if (!gemInfo.empty()) gemInfo += L"\n";
-            gemInfo += line;
-            if (y + S(28) <= bottom) {
-                Icon(dc, m.gemGuid, Box(x, y, S(25), S(25)));
-                forge_ink::Draw(dc, Box(x + S(31), y, w - S(31), S(26)), line, Fonts().body, forge_ink::cyan, nullptr, en());
-                hoverText.emplace_back(Box(x, y, w, S(27)), line);
-                y += S(28);
+        if (draft.New() && p->durability) condition = N(p->durability) + L"/" + N(p->durability);
+        const int durH = condition.empty() ? 0 : S(21);
+        const int reqH = S(21);
+        int footerTop = bodyRc.bottom - S(10) - durH - reqH;
+        const std::wstring& flavor = p->Desc(en());
+        int flavorH = 0;
+        if (!flavor.empty()) {
+            RECT calc{0, 0, w, 0};
+            auto oldF = SelectObject(dc, Fonts().small);
+            DrawTextW(dc, flavor.c_str(), -1, &calc, DT_CALCRECT | DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+            TEXTMETRICW tm{};
+            GetTextMetricsW(dc, &tm);
+            SelectObject(dc, oldF);
+            const int maxFlavorH = tm.tmHeight * 3 + S(4);
+            const int measured = std::min<int>(calc.bottom, maxFlavorH);
+            if (footerTop - measured - S(12) > y + S(110)) {
+                flavorH = measured;
             }
         }
-        const int tabs = int(p->sockets) + int(p->runeSlots > 0) + int(p->bit && !p->unique);
-        int col = 0;
-        auto link = [&](Page target, const std::wstring& title, const std::wstring& hint = {}) {
-            const auto box = Segment(x, bottom + S(3), last, S(30), col++, tabs);
-            Button(dc, box, title, ConfigTab, target, page == target);
-            if (!hint.empty()) hoverText.emplace_back(box, hint);
-        };
-        if (p->bit && !p->unique) link(Facets, g.facet.guid ? T(L"已选切面", L"Facet ✓") : T(L"+ 切面", L"+ Facet"));
-        if (p->sockets) link(Gems, T(L"宝石 ", L"Gems ") + N(int(g.gems.size())) + L"/" + N(g.sockets), gemInfo);
-        if (p->runeSlots) {
-            int used = 0;
-            for (int i = 0; i < p->runeSlots; ++i) {
-                const auto id = g.runes[i].runeGuid;
-                if (!id) continue;
-                ++used;
-                if (auto rune = nrfw::forge::Lookup(rules.runes, id)) {
-                    if (!runeInfo.empty()) runeInfo += L"\n";
-                    runeInfo += N(i + 1) + L"  ·  " + rune->Name(en());
+        const int contentBottom = footerTop - (flavorH > 0 ? flavorH + S(12) : S(6));
+
+        // 1) Runes 2-column grid (only socketed runes, matching in-game tooltip).
+        std::vector<int> usedRunes;
+        for (int i = 0; i < p->runeSlots; ++i) {
+            if (g.runes[i].runeGuid != 0) usedRunes.push_back(i);
+        }
+        if (!usedRunes.empty()) {
+            const int rowsCount = (int(usedRunes.size()) + 1) / 2;
+            const int runeRowH = rowsCount >= 4 ? S(28) : S(32);
+            const int runeIconSz = rowsCount >= 4 ? S(24) : S(28);
+            for (size_t k = 0; k < usedRunes.size(); ++k) {
+                const int slotIdx = usedRunes[k];
+                auto rune = nrfw::forge::Lookup(rules.runes, g.runes[slotIdx].runeGuid);
+                if (!rune) continue;
+                const int col = int(k % 2), row = int(k / 2);
+                const int rx = x + col * half;
+                const int ry = y + row * runeRowH;
+                if (ry + runeRowH > contentBottom) break;
+                const int iy = ry + (runeRowH - runeIconSz) / 2;
+                SpriteAt(dc, Sprite::RuneSlotBgDark, rx, iy, runeIconSz);
+                Icon(dc, g.runes[slotIdx].runeGuid, Box(rx + S(2), iy + S(2), runeIconSz - S(4), runeIconSz - S(4)));
+                Label(dc, {rx + runeIconSz + S(6), ry, rx + half - S(4), ry + runeRowH},
+                      rune->Name(en()), Fonts().small, forge_ink::white);
+                const RECT hitRc = Box(rx, ry, half - S(2), runeRowH);
+                targets.push_back({hitRc, EditRune, slotIdx});
+                hoverText.emplace_back(hitRc, rune->Name(en()) + T(L"\n点击编辑符文槽 ", L"\nClick to edit rune slot ") + N(slotIdx + 1));
+            }
+            y += rowsCount * runeRowH + S(4);
+        }
+
+        // 2) Gems section (with subtle watermark).
+        if (p->sockets) {
+            Hairline(dc, x, last, y, RGB(70, 88, 96), 160);
+            y += S(5);
+            const int gemTop = y;
+            const int gemRows = g.gems.empty() ? (g.sockets > 0 ? 1 : 0) : int(g.gems.size());
+            const int gemEstH = S(20) + gemRows * S(22) + g.links * S(20);
+            const int wmSz = std::min(w * 52 / 100, std::max(S(36), gemEstH + S(12)));
+            host.DrawUiSprite(dc, Sprite::GemBgNotComplete, Box(last - wmSz, gemTop - S(2), wmSz, wmSz), 55, true);
+
+            const RECT gemHdr = Box(x, y, w, S(18));
+            forge_ink::Draw(dc, gemHdr, T(L"宝石 ", L"Gems ") + N(int(g.gems.size())) + L"/" + N(g.sockets),
+                            Fonts().small, forge_ink::label, nullptr, en());
+            targets.push_back({gemHdr, ConfigTab, Gems});
+            y += S(19);
+            if (g.gems.empty() && g.sockets > 0) {
+                const RECT emptyRow = Box(x, y, w, S(20));
+                SpriteAt(dc, Sprite::GemSocket02, x, y + S(2), S(16));
+                Label(dc, {x + S(21), y, last, y + S(20)}, T(L"空", L"Empty"), Fonts().small, RGB(165, 175, 180));
+                targets.push_back({emptyRow, ConfigTab, Gems});
+                y += S(22);
+            } else {
+                for (int j = 0; j < int(g.gems.size()) && y + S(21) <= contentBottom; ++j) {
+                    const auto& m = g.gems[j];
+                    auto gem = nrfw::forge::Lookup(rules.gems, m.gemGuid);
+                    if (!gem) continue;
+                    const auto effect = rules.Format(*p, {m.enchGuid, m.exaltStacks, m.level}, en());
+                    const auto line = gem->Name(en()) + L" · " + effect;
+                    const RECT rowRc = Box(x, y, w, S(21));
+                    Icon(dc, m.gemGuid, Box(x, y + S(1), S(18), S(18)));
+                    forge_ink::Draw(dc, {x + S(23), y, last, y + S(21)}, line, Fonts().small, forge_ink::cyan, nullptr, en());
+                    targets.push_back({rowRc, EditGem, j});
+                    hoverText.emplace_back(rowRc, line);
+                    y += S(22);
                 }
             }
-            link(Runes, T(L"符文 ", L"Runes ") + N(used) + L"/" + N(p->runeSlots), runeInfo);
+            for (int i = 0; i < g.links && y + S(20) <= contentBottom; ++i) {
+                auto bonus = rules.Fusion(g, i, en());
+                if (bonus.empty()) continue;
+                forge_ink::Draw(dc, Box(x, y, w, S(20)), T(L"融合 · ", L"Fusion · ") + bonus, Fonts().small, forge_ink::cyan, nullptr, en());
+                y += S(20);
+            }
+            y += S(5);
         }
-        const auto error = Blocker();
-        const bool fresh = draft.New();
-        const int btnW = en() ? S(130) : S(105);
-        const int bx = last - btnW - S(76);
-        if (error) hoverText.emplace_back(Box(x, height - S(56), w, S(43)), error);
-        Button(dc, {bx, height - S(54), bx + S(68), height - S(15)}, T(L"重置", L"Reset"), Reset);
-        Button(dc, {last - btnW, height - S(54), last, height - S(15)}, fresh ?
-            T(L"锻造新装备", L"Forge new") : T(L"应用修改", L"Apply changes"), Submit, 0, false, !error, true);
-        Label(dc, {x, height - S(56), bx - S(4), height - S(13)}, error ? error :
-             (fresh ? T(L"新锻造 · 加入背包", L"New item") : T(L"改造中 · 未应用", L"Unsaved changes")),
-             Fonts().smallBold, error ? (draft.stale ? kTextAlert : kTextSecondary) : kAccentGoldHover);
+
+        // 3) Enchantments band (full width tinted strip matching in-game tooltip, ZERO inline buttons).
+        const bool showEnchBand = g.rarity > 0 || !g.affixes.empty() || g.facet.guid != 0;
+        if (showEnchBand && y + S(28) <= contentBottom) {
+            const int capacity = p->unique ? int(g.affixes.size()) : !g.rarity ? 0 : (g.rarity == 2 ? 6 : 4) - g.sockets;
+            const int lines = int(g.affixes.size()) + int(g.facet.guid != 0);
+            int details = 0;
+            for (const auto& a : g.affixes)
+                if (auto e = nrfw::forge::Lookup(rules.affixes, a.guid); e && !e->detailZh.empty()) ++details;
+            const int bandTop = y;
+            const int rowBaseH = S(22);
+            const int detailH = S(17);
+            const int availLinesH = contentBottom - (bandTop + S(26));
+            const bool expand = lines > 0 && details > 0 && availLinesH >= rowBaseH * lines + detailH * details;
+            const int innerH = lines > 0
+                ? std::min(availLinesH, std::max(rowBaseH * lines + (expand ? detailH * details : 0), S(26)))
+                : S(22);
+            const int bandBot = std::min(contentBottom, bandTop + S(26) + innerH + S(6));
+
+            BlendRect(dc, {cardL + 1, bandTop, cardR - 1, bandBot}, bandTints[rarity], rarity == 0 ? 70 : 120);
+            Hairline(dc, cardL + 1, cardR - 1, bandTop, bandEdges[rarity], 215);
+            Hairline(dc, cardL + 1, cardR - 1, bandBot - 1, bandEdges[rarity], 145);
+
+            const RECT hdrRc = Box(x, bandTop + S(4), w, S(18));
+            Label(dc, hdrRc, T(L"附魔 ", L"Enchantments ") + N(int(g.affixes.size())) +
+                  L"/" + N(std::max(0, capacity)), Fonts().smallBold, forge_ink::white, DT_CENTER);
+            if (!p->unique && p->bit) targets.push_back({hdrRc, ConfigTab, Affixes});
+            y = bandTop + S(25);
+
+            const int rowStep = lines > 0
+                ? std::min(S(26), std::max(S(18), (bandBot - S(4) - y - (expand ? detailH * details : 0)) / std::max(1, lines)))
+                : S(22);
+            auto drawPureEffect = [&](int index, const nrfw::EditAffixSpec& a, bool showDetail) {
+                const bool facet = index == -1;
+                const bool active = facet ? page == Facets : page == Affixes && slot == index;
+                const auto def = nrfw::forge::Lookup(rules.affixes, a.guid);
+                const auto color = forge_ink::EffectColor(def);
+                const std::wstring detail = def ? def->Detail(en()) : L"";
+                const int rh = rowStep + (showDetail ? detailH : 0);
+                if (y + rowStep > bandBot) return;
+                const RECT rowRc = Box(x, y, w, rh);
+                if (active) BlendRect(dc, {cardL + 4, y, cardR - 4, y + rh}, RGB(255, 255, 255), 24);
+                const int cy = y + rowStep / 2;
+                DrawDiamond(dc, x + S(5), cy, S(3), color);
+                DrawDiamond(dc, x + S(5), cy, S(1), forge_ink::white);
+                const RECT nameRc{x + S(14), y, last, y + rowStep};
+                const auto text = rules.Format(*p, a, en());
+                forge_ink::Draw(dc, nameRc, text, Fonts().small, color, def, en());
+                if (showDetail && y + rh <= bandBot) {
+                    forge_ink::Draw(dc, {x + S(14), y + rowStep, last, y + rh},
+                                    detail, Fonts().small, forge_ink::cyan, def, en(), true);
+                }
+                if (!p->unique && (facet || draft.gear.rarity)) {
+                    targets.push_back({nameRc, facet ? ConfigTab : EditEffect, facet ? int(Facets) : index});
+                }
+                std::wstring tip = text + L"  (T" + N(a.level) + (a.exaltStacks > 0 ? L" +" + N(a.exaltStacks) : L"") + L")";
+                if (!detail.empty()) tip += L"\n" + detail;
+                hoverText.emplace_back(rowRc, tip);
+                y += rh;
+            };
+            for (int i = 0; i < int(g.affixes.size()); ++i) {
+                auto e = nrfw::forge::Lookup(rules.affixes, g.affixes[i].guid);
+                drawPureEffect(i, g.affixes[i], expand && e && !e->detailZh.empty());
+            }
+            if (g.facet.guid != 0) drawPureEffect(-1, g.facet, false);
+            if (!lines) {
+                Label(dc, Box(x, y, w, S(18)), T(L"暂无附魔", L"No enchantments"), Fonts().small, kTextSecondary, DT_CENTER);
+            }
+        }
+
+        // Bottom footer: Flavor text + Required level + Durability.
+        if (flavorH > 0) {
+            const int fy = footerTop - flavorH - S(4);
+            Hairline(dc, x, last, fy - S(5), RGB(60, 74, 80), 140);
+            DrawTextStyled(dc, flavor.c_str(), Box(x, fy, w, flavorH), Fonts().small, RGB(218, 222, 224),
+                           DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+        int footY = footerTop;
+        forge_ink::Draw(dc, Box(x, footY, w, reqH),
+                        T(L"需要等级：", L"Required Level: ") + N(rules.required[g.level]),
+                        Fonts().small, forge_ink::label, nullptr, en());
+        footY += reqH;
+        if (!condition.empty()) {
+            SpriteAt(dc, Sprite::StatDurability, x, footY + S(3), S(15));
+            Label(dc, Box(x + S(20), footY, w - S(20), durH), condition, Fonts().small, forge_ink::white);
+        }
     }
 
     void Paint(HDC out) {

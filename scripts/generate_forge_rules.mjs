@@ -1135,7 +1135,8 @@ for (const [clsName, fallbackCat] of gearClasses) {
     if (!rec || !rec.fields) continue;
     const f = rec.fields;
     const itv = itemsTsvByGuid.get(row.guid);
-    const { nameZh, nameEn } = resolveItemNameLoc(row.guid, itv, row.name);
+    const { nameZh, nameEn, qit } = resolveItemNameLoc(row.guid, itv, row.name);
+    const { descZh, descEn } = resolveItemDescLoc(qit, itv);
     const isUnique = Boolean(f.UniqueItemConfig?.IsUnique);
     const uniqueRarity = isUnique ? Number(f.UniqueItemConfig?.UniqueRarity ?? 3) : 0;
     const innateAffixes = (f.UniqueItemConfig?.UniqueEnchantments?.m_list || [])
@@ -1157,6 +1158,8 @@ for (const [clsName, fallbackCat] of gearClasses) {
         internalName: row.name,
         nameZh,
         nameEn,
+        ...(descZh ? { descZh } : {}),
+        ...(descEn ? { descEn } : {}),
         cat: info.cat,
         weaponClass: wc,
         weaponType: wt,
@@ -1195,6 +1198,8 @@ for (const [clsName, fallbackCat] of gearClasses) {
         internalName: row.name,
         nameZh,
         nameEn,
+        ...(descZh ? { descZh } : {}),
+        ...(descEn ? { descEn } : {}),
         cat: 'ring',
         weaponClass: 0,
         weaponType: 0,
@@ -1255,6 +1260,8 @@ for (const [clsName, fallbackCat] of gearClasses) {
         internalName: row.name,
         nameZh,
         nameEn,
+        ...(descZh ? { descZh } : {}),
+        ...(descEn ? { descEn } : {}),
         cat: fallbackCat,
         weaponClass: 0,
         weaponType: 0,

@@ -86,7 +86,8 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
             RECT detail{chance.left, chance.bottom, panel.right - w.S(25), name(2).top};
             CHECK(contains(detail, 0xffffff) && contains(detail, 0x8ce798) && contains(detail, 0xffd772));
             CHECK(contains(name(3), 0x8ce798));
-            RECT stats{panel.mid + w.S(48), w.S(91), panel.right - w.S(25), w.S(170)};
+            RECT stats{panel.cardRect.left + w.S(12), panel.cardRect.top + w.S(60),
+                       panel.cardRect.right - w.S(12), panel.cardRect.top + w.S(170)};
             CHECK(contains(stats, 0xcfced2) && contains(stats, 0xffffff));
         }
         SelectObject(dc, old);
@@ -126,14 +127,17 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
             return panel.Hint(panel.hwnd, {t.rect.left + 1, t.rect.top + 1});
         return std::wstring{};
     };
+    press(UI::EditEffect, 3);
     const auto tiers = hint(UI::Roll, 3);
     CHECK(tiers.find(L"T1  11%") != tiers.npos && tiers.find(L"T10  20%") != tiers.npos);
     CHECK(hint(UI::Exalt, 3).find(L"+3  26%") != tiers.npos);
     CHECK(!d.Dirty());
+    press(UI::EditEffect, 1);
     press(UI::Roll, 1);
     CHECK(hint(UI::EditEffect, 1).find(L"15%") != tiers.npos);
     CHECK(hint(UI::EditEffect, 1).find(L"20%。持续8秒") != tiers.npos);
     press(UI::Reset, 0);
+    press(UI::EditEffect, 0);
     press(UI::Roll, 0);
     CHECK(d.gear.affixes[0].level == 3 && panel.CanSubmit());
     press(UI::Reset, 0);
@@ -251,6 +255,7 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     CHECK(std::lround(hammer->stamina) == 23);
     CHECK(std::lround(hammer->focus) == 10);
     CHECK(hammer->runeSlots == 8);
+    CHECK(hammer->charClass == 31 && !hammer->Desc(false).empty());
     CHECK(rules.WeaponClassName(hammer->weaponClass, false) == L"巨锤");
     CHECK(rules.Format(*hammer, {4425643603318192696LL, 0, 2}, false) == L"背刺时获得14体力");
     CHECK(rules.Format(*hammer, {106301669951071304LL, 0, 4}, false) == L"最大体力增加9");
@@ -263,12 +268,40 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     item.affixes[0] = {4425643603318192696LL, 10, 0, 2};
     item.affixes[1] = {106301669951071304LL, 11, 0, 4};
     for (uint8_t r = 0; r < kMaxItemRunes; ++r) item.runes[r] = {r, 0, 0, 2};
-    item.runes[0].runeGuid = 1216265613624828253LL; // sample rune slots 0..5 filled
+    item.runes[0].runeGuid = 1216265613624828253LL;
+    item.runes[1].runeGuid = 845996656867224042LL;
+    item.runes[2].runeGuid = 1008936242857187937LL;
+    item.runes[3].runeGuid = 905004433513745083LL;
+    item.runes[4].runeGuid = 969122126482669651LL;
     item.runes[5].runeGuid = 841940324454559628LL;
     refresh();
     panel.Open(item.itemRef);
     CHECK(d.gear.level == 11 && d.gear.affixes.size() == 2);
-    press(UI::ConfigTab, UI::Runes);
+    render();
+    // 1:1 in-game tooltip aspect ratio and zero extra editor controls on the card.
+    const double ratio = double(UI::W(panel.cardRect)) / double(std::max(1, UI::H(panel.cardRect)));
+    CHECK(ratio >= 0.54 && ratio <= 0.62);
+    for (const auto& t : panel.targets) {
+        if (t.action == UI::Roll || t.action == UI::Exalt || t.action == UI::Remove ||
+            t.action == UI::Reset || t.action == UI::Submit) {
+            RECT hit{};
+            CHECK(!IntersectRect(&hit, &t.rect, &panel.cardRect));
+        }
+    }
+    // 6 socketed runes arranged in a 2-column x 3-row grid inside the tooltip card.
+    std::vector<RECT> runeHits;
+    std::vector<int> runeXs, runeYs;
+    for (const auto& t : panel.targets) {
+        if (t.action != UI::EditRune) continue;
+        CHECK(t.rect.left >= panel.cardRect.left && t.rect.right <= panel.cardRect.right);
+        CHECK(t.rect.top >= panel.cardRect.top && t.rect.bottom <= panel.cardRect.bottom);
+        runeHits.push_back(t.rect);
+        if (std::find(runeXs.begin(), runeXs.end(), t.rect.left) == runeXs.end()) runeXs.push_back(t.rect.left);
+        if (std::find(runeYs.begin(), runeYs.end(), t.rect.top) == runeYs.end()) runeYs.push_back(t.rect.top);
+    }
+    CHECK(runeHits.size() == 6 && runeXs.size() == 2 && runeYs.size() == 3);
+    press(UI::EditRune, 5);
+    CHECK(panel.page == UI::Runes && panel.slot == 5 && d.gear.runes[5].runeGuid == 841940324454559628LL);
     for (int dpi : {72, 96, 144, 192}) {
         w.dpi_ = dpi;
         w.venompoolFonts_.CreateForDpi(dpi);

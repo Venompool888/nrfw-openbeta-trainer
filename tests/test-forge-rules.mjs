@@ -590,6 +590,8 @@ test('Spliced Hammer matches in-game level scaling, poise scale, rounding, affix
 
   assert.equal(engine.formatAffixText('4425643603318192696', 2, 0, 'zh', hammerGuid), '背刺时获得14体力');
   assert.equal(engine.formatAffixText('106301669951071304', 4, 0, 'zh', hammerGuid), '最大体力增加9');
+  assert.ok(hammer.descZh && hammer.descZh.includes('砸碎头颅'), 'hammer flavor text Zh');
+  assert.ok(hammer.descEn && hammer.descEn.length > 10, 'hammer flavor text En');
 });
 
 // 10. autoNormalizeDraft transitions
