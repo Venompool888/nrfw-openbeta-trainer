@@ -118,8 +118,8 @@ inline int Watch(DWORD ownerPid, DWORD gamePid, auto openGame) {
     if (!owner) return 1;
     ProcessMemory proc;
     ModuleInfo module;
-    if (!openGame(proc, gamePid, module) || !IsSupportedImage(proc, module) ||
-        !Changes::Matches(proc, module.base, State::Original) || !SetEvent(signals.ready)) {
+    const auto* profile = openGame(proc, gamePid, module) ? FindProfile(proc, module) : nullptr;
+    if (!profile || !profile->Matches(proc, module.base, State::Original) || !SetEvent(signals.ready)) {
         CloseHandle(owner);
         return 1;
     }
@@ -129,7 +129,7 @@ inline int Watch(DWORD ownerPid, DWORD gamePid, auto openGame) {
     // Also check on graceful shutdown. The worker's own game handle may
     // have become unusable before it could finish a requested restore.
     if ((result != WAIT_OBJECT_0 && result != WAIT_OBJECT_0 + 1) || !proc.IsProcessAlive()) return 0;
-    Changes pending = Changes::FromJournal(*signals.journal);
+    Changes pending = Changes::FromJournal(*signals.journal, module.base, *profile);
     for (int i = 0; i < 10 && proc.IsProcessAlive(); ++i) {
         if (pending.Restore(proc, module.base, signals.journal)) return 0;
         Sleep(25);

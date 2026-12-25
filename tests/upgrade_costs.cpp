@@ -47,17 +47,30 @@ struct Image {
     HANDLE mapping = nullptr;
     uint8_t* data = nullptr;
     uintptr_t base = 0;
+    const Profile& profile;
     static std::wstring Name(DWORD id) { return L"Local\\NRFW_TestImage_F7_" + std::to_wstring(id); }
 
-    explicit Image(DWORD host = 0) {
-        mapping = host ? OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, Name(host).c_str()) :
-            CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_RESERVE, 0,
-                               kImageSize, Name(GetCurrentProcessId()).c_str());
+    // The two hotfixes share an image size. The production guard still
+    // has to verify the complete PE and all windows independently.
+    static const Profile& FixtureBuild(const uint8_t* data) {
+        CHECK(data);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(data + 0x100);
+        const auto* profile = ProfileForImage(nt->OptionalHeader.SizeOfImage, nt->FileHeader.TimeDateStamp);
+        CHECK(profile);
+        return *profile;
+    }
+    explicit Image(DWORD host)
+        : mapping(OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, Name(host).c_str())),
+          data(static_cast<uint8_t*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0))),
+          base(uintptr_t(data)), profile(FixtureBuild(data)) {}
+
+    explicit Image(const Profile& build) : profile(build) {
+        mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_RESERVE, 0,
+                                     profile.imageSize, Name(GetCurrentProcessId()).c_str());
         CHECK(mapping);
-        data = static_cast<uint8_t*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, kImageSize));
+        data = static_cast<uint8_t*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, profile.imageSize));
         base = uintptr_t(data);
         CHECK(data);
-        if (host) return;
         CHECK(data && VirtualAlloc(data, 4096, MEM_COMMIT, PAGE_READWRITE));
         auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(data);
         dos->e_magic = IMAGE_DOS_SIGNATURE;
@@ -65,11 +78,11 @@ struct Image {
         auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(data + dos->e_lfanew);
         nt->Signature = IMAGE_NT_SIGNATURE;
         nt->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
-        nt->FileHeader.TimeDateStamp = kTimeStamp;
+        nt->FileHeader.TimeDateStamp = profile.timeStamp;
         nt->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
         nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
-        nt->OptionalHeader.SizeOfImage = kImageSize;
-        for (const auto& s : kSites) {
+        nt->OptionalHeader.SizeOfImage = profile.imageSize;
+        for (const auto& s : profile.sites) {
             auto address = data + s.rva;
             CHECK(VirtualAlloc(address, s.original.size(), MEM_COMMIT, PAGE_READWRITE));
             std::memcpy(address, s.original.data(), s.original.size());
@@ -78,57 +91,61 @@ struct Image {
     ~Image() { UnmapViewOfFile(data); CloseHandle(mapping); }
 };
 
-void Transactions(const ProcessMemory& proc) {
+void Transactions(const ProcessMemory& proc, const Profile& profile) {
     // Mirror private RX game pages. The fixture never executes them.
-    auto* image = static_cast<uint8_t*>(VirtualAlloc(nullptr, kImageSize, MEM_RESERVE, PAGE_NOACCESS));
+    auto* image = static_cast<uint8_t*>(VirtualAlloc(nullptr, profile.imageSize, MEM_RESERVE, PAGE_NOACCESS));
     CHECK(image);
     const auto base = uintptr_t(image);
-    for (const auto& s : kSites) {
+    for (const auto& s : profile.sites) {
         CHECK(VirtualAlloc(image + s.rva, s.original.size(), MEM_COMMIT, PAGE_READWRITE));
         std::memcpy(image + s.rva, s.original.data(), s.original.size());
     }
     DWORD old;
-    for (const auto& s : kSites)
+    for (const auto& s : profile.sites)
         CHECK(VirtualProtect(image + s.rva, s.original.size(), PAGE_EXECUTE_READ, &old));
     Changes edits;
-    for (int i = 1; i <= int(std::size(kSites)); ++i) {
+    for (int i = 1; i <= int(kSiteCount); ++i) {
         for (const auto& fail : {Faults{proc, i}, Faults{proc, -1, i}, Faults{proc, -1, -1, i}}) {
-            CHECK(!edits.Enable(fail, base));
+            CHECK(!edits.Enable(fail, base, profile));
             CHECK(!edits.Pending());
-            CHECK(Changes::Matches(proc, base, State::Original));
+            CHECK(profile.Matches(proc, base, State::Original));
         }
     }
     // Failure of any restore step must retain ownership until a successful retry.
-    for (int i = 1; i <= int(std::size(kSites)); ++i) {
+    for (int i = 1; i <= int(kSiteCount); ++i) {
         for (const auto& fail : {Faults{proc, i}, Faults{proc, -1, i}, Faults{proc, -1, -1, i}}) {
             Journal journal{};
-            CHECK(edits.Enable(proc, base, &journal));
+            CHECK(edits.Enable(proc, base, profile, &journal));
             CHECK(!edits.Restore(fail, base, &journal));
-            CHECK(journal.Read() == (1u << (std::size(kSites) - i)));
+            CHECK(journal.Read() == (1u << (kSiteCount - i)));
             CHECK(edits.Restore(proc, base, &journal));
-            CHECK(!journal.Read() && Changes::Matches(proc, base, State::Original));
+            CHECK(!journal.Read() && profile.Matches(proc, base, State::Original));
         }
     }
-    const auto& s = kSites[2];
+    for (const auto& site : profile.sites) {
+        const auto address = base + site.rva;
+        CHECK(proc.Write(address, uint8_t(site.original[0] ^ 0x40)));
+        Faults counted{proc};
+        CHECK(!edits.Enable(counted, base, profile) && counted.writes == 0 && !edits.Pending());
+        CHECK(proc.Write(address, site.original[0]));
+    }
+    const auto& s = profile.sites[2];
     const uintptr_t pos = base + s.rva;
-    CHECK(proc.Write(pos, uint8_t(0xff)));
-    Faults counted{proc};
-    CHECK(!edits.Enable(counted, base) && counted.writes == 0);
-    CHECK(proc.Write(pos, s.original[0]));
-    CHECK(edits.Enable(proc, base));
-    CHECK(!edits.Enable(proc, base));
-    CHECK(Changes::Matches(proc, base, State::Free));
+    CHECK(edits.Enable(proc, base, profile));
+    CHECK(!edits.Enable(proc, base, profile));
+    CHECK(!edits.Restore(proc, base + 8) && edits.Pending());
+    CHECK(profile.Matches(proc, base, State::Free));
     CHECK(proc.Write(pos, uint8_t(0xff)));
     CHECK(!edits.Restore(proc, base) && edits.Pending());
     uint8_t found = 0;
     CHECK(proc.Read(pos, found) && found == 0xff);
     CHECK(proc.Write(pos, s.original[0]));
     CHECK(edits.Restore(proc, base));
-    CHECK(edits.Enable(proc, base));
+    CHECK(edits.Enable(proc, base, profile));
     CHECK(!edits.Restore(Faults{proc, 3}, base));
     CHECK(edits.Pending() && edits.Restore(proc, base));
-    CHECK(Changes::Matches(proc, base, State::Original));
-    for (const auto& site : kSites) {
+    CHECK(profile.Matches(proc, base, State::Original));
+    for (const auto& site : profile.sites) {
         MEMORY_BASIC_INFORMATION mbi{};
         CHECK(VirtualQuery(reinterpret_cast<void*>(base + site.rva), &mbi, sizeof(mbi)));
         CHECK(mbi.Protect == PAGE_EXECUTE_READ);
@@ -213,9 +230,10 @@ struct Simulation {
     uintptr_t assetClass[24]{};
     ActiveWorldContext world;
     uintptr_t network, base;
+    uint32_t imageSize;
 
     Simulation(const Realm& realm, const Image& image)
-        : world(realm.world), network(uintptr_t(realm.network)), base(image.base) {
+        : world(realm.world), network(uintptr_t(realm.network)), base(image.base), imageSize(image.profile.imageSize) {
         assetClass[0xB8 / 8] = uintptr_t(&lookupSlot);
     }
     void attach(TrainerEngine::Impl& e, uintptr_t address) const {
@@ -226,7 +244,7 @@ struct Simulation {
         e.localNetworkClass = network;
         e.running = true;
         e.realmRevision = e.writableRevision = 17;
-        e.gameAssembly = {base, kImageSize, L"fixture"};
+        e.gameAssembly = {base, imageSize, L"fixture"};
         e.simTargets.targetsResolved = true;
         e.simTargets.assetOptClass = address + (uintptr_t(&assetClass) - uintptr_t(this));
         e.simTargets.vtableSlotAddr = address + (uintptr_t(&slot) - uintptr_t(this));
@@ -255,33 +273,56 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
         tick();
         CHECK(!snap.freeUpgrades && snap.freeUpgradesStarting);
         CHECK(e.HasAnyActiveOrPendingToggle());
-        CHECK(Changes::Matches(e.proc, image.base, State::Original));
+        CHECK(image.profile.Matches(e.proc, image.base, State::Original));
         WaitReady(e.upgradeGuard);
         tick();
         CHECK(!snap.freeUpgradesStarting && e.HasAnyActiveOrPendingToggle());
-        CHECK(snap.freeUpgrades && Changes::Matches(e.proc, image.base, State::Free));
+        CHECK(snap.freeUpgrades && image.profile.Matches(e.proc, image.base, State::Free));
     };
     auto restored = [&] {
-        CHECK(!snap.freeUpgrades && Changes::Matches(e.proc, image.base, State::Original));
+        CHECK(!snap.freeUpgrades && image.profile.Matches(e.proc, image.base, State::Original));
     };
     CHECK(!snap.freeUpgrades && !snap.freeUpgradesAvailable);
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(image.data + 0x100);
-    CHECK(IsSupportedImage(e.proc, e.gameAssembly));
+    const auto* other = &image.profile == &kBuild36880 ? &kBuild37072 : &kBuild36880;
+    CHECK(FindProfile(e.proc, e.gameAssembly) == &image.profile);
+    CHECK(e.simTargets.recovery.profile == &image.profile);
+    if (&image.profile != &kBuild36880) {
+        const auto& sibling = &image.profile == &kBuild37072 ? kBuild37081 : kBuild37072;
+        CHECK(sibling.imageSize == image.profile.imageSize);
+        nt->FileHeader.TimeDateStamp = sibling.timeStamp;
+        CHECK(FindProfile(e.proc, e.gameAssembly) == &sibling);
+        Changes mixed;
+        CHECK(!mixed.Enable(e.proc, image.base, sibling));
+        CHECK(!mixed.Pending() && image.profile.Matches(e.proc, image.base, State::Original));
+    }
+    nt->FileHeader.TimeDateStamp = other->timeStamp;
+    CHECK(!FindProfile(e.proc, e.gameAssembly));
+    nt->FileHeader.TimeDateStamp = image.profile.timeStamp;
+    nt->OptionalHeader.SizeOfImage = other->imageSize;
+    CHECK(!FindProfile(e.proc, e.gameAssembly));
+    nt->OptionalHeader.SizeOfImage = image.profile.imageSize;
+    e.simTargets.recovery.profile = other;
+    tick();
+    CHECK(!snap.freeUpgradesAvailable && !snap.freeUpgradesUnsupportedBuild);
+    e.simTargets.recovery.profile = &image.profile;
+    e.upgrades.lastProbe = 0;
     nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR32_MAGIC;
-    CHECK(!IsSupportedImage(e.proc, e.gameAssembly));
+    CHECK(!FindProfile(e.proc, e.gameAssembly));
     nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
     --nt->FileHeader.SizeOfOptionalHeader;
-    CHECK(!IsSupportedImage(e.proc, e.gameAssembly));
+    CHECK(!FindProfile(e.proc, e.gameAssembly));
     ++nt->FileHeader.SizeOfOptionalHeader;
     --nt->FileHeader.TimeDateStamp;
-    CHECK(!IsSupportedImage(e.proc, e.gameAssembly));
+    CHECK(!FindProfile(e.proc, e.gameAssembly));
     ++nt->FileHeader.TimeDateStamp;
     --e.gameAssembly.size;
     tick();
-    CHECK(!snap.freeUpgradesAvailable);
+    CHECK(!snap.freeUpgradesAvailable && snap.freeUpgradesUnsupportedBuild);
     ++e.gameAssembly.size;
     e.upgrades.lastProbe = 0;
     tick();
+    CHECK(!snap.freeUpgradesUnsupportedBuild);
     CHECK(trainer.SetFreeUpgrades(17, true));
     tick();
     WaitReady(e.upgradeGuard);
@@ -318,7 +359,7 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     tick();
     restored();
     enable();
-    const auto& s = kSites[3];
+    const auto& s = image.profile.sites[3];
     image.data[s.rva] ^= 0x40;
     tick();
     CHECK(!snap.freeUpgrades && !snap.freeUpgradesAvailable && snap.freeUpgradesRestorePending);
@@ -347,6 +388,14 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     tick();
     restored();
     CHECK(!snap.freeUpgradesAvailable);
+    if (&image.profile != &kBuild36880) {
+        e.activeAccessMode = AccessMode::RiskAll;
+        e.upgrades.lastProbe = 0;
+        tick();
+        CHECK(!snap.freeUpgradesAvailable && !snap.freeUpgradesStarting);
+        restored();
+        e.activeAccessMode = AccessMode::Default;
+    }
     realm.session[0x2B4] = 1;
     enable();
     realm.session[kOffSessionInsertedPlayer] = 0;
@@ -386,7 +435,7 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     e.WorkerLoop(); // exit with the fixture still alive
     CHECK(DestroyWindow(window));
     e.running = false;
-    for (const auto& s : kSites)
+    for (const auto& s : image.profile.sites)
         CHECK(!std::memcmp(image.data + s.rva, s.original.data(), s.original.size()));
     std::puts("PASS default off, unsupported version, toggle, mixed frames, realm change, hero change and exit");
 }
@@ -416,7 +465,7 @@ void SoloToCoop(const Image& image) {
     e.UpdateUpgradeCosts(&realm.world, snap);
     WaitReady(e.upgradeGuard);
     e.UpdateUpgradeCosts(&realm.world, snap);
-    CHECK(snap.freeUpgrades && Changes::Matches(e.proc, image.base, State::Free));
+    CHECK(snap.freeUpgrades && image.profile.Matches(e.proc, image.base, State::Free));
     CHECK(trainer.RequestSetLevel(solo, 5));
     CHECK(!e.commandQueue.empty());
 
@@ -425,7 +474,7 @@ void SoloToCoop(const Image& image) {
     e.TransitionTo(shared, WorldAccess::Coop);
     CHECK(e.commandQueue.empty() && !e.upgrades.active && !e.upgrades.changes.Pending());
     CHECK(!e.upgradeGuard.Alive() && sim.slot == &Original);
-    CHECK(Changes::Matches(e.proc, image.base, State::Original));
+    CHECK(image.profile.Matches(e.proc, image.base, State::Original));
     LiveSnapshot online{};
     online.inWorld = online.coopAvailable = true;
     e.UpdateUpgradeCosts(nullptr, online);
@@ -445,28 +494,28 @@ void ProtectedRecovery(const Image& image) {
     Realm realm(e);
     realm.verified[kOffFrameVerified] = 1;
     Simulation sim(realm, image);
-    auto* rx = static_cast<uint8_t*>(VirtualAlloc(nullptr, kImageSize, MEM_RESERVE, PAGE_NOACCESS));
+    auto* rx = static_cast<uint8_t*>(VirtualAlloc(nullptr, image.profile.imageSize, MEM_RESERVE, PAGE_NOACCESS));
     CHECK(rx && VirtualAlloc(rx, 4096, MEM_COMMIT, PAGE_READWRITE));
     std::memcpy(rx, image.data, 4096);
     sim.base = uintptr_t(rx);
-    for (const auto& s : kSites) {
+    for (const auto& s : image.profile.sites) {
         CHECK(VirtualAlloc(rx + s.rva, s.original.size(), MEM_COMMIT, PAGE_READWRITE));
         std::memcpy(rx + s.rva, s.original.data(), s.original.size());
         std::memcpy(rx + s.rva + s.offset, s.replacement.data(), s.replacement.size());
     }
     DWORD old = 0;
-    for (const auto& s : kSites)
+    for (const auto& s : image.profile.sites)
         CHECK(VirtualProtect(rx + s.rva, s.original.size(), PAGE_EXECUTE_READ, &old));
     sim.attach(e, uintptr_t(&sim));
     CHECK(e.BindToggles(sim.world));
     auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(sim.slot) + kSimBridgePageSz);
     auto& state = mb.toggles;
-    constexpr uint32_t kAllUpgradeSites = (1u << std::size(kSites)) - 1;
+    constexpr uint32_t kAllUpgradeSites = (1u << kSiteCount) - 1;
     state.upgradeMask = kAllUpgradeSites;
     state.upgradeActive = 1;
     state.upgradeBudget = kToggleUpdateBudget;
     for (uint32_t i = 1; i < kToggleUpdateBudget; ++i) sim.tick();
-    CHECK(Changes::Matches(e.proc, sim.base, State::Free));
+    CHECK(image.profile.Matches(e.proc, sim.base, State::Free));
     CHECK(state.upgradeBudget == 1 && mb.cancelled == 0 && mb.handledSeq == 0);
     // Queue a pending one-shot command right before upgradeBudget expires.
     mb.op = 0xFFFF; // harmless unknown command
@@ -475,29 +524,29 @@ void ProtectedRecovery(const Image& image) {
     mb.cancelled = 0;
     mb.resultCode = 0;
     // Inject a conflicting byte on site 0 so upgradeMask remains nonzero across retries.
-    CHECK(VirtualProtect(rx + kSites[0].rva, kSites[0].original.size(), PAGE_READWRITE, &old));
-    rx[kSites[0].rva] ^= 0x40;
-    CHECK(VirtualProtect(rx + kSites[0].rva, kSites[0].original.size(), PAGE_EXECUTE_READ, &old));
+    CHECK(VirtualProtect(rx + image.profile.sites[0].rva, image.profile.sites[0].original.size(), PAGE_READWRITE, &old));
+    rx[image.profile.sites[0].rva] ^= 0x40;
+    CHECK(VirtualProtect(rx + image.profile.sites[0].rva, image.profile.sites[0].original.size(), PAGE_EXECUTE_READ, &old));
     sim.tick(); // control window still alive, but the worker stopped renewing
-    CHECK(Inspect(e.proc, sim.base, kSites[0]) == State::Unknown);
-    for (size_t i = 1; i < std::size(kSites); ++i)
-        CHECK(Inspect(e.proc, sim.base, kSites[i]) == State::Original);
+    CHECK(Inspect(e.proc, sim.base, image.profile.sites[0]) == State::Unknown);
+    for (size_t i = 1; i < kSiteCount; ++i)
+        CHECK(Inspect(e.proc, sim.base, image.profile.sites[i]) == State::Original);
     CHECK(state.upgradeMask == 1 && state.upgradeActive == 1 && state.upgradeBudget == 0);
     CHECK(mb.cancelled != 0 && mb.handledSeq == 17 && mb.resultCode == kSimResCancelled);
     // Repeated conflict retry ticks must never underflow upgradeBudget to 0xFFFFFFFF.
     for (int i = 0; i < 16; ++i) {
         sim.tick();
         CHECK(state.upgradeBudget == 0 && state.upgradeMask == 1 && state.upgradeActive == 1 && mb.cancelled != 0);
-        CHECK(Inspect(e.proc, sim.base, kSites[0]) == State::Unknown);
+        CHECK(Inspect(e.proc, sim.base, image.profile.sites[0]) == State::Unknown);
     }
     // Clear the conflict; the next tick restores site 0 and drops upgradeMask.
-    CHECK(VirtualProtect(rx + kSites[0].rva, kSites[0].original.size(), PAGE_READWRITE, &old));
-    rx[kSites[0].rva] ^= 0x40;
-    CHECK(VirtualProtect(rx + kSites[0].rva, kSites[0].original.size(), PAGE_EXECUTE_READ, &old));
+    CHECK(VirtualProtect(rx + image.profile.sites[0].rva, image.profile.sites[0].original.size(), PAGE_READWRITE, &old));
+    rx[image.profile.sites[0].rva] ^= 0x40;
+    CHECK(VirtualProtect(rx + image.profile.sites[0].rva, image.profile.sites[0].original.size(), PAGE_EXECUTE_READ, &old));
     sim.tick();
-    CHECK(Changes::Matches(e.proc, sim.base, State::Original) && !state.NeedsRelease());
+    CHECK(image.profile.Matches(e.proc, sim.base, State::Original) && !state.NeedsRelease());
     CHECK(state.upgradeMask == 0 && state.upgradeActive == 0 && state.upgradeBudget == 0);
-    for (const auto& s : kSites) {
+    for (const auto& s : image.profile.sites) {
         MEMORY_BASIC_INFORMATION info{};
         CHECK(VirtualQuery(rx + s.rva, &info, sizeof(info)) && info.Protect == PAGE_EXECUTE_READ);
     }
@@ -521,13 +570,13 @@ void DetachedPublish(const Image& image) {
     sim.slot = &Original;
     {
         Changes changes;
-        CHECK(!changes.Enable(e.proc, image.base, &log));
+        CHECK(!changes.Enable(e.proc, image.base, image.profile, &log));
         CHECK(e.upgradeGuard.Record()->Read() == 0 && !changes.Pending());
-        CHECK(Changes::Matches(e.proc, image.base, State::Original));
+        CHECK(image.profile.Matches(e.proc, image.base, State::Original));
     }
     // Case B: Bridge detaches right as UpgradeLog::Publish tries to add each site,
     // while a foreign owner wins the race with identical State::Free bytes.
-    for (const auto& s : kSites) {
+    for (const auto& s : image.profile.sites) {
         sim.slot = reinterpret_cast<Update>(e.simRemoteBase);
         struct RacingLog {
             TrainerEngine::Impl::UpgradeLog& inner;
@@ -545,25 +594,25 @@ void DetachedPublish(const Image& image) {
                 }
                 return inner.Publish(mask);
             }
-        } racing{log, sim, s, image, size_t(&s - kSites)};
+        } racing{log, sim, s, image, size_t(&s - image.profile.sites)};
         Changes changes;
-        CHECK(!changes.Enable(e.proc, image.base, &racing));
+        CHECK(!changes.Enable(e.proc, image.base, image.profile, &racing));
         CHECK(racing.failed && !changes.Pending());
         CHECK(e.upgradeGuard.Record()->Read() == 0);
         CHECK(Inspect(e.proc, image.base, s) == State::Free);
         std::memcpy(image.data + s.rva, s.original.data(), s.original.size());
-        CHECK(Changes::Matches(e.proc, image.base, State::Original));
+        CHECK(image.profile.Matches(e.proc, image.base, State::Original));
     }
     // Case C: Clearing bits during Restore still clears the journal even if detached.
     sim.slot = reinterpret_cast<Update>(e.simRemoteBase);
     {
         Changes changes;
-        CHECK(changes.Enable(e.proc, image.base, &log));
-        CHECK(e.upgradeGuard.Record()->Read() == (1u << std::size(kSites)) - 1);
+        CHECK(changes.Enable(e.proc, image.base, image.profile, &log));
+        CHECK(e.upgradeGuard.Record()->Read() == (1u << kSiteCount) - 1);
         sim.slot = &Original;
         CHECK(changes.Restore(e.proc, image.base, &log));
         CHECK(e.upgradeGuard.Record()->Read() == 0 && !changes.Pending());
-        CHECK(Changes::Matches(e.proc, image.base, State::Original));
+        CHECK(image.profile.Matches(e.proc, image.base, State::Original));
     }
     sim.slot = reinterpret_cast<Update>(e.simRemoteBase);
     e.upgradeGuard.Close();
@@ -581,11 +630,11 @@ void UninstallWithPendingUpgrade(const Image& image) {
     Realm realm(e);
     Simulation sim(realm, image);
     sim.attach(e, uintptr_t(&sim));
-    for (const auto& s : kSites)
+    for (const auto& s : image.profile.sites)
         std::memcpy(image.data + s.rva + s.offset, s.replacement.data(), s.replacement.size());
     CHECK(e.BindToggles(sim.world));
     auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(sim.slot) + kSimBridgePageSz);
-    constexpr uint32_t kAllUpgradeSites = (1u << std::size(kSites)) - 1;
+    constexpr uint32_t kAllUpgradeSites = (1u << kSiteCount) - 1;
     mb.toggles.upgradeMask = kAllUpgradeSites;
     mb.toggles.upgradeActive = 1;
     mb.toggles.upgradeBudget = kToggleUpdateBudget;
@@ -593,7 +642,7 @@ void UninstallWithPendingUpgrade(const Image& image) {
     CHECK(sim.slot != &Original); // bridge stays hooked while upgradeMask is pending
     CHECK(mb.toggles.upgradeBudget == 0 && mb.toggles.upgradeMask == kAllUpgradeSites && mb.toggles.upgradeActive == 1 && mb.cancelled != 0);
     sim.tick();
-    CHECK(Changes::Matches(e.proc, image.base, State::Original));
+    CHECK(image.profile.Matches(e.proc, image.base, State::Original));
     CHECK(mb.toggles.upgradeMask == 0 && mb.toggles.upgradeActive == 0 && !mb.toggles.NeedsRelease());
     CHECK(AttachCostFixture(e));
     e.UninstallSimBridge();
@@ -625,12 +674,12 @@ void PausedJobAdoption(TrainerEngine::Impl& e, const Image& image) {
     CHECK(ResumeThread(thread.h) == 1);
     HANDLE handles[]{ready.h, child.h};
     CHECK(WaitForMultipleObjects(2, handles, FALSE, 5000) == WAIT_OBJECT_0);
-    CHECK(Changes::Matches(e.proc, image.base, State::Free));
+    CHECK(image.profile.Matches(e.proc, image.base, State::Free));
     CHECK(TerminateJobObject(job.h, 42));
     CHECK(WaitForSingleObject(child.h, 5000) == WAIT_OBJECT_0);
     // Adopt immediately before the simulation has ticked once after the kill.
     auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(sim.slot) + kSimBridgePageSz);
-    constexpr uint32_t kAllUpgradeSites = (1u << std::size(kSites)) - 1;
+    constexpr uint32_t kAllUpgradeSites = (1u << kSiteCount) - 1;
     CHECK(mb.toggles.upgradeMask == kAllUpgradeSites && mb.toggles.upgradeActive == 1 && mb.toggles.upgradeBudget > 0);
     TrainerEngine::Impl next;
     Self(next.proc);
@@ -639,7 +688,7 @@ void PausedJobAdoption(TrainerEngine::Impl& e, const Image& image) {
     CHECK(next.ownerWindow);
     next.compIds.hero = 1;
     next.localNetworkClass = uintptr_t(realm.network);
-    next.gameAssembly = {image.base, kImageSize, L"fixture"};
+    next.gameAssembly = {image.base, image.profile.imageSize, L"fixture"};
     next.simTargets.targetsResolved = true;
     next.simTargets.assetOptClass = uintptr_t(&sim.assetClass);
     next.simTargets.vtableSlotAddr = uintptr_t(&sim.slot);
@@ -648,7 +697,7 @@ void PausedJobAdoption(TrainerEngine::Impl& e, const Image& image) {
     CHECK(mb.toggles.upgradeBudget == 0 && mb.toggles.upgradeMask == kAllUpgradeSites && mb.toggles.upgradeActive == 1);
     CHECK(!next.BindToggles(sim.world)); // must wait until upgradeMask == 0
     sim.tick();
-    CHECK(Changes::Matches(e.proc, image.base, State::Original));
+    CHECK(image.profile.Matches(e.proc, image.base, State::Original));
     CHECK(mb.toggles.upgradeMask == 0 && mb.toggles.upgradeActive == 0 && !mb.toggles.NeedsRelease());
     CHECK(next.BindToggles(sim.world)); // unblocked after first resume tick
     next.UninstallSimBridge();
@@ -720,7 +769,8 @@ struct CombinedWorld {
     ActiveWorldContext world{};
     uintptr_t base = 0;
     template<typename T> static void put(void* p, T v) { std::memcpy(p, &v, sizeof(v)); }
-    explicit CombinedWorld(uintptr_t imageBase) : base(imageBase) {
+    uint32_t imageSize;
+    explicit CombinedWorld(const Image& image) : base(image.base), imageSize(image.profile.imageSize) {
         assetClass[0xB8 / 8] = uintptr_t(&lookupSlot);
         world.session = uintptr_t(session);
         world.quantum = uintptr_t(quantum);
@@ -763,7 +813,7 @@ struct CombinedWorld {
         e.ownerWindow = uintptr_t(CreateWindowW(L"STATIC", L"Combined test", WS_POPUP,
             0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
         CHECK(e.ownerWindow);
-        e.gameAssembly = {base, kImageSize, L"fixture"};
+        e.gameAssembly = {base, imageSize, L"fixture"};
         e.simTargets.targetsResolved = true;
         e.simTargets.assetOptClass = remote + (uintptr_t(&assetClass) - uintptr_t(this));
         e.simTargets.vtableSlotAddr = remote + (uintptr_t(&slot) - uintptr_t(this));
@@ -780,7 +830,7 @@ void CombinedToggles(const Image& image) {
     TrainerEngine trainer;
     auto& e = *trainer.impl_;
     Self(e.proc);
-    CombinedWorld cw(image.base);
+    CombinedWorld cw(image);
     cw.attach(e, uintptr_t(&cw));
     LiveSnapshot snap{};
     auto tickUpgrade = [&] { e.UpdateUpgradeCosts(&cw.world, snap); };
@@ -792,7 +842,7 @@ void CombinedToggles(const Image& image) {
         tickUpgrade();
         WaitReady(e.upgradeGuard);
         tickUpgrade();
-        CHECK(snap.freeUpgrades && Changes::Matches(e.proc, image.base, State::Free));
+        CHECK(snap.freeUpgrades && image.profile.Matches(e.proc, image.base, State::Free));
     };
     auto setF1To5 = [&](bool on) {
         e.lockHp = e.lockStamina = e.infiniteFocus = e.invincible = e.invisible = on;
@@ -804,14 +854,14 @@ void CombinedToggles(const Image& image) {
     cw.tick();
     cw.verified.expect(true);
     cw.predicted.expect(true);
-    CHECK(Changes::Matches(e.proc, image.base, State::Free));
+    CHECK(image.profile.Matches(e.proc, image.base, State::Free));
     setF1To5(false);
     cw.tick();
     cw.verified.expect(false);
     cw.predicted.expect(false);
-    CHECK(Changes::Matches(e.proc, image.base, State::Free));
+    CHECK(image.profile.Matches(e.proc, image.base, State::Free));
     auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(cw.slot) + kSimBridgePageSz);
-    constexpr uint32_t kAllUpgradeSites = (1u << std::size(kSites)) - 1;
+    constexpr uint32_t kAllUpgradeSites = (1u << kSiteCount) - 1;
     CHECK(mb.toggles.upgradeMask == kAllUpgradeSites && mb.toggles.upgradeActive == 1 && mb.toggles.upgradeBudget > 0);
     // Turning off F7 keeps F1-F5 active.
     setF1To5(true);
@@ -820,7 +870,7 @@ void CombinedToggles(const Image& image) {
     cw.predicted.expect(true);
     CHECK(trainer.SetFreeUpgrades(17, false));
     tickUpgrade();
-    CHECK(!snap.freeUpgrades && Changes::Matches(e.proc, image.base, State::Original));
+    CHECK(!snap.freeUpgrades && image.profile.Matches(e.proc, image.base, State::Original));
     cw.tick();
     cw.verified.expect(true);
     cw.predicted.expect(true);
@@ -837,14 +887,14 @@ void CombinedToggles(const Image& image) {
     cw.tick();
     cw.verified.expect(false);
     cw.predicted.expect(false);
-    CHECK(Changes::Matches(e.proc, image.base, State::Original));
+    CHECK(image.profile.Matches(e.proc, image.base, State::Original));
     CHECK(!mb.toggles.requested && !mb.toggles.NeedsRelease() && mb.toggles.upgradeBudget == 0);
     CHECK(mb.cancelled != 0 && mb.handledSeq == 31 && mb.resultCode == kSimResCancelled);
     e.UninstallSimBridge();
     CHECK(cw.slot == &Original && DestroyWindow(HWND(e.ownerWindow)));
 
     // Both active in a child inside a Job Object -> TerminateJobObject releases BOTH on the same tick.
-    CombinedWorld jobWorld(image.base);
+    CombinedWorld jobWorld(image);
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     ScopedHandle ready(CreateEventW(&sa, TRUE, FALSE, nullptr));
     ScopedHandle job(CreateJobObjectW(&sa, nullptr));
@@ -869,20 +919,20 @@ void CombinedToggles(const Image& image) {
     jobWorld.tick();
     jobWorld.verified.expect(true);
     jobWorld.predicted.expect(true);
-    CHECK(Changes::Matches(e.proc, image.base, State::Free));
+    CHECK(image.profile.Matches(e.proc, image.base, State::Free));
     CHECK(TerminateJobObject(job.h, 42));
     CHECK(WaitForSingleObject(child.h, 5000) == WAIT_OBJECT_0);
     jobWorld.tick();
     jobWorld.verified.expect(false);
     jobWorld.predicted.expect(false);
-    CHECK(Changes::Matches(e.proc, image.base, State::Original));
+    CHECK(image.profile.Matches(e.proc, image.base, State::Original));
     const auto& jmb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(jobWorld.slot) + kSimBridgePageSz);
     CHECK(!jmb.toggles.requested && !jmb.toggles.NeedsRelease() && jmb.toggles.upgradeBudget == 0);
     std::puts("PASS combined F1-F5 + F7 independence, stall release, and whole-job kill release");
 }
 
 void LostJournal(const ProcessMemory& proc, const Image& image) {
-    for (const auto& s : kSites) {
+    for (const auto& s : image.profile.sites) {
         struct FailingJournal {
             const Site& site;
             const Image& image;
@@ -898,13 +948,13 @@ void LostJournal(const ProcessMemory& proc, const Image& image) {
                 }
                 return true;
             }
-        } log{s, image, size_t(&s - kSites)};
+        } log{s, image, size_t(&s - image.profile.sites)};
         Changes changes;
-        CHECK(!changes.Enable(proc, image.base, &log));
+        CHECK(!changes.Enable(proc, image.base, image.profile, &log));
         CHECK(log.failed && !changes.Pending());
         CHECK(Inspect(proc, image.base, s) == State::Free);
         std::memcpy(image.data + s.rva, s.original.data(), s.original.size());
-        CHECK(Changes::Matches(proc, image.base, State::Original));
+        CHECK(image.profile.Matches(proc, image.base, State::Original));
     }
     std::puts("PASS failed publication cannot undo a matching change made by another owner");
 }
@@ -942,16 +992,16 @@ void ForcedExit(const ProcessMemory& memory, const Image& image, int pauseAt) {
     CloseHandle(pi.hThread);
     ScopedHandle child(pi.hProcess);
     const auto reached = [&] {
-        return Inspect(memory, image.base, kSites[pauseAt - 1]) == State::Free;
+        return Inspect(memory, image.base, image.profile.sites[pauseAt - 1]) == State::Free;
     };
     for (int i = 0; i < 500 && !reached(); ++i) Sleep(10);
     CHECK(reached());
-    for (int i = pauseAt; i < int(std::size(kSites)); ++i)
-        CHECK(Inspect(memory, image.base, kSites[i]) == State::Original);
+    for (int i = pauseAt; i < int(kSiteCount); ++i)
+        CHECK(Inspect(memory, image.base, image.profile.sites[i]) == State::Original);
     CHECK(TerminateProcess(child.h, 42));
     CHECK(WaitForSingleObject(child.h, 5000) == WAIT_OBJECT_0);
-    for (int i = 0; i < 200 && !Changes::Matches(memory, image.base, State::Original); ++i) Sleep(10);
-    CHECK(Changes::Matches(memory, image.base, State::Original));
+    for (int i = 0; i < 200 && !image.profile.Matches(memory, image.base, State::Original); ++i) Sleep(10);
+    CHECK(image.profile.Matches(memory, image.base, State::Original));
 }
 
 void WholeJobExit(TrainerEngine::Impl& e, const Image& image, size_t pauseAt) {
@@ -980,32 +1030,89 @@ void WholeJobExit(TrainerEngine::Impl& e, const Image& image, size_t pauseAt) {
     HANDLE handles[]{ready.h, child.h};
     CHECK(WaitForMultipleObjects(2, handles, FALSE, 5000) == WAIT_OBJECT_0);
     sim.tick();
-    const auto written = pauseAt ? pauseAt : std::size(kSites);
-    for (size_t i = 0; i < std::size(kSites); ++i)
-        CHECK(Inspect(e.proc, image.base, kSites[i]) == (i < written ? State::Free : State::Original));
+    const auto written = pauseAt ? pauseAt : kSiteCount;
+    for (size_t i = 0; i < kSiteCount; ++i)
+        CHECK(Inspect(e.proc, image.base, image.profile.sites[i]) == (i < written ? State::Free : State::Original));
     CHECK(TerminateJobObject(job.h, 42));
     CHECK(WaitForSingleObject(child.h, 5000) == WAIT_OBJECT_0);
     // An identical change beyond the interrupted prefix belongs to someone
     // else. A conflicting byte inside it must survive, then be retried.
-    if (written < std::size(kSites)) {
-        const auto& other = kSites[written];
+    if (written < kSiteCount) {
+        const auto& other = image.profile.sites[written];
         std::memcpy(image.data + other.rva + other.offset, other.replacement.data(), other.replacement.size());
     }
-    if (pauseAt) image.data[kSites[0].rva] ^= 0x40;
+    if (pauseAt) image.data[image.profile.sites[0].rva] ^= 0x40;
     sim.tick();
-    for (size_t i = 0; i < std::size(kSites); ++i) {
+    for (size_t i = 0; i < kSiteCount; ++i) {
         const auto expected = i == written ? State::Free : (i == 0 && pauseAt ? State::Unknown : State::Original);
-        CHECK(Inspect(e.proc, image.base, kSites[i]) == expected);
+        CHECK(Inspect(e.proc, image.base, image.profile.sites[i]) == expected);
     }
-    if (written < std::size(kSites)) {
-        const auto& other = kSites[written];
+    if (written < kSiteCount) {
+        const auto& other = image.profile.sites[written];
         std::memcpy(image.data + other.rva, other.original.data(), other.original.size());
     }
-    if (pauseAt) image.data[kSites[0].rva] ^= 0x40;
+    if (pauseAt) image.data[image.profile.sites[0].rva] ^= 0x40;
     sim.tick();
-    CHECK(Changes::Matches(e.proc, image.base, State::Original));
+    CHECK(image.profile.Matches(e.proc, image.base, State::Original));
     const auto& mb = *reinterpret_cast<SimBridgeMailbox*>(uintptr_t(sim.slot) + kSimBridgePageSz);
     CHECK(!mb.toggles.NeedsRelease() && !mb.toggles.requested);
+}
+
+void RunSuite(const Profile& profile) {
+    Image image(profile);
+    TrainerEngine trainer;
+    auto& e = *trainer.impl_;
+    e.gameAssembly = {image.base, image.profile.imageSize, L"fixture"};
+    Self(e.proc);
+    CHECK(FindProfile(e.proc, e.gameAssembly) == &profile);
+    CHECK(profile.Matches(e.proc, image.base, State::Original));
+    for (const auto* other : kProfiles) {
+        if (other != &profile) CHECK(!other->Matches(e.proc, image.base, State::Original));
+    }
+    Transactions(e.proc, profile);
+    // Simulate the guard's first read hitting a transient I/O failure.
+    {
+        Journal journal{};
+        Changes writer;
+        CHECK(writer.Enable(e.proc, image.base, image.profile, &journal));
+        CHECK(journal.Read() == (1u << kSiteCount) - 1);
+        Faults failFirst{e.proc};
+        failFirst.verify = true;
+        failFirst.failVerify = 0;
+        Changes recovered = Changes::FromJournal(journal, image.base, profile);
+        CHECK(!recovered.Restore(failFirst, image.base, &journal));
+        CHECK(journal.Read() == (1u << (kSiteCount - 1)));
+        CHECK(recovered.Restore(e.proc, image.base, &journal));
+        CHECK(!journal.Read() && image.profile.Matches(e.proc, image.base, State::Original));
+    }
+    {
+        Guard idle;
+        CHECK(idle.Launch(GetCurrentProcessId()));
+        WaitReady(idle);
+        const auto& s = image.profile.sites[0];
+        CHECK(e.proc.WriteBytes(image.base + s.rva + s.offset, s.replacement.data(), s.replacement.size()));
+        idle.Close();
+        CHECK(Inspect(e.proc, image.base, s) == State::Free);
+        std::puts("PASS guard retries transient read failure and preserves unowned identical edits");
+        std::memcpy(image.data+s.rva, s.original.data(), s.original.size());
+    }
+    for (int n = 1; n <= int(kSiteCount); ++n) ForcedExit(e.proc, image, n);
+    std::puts("PASS forced exit during every one of the nine writes restores the full image");
+    for (size_t n = 0; n <= kSiteCount; ++n) WholeJobExit(e, image, n);
+    std::puts("PASS F7 job termination at all 9 writes and after activation, including conflicts and retries");
+    PausedJobAdoption(e, image);
+    ProtectedRecovery(image);
+    DetachedPublish(image);
+    UninstallWithPendingUpgrade(image);
+    CombinedToggles(image);
+    LostJournal(e.proc, image);
+    SoloToCoop(image);
+    Lifecycle(trainer, image);
+    {
+        const auto stub = BuildSimBridgeStub(e.ResolveUpgradeRecovery());
+        CHECK(!stub.empty() && stub.size() <= kSimBridgePageSz);
+        std::printf("PASS BuildSimBridgeStub size: %zu / %zu bytes\n", stub.size(), kSimBridgePageSz);
+    }
 }
 } // namespace
 
@@ -1035,7 +1142,7 @@ int main(int argc, char** argv) {
         if (pauseAt) {
             CHECK(e.BindToggles(sim.world) && e.RefreshUpgradeRecovery());
             TrainerEngine::Impl::UpgradeLog log{e};
-            CHECK(e.upgrades.changes.Enable(PausingWriter{e.proc, pauseAt, ready}, sim.base, &log));
+            CHECK(e.upgrades.changes.Enable(PausingWriter{e.proc, pauseAt, ready}, sim.base, fixture.profile, &log));
         } else {
             e.UpdateUpgradeCosts(&sim.world, snap);
             CHECK(snap.freeUpgrades);
@@ -1051,7 +1158,7 @@ int main(int argc, char** argv) {
         e.proc.pid_ = GetProcessId(e.proc.moonknightVenompoolProcessHandle_);
         const auto remote = uintptr_t(std::strtoull(argv[3], nullptr, 10));
         Image fixture(e.proc.Pid());
-        CombinedWorld cw(fixture.base);
+        CombinedWorld cw(fixture);
         CHECK(e.proc.Read(remote, cw));
         cw.attach(e, remote);
         e.localNetworkClass = remote + (uintptr_t(&cw.network) - uintptr_t(&cw));
@@ -1077,7 +1184,7 @@ int main(int argc, char** argv) {
         Image image(host);
         return Watch(std::strtoul(argv[2], nullptr, 10), host, [&](ProcessMemory& p, DWORD, ModuleInfo& mod) {
             Self(p);
-            mod = {image.base, kImageSize, L"fixture"};
+            mod = {image.base, image.profile.imageSize, L"fixture"};
             return true;
         });
     }
@@ -1090,57 +1197,12 @@ int main(int argc, char** argv) {
         Changes changes;
         CHECK(guard.Launch(host));
         WaitReady(guard);
-        CHECK(changes.Enable(PausingWriter{p, std::atoi(argv[3])}, image.base, guard.Record()));
+        CHECK(changes.Enable(PausingWriter{p, std::atoi(argv[3])}, image.base, image.profile, guard.Record()));
         Sleep(10000);
         return 2;
     }
-    Image image;
-    TrainerEngine trainer;
-    auto& e = *trainer.impl_;
-    e.gameAssembly = {image.base, kImageSize, L"fixture"};
-    Self(e.proc);
-    Transactions(e.proc);
-    // Simulate the guard's first read hitting a transient I/O failure.
-    {
-        Journal journal{};
-        Changes writer;
-        CHECK(writer.Enable(e.proc, image.base, &journal));
-        CHECK(journal.Read() == (1u << std::size(kSites)) - 1);
-        Faults failFirst{e.proc};
-        failFirst.verify = true;
-        failFirst.failVerify = 0;
-        Changes recovered = Changes::FromJournal(journal);
-        CHECK(!recovered.Restore(failFirst, image.base, &journal));
-        CHECK(journal.Read() == (1u << (std::size(kSites) - 1)));
-        CHECK(recovered.Restore(e.proc, image.base, &journal));
-        CHECK(!journal.Read() && Changes::Matches(e.proc, image.base, State::Original));
-    }
-    {
-        Guard idle;
-        CHECK(idle.Launch(GetCurrentProcessId()));
-        WaitReady(idle);
-        const auto& s = kSites[0];
-        CHECK(e.proc.WriteBytes(image.base + s.rva + s.offset, s.replacement.data(), s.replacement.size()));
-        idle.Close();
-        CHECK(Inspect(e.proc, image.base, s) == State::Free);
-        std::puts("PASS guard retries transient read failure and preserves unowned identical edits");
-        std::memcpy(image.data+s.rva, s.original.data(), s.original.size());
-    }
-    for (int n = 1; n <= int(std::size(kSites)); ++n) ForcedExit(e.proc, image, n);
-    std::puts("PASS forced exit during every one of the nine writes restores the full image");
-    for (size_t n = 0; n <= std::size(kSites); ++n) WholeJobExit(e, image, n);
-    std::puts("PASS F7 job termination at all 9 writes and after activation, including conflicts and retries");
-    PausedJobAdoption(e, image);
-    ProtectedRecovery(image);
-    DetachedPublish(image);
-    UninstallWithPendingUpgrade(image);
-    CombinedToggles(image);
-    LostJournal(e.proc, image);
-    SoloToCoop(image);
-    Lifecycle(trainer, image);
-    {
-        const auto stub = BuildSimBridgeStub(e.ResolveUpgradeRecovery());
-        CHECK(!stub.empty() && stub.size() <= kSimBridgePageSz);
-        std::printf("PASS BuildSimBridgeStub size: %zu / %zu bytes\n", stub.size(), kSimBridgePageSz);
+    for (const auto* profile : kProfiles) {
+        std::printf("F7 build %s\n", profile == &kBuild37081 ? "37081" : profile == &kBuild37072 ? "37072" : "36880");
+        RunSuite(*profile);
     }
 }

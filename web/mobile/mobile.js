@@ -34,6 +34,7 @@ import {
   getLang,
   setLang,
   t,
+  weatherReadout,
   rarityName,
   itemCatName,
   affixTypeName,
@@ -59,6 +60,7 @@ import {
   TrainerApiClient,
   TRENCH_MAP_SCALE,
   canEditRealm,
+  canSetWeatherPreset,
   frameLabel,
   inBlackTrench,
   PERSONAL_TOGGLES,
@@ -840,9 +842,11 @@ function applyTranslations() {
   $('btn-w-auto').textContent = t('自动', 'Auto');
   $('btn-w-clear').textContent = t('晴朗', 'Clear');
   $('btn-w-rain').textContent = t('小雨', 'Rain');
-  $('btn-w-storm').textContent = t('暴雨', 'Storm');
+  $('btn-w-storm').textContent = t('雷暴', 'Storm');
   $('btn-w-fog').textContent = t('浓雾', 'Fog');
   $('btn-w-plague').textContent = t('疫穹', 'Plague');
+  $('btn-w-snow').textContent = t('雪天', 'Snow');
+  $('btn-w-heavy-rain').textContent = t('暴雨', 'Heavy Rain');
   $('lbl-danos-title').textContent = t('达诺斯建造项目', 'Danos Projects');
   $('btn-danos-finish').textContent = t('一键完成', 'Finish All');
   if ($('btn-cleanse-pestilence')) $('btn-cleanse-pestilence').textContent = t('一键消除灾地', 'Cleanse');
@@ -968,7 +972,8 @@ function applyTranslations() {
   $('btn-spawn-give').textContent = t('发放到背包', 'Grant to Bag');
   $('btn-spawn-transform').textContent = t('幻化当前物品', 'Transform Item');
 
-  $('sheet-affix-title').textContent = t(`词缀库 (${api.affixes.length || 1010})`, `Affix Library (${api.affixes.length || 1010})`);
+  const affixCount = api.affixes.length || '—';
+  $('sheet-affix-title').textContent = t(`词缀库 (${affixCount})`, `Affix Library (${affixCount})`);
   $('input-affix-search').placeholder = t('搜索词缀名称…', 'Search affix name…');
 
   $('sheet-conn-title').textContent = t('连接与 PIN 验证', 'Connection & PIN');
@@ -988,13 +993,13 @@ function applyTranslations() {
     $('btn-mode-default').textContent = t('默认', 'Auto');
     $('btn-mode-risk').textContent = t('风险', 'Risk');
     $('access-mode-hint').textContent = t(
-      '默认按会话自动判定；「风险」允许全部操作，风险由玩家自行承担。',
-      'Auto detects per session. Risk unlocks all actions at your own risk.',
+      '默认按会话判断权限。风险模式下，37072 和 37081 的 F7 仍限本地单人，风险自负。',
+      'Auto checks each session. Use Risk Mode at your own risk. On 37072 and 37081, F7 still requires local solo play.',
     );
     $('dialog-risk-title').textContent = t('启用风险模式？', 'Enable Risk Mode?');
     $('dialog-risk-desc').textContent = t(
-      '风险模式将解除联机/未确认会话的写入限制，允许全部修改操作（含世界时间、天气、F7 免费升级/附魔/建造、额外开关、场景机关与一键配装等）。可能导致联机不同步、回滚、掉线、崩溃或存档异常，所有风险均由玩家自行承担。重启修改器后自动恢复默认。',
-      'Risk Mode overrides co-op and unverified session write locks, unlocking all actions (including time, weather, F7 free upgrades/Danos, extra toggles, world shortcuts, and loadouts). This may cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Resets on trainer restart.',
+      '风险模式会放宽联机或未确认会话的写入限制。在 37072 和 37081 中，F7 仍限本地单人王国。启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。重启修改器后恢复默认。',
+      'Risk Mode relaxes write restrictions in co-op or unverified sessions. On builds 37072 and 37081, F7 still requires a local solo realm. Risk Mode can cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Restarting the trainer restores the default mode.',
     );
     $('btn-risk-cancel').textContent = t('取消', 'Cancel');
     $('btn-risk-confirm').textContent = t('风险自负并启用', 'Assume Risk & Enable');
@@ -1704,7 +1709,7 @@ function renderVitals(snap) {
 
   // Scribe recipes
   const learned = snap.hasRecipeProgress ? snap.learnedRecipeCount : '—';
-  const total = snap.totalScribeRecipeCount || 943;
+  const total = Number(snap.totalScribeRecipeCount) || '—';
   $('scribe-progress-text').textContent = snap.unlockRecipesInFlight
     ? t(`抄写台配方解锁中… (${learned}/${total})`, `Unlocking recipes… (${learned}/${total})`)
     : t(`抄写台配方: ${learned} / ${total}`, `Scribe Recipes: ${learned} / ${total}`);
@@ -2379,6 +2384,17 @@ function renderFinleyOffersCarousel(liveOffers, catOffers) {
   track.appendChild(frag);
 }
 
+function renderWeatherControls(snap) {
+  const { selectedId, label } = weatherReadout(snap.weather);
+  $('val-weather-preset').textContent = label;
+  for (const btn of document.querySelectorAll('.weather-btn')) {
+    const id = Number(btn.dataset.weather);
+    btn.disabled = !canSetWeatherPreset(snap, id);
+    btn.classList.toggle('is-active', id === selectedId);
+    btn.setAttribute('aria-pressed', String(id === selectedId));
+  }
+}
+
 function renderWorldControls(snap, force = false) {
   const realm = canEditRealm(snap);
   const rt = snap.realmTime || {};
@@ -2400,13 +2416,7 @@ function renderWorldControls(snap, force = false) {
     btn.classList.toggle('is-active', rt.available && btn.dataset.tod === todActive);
   }
 
-  const w = snap.weather || {};
-  const wLabel = getLang() === 'en' ? (w.presetNameEn || '') : (w.presetNameZh || '');
-  $('val-weather-preset').textContent = w.available ? (wLabel || (w.dynamicEnabled ? t('动态', 'Dynamic') : t('锁定', 'Locked'))) : '--';
-  for (const btn of document.querySelectorAll('.weather-btn')) {
-    btn.disabled = !realm || !w.writable;
-    btn.classList.toggle('is-active', w.available && wLabel && btn.textContent === wLabel);
-  }
+  renderWeatherControls(snap);
 
   // Plague / Pestilence
   const p = snap.pestilence || {};
@@ -5132,7 +5142,7 @@ function bindEvents() {
             riskDlg.showModal();
             return;
           }
-          if (!window.confirm(t('启用风险模式将允许全部操作，风险自负，确定继续？', 'Enable Risk Mode? All actions unlocked at your own risk.'))) return;
+          if (!window.confirm(t('风险模式可能导致回滚或存档异常。37072 和 37081 的 F7 仍限本地单人。风险自负，确定启用？', 'Risk Mode may cause rollbacks or save corruption. F7 on 37072 and 37081 still requires local solo play. Enable at your own risk?'))) return;
           applyMobileMode('risk', true);
           return;
         }
@@ -5341,9 +5351,11 @@ function bindEvents() {
   // Weather Presets
   for (const btn of document.querySelectorAll('.weather-btn')) {
     btn.addEventListener('click', () => {
+      const preset = Number(btn.dataset.weather);
+      if (!canSetWeatherPreset(api.lastSnapshot, preset)) return;
       playSfx('tap');
       haptic('click');
-      api.setWorldWeather({ preset: Number(btn.dataset.weather) }).catch(() => {});
+      api.setWorldWeather({ preset }).catch(() => {});
     });
   }
 
@@ -6139,6 +6151,8 @@ function bindEvents() {
     }
     renderVitals(snap);
     renderFinleyWorld(snap, false);
+    // On disconnect there is no lastSnapshot to refresh from when this tab reopens.
+    if (state.activeTab !== 'finley') renderWeatherControls(snap);
     renderClasses(snap);
     renderBag(snap, false);
     renderShortcuts(snap, false);

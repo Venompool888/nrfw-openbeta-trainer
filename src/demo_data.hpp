@@ -13,6 +13,7 @@
 
 #include "moonknight_venompool_provenance.hpp"
 #include "trainer_api.hpp"
+#include "scribe_recipe_catalog.hpp"
 #include "whisper_catalog.hpp"
 
 #include <algorithm>
@@ -60,7 +61,7 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
     s.crucibleCurrency = 680;
     s.hasRecipeProgress = true;
     s.learnedRecipeCount = 612;
-    s.totalScribeRecipeCount = 943;
+    s.totalScribeRecipeCount = static_cast<int32_t>(kScribeRecipeCount);
     s.itemTablesReady = true;
     s.simBridgeReady = true;
     s.shortcutBridgeReady = true;
@@ -155,12 +156,13 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
     s.weather.fogginess = 0.24f;
     s.weather.plagued = 0.08f;
     s.weather.precipitation = 0.36f;
-    s.weather.temperature = 0.42f;
+    s.weather.temperature = 1.0f;
     s.weather.thunderness = 0.12f;
     s.weather.windDirection = 0.35f;
     s.weather.windStrength = 0.44f;
-    s.weather.presetNameZh = L"小雨";
-    s.weather.presetNameEn = L"Light Rain";
+    s.weather.presetId = 2;
+    s.weather.presetNameZh = kWeatherPresets[s.weather.presetId].zh;
+    s.weather.presetNameEn = kWeatherPresets[s.weather.presetId].en;
 
     // Pestilence: Active in Orban Glades + Global Plague Lv3
     s.pestilence.available = true;

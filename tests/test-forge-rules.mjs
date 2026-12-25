@@ -71,11 +71,50 @@ const hasCjk = (s) => /[\u4e00-\u9fff]/.test(s || '');
 
 console.log('Running Gear Forge Rules Engine test suite...');
 
+test('Snout Master’s Cloak shows rolled percentages and the actual triggered buff', () => {
+  const cloak = '2305769958957602402';
+  const format = (id, level, lang = 'zh') => engine.formatAffixText(id, level, 0, lang, cloak);
+  assert.equal(format('106301669951071304', 2), '最大体力增加7');
+  assert.equal(format('451295366120013860', 3), '最大专注增加16');
+  assert.equal(format('1497191308546585326', 3), '暴击伤害增加13%');
+  assert.equal(format('876805194641067341', 4), '受到伤害时有14%几率获得棱堡');
+  assert.equal(format('661899410690664436', 5), '受到伤害后，伤害增加15%，持续10秒');
+  assert.equal(format('3677142867599688022', 1), '受到伤害后，伤害抗性减少30%，持续6秒');
+  assert.equal(format('144520586260710420', 1), '成功格挡时损失10体力');
+  assert.equal(format('141786846719563829', 1), '闪避伤害时获得5%生命值');
+  assert.equal(format('2418406567113947049', 1), '每有50点专注值，格挡抗性增加10%');
+  assert.match(format('652244846934901916', 1), /攻击速度增加[\d.]+%，持续10秒/);
+  assert.equal(format('52044926730907095', 1), rulesData.affixes['52044926730907095'].templateZh);
+  assert.match(format('876805194641067341', 7, 'en'), /17% chance to gain Bastion/);
+  assert.match(rulesData.affixes['876805194641067341'].detailZh, /20%.*8秒/);
+  const bastion = rulesData.affixes['876805194641067341'];
+  assert.equal(bastion.keywordZh, '棱堡');
+  assert.equal(bastion.keywordEn, 'Bastion');
+  assert.deepEqual(bastion.detailStatsZh, ['伤害抗性']);
+  assert.deepEqual(bastion.detailStatsEn, ['Damage Resistance']);
+  for (const a of affixes.filter(x => x.detailZh)) {
+    assert.ok(a.keywordZh && a.templateZh.includes(a.keywordZh), a.internalName);
+    assert.ok(a.keywordEn && a.templateEn.includes(a.keywordEn), a.internalName);
+    for (const lang of ['Zh', 'En']) for (const s of a['detailStats' + lang])
+      assert.ok(a['detail' + lang].includes(s), a.internalName);
+  }
+  assert.match(format('2568439079227084225', 4), /14%.*清明/);
+  assert.equal(format('58366624331873129', 4), '硬直抗性增加14%');
+  assert.equal(format('835275641684532551', 4), '几率类效果的触发频率提高32%');
+  assert.equal(format('2494736434154857605', 4, 'en'), 'Attack Speed increased by 15%');
+  for (const a of affixes) for (const lang of ['zh', 'en']) {
+    assert.doesNotMatch(format(a.guid, 3, lang), /\{\d+\}/, a.internalName);
+    if (!a.isClassTrait) assert.doesNotMatch(format(a.guid, 3, lang), /—/, a.internalName);
+  }
+});
+
 // 1. Catalog & schema integrity
 test('Catalog counts & localization completeness', () => {
-  assert.equal(items.length, 756);
-  assert.equal(affixes.length, 1010);
-  assert.equal(runes.length, 539);
+  assert.equal(rulesData.meta.build, '27657695');
+  assert.equal(rulesData.meta.gameBuild, 37081);
+  assert.equal(items.length, 761);
+  assert.equal(affixes.length, 1071);
+  assert.equal(runes.length, 535);
   assert.equal(gems.length, 63);
   assert.equal(rulesData.fusionRecipes.length, 93);
   assert.equal(Object.keys(rulesData.itemSets).length, 22);
@@ -85,6 +124,58 @@ test('Catalog counts & localization completeness', () => {
   assert.equal(rulesData.fusionRecipes.filter((r) => hasCjk(r.templateZh)).length, 93, 'All 93 fusion recipes have Chinese templates');
   const sizeBytes = Buffer.byteLength(rawJson, 'utf8');
   assert.ok(sizeBytes >= 500_000 && sizeBytes <= 2_100_000, `Compact JSON size ${sizeBytes} in range`);
+});
+
+test('37081 catalogs agree on gear, runes, gems, affixes and the complete scribe list', () => {
+  const read = file => fs.readFileSync(path.resolve(__dirname, '..', 'src', file), 'utf8');
+  const catalog = read('item_catalog.cpp');
+  const ids = new Set([...catalog.matchAll(/\{(\d+)LL, ItemCat::/g)].map(m => m[1]));
+  assert.equal(ids.size, 2246);
+  assert.ok(!rulesData.items['98486518596493540'], 'unarmed is an internal profile');
+  for (const entry of [...items, ...runes, ...gems]) assert.ok(ids.has(entry.guid), entry.internalName);
+  const affixRows = catalog.split('const CatalogAffix kCatalogAffixes[')[1].split('};')[0];
+  const affixIDs = new Set([...affixRows.matchAll(/\{(\d+)LL,/g)].map(m => m[1]));
+  assert.deepEqual(affixIDs, new Set(Object.keys(rulesData.affixes)));
+  const recipes = [...read('scribe_recipe_catalog.hpp').matchAll(/(\d+)LL/g)].map(m => m[1]);
+  assert.equal(recipes.length, 950);
+  assert.ok(recipes.includes('753669731274473924'), 'lantern is now craftable');
+  assert.equal(rulesData.items['753669731274473924'].dropLevel, 3);
+  assert.match(catalog, /\{753669731274473924LL, ItemCat::Weapon, 3u,/);
+  recipes.forEach((id, i) => {
+    assert.ok(ids.has(id), id);
+    if (i) assert.ok(BigInt(recipes[i - 1]) < BigInt(id), 'sorted and unique');
+  });
+  for (const id of ['47957391997403523', '972451109800853099', '2074422313499432332',
+                    '3937520191132810478', '4017108762704977288', '4155523027755074818']) {
+    assert.ok(recipes.includes(id), id);
+  }
+});
+
+test('37072 added gear, retired traits, tool masks and removed runes', () => {
+  assert.equal(affixes.filter(a => a.retired).length, 128);
+  assert.equal(rulesData.affixes['1812091804164438958'].internalName, 'warlordButcherTraitBloodOffering');
+  assert.equal(rulesData.affixes['229540490301892281'].allowedItemMask, 8192);
+  assert.ok(items.some(i => i.internalName === 'aethericTome'));
+  for (const name of ['possess', 'revive', 'raiseMinion', 'healMinions']) {
+    assert.ok(!runes.some(r => r.internalName === name), name);
+  }
+  const list = engine.getEligibleAffixes(sword1H.guid, { itemGuid: sword1H.guid, rarity: 2 });
+  const retired = list.filter(x => x.affix.retired);
+  assert.equal(retired.length, 128);
+  assert.ok(retired.every(x => !x.compatible && x.reasonsEn.includes('Retired class trait')));
+  const draft = { itemGuid: sword1H.guid, rarity: 2, affixes: [{ guid: retired[0].affix.guid }] };
+  assert.ok(engine.validateDraft(draft).hardErrors.some(e => e.code === 'affix_retired'));
+});
+
+test('Fusion previews use socket rolls even when both drops are level 41', () => {
+  const pair = ['2248649211323206320', '4477757756196945340'];
+  for (const [a, b, expected] of [[2, 8, '7%'], [8, 2, '7%'], [10, 10, '10%'], [40, 40, '10%']]) {
+    const draft = { itemGuid: sword1H.guid, rarity: 0, potentialGemSlots: 2, fusionLinks: 1,
+      gems: pair.map((gemGuid, i) => ({gemGuid, level: i ? b : a})) };
+    const [bonus] = engine.getActiveFusionBonuses(draft);
+    assert.equal(bonus.formattedZh, '≈ 伤害增加' + expected);
+    assert.equal(bonus.formattedEn, '≈ Damage increased by ' + expected);
+  }
 });
 
 // 2. Rune compatibility across weapon classes
@@ -335,7 +426,7 @@ test('White Fusion Links invariants & synergy recipe detection', () => {
 // 6. Blue & Purple budget invariants
 test('Blue & Purple budget: nonPurple + gemSlots <= 4, gemSlots <= 3, Purple max 2 Type 1/2', () => {
   const blues = affixes.filter((a) => !a.isFacet && !a.isGemOnly && a.enchType === 0 && a.groupType === 0 && (a.allowedItemMask & sword1H.enchantableBit) !== 0);
-  const purples = affixes.filter((a) => !a.isFacet && !a.isGemOnly && (a.enchType === 1 || a.enchType === 2) && a.groupType === 0 && (a.allowedItemMask & sword1H.enchantableBit) !== 0);
+  const purples = affixes.filter((a) => !a.retired && !a.isFacet && !a.isGemOnly && (a.enchType === 1 || a.enchType === 2) && a.groupType === 0 && (a.allowedItemMask & sword1H.enchantableBit) !== 0);
   assert.ok(blues.length >= 4 && purples.length >= 3);
 
   // Blue with 3 regular + 1 gem slot = 4 -> valid

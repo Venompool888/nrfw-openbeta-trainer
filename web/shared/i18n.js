@@ -346,13 +346,33 @@ export const TIME_PRESETS = Object.freeze([
 ]);
 
 export const WEATHER_PRESETS = Object.freeze([
-  Object.freeze({ id: 0, key: 'auto', labelZh: '自动动态', labelEn: 'Auto', tint: 'rgba(207, 166, 91, 0.08)' }),
+  Object.freeze({ id: 0, key: 'auto', labelZh: '自动', labelEn: 'Auto', tint: 'rgba(207, 166, 91, 0.08)' }),
   Object.freeze({ id: 1, key: 'clear', labelZh: '晴朗', labelEn: 'Clear', tint: 'rgba(232, 198, 120, 0.14)' }),
-  Object.freeze({ id: 2, key: 'rain', labelZh: '细雨', labelEn: 'Rain', tint: 'rgba(116, 164, 214, 0.16)' }),
+  Object.freeze({ id: 2, key: 'rain', labelZh: '小雨', labelEn: 'Rain', tint: 'rgba(116, 164, 214, 0.16)' }),
   Object.freeze({ id: 3, key: 'storm', labelZh: '雷暴', labelEn: 'Storm', tint: 'rgba(92, 114, 168, 0.22)' }),
   Object.freeze({ id: 4, key: 'fog', labelZh: '浓雾', labelEn: 'Fog', tint: 'rgba(168, 164, 152, 0.16)' }),
   Object.freeze({ id: 5, key: 'plague', labelZh: '瘟疫天幕', labelEn: 'Plague Sky', tint: 'rgba(155, 89, 182, 0.22)' }),
+  Object.freeze({ id: 6, key: 'snow', labelZh: '雪天', labelEn: 'Snow', tint: 'rgba(187, 219, 244, 0.18)' }),
+  Object.freeze({ id: 7, key: 'heavy_rain', labelZh: '暴雨', labelEn: 'Heavy Rain', tint: 'rgba(57, 133, 184, 0.26)' }),
 ]);
+
+// Older hosts have names only. Match whole names so Heavy Rain cannot also light up Rain.
+const legacyWeatherNames = new Map([
+  ...WEATHER_PRESETS.flatMap(p => [[p.labelEn, p.id], [p.labelZh, p.id]]),
+  ['Light Rain', 2], ['细雨', 2], ['Heavy Storm', 3], ['暴雨雷暴', 3],
+  ['Dense Fog', 4], ['大雨', 7],
+]);
+
+export function weatherReadout(w) {
+  if (!w || w.available === false) return { selectedId: -1, label: '—' };
+  const id = w.presetId ?? legacyWeatherNames.get(w.presetNameEn) ?? legacyWeatherNames.get(w.presetNameZh);
+  // An unknown weather type (id 0) is distinct from automatic mode.
+  const current = Number.isInteger(id) && id > 0 ? WEATHER_PRESETS[id] : null;
+  const selectedId = w.dynamicEnabled ? 0 : (current?.id ?? -1);
+  const label = t(w.presetNameZh, w.presetNameEn) ||
+    (current ? t(current.labelZh, current.labelEn) : w.dynamicEnabled ? t('自动', 'Auto') : '—');
+  return { selectedId, label };
+}
 
 export const QOL_TOGGLE_DEFS = Object.freeze([
   Object.freeze({

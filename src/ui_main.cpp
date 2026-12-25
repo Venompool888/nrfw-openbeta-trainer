@@ -54,7 +54,7 @@
 #include "presets_store.hpp"
 #include "qr_code.hpp"
 #include "remote_server.hpp"
-#include "ui_webview_forge.hpp"
+#include "forge_presets.hpp"
 #include "shortcut_catalog.hpp"
 #include "theme.hpp"
 #include "trainer_api.hpp"
@@ -516,7 +516,7 @@ enum class ActiveTab : int {
     Items     = 2, // 物品与锻造
     Shortcuts = 3, // 小地图
     Updates   = 4, // 升级与伴侣
-    Forge     = 5, // 装备工坊 (内嵌 WebView2)
+    Forge     = 5, // 装备工坊
 };
 
 enum class CoreSubTab : int {
@@ -558,8 +558,6 @@ enum ControlId : int {
     ID_TAB_FORGE,
     ID_TAB_SHORTCUTS,
     ID_TAB_UPDATES,
-    ID_FORGE_FALLBACK_OPEN,
-    ID_FORGE_FALLBACK_RETRY,
 
     // Tab 0: Core & Classes
     ID_TOGGLE_HP,
@@ -1376,7 +1374,10 @@ LRESULT CALLBACK EditEnterSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     : DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+#include "ui_forge.hpp"
+
 class MoonKnightVenompoolTrainerWindow {
+    friend class NativeForge<MoonKnightVenompoolTrainerWindow>;
 public:
     MoonKnightVenompoolTrainerWindow() = default;
     ~MoonKnightVenompoolTrainerWindow() {
@@ -2017,6 +2018,7 @@ private:
     }
 
     bool FocusActiveSearchBox() {
+        if (activeTab_ == ActiveTab::Forge) return forge_.FocusSearch((GetKeyState(VK_SHIFT) & 0x8000) != 0);
         if (IsWorldShortcutsActive()) {
             if (hEditScSearch_ && IsWindowVisible(hEditScSearch_)) {
                 SetFocus(hEditScSearch_);
@@ -2511,18 +2513,7 @@ private:
             UpdateLanDialogLabels();
             InvalidateRect(hLanDlg_, nullptr, FALSE);
         }
-        if (hBtnForgeFallbackOpen_) {
-            SetButtonTitleAndEnabled(ID_FORGE_FALLBACK_OPEN, hBtnForgeFallbackOpen_, T(L"在浏览器中打开", L"Open in Browser"), true);
-        }
-        if (hBtnForgeFallbackRetry_) {
-            SetButtonTitleAndEnabled(ID_FORGE_FALLBACK_RETRY, hBtnForgeFallbackRetry_, T(L"重试内嵌加载", L"Retry Embed"), true);
-        }
-        if (hForgeHost_) InvalidateRect(hForgeHost_, nullptr, FALSE);
-        if (forgeWebView_.IsReady()) {
-            forgeWebView_.ExecuteScript(isEn_
-                ? L"window.__nrfwSetLang && window.__nrfwSetLang('en')"
-                : L"window.__nrfwSetLang && window.__nrfwSetLang('zh')");
-        }
+        forge_.Language();
 
         if (hEditScSearch_) {
             SendMessageW(hEditScSearch_, EM_SETCUEBANNER, TRUE,
@@ -2602,37 +2593,6 @@ private:
         hTabShortcuts_  = CreateCustomButton(hwnd_, ID_TAB_SHORTCUTS,   L"小地图", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabShortcuts);
         hTabUpdates_    = CreateCustomButton(hwnd_, ID_TAB_UPDATES,     L"升级与伴侣", ButtonStyle::NavTab, nullptr, nrfw::UiSprite::NavTabSettings);
         buttonMeta_[ID_TAB_CORE].active = true;
-
-        // Embedded WebView2 host container for ActiveTab::Forge (shown only when active)
-        {
-            static bool forgeHostClassReg = false;
-            if (!forgeHostClassReg) {
-                WNDCLASSEXW fwc{};
-                fwc.cbSize = sizeof(fwc);
-                fwc.lpfnWndProc = ForgeHostWndProcThunk;
-                fwc.hInstance = hInst_;
-                fwc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-                fwc.hbrBackground = nullptr;
-                fwc.lpszClassName = L"NRFWForgeHost";
-                if (RegisterClassExW(&fwc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
-                    forgeHostClassReg = true;
-                }
-            }
-            hForgeHost_ = CreateWindowExW(
-                0, L"NRFWForgeHost", L"",
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0, 0, 100, 100, hwnd_, nullptr, hInst_, this);
-            if (hForgeHost_) {
-                hBtnForgeFallbackOpen_ = CreateCustomButton(hForgeHost_, ID_FORGE_FALLBACK_OPEN, L"在浏览器中打开", ButtonStyle::PrimaryGold);
-                hBtnForgeFallbackRetry_ = CreateCustomButton(hForgeHost_, ID_FORGE_FALLBACK_RETRY, L"重试内嵌加载", ButtonStyle::Normal);
-                ShowWindow(hBtnForgeFallbackOpen_, SW_HIDE);
-                ShowWindow(hBtnForgeFallbackRetry_, SW_HIDE);
-            }
-            forgeWebView_.SetStatusCallback([this]() {
-                SyncForgeFallbackControls();
-                if (hForgeHost_) InvalidateRect(hForgeHost_, nullptr, FALSE);
-            });
-        }
 
         // ---------------- Tab 0: Core & Classes ----------------
         hToggleHp_         = CreateCustomButton(hwnd_, ID_TOGGLE_HP,         L"实时锁血",   ButtonStyle::ToggleTile, L"F1");
@@ -3067,7 +3027,7 @@ private:
         NotifyUiInteraction(0.5);
     }
 
-    void SwitchTab(ActiveTab tab) {
+    void SwitchTab(ActiveTab tab, nrfw::ItemRefHandle forgeRef = {}) {
         // Route legacy ActiveTab::Shortcuts calls straight into the merged tab
         if (tab == ActiveTab::Shortcuts) {
             tab = ActiveTab::Finley;
@@ -3113,20 +3073,8 @@ private:
             if (hBtnCheckZh_) ShowWindow(hBtnCheckZh_, SW_HIDE);
         }
 
-        if (tab != ActiveTab::Forge && tab != ActiveTab::Items) {
-            pendingForgeSelectRef_ = {};
-        }
-
-        if (tab == ActiveTab::Forge) {
-            if (hForgeHost_) {
-                ShowWindow(hForgeHost_, SW_SHOW);
-                LayoutForgeHost();
-            }
-            EnsureForgeTabActive();
-        } else {
-            forgeWebView_.SetVisible(false);
-            if (hForgeHost_) ShowWindow(hForgeHost_, SW_HIDE);
-        }
+        if (tab == ActiveTab::Forge) forge_.Open(forgeRef);
+        else forge_.Hide();
 
         UpdateShortcutsScanState();
 
@@ -3306,11 +3254,7 @@ private:
             DestroyWindow(hLanDlg_);
             hLanDlg_ = nullptr;
         }
-        forgeWebView_.Shutdown();
-        if (hForgeHost_) {
-            DestroyWindow(hForgeHost_);
-            hForgeHost_ = nullptr;
-        }
+        forge_.Destroy();
         remoteServer_.SetLangCallback(nullptr);
         remoteServer_.Stop();
         framePacer_.Stop();
@@ -3951,9 +3895,7 @@ private:
         const int contentH = std::max(S(440), contentBottom - contentTop);
         const int totalW = cw - 2 * M;
         layout_.forgeHostRc = { M, contentTop, cw - M, contentBottom };
-        if (activeTab_ == ActiveTab::Forge) {
-            LayoutForgeHost();
-        }
+        if (activeTab_ == ActiveTab::Forge) forge_.Layout();
 
         // ==================== TAB 0: CORE & CLASSES (2 COLUMNS) ====================
         {
@@ -4693,7 +4635,8 @@ private:
         const bool hasSel = (bagItem != nullptr);
         const bool isStackable = hasSel && IsBagItemStackable(*bagItem);
         const bool showQty = onItems && hasSel && isStackable;
-        const bool showForge = onItems && hasSel && !isStackable;
+        const auto* gear = hasSel ? nrfw::FindCatalogItemByGuid(bagItem->itemGuid) : nullptr;
+        const bool showForge = gear && nrfw::IsEnchantableCategory(gear->cat);
         if (hEditItemCount_) ShowWindow(hEditItemCount_, showQty ? SW_SHOW : SW_HIDE);
         if (hBtnItemStatsApply_) ShowWindow(hBtnItemStatsApply_, showQty ? SW_SHOW : SW_HIDE);
         if (hBtnOpenForge_) ShowWindow(hBtnOpenForge_, showForge ? SW_SHOW : SW_HIDE);
@@ -4703,20 +4646,7 @@ private:
     }
 
     void OpenSelectedItemInForge() {
-        const auto* bagItem = GetSelectedBagItem();
-        if (bagItem && bagItem->itemRef.Valid()) {
-            pendingForgeSelectRef_ = bagItem->itemRef;
-        } else {
-            pendingForgeSelectRef_ = {};
-        }
-        SwitchTab(ActiveTab::Forge);
-        if (forgeWebView_.IsReady() && pendingForgeSelectRef_.Valid()) {
-            std::wstring script = L"if (window.__nrfwSelectItem) window.__nrfwSelectItem(" +
-                std::to_wstring(pendingForgeSelectRef_.index) + L"," +
-                std::to_wstring(pendingForgeSelectRef_.version) + L");";
-            forgeWebView_.ExecuteScript(script);
-            pendingForgeSelectRef_ = {};
-        }
+        if (const auto* b = GetSelectedBagItem()) SwitchTab(ActiveTab::Forge, b->itemRef);
     }
 
     const nrfw::CatalogAffix* GetSelectedCatalogAffix() const noexcept {
@@ -5494,7 +5424,9 @@ private:
             ? T(L"正在还原费用，请暂停交易", L"Restoring costs. Pause purchases.")
             : snap.freeUpgradesStarting
                 ? T(L"正在核验，再按一次取消", L"Checking realm. Press to cancel.")
-                : T(L"装备升级、附魔与达诺斯建造免费", L"Free upgrades, enchants & projects");
+                : snap.freeUpgradesUnsupportedBuild
+                    ? T(L"免费升级暂不支持当前游戏版本", L"Free upgrades unavailable on this build")
+                    : T(L"装备升级、附魔与达诺斯建造免费", L"Free upgrades, enchants & projects");
         SetButtonTitleAndEnabled(ID_TOGGLE_FREE_UPGRADES, hToggleFreeUpgrades_, costTitle,
                                  snap.realmWriteAllowed && (snap.freeUpgradesAvailable || snap.freeUpgrades || snap.freeUpgradesStarting));
     }
@@ -6069,6 +6001,7 @@ private:
 
         const bool finleyPanelChanged =
             (next.inWorld != snapshot_.inWorld) ||
+            (next.realmWriteAllowed != snapshot_.realmWriteAllowed) ||
             (next.finley.state != snapshot_.finley.state) ||
             (next.finley.activeSpotIndex != snapshot_.finley.activeSpotIndex) ||
             (next.finley.dailyResetSecondsRemaining != snapshot_.finley.dailyResetSecondsRemaining) ||
@@ -6076,7 +6009,10 @@ private:
             (next.vendorsCanRestock != snapshot_.vendorsCanRestock) ||
             (next.realmTime.paused != snapshot_.realmTime.paused) ||
             (q10(next.realmTime.normalizedTime * 100.0f) != q10(snapshot_.realmTime.normalizedTime * 100.0f)) ||
+            (next.weather.available != snapshot_.weather.available) ||
+            (next.weather.writable != snapshot_.weather.writable) ||
             (next.weather.dynamicEnabled != snapshot_.weather.dynamicEnabled) ||
+            (next.weather.presetId != snapshot_.weather.presetId) ||
             (next.pestilence.available != snapshot_.pestilence.available) ||
             (next.pestilence.outbreakActive != snapshot_.pestilence.outbreakActive) ||
             (next.pestilence.cleanseAvailable != snapshot_.pestilence.cleanseAvailable) ||
@@ -6141,6 +6077,7 @@ private:
             rateDragIdx_ = -1;
         }
         snapshot_ = std::move(next);
+        if (activeTab_ == ActiveTab::Forge && (bagChanged || permChanged || simBridgeChanged)) forge_.Sync();
         for (int row = 0; row < 3; ++row) {
             HWND edit = hRateEdits_[row];
             if (!edit) continue;
@@ -6477,8 +6414,11 @@ private:
                     break;
                 }
                 if (!latest.freeUpgradesAvailable && !latest.freeUpgrades && !latest.freeUpgradesStarting) {
-                    SetToast(T(L"F7 暂不可用，请进入受支持的离线单人王国",
-                               L"F7 unavailable. Enter a supported offline realm."), false);
+                    SetToast(latest.freeUpgradesUnsupportedBuild
+                        ? T(L"F7 暂不支持当前游戏版本，升级、附魔和建造仍会收费。",
+                            L"F7 does not support this game build. Normal costs still apply.")
+                        : T(L"F7 暂不可用，请进入受支持的离线单人王国",
+                            L"F7 unavailable. Enter a supported offline realm."), false);
                     break;
                 }
                 const bool target = !latest.freeUpgrades && !latest.freeUpgradesStarting;
@@ -6841,14 +6781,6 @@ private:
             }
             case ID_BTN_OPEN_FORGE: {
                 OpenSelectedItemInForge();
-                break;
-            }
-            case ID_FORGE_FALLBACK_OPEN: {
-                OpenForgeStudioInBrowser();
-                break;
-            }
-            case ID_FORGE_FALLBACK_RETRY: {
-                EnsureForgeTabActive(true);
                 break;
             }
             case ID_BTN_PRESET_FORGE: ExecutePresetForge(false); break;
@@ -7815,7 +7747,7 @@ private:
         if (snapshot_.demoMode || cliOpts_.demoMode) {
             if (snapshot_.riskModeActive) {
                 dotColor = RGB(0xEF, 0x53, 0x50);
-                statusStr = T(L"[演示] 风险 · 允许全部", L"[DEMO] Risk · All");
+                statusStr = T(L"[演示] 风险模式", L"[DEMO] Risk Mode");
             } else if (snapshot_.readOnlyForced) {
                 dotColor = kStatusWaiting;
                 statusStr = T(L"[演示] 只读", L"[DEMO] Read-Only");
@@ -7826,7 +7758,7 @@ private:
         } else if (snapshot_.connected && snapshot_.inWorld) {
             if (snapshot_.riskModeActive) {
                 dotColor = RGB(0xEF, 0x53, 0x50);
-                statusStr = T(L"风险 · 允许全部", L"Risk · Allow All");
+                statusStr = T(L"风险模式", L"Risk Mode");
             } else if (snapshot_.readOnlyForced) {
                 dotColor = kStatusWaiting;
                 statusStr = T(L"只读模式", L"Read-Only");
@@ -7946,13 +7878,13 @@ private:
         if (target == nrfw::AccessMode::RiskAll && snapshot_.accessMode != nrfw::AccessMode::RiskAll) {
             const wchar_t* title = T(L"启用风险模式？", L"Enable Risk Mode?");
             const wchar_t* body = T(
-                L"风险模式将解除联机/未确认会话的写入限制，允许全部修改操作（含世界时间、天气、F7 免费升级/附魔/建造、额外开关、场景机关与一键配装等）。\n\n"
-                L"请注意：这可能导致联机不同步、回滚、掉线、游戏崩溃或存档异常，所有风险均由玩家自行承担。\n"
+                L"风险模式会放宽联机或未确认会话的写入限制。在 37072 和 37081 中，F7 仍限本地单人王国。\n\n"
+                L"启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。\n"
                 L"该设置仅在本次运行有效，重启修改器后自动恢复默认。\n\n"
                 L"确定要切换到「风险模式」吗？",
-                L"Risk Mode overrides co-op and unverified session write locks, unlocking all actions (including time, weather, F7 free upgrades/Danos, extra toggles, world shortcuts, and loadouts).\n\n"
-                L"Warning: this may cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk.\n"
-                L"This override is runtime-only and resets to default when the trainer restarts.\n\n"
+                L"Risk Mode relaxes write restrictions in co-op or unverified sessions. On builds 37072 and 37081, F7 still requires a local solo realm.\n\n"
+                L"Risk Mode can cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk.\n"
+                L"Restarting the trainer restores the default mode.\n\n"
                 L"Switch to Risk Mode?");
             if (MessageBoxW(hwnd_, body, title, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
                 return;
@@ -7962,7 +7894,7 @@ private:
         if (target == nrfw::AccessMode::ReadOnly) {
             SetToast(T(L"已切换为只读模式（已禁止所有写入）", L"Switched to Read-Only mode (all writes blocked)"), true);
         } else if (target == nrfw::AccessMode::RiskAll) {
-            SetToast(T(L"已切换为风险模式（允许全部操作 · 风险自负）", L"Switched to Risk Mode (all actions unlocked · at your own risk)"), false);
+            SetToast(T(L"已切换为风险模式（风险自负）", L"Switched to Risk Mode (at your own risk)"), false);
         } else {
             SetToast(T(L"已恢复默认自动检测模式", L"Restored default auto-detect mode"), true);
         }
@@ -7981,7 +7913,7 @@ private:
         AppendMenuW(hMenu, MF_STRING | (checkReadOnly ? MF_CHECKED : 0), 1,
                     T(L"只读（禁止所有写入）", L"Read-Only (Block all writes)"));
         AppendMenuW(hMenu, MF_STRING | (checkRisk ? MF_CHECKED : 0), 2,
-                    T(L"风险（允许全部操作 · 风险自负）", L"Risk (Allow all actions · At your own risk)"));
+                    T(L"风险（放宽写入限制 · 风险自负）", L"Risk (Fewer restrictions · At your own risk)"));
 
         const bool showDefault = (snapshot_.accessMode != nrfw::AccessMode::Default) || !isDefaultReadOnlyWorld;
         if (showDefault) {
@@ -8849,175 +8781,10 @@ private:
         SetToast(T(L"已在默认浏览器打开 PC Web Studio", L"Opened PC Web Studio in browser"), true);
     }
 
-    void OpenForgeStudioInBrowser() {
-        if (!remoteServer_.IsRunning()) {
-            int initPort = cliOpts_.hasPort ? cliOpts_.remotePort : 0;
-            if (initPort != 0 && (initPort < 1024 || initPort > 65535)) initPort = 0;
-            std::string initPin = cliOpts_.hasPin ? cliOpts_.remotePin : updaterSnap_.config.remotePin;
-            if (!remoteServer_.Start(static_cast<uint16_t>(initPort), initPin)) {
-                OpenOrFocusLanDialog();
-                SetToast(T(L"无法自动启动本地 Web 服务，请在局域网面板中启动", L"Could not start local web server; please start it in LAN settings"), false);
-                return;
-            }
-            SyncLanStatusButton();
-        }
-        const std::string connectUrl = remoteServer_.GetConnectUrl();
-        const size_t qPos = connectUrl.find('?');
-        const uint16_t port = remoteServer_.GetPort();
-        std::string forgeUrl = "http://127.0.0.1:" + std::to_string(port) + "/forge/";
-        if (qPos != std::string::npos) {
-            forgeUrl += connectUrl.substr(qPos);
-        }
-        const std::wstring wUrl = LanUtf8ToWide(forgeUrl);
-        ShellExecuteW(hwnd_, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        SetToast(T(L"已在浏览器打开装备定制工坊 (Forge)", L"Opened Forge Studio in browser"), true);
-    }
-
-    std::wstring BuildForgeEmbedUrl() {
-        const std::string connectUrl = remoteServer_.GetConnectUrl();
-        const size_t qPos = connectUrl.find('?');
-        const uint16_t port = remoteServer_.GetPort();
-        std::string url = "http://127.0.0.1:" + std::to_string(port) + "/forge/?embed=1";
-        if (qPos != std::string::npos) {
-            const std::string q = connectUrl.substr(qPos + 1);
-            if (!q.empty()) {
-                url += "&" + q;
-            }
-        }
-        url += (isEn_ ? "&lang=en" : "&lang=zh");
-        if (pendingForgeSelectRef_.Valid()) {
-            url += "&selectRef=" + std::to_string(pendingForgeSelectRef_.index) + ":" +
-                   std::to_string(pendingForgeSelectRef_.version);
-            pendingForgeSelectRef_ = {};
-        }
-        return LanUtf8ToWide(url);
-    }
-
-    void EnsureForgeTabActive(bool forceRetry = false) {
-        if (!remoteServer_.IsRunning()) {
-            int initPort = cliOpts_.hasPort ? cliOpts_.remotePort : 0;
-            if (initPort != 0 && (initPort < 1024 || initPort > 65535)) initPort = 0;
-            std::string initPin = cliOpts_.hasPin ? cliOpts_.remotePin : updaterSnap_.config.remotePin;
-            if (!remoteServer_.Start(static_cast<uint16_t>(initPort), initPin)) {
-                SyncForgeFallbackControls();
-                if (hForgeHost_) InvalidateRect(hForgeHost_, nullptr, FALSE);
-                SetToast(T(L"无法自动启动本地 Web 服务", L"Could not start local web server"), false);
-                return;
-            }
-            SyncLanStatusButton();
-        }
-        if (!hForgeHost_) return;
-        RECT rc{};
-        GetClientRect(hForgeHost_, &rc);
-        const std::wstring url = BuildForgeEmbedUrl();
-        if (forceRetry) {
-            forgeWebView_.Retry(hForgeHost_, url);
-        } else {
-            forgeWebView_.EnsureCreated(hForgeHost_, url);
-        }
-        forgeWebView_.SetBounds(rc);
-        forgeWebView_.SetVisible(true);
-        SyncForgeFallbackControls();
-        InvalidateRect(hForgeHost_, nullptr, FALSE);
-    }
-
-    void LayoutForgeHost() {
-        if (!hForgeHost_) return;
-        const RECT& fr = layout_.forgeHostRc;
-        const int w = std::max<int>(1, fr.right - fr.left);
-        const int h = std::max<int>(1, fr.bottom - fr.top);
-        MoveWindow(hForgeHost_, fr.left, fr.top, w, h, TRUE);
-        RECT rc{0, 0, w, h};
-        forgeWebView_.SetBounds(rc);
-        if (hBtnForgeFallbackOpen_ && hBtnForgeFallbackRetry_) {
-            const int btnW = S(160);
-            const int btnH = S(34);
-            const int gap = S(12);
-            const int bx = (w - (btnW * 2 + gap)) / 2;
-            const int by = h / 2 + S(32);
-            MoveWindow(hBtnForgeFallbackOpen_, bx, by, btnW, btnH, TRUE);
-            MoveWindow(hBtnForgeFallbackRetry_, bx + btnW + gap, by, btnW, btnH, TRUE);
-        }
-    }
-
-    void SyncForgeFallbackControls() {
-        const bool showFallback = forgeWebView_.IsFailed();
-        if (hBtnForgeFallbackOpen_) ShowWindow(hBtnForgeFallbackOpen_, showFallback ? SW_SHOW : SW_HIDE);
-        if (hBtnForgeFallbackRetry_) ShowWindow(hBtnForgeFallbackRetry_, showFallback ? SW_SHOW : SW_HIDE);
-    }
-
-    static LRESULT CALLBACK ForgeHostWndProcThunk(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-        MoonKnightVenompoolTrainerWindow* self = nullptr;
-        if (msg == WM_NCCREATE) {
-            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
-            self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(cs->lpCreateParams);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-        } else {
-            self = reinterpret_cast<MoonKnightVenompoolTrainerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        }
-        if (msg == WM_SIZE && self) {
-            RECT rc{};
-            GetClientRect(hwnd, &rc);
-            self->forgeWebView_.SetBounds(rc);
-            return 0;
-        }
-        if (msg == WM_COMMAND && self) {
-            const int id = LOWORD(wParam);
-            if (id == ID_FORGE_FALLBACK_OPEN) {
-                self->OpenForgeStudioInBrowser();
-                return 0;
-            }
-            if (id == ID_FORGE_FALLBACK_RETRY) {
-                self->EnsureForgeTabActive(true);
-                return 0;
-            }
-        }
-        if (msg == WM_ERASEBKGND) {
-            return 1;
-        }
-        if (msg == WM_PAINT && self) {
-            PAINTSTRUCT ps{};
-            HDC hdc = BeginPaint(hwnd, &ps);
-            RECT cr{};
-            GetClientRect(hwnd, &cr);
-            HBRUSH bg = CreateSolidBrush(RGB(19, 18, 17));
-            FillRect(hdc, &cr, bg);
-            DeleteObject(bg);
-            if (!self->forgeWebView_.IsReady()) {
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, RGB(207, 166, 91));
-                const wchar_t* title = self->forgeWebView_.IsFailed()
-                    ? self->T(L"内嵌 WebView2 装备工坊未能加载", L"Embedded WebView2 Forge Studio unavailable")
-                    : self->T(L"正在启动内嵌装备工坊…", L"Starting embedded Forge Studio...");
-                RECT tr = cr;
-                tr.top = (cr.bottom - cr.top) / 2 - self->S(40);
-                tr.bottom = tr.top + self->S(30);
-                SelectObject(hdc, self->venompoolFonts_.section ? self->venompoolFonts_.section : GetStockObject(DEFAULT_GUI_FONT));
-                DrawTextW(hdc, title, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                const std::wstring sub = self->forgeWebView_.IsFailed()
-                    ? self->forgeWebView_.ErrorText()
-                    : self->T(L"正在初始化 Microsoft Edge WebView2 与本地工坊服务", L"Initializing Microsoft Edge WebView2 & local server");
-                SetTextColor(hdc, RGB(170, 160, 145));
-                RECT sr = cr;
-                sr.top = tr.bottom + self->S(4);
-                sr.bottom = sr.top + self->S(26);
-                SelectObject(hdc, self->venompoolFonts_.small ? self->venompoolFonts_.small : GetStockObject(DEFAULT_GUI_FONT));
-                DrawTextW(hdc, sub.c_str(), -1, &sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            }
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-        if (msg == WM_DRAWITEM && self) {
-            self->OnDrawItem(reinterpret_cast<const DRAWITEMSTRUCT*>(lParam));
-            return TRUE;
-        }
-        return DefWindowProcW(hwnd, msg, wParam, lParam);
-    }
-
     void HandleFinleyAction(const FinleyWorldView::ActionEvent& ev) {
         const auto revision = snapshot_.worldRevision;
         const bool timeReady = snapshot_.realmWriteAllowed && snapshot_.realmTime.available && snapshot_.realmTime.writable;
-        const bool weatherReady = snapshot_.realmWriteAllowed && snapshot_.weather.available && snapshot_.weather.writable;
+        const bool weatherReady = FinleyWorldView::CanSetWeather(snapshot_);
         bool accepted = false;
         switch (ev.kind) {
             case FinleyWorldView::ActionKind::RestockAll:
@@ -9081,7 +8848,7 @@ private:
                          [this]() { RequestSwitchAccessMode(nrfw::AccessMode::ReadOnly); } });
         cmds.push_back({ "access_risk", L"模式", L"Mode",
                          L"切换风险模式", L"Switch to Risk Mode",
-                         L"允许全部操作（风险自负）", L"Allow all actions (at your own risk)",
+                         L"风险自负，37072 和 37081 的 F7 仍限本地单人", L"At your own risk. F7 on 37072 and 37081 requires local solo play.",
                          L"risk mode override unlock all 风险 解锁 全部", L"RISK",
                          [this]() { RequestSwitchAccessMode(nrfw::AccessMode::RiskAll); } });
         cmds.push_back({ "access_default", L"模式", L"Mode",
@@ -9229,21 +8996,26 @@ private:
             cmds.push_back({ "tod_noon",  L"时间", L"Time", L"切换至正午 (12:00)", L"Time → Noon",  L"12:00", L"12:00", L"time noon day",      L"12:00", worldAction(WorldAction::SetTimeNormalized, 12) });
             cmds.push_back({ "tod_dusk",  L"时间", L"Time", L"切换至黄昏 (18:00)", L"Time → Dusk",  L"18:00", L"18:00", L"time dusk evening",  L"18:00", worldAction(WorldAction::SetTimeNormalized, 18) });
             cmds.push_back({ "tod_night", L"时间", L"Time", L"切换至深夜 (01:00)", L"Time → Night", L"01:00", L"01:00", L"time night dark",    L"01:00", worldAction(WorldAction::SetTimeNormalized, 1) });
-            cmds.push_back({
-                "wx_clear", L"天气", L"Weather", L"天气 → 晴朗", L"Weather → Clear",
-                L"关闭雨雾", L"Clear sky", L"weather clear sun", L"WX",
-                worldAction(WorldAction::SetWeatherPreset, 1)
-            });
-            cmds.push_back({
-                "wx_rain", L"天气", L"Weather", L"天气 → 小雨", L"Weather → Rain",
-                L"开启细雨", L"Light rain", L"weather rain", L"WX",
-                worldAction(WorldAction::SetWeatherPreset, 2)
-            });
-            cmds.push_back({
-                "wx_storm", L"天气", L"Weather", L"天气 → 暴风雨", L"Weather → Storm",
-                L"雷暴天气", L"Heavy storm", L"weather storm thunder", L"WX",
-                worldAction(WorldAction::SetWeatherPreset, 3)
-            });
+        }
+        if (FinleyWorldView::CanSetWeather(snapshot_)) {
+            auto addWeather = [&](int id, const char* key, const wchar_t* keywords) {
+                const auto& label = nrfw::kWeatherPresets[id];
+                cmds.push_back({
+                    key, L"天气", L"Weather",
+                    std::wstring(L"天气 → ") + label.zh, std::wstring(L"Weather → ") + label.en,
+                    id == 0 ? L"恢复动态天气" : L"固定为此天气",
+                    id == 0 ? L"Resume dynamic weather" : L"Lock to this weather",
+                    keywords, L"WX", worldAction(WorldAction::SetWeatherPreset, id)
+                });
+            };
+            addWeather(0, "wx_auto", L"weather auto dynamic 动态");
+            addWeather(1, "wx_clear", L"weather clear sun");
+            addWeather(2, "wx_rain", L"weather light rain 细雨");
+            addWeather(3, "wx_storm", L"weather storm thunder 雷雨 暴风雨");
+            addWeather(4, "wx_fog", L"weather dense fog");
+            addWeather(5, "wx_plague", L"weather plague sky");
+            addWeather(6, "wx_snow", L"weather snow snowfall 下雪 降雪");
+            addWeather(7, "wx_heavy_rain", L"weather heavy rain downpour 大雨");
         }
 
         // 5. All 7 Finley Spots
@@ -9340,7 +9112,7 @@ private:
         }
         cmds.push_back({ "util_lang", L"工具", L"Utility", L"切换语言 (中文 / EN)", L"Switch Language (ZH / EN)", L"", L"", L"lang chinese english", L"ZH/EN", [this]() { ApplyLanguage(!isEn_, true); } });
         cmds.push_back({ "util_web",   L"工具", L"Utility", L"打开 PC Web Studio", L"Open PC Web Studio", L"浏览器打开", L"Launch browser", L"web studio lan browser", L"WEB", [this]() { OpenWebStudioInBrowser(); } });
-        cmds.push_back({ "util_forge", L"工具", L"Utility", L"打开装备定制工坊 (Forge)", L"Open Forge Studio", L"内嵌符文/宝石/词条定制", L"Embedded Runes / Gems / Affixes", L"forge gear customizer rune gem affix 装备 定制 工坊 符文 宝石", L"FORGE", [this]() { SwitchTab(ActiveTab::Forge); } });
+        cmds.push_back({ "util_forge", L"工具", L"Utility", L"打开装备定制工坊 (Forge)", L"Open Forge Studio", L"原生符文/宝石/词条定制", L"Native Runes / Gems / Affixes", L"forge gear customizer rune gem affix 装备 定制 工坊 符文 宝石", L"FORGE", [this]() { SwitchTab(ActiveTab::Forge); } });
         cmds.push_back({ "util_lan",  L"工具", L"Utility", L"打开手机/网页伴侣设置", L"Open LAN Companion Dialog", L"二维码 / PIN", L"QR / PIN", L"lan qr mobile android", L"LAN", [this]() { OpenOrFocusLanDialog(); } });
         cmds.push_back({ "util_diag", L"工具", L"Utility", L"复制诊断信息", L"Copy Diagnostics", L"", L"", L"diag log copy", L"COPY", [this]() { CopyDiagnosticsToClipboard(); } });
         cmds.push_back({ "util_export_log", L"工具", L"Utility", L"导出诊断日志", L"Export Diagnostic Log", L"保存到本地并定位", L"Save to disk & reveal", L"diag log export bug 导出 日志", L"LOG", [this]() { ExportDiagnosticsLog(); } });
@@ -12017,7 +11789,6 @@ private:
                     if (curMon != lastMonitor_) {
                         RefreshDisplayRefreshRate(true);
                     }
-                    forgeWebView_.NotifyParentMoved();
                 }
                 return res;
             }
@@ -12319,6 +12090,10 @@ private:
             }
 
             case WM_MOUSEWHEEL: {
+                if (activeTab_ == ActiveTab::Forge) {
+                    forge_.Wheel(wParam, lParam);
+                    return 0;
+                }
                 if (IsWorldFinleyActive()) {
                     POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
                     ScreenToClient(hwnd, &pt);
@@ -12616,7 +12391,6 @@ private:
     std::vector<size_t> filteredCatalogItems_;
     std::vector<size_t> filteredCatalogAffixes_;
     nrfw::ItemRefHandle selectedBagRef_{};
-    nrfw::ItemRefHandle pendingForgeSelectRef_{};
     int catalogCatPill_ = 0;
     int catalogHoverPill_ = -1;
     int selectedCatalogIdx_ = -1;
@@ -12717,10 +12491,7 @@ private:
     HWND hTabForge_      = nullptr;
     HWND hTabShortcuts_  = nullptr;
     HWND hTabUpdates_    = nullptr;
-    HWND hForgeHost_             = nullptr;
-    HWND hBtnForgeFallbackOpen_  = nullptr;
-    HWND hBtnForgeFallbackRetry_ = nullptr;
-    nrfw::EmbeddedForgeWebView forgeWebView_{};
+    NativeForge<MoonKnightVenompoolTrainerWindow> forge_{*this};
 #ifdef NRFW_COOP_SYNC_PROTO
     HWND hBtnCoopSyncPing_ = nullptr;
     HWND hLblCoopSync_     = nullptr;

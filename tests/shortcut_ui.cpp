@@ -594,6 +594,86 @@ static void CheckBlackTrenchCatalogAndWorldView() {
     std::puts("PASS: Black Trench catalog bounds, Unity ortho projection, FinleyWorldView map switch & inset restoration");
 }
 
+static void CheckWeatherStrip(trainer::AssetLoader& assets) {
+    using View = trainer::FinleyWorldView;
+    using Hit = View::HitRect;
+    using Action = View::ActionKind;
+    using namespace trainer::theme;
+    View view;
+    FontSet fonts;
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, Scale(988, 240), Scale(300, 240));
+    ReleaseDC(nullptr, screen);
+    auto old = SelectObject(dc, bmp);
+    CHECK(dc && bmp && old);
+    nrfw::LiveSnapshot snap{};
+    snap.inWorld = snap.realmTime.available = snap.realmTime.writable = true;
+    for (UINT dpi : {96u, 120u, 144u, 240u}) {
+        auto S = [dpi](int px) { return Scale(px, dpi); };
+        fonts.CreateForDpi(dpi);
+        view.SetBounds({0, 0, S(988), S(300)});
+        for (bool en : {false, true}) {
+            auto paint = [&] { view.Paint(dc, snap, 0, en, dpi, fonts, assets, nullptr, 0, true); };
+            auto click = [&](RECT rc) {
+                return view.OnLButtonDown((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2, snap, en);
+            };
+            snap.realmWriteAllowed = snap.weather.available = snap.weather.writable = true;
+            snap.weather.dynamicEnabled = false;
+            snap.weather.presetId = 6;
+            paint();
+            RECT cells[8]{};
+            for (const auto& h : view.stripHits_) {
+                if (h.kind != Hit::WeatherAuto && h.kind != Hit::WeatherChip) continue;
+                CHECK(h.kind == Hit::WeatherAuto ? h.id == 0 : h.id >= 1 && h.id <= 7);
+                CHECK(IsRectEmpty(&cells[h.id]) && !IsRectEmpty(&h.rc));
+                cells[h.id] = h.rc;
+                CHECK(h.rc.right < view.GetPlagueCardRect().left);
+                CHECK(h.rc.top >= S(300) - S(74) && h.rc.bottom <= S(300));
+                for (const auto& other : view.stripHits_) {
+                    RECT overlap{};
+                    CHECK(&other == &h || !IntersectRect(&overlap, &h.rc, &other.rc));
+                }
+            }
+            for (int id = 0; id <= 7; ++id) {
+                CHECK(!IsRectEmpty(&cells[id]));
+                const auto ev = click(cells[id]);
+                if (id == 0) CHECK(ev.kind == Action::ToggleDynamicWeather && ev.boolVal);
+                else CHECK(ev.kind == Action::SetWeatherPreset && ev.intVal == id);
+            }
+            for (int id : {3, 6, 7}) {
+                const auto& label = nrfw::kWeatherPresets[id];
+                CHECK(cells[id].right - cells[id].left >= View::MeasureTextWidth(dc, en ? label.en : label.zh, fonts.smallBold) + S(4));
+            }
+            auto highlighted = [&](int id) { return GetPixel(dc, cells[id].left + S(9), cells[id].top + S(3)) == kAccentGoldDim; };
+            CHECK(highlighted(6) && !highlighted(7));
+            snap.weather.presetId = 7;
+            snap.weather.dynamicEnabled = true;
+            paint();
+            CHECK(!highlighted(6) && highlighted(7));
+            const auto freeze = click(cells[0]);
+            CHECK(freeze.kind == Action::ToggleDynamicWeather && !freeze.boolVal);
+            snap.weather.presetId = 0;
+            paint();
+            for (int id = 1; id <= 7; ++id) CHECK(!highlighted(id));
+            // A click can race the repaint after changing realms or losing weather access.
+            for (bool* gate : {&snap.realmWriteAllowed, &snap.weather.writable, &snap.weather.available}) {
+                *gate = false;
+                for (const auto& cell : cells) CHECK(click(cell).kind == Action::None);
+                paint();
+                for (const auto& h : view.stripHits_) CHECK(h.kind != Hit::WeatherAuto && h.kind != Hit::WeatherChip);
+                *gate = true;
+                paint();
+            }
+        }
+    }
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    fonts.Destroy();
+    std::puts("PASS: bilingual weather strip, preset selection, dynamic toggle and read-only gating at 96-240 DPI");
+}
+
 static void CheckWorldInputs() {
     using View = trainer::FinleyWorldView;
     using Action = View::ActionKind;
@@ -932,13 +1012,14 @@ int main() {
     LiveSnapshot local = w.snapshot_;
     local.coopAvailable = false;
     local.realmTime.available = local.realmTime.writable = true;
+    local.weather.available = local.weather.writable = true;
     local.qol.infinitePoiseAvailable = true;
     engine.CommitSnapshot(local);
     w.PollAllSnapshots();
     CHECK(w.snapshot_.realmWriteAllowed);
-    auto runNight = [&](const auto& commands) {
+    auto runPalette = [&](const auto& commands, const char* id) {
         for (const auto& cmd : commands) {
-            if (cmd.id == "tod_night") {
+            if (cmd.id == id) {
                 cmd.action();
                 return;
             }
@@ -955,13 +1036,24 @@ int main() {
     w.PollAllSnapshots();
     w.ToggleQolIndex(0);
     CHECK(!engine.qolInfinitePoise.load() && !w.snapshot_.qol.infinitePoise);
-    runNight(commands);
+    runPalette(commands, "tod_night");
     CHECK(queue.size() == 1 && std::fabs(queue.back().floatVal - 1.f) < 0.001f);
     queue.clear();
+    const char* weatherKeys[] = {"wx_auto", "wx_clear", "wx_rain", "wx_storm", "wx_fog", "wx_plague", "wx_snow", "wx_heavy_rain"};
+    for (int id = 0; id <= 7; ++id) {
+        runPalette(commands, weatherKeys[id]);
+        CHECK(queue.size() == 1 && queue.back().type == TrainerCommand::Type::SetWeatherPreset && queue.back().value == id);
+        queue.clear();
+    }
+    w.snapshot_.weather.writable = false;
+    for (const auto& cmd : w.BuildPaletteCommands()) CHECK(cmd.id.find("wx_") != 0);
+    runPalette(commands, "wx_snow");
+    CHECK(queue.empty());
     ++engine.worldRevision;
     engine.CommitSnapshot(local);
     w.PollAllSnapshots();
-    runNight(commands);
+    runPalette(commands, "tod_night");
+    runPalette(commands, "wx_heavy_rain");
     CHECK(queue.empty());
     engine.running = false;
     DestroyWindow(w.hwnd_);
@@ -1074,6 +1166,7 @@ int main() {
         // Pestilence Cleanse hit-rect, co-op vs solo/RiskAll gating, and 1020x720 World Control Strip crowding checks
         trainer::AssetLoader assets;
         CHECK(assets.Initialize(GetModuleHandleW(nullptr), kAssetPakResourceId));
+        CheckWeatherStrip(assets);
         trainer::theme::FontSet fonts;
         fonts.CreateForDpi(96);
         HDC screen = GetDC(nullptr);

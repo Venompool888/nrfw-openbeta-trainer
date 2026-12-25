@@ -157,6 +157,9 @@ function Invoke-TrainerFixture([string]$FixtureName) {
     $isUiFixture = $FixtureName -in @("shortcut_ui", "class_grid_ui")
     if ($isUiFixture) {
         # Test with the same packaged artwork as the desktop app.
+        if (!$NodeExe) { throw "Node.js is required to package the UI fixture resources" }
+        & $NodeExe (Join-Path $ScriptsDir "pack_web.mjs") --skip-icons --if-stale
+        if ($LASTEXITCODE -ne 0) { throw "$FixtureName resource packing failed ($LASTEXITCODE)" }
         $UiRes = Join-Path $ObjDir "$FixtureName.res"
         & $ZigExe rc "/I$SrcDir" "/fo" $UiRes (Join-Path $SrcDir "app.rc")
         if ($LASTEXITCODE -ne 0) { throw "$FixtureName resource compilation failed ($LASTEXITCODE)" }

@@ -521,7 +521,7 @@ function normalizeDraftFromBagItem(item) {
     ? item.gems.map((g) => ({
         gemGuid: String(g.gemGuid || '0'),
         enchGuid: String(g.enchGuid || g.enchantment?.guid || '0'),
-        level: clamp(g.level ?? g.enchantment?.level ?? item.level ?? 1, 1, 40),
+        level: clamp(g.level ?? g.enchantment?.level ?? item.level ?? 1, 1, 10),
         exaltStacks: clamp(g.exaltStacks ?? g.enchantment?.exaltStacks ?? 0, 0, 3),
       })).filter((g) => g.gemGuid && g.gemGuid !== '0')
     : [];
@@ -700,6 +700,32 @@ function formatAffix(affixMetaOrEntry, level, exaltStacks, itemGuid) {
     }
   }
   return pickLocalized(meta, 'descZh', 'descEn', pickLocalized(meta, 'nameZh', 'nameEn', meta.key || String(meta.guid || '')));
+}
+
+// Keep localized data in text nodes, including the highlighted pieces.
+function effectText(meta, text, detail = false) {
+  const lang = getLang() === 'en' ? 'En' : 'Zh';
+  const status = meta?.['keyword' + lang];
+  const stats = detail ? meta?.['detailStats' + lang] || [] : [];
+  if (detail && status) text = status + t('：', ': ') + text;
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < text.length;) {
+    const keyword = status && text.startsWith(status, i);
+    const stat = stats.find(s => s && text.startsWith(s, i));
+    const token = keyword ? status : stat || (/[\d+\-]/.test(text[i])
+      && text.slice(i).match(/^[+\-]?\d+(?:\.\d+)?[%％]?/)?.[0]);
+    if (!token) { ++i; continue; }
+    if (start < i) parts.push(text.slice(start, i));
+    parts.push(el('span', {
+      className: keyword ? 'tt-effect-status' : stat ? 'tt-effect-stat' : 'tt-effect-value',
+      textContent: token,
+    }));
+    i += token.length;
+    start = i;
+  }
+  if (start < text.length) parts.push(text.slice(start));
+  return el(detail ? 'small' : 'div', { className: detail ? 'tt-effect-detail' : 'tt-affix-text' }, parts);
 }
 
 function validateCurrentDraft() {
@@ -1179,15 +1205,13 @@ function renderCatalogGrid() {
 function buildSubtitleText(prof, draft) {
   if (!prof) return itemCatName(draft?.cat ?? 0);
   const parts = [];
-  const sub = pickLocalized(prof, 'subTypeZh', 'subTypeEn', '') ||
-              pickLocalized(prof, 'weaponClassZh', 'weaponClassEn', '') ||
-              itemCatName(prof.cat);
+  const sub = (prof.weaponClass && (getLang() === 'en' ? prof.weaponClassEn : prof.weaponClassZh)) || itemCatName(prof.cat);
   if (sub) parts.push(sub);
   const mat = armorMaterialName(prof.materialType);
   if (mat) parts.push(mat);
   if (prof.handType === 2) parts.push(t('双手', '2H'));
   else if (prof.handType === 1) parts.push(t('单手', '1H'));
-  if (prof.damageSchool && Number(prof.damageSchool) !== 0) {
+  if (prof.cat <= 1 && prof.damageSchool && Number(prof.damageSchool) !== 0) {
     const ds = damageSchoolInfo(prof.damageSchool);
     parts.push(t(ds.zh, ds.en));
   }
@@ -1267,11 +1291,19 @@ function renderTooltipCard() {
   renderTooltipAffixes(prof, draft);
   renderTooltipSetBonus(prof);
 
-  $('ttDurabilityText').textContent = draft.repairDurability
-    ? `${t('耐久', 'Dur')} ${Math.round(draft.maxDurability || 100)}/${Math.round(draft.maxDurability || 100)}`
-    : `${t('耐久', 'Dur')} ${Math.round(draft.durability || 0)}/${Math.round(draft.maxDurability || 100)}`;
+  const dur = durabilityText(prof, draft);
+  $('ttDurabilityText').textContent = dur ? t('耐久 ', 'Dur ') + dur : '';
   const gStr = String(draft.itemGuid || '0');
   $('ttGuidShort').textContent = `GUID ${gStr.length > 10 ? gStr.slice(0, 6) + '…' + gStr.slice(-4) : gStr}`;
+}
+
+function durabilityText(prof, draft) {
+  const live = liveDraftItem(draft);
+  if (live?.hasDurability === false) return '';
+  const max = live?.maxDurability || prof?.durability || draft.maxDurability;
+  if (!max) return '';
+  // Repair is only a pending action. The preview still shows the actual condition.
+  return live?.durability != null ? live.durability + '/' + max : String(max);
 }
 
 function renderTooltipStats(prof, draft) {
@@ -1295,7 +1327,7 @@ function renderTooltipStats(prof, draft) {
         el('img', { src: sUrl(ds.dmgSprite), alt: '', style: { width: '16px', height: '16px', opacity: '0.85' } }),
       ]));
     }
-    const arm = bs.armor;
+    const arm = prof.armorGrowth != null ? prof.armorStart + prof.armorGrowth * draft.level : bs.armor;
     if (arm != null && Number(arm) > 0) {
       prim.appendChild(el('div', { className: 'tt-pstat' }, [
         el('img', { src: sUrl('StatArmor'), alt: '' }),
@@ -1312,11 +1344,12 @@ function renderTooltipStats(prof, draft) {
       ]));
     };
     addSec('StatPoiseDamage', bs.poiseDamage ? Math.round(bs.poiseDamage) : null, t('削韧', 'Poise Dmg'));
-    addSec('StatPoiseDefense', bs.poiseDefense ? Math.round(bs.poiseDefense) : null, t('韧性', 'Poise'));
+    addSec('StatPoiseDefense', bs.poiseDefense ? Math.round(bs.poiseDefense) : null, t('韧性防御', 'Poise'));
     addSec('StatWeight', bs.weight != null ? Number(bs.weight).toFixed(1) : null, t('重量', 'Wt'));
     addSec('StatFocusGain', bs.focusGain ? `+${Math.round(bs.focusGain)}` : null, t('专注获取', 'Focus'));
     addSec('StatStaminaCost', bs.staminaCost ? Math.round(bs.staminaCost) : null, t('耐力消耗', 'Stam'));
-    addSec('StatDurability', bs.durability ? Math.round(bs.durability) : null, t('耐久', 'Dur'));
+    addSec('StatDurability', durabilityText(prof, draft), t('耐久', 'Dur'));
+    addSec('PipDiamondOn', state.rules?.meta?.requiredLevels?.[draft.level - 1], t('需要等级', 'Req. level'));
     if (bs.fireResist) addSec('ResistFire', `${Math.round(bs.fireResist)}%`, t('火抗', 'Fire'));
     if (bs.coldResist) addSec('ResistCold', `${Math.round(bs.coldResist)}%`, t('冰抗', 'Cold'));
     if (bs.lightningResist) addSec('ResistLightning', `${Math.round(bs.lightningResist)}%`, t('雷抗', 'Light'));
@@ -1329,7 +1362,7 @@ function renderTooltipStats(prof, draft) {
     sec.appendChild(el('span', { className: 'tt-sstat' }, [
       el('img', { src: sUrl('StatDurability'), alt: '' }),
       el('span', { textContent: t('耐久', 'Dur') }),
-      el('strong', { textContent: `${Math.round(draft.maxDurability || 100)}` }),
+      el('strong', { textContent: durabilityText(prof, draft) }),
     ]));
   }
 
@@ -1638,10 +1671,8 @@ function renderTooltipAffixes(prof, draft) {
         renderAll();
       },
     }, [
-      el('div', {
-        className: 'tt-affix-text',
-        textContent: formatAffix(meta || af, af.level, af.exaltStacks, draft.itemGuid),
-      }),
+      effectText(meta, formatAffix(meta || af, af.level, af.exaltStacks, draft.itemGuid)),
+      meta?.detailZh && effectText(meta, t(meta.detailZh, meta.detailEn), true),
     ]));
 
     const ctrls = el('div', { className: 'tt-affix-ctrls' });
@@ -1693,18 +1724,11 @@ function renderTooltipAffixes(prof, draft) {
 function renderTooltipSetBonus(prof) {
   const sec = $('ttSetSection');
   if (!sec) return;
-  const setRef = prof?.itemSet && !Array.isArray(prof.itemSet)
-    ? prof.itemSet
-    : (Array.isArray(prof?.itemSet) && prof.itemSet.length > 0 && state.rules?.itemSets?.[prof.itemSet[0]])
-      ? state.rules.itemSets[prof.itemSet[0]]
-      : (prof?.itemSetGuid && state.rules?.itemSets?.[prof.itemSetGuid]);
-  if (!setRef) {
-    sec.hidden = true;
-    return;
-  }
-  sec.hidden = false;
-  $('ttSetTitle').textContent = `❖ ${pickLocalized(setRef, 'nameZh', 'nameEn', t('套装加成', 'Set Bonus'))}`;
-  $('ttSetDesc').textContent = pickLocalized(setRef, 'descZh', 'descEn', '');
+  const sets = state.engine?.getItemSets(prof?.guid) || [];
+  sec.hidden = !sets.length;
+  $('ttSetTitle').textContent = t('套装加成', 'Set bonuses');
+  $('ttSetDesc').textContent = sets.map(s => itemDisplayName(s) + (s.piecePct == null
+    ? '' : ' ' + (s.piecePct > 0 ? '+' : '') + s.piecePct + '%')).join(' · ');
 }
 
 // ==================== COMPLIANCE & ACTION BAR ====================
@@ -2293,11 +2317,12 @@ function renderGemPicker() {
   }
 
   const q = state.gemSearch.trim().toLowerCase();
+  const socketTier = clamp(state.draft.level, 1, 10);
   const families = new Map();
   for (const g of items) {
     const compat = g.eligible !== false;
     if (!state.showIncompatGem && !compat) continue;
-    const eff = g.slotEnchantment ? formatAffix(g.slotEnchantment, state.draft.level, 0, state.draft.itemGuid) : '';
+    const eff = g.slotEnchantment ? formatAffix(g.slotEnchantment, socketTier, 0, state.draft.itemGuid) : '';
     const hay = `${g.nameZh || ''} ${g.nameEn || ''} ${g.familyName || ''} ${eff}`.toLowerCase();
     if (q && !hay.includes(q)) continue;
     const fk = String(g.familyFlags ?? g.familyType ?? g.familyName ?? g.guid);
@@ -2317,7 +2342,7 @@ function renderGemPicker() {
     const compat = group.some((g) => g.eligible !== false);
     const reason = !compat ? joinReasons(rep) : '';
     const effectText = rep.slotEnchantment
-      ? formatAffix(rep.slotEnchantment, state.draft.level, 0, state.draft.itemGuid)
+      ? formatAffix(rep.slotEnchantment, socketTier, 0, state.draft.itemGuid)
       : pickLocalized(rep, 'effectZh', 'effectEn', '');
 
     const card = el('div', { className: `gem-family-card${!compat ? ' is-incompat' : ''}` });
@@ -2349,7 +2374,7 @@ function renderGemPicker() {
             return;
           }
           const enchGuid = String(gm.enchGuid || gm.slotEnchantment?.guid || '0');
-          const entry = { gemGuid: String(gm.guid), enchGuid, level: state.draft.level, exaltStacks: 0 };
+          const entry = { gemGuid: String(gm.guid), enchGuid, level: socketTier, exaltStacks: 0 };
           if (state.gemSocketTarget < state.draft.gems.length) {
             state.draft.gems[state.gemSocketTarget] = entry;
           } else {
@@ -2505,7 +2530,7 @@ async function applyForgeChanges() {
       gems: (d.gems || []).map((g) => ({
         gemGuid: String(g.gemGuid),
         enchGuid: String(g.enchGuid || '0'),
-        level: Number(g.level || d.level),
+        level: clamp(g.level ?? d.level, 1, 10),
         exaltStacks: Number(g.exaltStacks || 0),
       })),
       runes: (d.runes || []).map((r, i) => ({
@@ -2796,7 +2821,7 @@ function bindEvents() {
       af.exaltStacks = 3;
     }
     for (const gm of state.draft.gems || []) {
-      gm.level = 40;
+      gm.level = 10;
       gm.exaltStacks = 3;
     }
     if (state.draft.facet) state.draft.facet.exaltStacks = 3;

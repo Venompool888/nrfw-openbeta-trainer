@@ -10,11 +10,12 @@
 // See LICENSE and NOTICE in the repository root.
 // ============================================================================
 // Generates compact web/forge/forge_rules.json from Open Beta Quantum data
-// following docs/gear-forge-rules-spec.md (Build 27503322 / 36823).
+// using the same snapshot as the desktop item and recipe catalogs.
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { loadSnapshot, steamBuild, gameBuild } from './quantum_snapshot.mjs';
 import { resolveOpenBetaRoot } from './resolve_paths.mjs';
 import {
   resolveNrfwZhDir,
@@ -60,12 +61,10 @@ const qdir = firstExisting(
 const itemsTsvPath = path.join(openBetaRoot, 'diff', 'items.tsv');
 const keysTsvPath = path.join(openBetaRoot, 'localization', 'keys.tsv');
 const betaCatalogPath = path.join(qdir, 'beta-catalog.tsv');
-const betaOffsetsPath = path.join(qdir, 'beta-all-offsets.tsv');
-const betaAllJsonlPath = path.join(qdir, 'beta-all.jsonl');
-const betaConfigPath = path.join(qdir, 'beta-config.json');
 const enchTsvPath = path.join(qdir, 'enchantments.tsv');
 const itemSetsTsvPath = path.join(qdir, 'item-sets.tsv');
-const patchQdbPath = path.join(openBetaRoot, 'experimental', 'hunt', 'patch', '27503322', 'raw', 'qdb.jsonl');
+const snapshot = await loadSnapshot(openBetaRoot);
+const { read: readRec, qdbPath: patchQdbPath } = snapshot;
 const outPath = path.join(trainerRoot, 'web', 'forge', 'forge_rules.json');
 
 // Load latest nrfw_zh pack (v0.3.4 / BuildID 36880) and qdb.jsonl reference index
@@ -546,47 +545,21 @@ function bigMaskHex(classes) {
 // ---- Load data indices ----
 console.log('[generate_forge_rules] Open Beta root:', openBetaRoot);
 
-const betaConfig = JSON.parse(fs.readFileSync(betaConfigPath, 'utf8'));
-const weaponCfg = betaConfig['4250112476949628132'].data;
-const armorCfg = betaConfig['3713794383760990195'].data;
-const rarityCfg = betaConfig['1343165056715770811'].data;
+// Decode the current balance configs, including fixed-point values and curves.
+const { compact } = await import(pathToFileURL(path.join(openBetaRoot, 'quantum', 'export.mjs')).href);
+const weaponCfg = compact(readRec('4250112476949628132').fields);
+const armorCfg = compact(readRec('3713794383760990195').fields);
+const rarityCfg = compact(readRec('1343165056715770811').fields);
+const lootCfg = compact(readRec('4294259580463953390').fields);
 
-// Offsets map for instant random seeks into beta-all.jsonl
-const offsetMap = new Map();
-{
-  const lines = fs.readFileSync(betaOffsetsPath, 'utf8').split(/\r?\n/);
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line) continue;
-    const cols = line.split('\t');
-    const guid = cols[0];
-    if (!offsetMap.has(guid)) {
-      offsetMap.set(guid, { pos: Number(cols[3]), bytes: Number(cols[4]) });
-    }
-  }
-}
-
-const fd = fs.openSync(betaAllJsonlPath, 'r');
-function readRec(guid) {
-  const g = String(guid || '');
-  if (!g || g === '0') return null;
-  const r = offsetMap.get(g);
-  if (!r) return null;
-  const buf = Buffer.allocUnsafe(r.bytes);
-  if (fs.readSync(fd, buf, 0, r.bytes, r.pos) !== r.bytes) return null;
-  return JSON.parse(buf.toString('utf8'));
-}
-
-// Catalog index grouped by Unity class
+// Legacy TSV files supply translation hints only.
 const catByCls = {};
 const catZhByGuid = new Map();
-{
-  const rows = parseTsv(betaCatalogPath);
-  for (const r of rows) {
-    if (!r.guid) continue;
-    (catByCls[r.class] ||= []).push(r);
-    if (r.zh) catZhByGuid.set(r.guid, r.zh);
-  }
+for (const r of parseTsv(betaCatalogPath)) {
+  if (r.zh) catZhByGuid.set(r.guid, r.zh);
+}
+for (const r of snapshot.assets.values()) {
+  (catByCls[r.cls] ||= []).push(r);
 }
 
 // diff/items.tsv index
@@ -623,7 +596,7 @@ for (const r of parseTsv(keysTsvPath)) {
   const enTpl = stripRichText(r.en, true);
   const zhClean = stripRichText(r.zh_cn, false);
   const enClean = stripRichText(r.en, false);
-  const entry = { zh: zhClean, en: enClean, zhTpl, enTpl };
+  const entry = { zh: zhClean, en: enClean, zhTpl, enTpl, richZh: r.zh_cn, richEn: r.en };
   locByKey.set(id, entry);
   const kl = id.toLowerCase();
   if (!locLower.has(kl) || !hasCjk(locLower.get(kl).zh)) {
@@ -664,6 +637,8 @@ if (zhMaps.byId.size > 0) {
       en: e.en || prev?.en || '',
       zhTpl: e.zhTpl || e.zh,
       enTpl: e.enTpl || prev?.enTpl || '',
+      richZh: e.richZh || prev?.richZh,
+      richEn: e.richEn || prev?.richEn,
     };
     locByKey.set(id, entry);
     locLower.set(kl, entry);
@@ -816,6 +791,8 @@ function lookupLoc(internalName, pathHint = '', traitName = '', traitDesc = '') 
   return { zh, en, zhTpl, enTpl };
 }
 
+// These stats are stored as fractions even for an additive modifier.
+const fractionalStats = new Set([5, 21, 22, 23, 28, 45, 52, 71, 72, 77, 81, 82, 85, 87, 88, 89, 90, 91, 109, 110, 117, 145]);
 function extractModifierCurve(modifierGuid) {
   const rec = readRec(modifierGuid);
   if (!rec || !rec.fields) return null;
@@ -830,11 +807,83 @@ function extractModifierCurve(modifierGuid) {
       const modType = Number.isInteger(payload.ModificationType) ? payload.ModificationType : 0;
       const isConstant = keys.length === 1 || keys.every((p) => p[1] === keys[0][1]);
       // Infer display unit: Percentage (1) or CompoundingPercentage (2) -> '%'
-      const unit = modType === 1 || modType === 2 ? '%' : 'flat';
+      const unit = modType === 1 || modType === 2 || payload.AmountType === 1 || fractionalStats.has(statType) ? '%' : 'flat';
       return { s: statType, m: modType, k: keys, c: isConstant ? 1 : 0, u: unit };
     }
   }
   return null;
+}
+
+// Simple enchantments either change a resource directly on the event or
+// apply a timed modifier. The duration does not scale with tier / exaltation.
+function eventCurve(internalName, modGuid, loc) {
+  if (!loc.zhTpl.includes('{0}')) return null;
+  const event = readRec(modGuid)?.fields?.Modifiers?.[0]?.[1];
+  const payloads = event?.Payload?.Payloads?.map(p => p[1]) || [];
+  for (const payload of payloads) {
+    const provider = payload?.Amount?.[1];
+    const k = decodeExt42Curve(provider?.ScalingData?.Scaling?.Keys);
+    if (!k?.length) continue;
+    const ratio = provider.AmountType === 1 || /^(deal\w*Damage|coldDamageOnBlock|takeDamage|spawnExplosion|gainHealthForFocusSpent)/.test(internalName);
+    return { s: -1, m: 0, k, c: Number(k.every(p => p[1] === k[0][1])), u: ratio ? '%' : 'flat', magnitude: true };
+  }
+  const status = event?.StatusPayload || payloads.find(p => p?.StatusTarget != null);
+  const ref = status?.ModifierRef?.Id?.Value;
+  if (!ref) return null;
+  const timeSlot = loc.zhTpl.match(/(\{[01]\})秒/)?.[1];
+  if (timeSlot) {
+    const duration = event.SprintDurationToActivate || readRec(ref)?.fields?.Duration?.[1]?.Duration;
+    const seconds = fpVal(duration);
+    if (seconds > 0) {
+      // For some Unique effects the duration precedes the rolled value.
+      for (const key of ['zhTpl', 'enTpl']) {
+        loc[key] = loc[key].replaceAll(timeSlot, String(seconds)).replaceAll('{1}', '{0}');
+      }
+      if (!loc.zhTpl.includes('{0}')) return null;
+    }
+  }
+  const curve = extractModifierCurve(ref);
+  return curve && { ...curve, magnitude: true };
+}
+
+// Keyword procs have two independent modifiers. Only the event probability
+// scales with the roll. The payload names the buff and owns its fixed effect.
+function keywordProc(internalName, modGuid, loc) {
+  const match = /^gain([A-Z]\w+?)On\w+$/.exec(internalName);
+  if (!match) return null;
+  const key = 'statusEffects.keywordModifiers.buffs.' + match[1].toLowerCase();
+  const name = locByKey.get(key + '.Name');
+  const desc = locByKey.get(key + '.Description');
+  if (!name) return null;
+  // Preserve the semantic labels after stripping game markup. Both renderers
+  // can color the translated status and stat names without guessing word order.
+  const stats = (text = '') => [...text.matchAll(/<style=(?:TraitStat|Highlight)>(.*?)<\/style>/gi)]
+    .map(m => stripRichText(m[1], true)).filter(Boolean);
+  const labels = {
+    keywordZh: name.zh, keywordEn: name.en || match[1],
+    detailStatsZh: stats(desc?.richZh), detailStatsEn: stats(desc?.richEn),
+  };
+  if (!internalName.endsWith('Chance') && loc.zhTpl.endsWith('获得{0}')) {
+    loc.zhTpl = loc.zhTpl.replaceAll('{0}', name.zh);
+    loc.enTpl = loc.enTpl.replaceAll('{0}', name.en || match[1]);
+    return { ...labels, detailZh: desc?.zhTpl, detailEn: desc?.enTpl };
+  }
+  if (!loc.zhTpl.includes('{1}')) return null;
+  const event = readRec(modGuid)?.fields?.Modifiers?.[0]?.[1];
+  const k = decodeExt42Curve(event?.Event?.[1]?.MetaConditions?.Chance?.ChanceCurve?.Keys);
+  const buff = event?.Payload?.Payloads?.[0]?.[1]?.ModifierRef?.Id?.Value;
+  if (!k?.length || !buff) return null;
+  const effect = extractModifierCurve(buff);
+  loc.zhTpl = loc.zhTpl.replaceAll('{1}', name.zh);
+  loc.enTpl = loc.enTpl.replaceAll('{1}', name.en || match[1]);
+  const info = { ...labels, valueCurve: { s: -1, m: 1, k, c: 0, u: '%', chance: true } };
+  if (desc && effect?.c) {
+    const amount = Math.abs(effect.k[0][1]);
+    const text = effect.u === '%' ? round(amount * 100, 1) + '%' : String(amount);
+    info.detailZh = desc.zhTpl.replaceAll('{0}', text);
+    info.detailEn = desc.enTpl.replaceAll('{0}', text);
+  }
+  return info;
 }
 
 // ---- Compute base weapon & armor stats ----
@@ -883,7 +932,7 @@ function computeArmorBaseStats(fields) {
   const mMods = armorCfg.MaterialTypeCoreStatModifiers?.[String(mt)] || {};
   const iMods = fields?.ItemCoreStatsModifiers || {};
 
-  function calcStat(statIdx) {
+  function calcStat(statIdx, itemLevel = level) {
     const base = armorCfg.CoreStatScaling?.[String(statIdx)];
     const am = aMods?.[String(statIdx)];
     const mm = mMods?.[String(statIdx)];
@@ -893,13 +942,16 @@ function computeArmorBaseStats(fields) {
     const gMul = (am?.GrowthMultiplier ?? 1) * (mm?.GrowthMultiplier ?? 1) * fpVal(im?.GrowthMultiplier, 1);
     const off = (am?.ValueOffset ?? 0) + (mm?.ValueOffset ?? 0) + fpVal(im?.ValueOffset, 0);
     const basePart = (base.Value + off) * valMul;
-    const growthPart = base.Growth * (Math.max(0, level - 1) / 39) * gMul;
-    return round(Math.max(0, basePart + growthPart), 1);
+    const growthPart = base.Growth * itemLevel * gMul;
+    return Math.max(0, basePart + growthPart);
   }
 
   return {
     baseArmor: Math.round(calcStat(0)),
-    poise: Math.round(calcStat(1)),
+    // Keep the level-independent components for previewing any upgrade level.
+    armorStart: round(calcStat(0, 0), 3),
+    armorGrowth: round(calcStat(0, 1) - calcStat(0, 0), 3),
+    poise: Math.round(calcStat(1) * 10),
     weight: round(calcStat(2), 1),
     durability: Math.max(0, Math.round(calcStat(3) || 100)),
   };
@@ -1079,6 +1131,8 @@ const gearClasses = [
 for (const [clsName, fallbackCat] of gearClasses) {
   const list = catByCls[clsName] || [];
   for (const row of list) {
+    // Match the item catalog. The unarmed combat profile is never an inventory item.
+    if (clsName === 'WeaponStaticDataAsset' && row.name === 'unarmed') continue;
     const rec = readRec(row.guid);
     if (!rec || !rec.fields) continue;
     const f = rec.fields;
@@ -1217,6 +1271,8 @@ for (const [clsName, fallbackCat] of gearClasses) {
         baseDamage: 0,
         damageTypes: [],
         baseArmor: stats.baseArmor,
+        armorStart: stats.armorStart,
+        armorGrowth: stats.armorGrowth,
         poise: stats.poise,
         durability: stats.durability,
         staminaCost: 0,
@@ -1247,7 +1303,7 @@ for (const [clsName, fallbackCat] of gearClasses) {
   }
 }
 
-// ---- 2. Build affixes (all 1,010 active EnchantmentDataAsset) ----
+// ---- 2. Build affixes (EnchantmentDataAsset) ----
 const affixes = {};
 const gemEnchGuids = new Set();
 for (const row of catByCls.EnchantGemItemDataAsset || []) {
@@ -1264,16 +1320,16 @@ for (const row of catByCls.EnchantmentDataAsset || []) {
   if (!rec || !rec.fields) continue;
   const f = rec.fields;
   const tsv = enchTsvByGuid.get(row.guid);
-  const rawPath = tsv?.['路径'] || '';
+  const rawPath = row.path || tsv?.['路径'] || '';
   const pathLow = rawPath.toLowerCase();
   const internalName = row.name || tsv?.['内部名'] || '';
   const enchType = Number(f.Type ?? 0);
   const groupType = Number(f.GroupType ?? 0);
   const loc = lookupLoc(internalName, rawPath, tsv?.['特质名'] || '', tsv?.['特质说明'] || '');
   const modGuid = String(f.ModifierDataRef?.Id?.Value || '0');
-  const valueCurve = modGuid !== '0' ? extractModifierCurve(modGuid) : null;
+  let valueCurve = modGuid !== '0' ? extractModifierCurve(modGuid) : null;
   const isGemOnly = gemEnchGuids.has(row.guid) || pathLow.includes('/gems/');
-  const isClassTrait = Boolean(tsv?.['特质名'] || tsv?.['特质说明'] || pathLow.includes('/traits/'));
+  const isClassTrait = Boolean(tsv?.['特质名'] || tsv?.['特质说明'] || pathLow.includes('/traits/') || pathLow.includes('/retiredtraits/'));
   const isFacet = enchType === 4;
 
   // Priority 0: authoritative ModifierDataAsset -> LocalizedName/DescriptionData -> nrfw_zh (v0.3.4 / BuildID 36880)
@@ -1290,7 +1346,8 @@ for (const row of catByCls.EnchantmentDataAsset || []) {
         loc.enTpl = facetLoc.enTpl;
       }
     } else if (isClassTrait || (modNameMsg && hasCjk(modNameMsg.zh))) {
-      const cls = resolveClassLabel(rawPath, zhMaps);
+      const cls = resolveClassLabel(rawPath, zhMaps) ||
+        (pathLow.includes('/retiredtraits/') && resolveClassLabel(tsv?.['路径'], zhMaps));
       const clsZh = cls?.zh || '';
       const clsEn = cls?.en || '';
       const nZh = (modNameMsg && hasCjk(modNameMsg.zh)) ? modNameMsg.zh : '';
@@ -1335,6 +1392,21 @@ for (const row of catByCls.EnchantmentDataAsset || []) {
   else if (enchType === 3 || pathLow.includes('/unique/')) uiType = 4;
   else if (isClassTrait) uiType = 6;
 
+  const proc = keywordProc(internalName, modGuid, loc);
+  if (!proc && !valueCurve && !isClassTrait && !isFacet) valueCurve = eventCurve(internalName, modGuid, loc);
+  if (!isClassTrait && loc.zhTpl.includes('每有{1}')) {
+    const threshold = readRec(modGuid)?.fields?.Modifiers?.[1]?.[1];
+    const keys = decodeExt42Curve(threshold?.ScalingData?.Scaling?.Keys);
+    if (threshold?.StatType === 13 && keys?.length && keys.every(p => p[1] === keys[0][1])) {
+      loc.zhTpl = loc.zhTpl.replaceAll('{1}', String(keys[0][1]));
+      loc.enTpl = loc.enTpl.replaceAll('{1}', String(keys[0][1]));
+    }
+  }
+  // A localized increase/reduction already expresses the direction. For
+  // resistance in particular the raw stat is damage taken, with inverse sign.
+  if (valueCurve && /增加|提高|降低|减少|缩短|延长|几率/.test(loc.zhTpl)) {
+    valueCurve.magnitude = true;
+  }
   affixes[row.guid] = {
     guid: row.guid,
     internalName,
@@ -1351,14 +1423,16 @@ for (const row of catByCls.EnchantmentDataAsset || []) {
     dropFreq: round(fpVal(f.DropFrequency, 0), 4),
     element: inferElement(internalName + ' ' + loc.en),
     valueCurve,
+    ...proc,
     isFacet,
     twoHandedDoubleScaling: Boolean(f.TwoHandedDoubleScaling),
     isGemOnly,
     isClassTrait,
+    ...(pathLow.includes('/retiredtraits/') ? { retired: true } : {}),
   };
 }
 
-// ---- 3. Build runes (all 539 active HeroRuneDataAsset) ----
+// ---- 3. Build runes (HeroRuneDataAsset) ----
 const runes = {};
 for (const row of catByCls.HeroRuneDataAsset || []) {
   const rec = readRec(row.guid);
@@ -1535,20 +1609,23 @@ for (const row of catByCls.ItemSetDataAsset || []) {
     nameEn: lbl.en,
     modifierGuid: modGuid,
     valueCurve: curve,
+    // An equipment card shows the contribution of one piece of the set.
+    piecePct: curve ? round(evalCurve(curve.k, 1) * 100, 1) : null,
     pieceCount,
     category,
   };
 }
 
-fs.closeSync(fd);
-
 // ---- 7. Assemble final JSON ----
+const requiredLevelCurve = lootCfg.LevelRequirementsScalingCurve.Keys;
 const output = {
   meta: {
     schemaVersion: 1,
-    build: '27503322',
+    build: steamBuild,
+    gameBuild,
     author: 'MoonKnight (Venompool888 / venompool)',
     exaltBonusPct: [0, 20, 50, 100],
+    requiredLevels: Array.from({ length: 40 }, (_, i) => Math.round(evalCurve(requiredLevelCurve, i + 1))),
     fusionPointCost: Number(rarityCfg.Potential?.FusionPointCost ?? 2),
     minExaltItemLevel: Number(rarityCfg.Potential?.MinimumExaltItemLevel ?? 13),
     maxExaltations: Number(rarityCfg.Potential?.MaxExaltations ?? 3),

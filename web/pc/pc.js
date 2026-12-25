@@ -14,6 +14,7 @@ import {
   TrainerApiClient,
   TRENCH_MAP_SCALE,
   canEditRealm,
+  canSetWeatherPreset,
   frameLabel,
   inBlackTrench,
   itemCapabilities,
@@ -31,6 +32,7 @@ import {
   QOL_TOGGLE_DEFS,
   TIME_PRESETS,
   WEATHER_PRESETS,
+  weatherReadout,
   affixTypeName,
   compassBearing,
   compassDirection,
@@ -255,7 +257,7 @@ const I18N_DICT = {
   unlockAllWhispers: ['解锁全部低语', 'Unlock All Whispers'],
   secTime: ['昼夜时间', 'Time of Day'],
   clockPause: ['暂停', 'Pause'],
-  secWeather: ['动态天气', 'Dynamic Weather'],
+  secWeather: ['天气', 'Weather'],
   weatherDyn: ['动态', 'Dynamic'],
   secPlague: ['瘟疫蔓延度', 'Global Plague'],
   secDanos: ['达诺斯工程 & 商人补货', 'Danos & Vendors'],
@@ -357,12 +359,12 @@ const I18N_DICT = {
   exportLog,
   pinDialogTitle: ['输入访问 PIN', 'Enter Access PIN'],
   modeReadonly: ['只读（禁止所有写入）', 'Read-Only (Block all writes)'],
-  modeRisk: ['风险（允许全部操作 · 风险自负）', 'Risk (Allow all actions · At your own risk)'],
+  modeRisk: ['风险（放宽写入限制 · 风险自负）', 'Risk (Fewer restrictions · At your own risk)'],
   modeDefault: ['恢复默认（自动检测）', 'Auto Detect (Default)'],
   riskConfirmTitle: ['启用风险模式？', 'Enable Risk Mode?'],
   riskConfirmDesc: [
-    '风险模式将解除联机/未确认会话的写入限制，允许全部修改操作（含世界时间、天气、F7 免费升级/附魔/建造、额外开关、场景机关与一键配装等）。可能导致联机不同步、回滚、掉线、崩溃或存档异常，所有风险均由玩家自行承担。重启修改器后自动恢复默认。',
-    'Risk Mode overrides co-op and unverified session write locks, unlocking all actions (including time, weather, F7 free upgrades/Danos, extra toggles, world shortcuts, and loadouts). This may cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Resets on trainer restart.',
+    '风险模式会放宽联机或未确认会话的写入限制。在 37072 和 37081 中，F7 仍限本地单人王国。启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。重启修改器后恢复默认。',
+    'Risk Mode relaxes write restrictions in co-op or unverified sessions. On builds 37072 and 37081, F7 still requires a local solo realm. Risk Mode can cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Restarting the trainer restores the default mode.',
   ],
   riskConfirmBtn: ['风险自负并启用', 'Assume Risk & Enable'],
   pinDialogDesc: [
@@ -829,7 +831,7 @@ function renderConnectionPill() {
   }
   if (s.connected && s.inWorld) {
     if (s.riskModeActive) {
-      label.textContent = s.demoMode ? t('[演示] 风险 · 允许全部', '[DEMO] Risk · All') : t('风险 · 允许全部', 'Risk · Allow All');
+      label.textContent = s.demoMode ? t('[演示] 风险模式', '[DEMO] Risk Mode') : t('风险模式', 'Risk Mode');
     } else if (s.readOnlyForced) {
       label.textContent = s.demoMode ? t('[演示] 只读模式', '[DEMO] Read-Only') : t('只读模式', 'Read-Only');
     } else {
@@ -1376,12 +1378,12 @@ function renderTimeAndWeatherChips() {
         type: 'button',
         className: 'weather-chip',
         dataset: { wpreset: String(wp.id) },
+        disabled: !canSetWeatherPreset(state.snapshot, wp.id),
         'aria-pressed': 'false',
         onclick: () => {
+          if (!canSetWeatherPreset(state.snapshot, wp.id)) return;
           playSfx('tap');
           api.setWorldWeather({ preset: wp.id }).catch(() => {});
-          const block = $('wsWeatherBlock');
-          if (block) block.style.background = `linear-gradient(135deg, ${wp.tint}, rgba(20, 18, 16, 0.85))`;
         },
       }, getLang() === 'en' ? wp.labelEn : wp.labelZh));
     }
@@ -1547,21 +1549,24 @@ function renderFinleyAndWorld() {
     ch.disabled = !realm || !rt.writable;
   }
 
-  const w = s?.weather || {};
-  $('valWeatherPreset').textContent = (getLang() === 'en' ? w.presetNameEn : w.presetNameZh) || '—';
+  const { selectedId, label } = weatherReadout(s?.weather);
+  $('valWeatherPreset').textContent = label;
+  const block = $('wsWeatherBlock');
+  if (block.dataset.selected !== String(selectedId)) {
+    block.dataset.selected = String(selectedId);
+    const preset = WEATHER_PRESETS[selectedId];
+    block.style.background = preset
+      ? `linear-gradient(135deg, ${preset.tint}, rgba(20, 18, 16, 0.85))` : '';
+  }
   const wDyn = $('btnWeatherDynamic');
   if (wDyn) {
-    wDyn.setAttribute('aria-pressed', w.dynamicEnabled ? 'true' : 'false');
-    wDyn.disabled = !realm || !w.writable;
+    wDyn.setAttribute('aria-pressed', String(selectedId === 0));
+    wDyn.disabled = !canSetWeatherPreset(s, 0);
   }
   for (const ch of document.querySelectorAll('#weatherPresetChips .weather-chip')) {
-    const wp = WEATHER_PRESETS[Number(ch.dataset.wpreset)];
-    const active = wp && (
-      (w.presetNameEn || '').toLowerCase().includes(wp.key) ||
-      (w.presetNameZh || '').includes(wp.labelZh.slice(0, 2))
-    );
-    ch.setAttribute('aria-pressed', active ? 'true' : 'false');
-    ch.disabled = !realm || !w.writable;
+    const id = Number(ch.dataset.wpreset);
+    ch.setAttribute('aria-pressed', String(id === selectedId));
+    ch.disabled = !canSetWeatherPreset(s, id);
   }
 
   const plague = s?.pestilence || {};
@@ -2368,7 +2373,7 @@ function renderCurrencyAndRecipes() {
   }
 
   const learned = s.hasRecipeProgress ? Number(s.learnedRecipeCount) : '—';
-  const total = Number(s.totalScribeRecipeCount) || 943;
+  const total = Number(s.totalScribeRecipeCount) || '—';
   $('recipeProgress').textContent = `${learned} / ${total}`;
   $('btnUnlockRecipes').disabled = !s.writeAllowed || Boolean(s.unlockRecipesInFlight);
 }
@@ -3702,8 +3707,11 @@ function buildCommandList() {
   if (realm) for (const tp of TIME_PRESETS) {
     add(gAct, `${t('时间', 'Time')} → ${getLang() === 'en' ? tp.labelEn : tp.labelZh}`, `${tp.hour}:00`, 'TIME', `time ${tp.id} ${tp.labelZh} 时间 昼夜`, () => api.setWorldTime({ preset: tp.id }).catch(() => {}));
   }
-  if (realm) for (const wp of WEATHER_PRESETS) {
-    add(gAct, `${t('天气', 'Weather')} → ${getLang() === 'en' ? wp.labelEn : wp.labelZh}`, wp.key, 'WEATHER', `weather ${wp.key} ${wp.labelZh} 天气`, () => api.setWorldWeather({ preset: wp.id }).catch(() => {}));
+  for (const wp of WEATHER_PRESETS) {
+    if (!canSetWeatherPreset(state.snapshot, wp.id)) continue;
+    add(gAct, `${t('天气', 'Weather')} → ${t(wp.labelZh, wp.labelEn)}`, wp.key, 'WEATHER', `weather ${wp.key} ${wp.labelZh} ${wp.labelEn} 天气`, () => {
+      if (canSetWeatherPreset(state.snapshot, wp.id)) api.setWorldWeather({ preset: wp.id }).catch(() => {});
+    });
   }
 
   // Toggles
@@ -3970,7 +3978,7 @@ function bindEvents() {
         const msg = mode === 'readonly'
           ? t('已切换为只读模式（已禁止所有写入）', 'Switched to Read-Only mode (all writes blocked)')
           : mode === 'risk'
-            ? t('已切换为风险模式（允许全部操作 · 风险自负）', 'Switched to Risk Mode (all actions unlocked · at your own risk)')
+            ? t('已切换为风险模式（风险自负）', 'Switched to Risk Mode (at your own risk)')
             : t('已恢复默认自动检测模式', 'Restored default auto-detect mode');
         showToast(msg, mode !== 'risk');
       } catch (err) {
@@ -4253,6 +4261,7 @@ function bindEvents() {
   $('rangeRealmHour')?.addEventListener('input', (e) => { $('valRealmTime').textContent = formatHourHHMM(e.target.value); });
   $('rangeRealmHour')?.addEventListener('change', (e) => { api.setWorldTime({ hour: Number(e.target.value) }).catch(() => {}); });
   $('btnWeatherDynamic')?.addEventListener('click', () => {
+    if (!canSetWeatherPreset(state.snapshot, 0)) return;
     const next = $('btnWeatherDynamic').getAttribute('aria-pressed') !== 'true';
     api.setWorldWeather({ enabled: next }).catch(() => {});
   });

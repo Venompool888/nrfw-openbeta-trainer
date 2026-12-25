@@ -325,7 +325,16 @@ void CoopRiskActions() {
         CHECK(e.InvokeSimBridge(req, out, 1) == SimInvokeStatus::Cancelled);
     }
     switchMode(AccessMode::RiskAll);
+    // Only the legacy 36880 profile permits this override. A shortcut
+    // fixture has no game image, so explicitly exercise each F7 policy.
+    CHECK(!e.simTargets.recovery.profile && !e.LocalUpgradeSession(f.world));
+    e.simTargets.recovery.profile = &upgrade_costs::kBuild37072;
+    CHECK(!e.LocalUpgradeSession(f.world));
+    e.simTargets.recovery.profile = &upgrade_costs::kBuild37081;
+    CHECK(!e.LocalUpgradeSession(f.world));
+    e.simTargets.recovery.profile = &upgrade_costs::kBuild36880;
     CHECK(e.LocalUpgradeSession(f.world));
+    e.simTargets.recovery.profile = nullptr;
     CHECK(e.EnsureSimBridgeInstalled());
     // Even in RiskAll, a personal grant cannot spill over into distributed loot.
     req.op = kSimOpGiveItem;

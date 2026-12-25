@@ -11,7 +11,7 @@
  * ============================================================================ */
 
 import { initSprites, setSpriteMap } from './sprites.js';
-import { t } from './i18n.js';
+import { t, WEATHER_PRESETS } from './i18n.js';
 import { ISOLA_MAP_PROJECTION, worldToMapUV, mapUVToWorld } from './isola.js';
 import { CLIENT_VERSION, evaluateVersionCompatibility, normalizeVersion } from './version.js';
 
@@ -42,6 +42,14 @@ const NON_GAME_ACTIONS = new Set([
 export function canEditRealm(snap) {
   return !!(snap?.inWorld && snap.writeAllowed && snap.realmWriteAllowed === true &&
     (!snap.coopAvailable || snap.riskModeActive));
+}
+
+export function canSetWeatherPreset(snap, preset) {
+  if (!Number.isInteger(preset) || !WEATHER_PRESETS[preset]) return false;
+  const weather = snap?.weather;
+  // Hosts predating presetId accept only IDs 0–5, even if they report heavy rain.
+  return canEditRealm(snap) && !!weather?.writable && weather.available !== false &&
+    (preset <= 5 || Number.isInteger(weather.presetId));
 }
 
 export function frameLabel(snap, fallback) {
@@ -971,9 +979,10 @@ export class TrainerApiClient {
     const starting = s?.freeUpgradesStarting === true;
     const restoring = s?.freeUpgradesRestorePending === true;
     const available = s?.realmWriteAllowed === true && s.writeAllowed && Number.isSafeInteger(s.worldRevision) && !restoring && (on || starting ||
-      (s?.connected === true && s.inWorld === true && s.freeUpgradesAvailable === true));
+      (s?.connected === true && s.inWorld === true && !s.freeUpgradesUnsupportedBuild && s.freeUpgradesAvailable === true));
     const hint = restoring ? t('正在还原费用，请暂停交易', 'Restoring costs. Pause purchases.')
       : starting ? t('正在核验，再按一次取消', 'Checking realm. Press again to cancel.')
+      : s?.freeUpgradesUnsupportedBuild ? t('当前游戏版本不支持免费升级，仍按原价结算', 'Unsupported game build. Normal costs still apply.')
       : t('免材料和金钱 · 仅限离线单人', 'No materials or coins · Offline single-player only');
     return { on, available, next: !on && !starting, hint };
   }

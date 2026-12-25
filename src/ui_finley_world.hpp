@@ -54,6 +54,10 @@ public:
         bool toastOk = true;
     };
 
+    static bool CanSetWeather(const nrfw::LiveSnapshot& snap) noexcept {
+        return snap.realmWriteAllowed && snap.weather.available && snap.weather.writable;
+    }
+
     struct HitRect {
         enum Kind : uint8_t {
             None = 0,
@@ -599,8 +603,10 @@ public:
                     }
                     return ev;
                 case HitRect::InsetChip: {
-                    // Finley inset chips encode -(spotIndex + 1) in [-9, -1]; Whisper IDs are int32 hashes.
-                    const bool isFinleyInset = (h.id < 0 && h.id >= -9);
+                    // Finley inset chips encode -(spotIndex + 1). Whisper IDs are int32 hashes.
+                    size_t spotCount = 0;
+                    nrfw::GetFinleySpots(&spotCount);
+                    const bool isFinleyInset = (h.id < 0 && h.id >= -static_cast<int>(spotCount));
                     if (isFinleyInset) {
                         inspectedSpot_ = (-h.id - 1);
                         if (const auto* spots = nrfw::GetFinleySpots(); spots && inspectedSpot_ >= 0 && inspectedSpot_ < 7) {
@@ -635,10 +641,12 @@ public:
                     ev.boolVal = !snap.realmTime.paused;
                     return ev;
                 case HitRect::WeatherAuto:
+                    if (!CanSetWeather(snap)) return ev;
                     ev.kind = ActionKind::ToggleDynamicWeather;
                     ev.boolVal = !snap.weather.dynamicEnabled;
                     return ev;
                 case HitRect::WeatherChip:
+                    if (!CanSetWeather(snap)) return ev;
                     ev.kind = ActionKind::SetWeatherPreset;
                     ev.intVal = h.id;
                     return ev;
@@ -1898,7 +1906,7 @@ private:
         danosBoxRc_ = {};
 
         const bool canSetTime = snap.realmWriteAllowed && snap.realmTime.writable;
-        const bool canSetWeather = snap.realmWriteAllowed && snap.weather.writable;
+        const bool canSetWeather = CanSetWeather(snap);
         // 1. Time-of-Day Block (Dawn/Noon/Dusk/Night + 24h slider + Pause)
         {
             const int todW = std::min(S(266), stripW * 255 / 1000);
@@ -1972,37 +1980,42 @@ private:
             FillSolidRect(hdc, { x - S(6), innerY0 + S(4), x - S(5), innerY1 - S(4) }, RGB(0x2B, 0x26, 0x20));
         }
 
-        // 2. Dynamic Weather Block (clear unabbreviated labels!)
+        // 2. Weather. Keep the wide labels in the last column of the existing two rows.
         {
             const int wW = std::min(S(292), stripW * 25 / 100);
             const int chipH = S(24);
-            RECT hdrRc = { x, innerY0, x + S(96), innerY0 + chipH };
-            DrawTextStyled(hdc, canSetWeather ? (isEn ? L"WEATHER" : L"动态天气") : (isEn ? L"View only" : L"天气 · 只读"), hdrRc, fonts.smallBold, kTextSection,
-                           DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            RECT autoRc = { x + wW - S(72), innerY0, x + wW, innerY0 + chipH };
-            DrawPillBadge(hdc, autoRc,
-                          snap.weather.dynamicEnabled ? (isEn ? L"Dyn: On" : L"动态:开") : (isEn ? L"Dyn: Off" : L"动态:关"),
-                          fonts.smallBold,
-                          snap.weather.dynamicEnabled ? RGB(0x18, 0x26, 0x1C) : kAccentGoldDim,
-                          snap.weather.dynamicEnabled ? kAccentSage : kAccentGold,
-                          CLR_INVALID, S(5));
-            if (canSetWeather) AddHit(HitRect::WeatherAuto, autoRc);
-
-            const wchar_t* wZh[5] = { L"晴朗", L"小雨", L"雷暴", L"浓雾", L"瘟疫" };
-            const wchar_t* wEn[5] = { L"Clear", L"Rain", L"Storm", L"Fog", L"Plague" };
             const int pGap = S(3);
-            const int pW = (wW - 4 * pGap) / 5;
             const int pY = innerY0 + chipH + S(6);
-            for (int i = 0; i < 5; ++i) {
-                RECT cRc = { x + i * (pW + pGap), pY, x + i * (pW + pGap) + pW, pY + S(24) };
-                const int presetId = i + 1;
-                const bool hov = IsHitHovered(HitRect::WeatherChip, presetId);
-                DrawPillBadge(hdc, cRc, isEn ? wEn[i] : wZh[i], fonts.smallBold,
-                              hov ? kBtnHover : kBgInput,
-                              !canSetWeather ? kTextMuted : (i == 4) ? kAccentPlague : kTextSecondary,
-                              hov ? kBorderHover : CLR_INVALID, S(5));
+            const int wideW = std::max((wW - 3 * pGap) / 4,
+                MeasureTextWidth(hdc, isEn ? nrfw::kWeatherPresets[7].en : L"动态天气", fonts.smallBold) + S(10));
+            const int step = (wW - wideW) / 3;
+            static constexpr int ids[] = { 1, 2, 3, 7, 4, 5, 6 };
+            for (int i = 0; i < 7; ++i) {
+                const int presetId = ids[i];
+                const int col = i % 4, y = i < 4 ? innerY0 : pY;
+                RECT cRc = { x + col * step, y, col == 3 ? x + wW : x + (col + 1) * step - pGap, y + chipH };
+                const auto& label = nrfw::kWeatherPresets[presetId];
+                const wchar_t* text = isEn ? label.en : label.zh;
+                if (isEn && presetId == 2) text = L"Rain";
+                if (isEn && presetId == 4) text = L"Fog";
+                if (presetId == 5) text = isEn ? L"Plague" : L"瘟疫";
+                const bool active = snap.weather.available && snap.weather.presetId == presetId;
+                const bool hov = canSetWeather && IsHitHovered(HitRect::WeatherChip, presetId);
+                DrawPillBadge(hdc, cRc, text, fonts.smallBold,
+                              active ? kAccentGoldDim : hov ? kBtnHover : kBgInput,
+                              active ? kAccentGold : !canSetWeather ? kTextMuted : presetId == 5 ? kAccentPlague : kTextSecondary,
+                              active ? kBorderGold : hov ? kBorderHover : CLR_INVALID, S(5));
                 if (canSetWeather) AddHit(HitRect::WeatherChip, cRc, presetId);
             }
+            const bool dynamic = snap.weather.dynamicEnabled;
+            RECT autoRc = { x + 3 * step, pY, x + wW, pY + chipH };
+            DrawPillBadge(hdc, autoRc,
+                          !canSetWeather ? (isEn ? L"View only" : L"天气只读") :
+                          dynamic ? (isEn ? L"Auto On" : L"动态天气") : (isEn ? L"Auto Off" : L"固定天气"),
+                          fonts.smallBold, dynamic && canSetWeather ? RGB(0x18, 0x26, 0x1C) : kBgInput,
+                          !canSetWeather ? kTextMuted : dynamic ? kAccentSage : kTextSecondary,
+                          canSetWeather && IsHitHovered(HitRect::WeatherAuto) ? kBorderHover : kBorderSubtle, S(5));
+            if (canSetWeather) AddHit(HitRect::WeatherAuto, autoRc);
             x += wW + S(10);
             FillSolidRect(hdc, { x - S(5), innerY0 + S(4), x - S(4), innerY1 - S(4) }, RGB(0x2B, 0x26, 0x20));
         }

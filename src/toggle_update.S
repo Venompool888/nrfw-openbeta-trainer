@@ -294,8 +294,8 @@ NrfwToggleUpdate:
     ret
 
 // F7 emergency rollback after loss of both the trainer and its helper.
-// UpgradeRecovery::Append supplies the immutable eight-site table. The only
-// writable input is the ownership byte. Restore only an exact known change,
+// UpgradeRecovery::Append supplies the immutable nine-site table. The only
+// writable input is the ownership mask. Restore only an exact known change,
 // never another editor's bytes. A failed check stays armed for the next tick.
 .LrestoreCosts:
     push rsi
