@@ -10280,8 +10280,7 @@ struct TrainerEngine::Impl {
                                                            targetInfo ? targetInfo->dropLevel : 1, 1, kMaxItemLevel)));
         uint8_t newRarity = 0;
         if (targetInfo && targetInfo->isUnique) {
-            // Unique items must always keep Rarity == 3 (Unique).
-            newRarity = 3;
+            newRarity = req.targetGuid == curGuid ? verSlot[kOffItemRarity] : targetInfo->uniqueRarity;
         } else if (req.rarity <= 3) {
             if (targetIsGear) {
                 const int32_t maxR = std::max<int32_t>(0, targetCaps.maxSafeForcedRarity);
@@ -10598,7 +10597,7 @@ struct TrainerEngine::Impl {
         const bool applyStored = req.setStoredPotential && hasEnch && caps.usesPotential;
 
         if (req.setRarity && isUnique && !applyLevel && !applyCount && !applyRepair && !applyExtraGems) {
-            PublishActionFeedback(false, Tr(L"独特装备稀有度固定为金色 (Unique)，不可更改", L"Unique item rarity is fixed at Gold"));
+            PublishActionFeedback(false, Tr(L"该装备的品质固定，不可更改", L"This item's rarity is fixed."));
             return;
         }
         if (req.setRarity && caps.isEnchantable && !isUnique && caps.maxSafeForcedRarity <= 0 &&
@@ -11122,7 +11121,8 @@ struct TrainerEngine::Impl {
         ItemMutation edit{itemLayout};
         std::vector<uint8_t> proposed = verSlot;
 
-        if (allowTransform && req.targetGuid != 0 && req.targetGuid != curGuid) {
+        const bool transforming = allowTransform && req.targetGuid != 0 && req.targetGuid != curGuid;
+        if (transforming) {
             if (req.targetGuid == kHeroGoldDataGuid) {
                 PublishActionFeedback(false, Tr(L"铜币不支持作为转换目标", L"Copper cannot be a transform target"));
                 return false;
@@ -11230,14 +11230,18 @@ struct TrainerEngine::Impl {
         if (req.setLevel && (caps.hasStatsAndDurability || hasStats || hasEnch)) {
             const uint8_t lv = static_cast<uint8_t>(std::clamp<int32_t>(req.level, kMinItemLevel, kMaxItemLevel));
             edit.Write<uint8_t>(kOffItemLevel, lv);
-            if (allowTransform && req.targetGuid != 0 && req.targetGuid != curGuid) {
+            if (transforming) {
                 edit.Write<uint8_t>(kOffItemCreationLevel, lv);
             }
         }
         uint8_t effRarity = proposed[kOffItemRarity];
         if (isUnique) {
-            effRarity = 3u;
-            if (proposed[kOffItemRarity] != 3u) edit.Write<uint8_t>(kOffItemRarity, effRarity);
+            // Fixed rolls exist at all four rarities. Keep a live copy's actual
+            // color when editing its level, durability, sockets or affixes.
+            if (finalInfo && (transforming || req.mode == "grant_and_forge") && effRarity != finalInfo->uniqueRarity) {
+                effRarity = finalInfo->uniqueRarity;
+                edit.Write<uint8_t>(kOffItemRarity, effRarity);
+            }
         } else if (req.setRarity && caps.isEnchantable && caps.maxSafeForcedRarity >= 0) {
             const int32_t maxR = std::max<int32_t>(0, caps.maxSafeForcedRarity);
             effRarity = static_cast<uint8_t>(std::clamp<int32_t>(req.rarity, 0, maxR));
@@ -11287,7 +11291,7 @@ struct TrainerEngine::Impl {
                     }
                     edit.Write<uint8_t>(itemLayout.extraGemSlots, ex);
                 }
-                if (allowTransform && req.targetGuid != 0 && req.targetGuid != curGuid) {
+                if (transforming) {
                     const int32_t zeroPts = 0;
                     const uint8_t zero = 0;
                     edit.Write<int32_t>(itemLayout.potentialStoredPoints, zeroPts);
@@ -15061,7 +15065,8 @@ struct TrainerEngine::Impl {
                     auto updatedBag = std::make_shared<std::vector<BagItemSnapshot>>(
                         demoSnap.bagItems.begin(), demoSnap.bagItems.end());
                     auto applyToDemoItem = [&](BagItemSnapshot& it, bool isNew) {
-                        if (cr.targetGuid != 0 && (isNew || cr.mode == "transform")) {
+                        const bool transforming = cr.mode == "transform" && cr.targetGuid && cr.targetGuid != it.itemGuid;
+                        if (isNew || transforming) {
                             it.itemGuid = cr.targetGuid;
                         }
                         const CatalogItem* info = FindCatalogItemByGuid(it.itemGuid);
@@ -15072,8 +15077,11 @@ struct TrainerEngine::Impl {
                         it.hasDurability = (cat != ItemCat::Ring);
                         if (it.hasDurability && it.maxDurability <= 0) it.maxDurability = 100;
                         if (cr.setLevel) it.level = static_cast<uint8_t>(std::clamp<int32_t>(cr.level, kMinItemLevel, kMaxItemLevel));
-                        if (info && info->isUnique) it.rarity = 3;
-                        else if (cr.setRarity) it.rarity = static_cast<uint8_t>(std::clamp<int32_t>(cr.rarity, 0, std::max<int32_t>(0, caps.maxSafeForcedRarity)));
+                        if (info && info->isUnique) {
+                            if (isNew || transforming) it.rarity = info->uniqueRarity;
+                        } else if (cr.setRarity) {
+                            it.rarity = static_cast<uint8_t>(std::clamp<int32_t>(cr.rarity, 0, std::max<int32_t>(0, caps.maxSafeForcedRarity)));
+                        }
                         if (cr.repairDurability && it.hasDurability) it.durability = it.maxDurability;
                         if (cr.setPotentialGemSlots) it.potentialGemSlots = static_cast<uint8_t>(std::clamp<int32_t>(cr.potentialGemSlots, 0, kMaxPotentialGemSlots));
                         if (cr.setStoredPotential) it.storedPotential = std::clamp<int32_t>(cr.storedPotential, 0, kMaxStoredPotential);

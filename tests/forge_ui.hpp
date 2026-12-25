@@ -218,14 +218,22 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     ++w.snapshot_.worldRevision;
     panel.Sync();
     CHECK(!d.Dirty());
+    int fixedColors[4]{};
     for (const auto& [id, p] : rules.items) {
         nrfw::forge::Draft fresh;
         fresh.Select(p, 1);
         auto request = fresh.Request(p);
         CHECK(request.mode == "grant_and_forge" && request.targetGuid == id);
         CHECK(!p.unique || (!request.setAffixes && !request.setRunes && !request.setGems));
+        if (p.unique) {
+            const auto* catalog = FindCatalogItemByGuid(id);
+            CHECK(catalog && catalog->isUnique && request.rarity == catalog->uniqueRarity);
+            CHECK(request.rarity < 4 && !request.setRarity);
+            ++fixedColors[request.rarity];
+        }
         CHECK(!rules.Check(p, fresh.gear, true, false));
     }
+    CHECK(fixedColors[0] == 1 && fixedColors[1] == 15 && fixedColors[2] == 7 && fixedColors[3] == 21);
     press(UI::SourceTab, UI::Catalog);
     SetWindowTextW(panel.search, L"snout cloak");
     CHECK(panel.rows.size() == 1 && panel.rows[0].id == cloak);
@@ -306,6 +314,60 @@ static void CheckForge(MoonKnightVenompoolTrainerWindow& w) {
     const auto tool = d.Request(*panel.Selected());
     CHECK(tool.setAffixes && tool.affixes.size() == 1 && tool.setRarity && tool.rarity == 1);
     CHECK(!tool.setPotentialGemSlots && !tool.setGems && !tool.setRunes && !tool.hasFacet);
+    // A golden spear and two fixed rings. Keep real rolls, rarity, sockets
+    // and fusion, even when the draft reaches the sixth affix.
+    for (auto id : {3950237475393754292LL, 1422090269706676108LL, 806096773973871765LL}) {
+        auto p = rules.Item(id);
+        CHECK(p && p->unique && p->bit && !p->innate.empty());
+        item = {};
+        item.itemGuid = id;
+        item.itemRef = {416, 1};
+        item.level = 8;
+        item.hasEnchantment = true;
+        item.rarity = FindCatalogItemByGuid(id)->uniqueRarity;
+        item.extraGemSlots = p->sockets ? 1 : 0;
+        for (auto effect : p->innate) item.affixes[item.affixCount++] = {effect, 1, 2, 8};
+        refresh();
+        panel.Open(item.itemRef);
+        CHECK(panel.strict && d.gear.rarity == item.rarity);
+        press(UI::ConfigTab, UI::Affixes);
+        CHECK(panel.options.empty());
+        press(UI::Strict, 0);
+        CHECK(!panel.options.empty());
+        render();
+        for (const auto& t : panel.targets) CHECK(t.action != UI::Remove && t.action != UI::EditEffect);
+        const auto count = d.gear.affixes.size();
+        for (size_t i = count; i < kMaxItemAffixes; ++i) {
+            press(UI::Pick, 0);
+            CHECK(d.gear.affixes.size() == i + 1 && panel.CanSubmit());
+        }
+        CHECK(panel.options.empty());
+        const auto edit = d.Request(*p);
+        CHECK(edit.setAffixes && !edit.setRarity && edit.rarity == item.rarity && edit.affixes.size() == kMaxItemAffixes);
+        CHECK(!edit.setExtraGemSlots && !edit.setGems && !edit.setFusionLinks && !edit.setPotentialGemSlots);
+        CHECK(std::equal(d.original.affixes.begin(), d.original.affixes.end(), edit.affixes.begin()));
+        auto preset = d;
+        preset.gear.affixes.erase(preset.gear.affixes.begin());
+        CHECK(preset.Validate(rules, *p, false, false));
+        press(UI::EditEffect, int(count));
+        CHECK(!panel.options.empty());
+        press(UI::Pick, 0);
+        press(UI::Remove, int(count));
+        CHECK(d.gear.affixes.size() == kMaxItemAffixes - 1);
+        press(UI::Strict, 0);
+        CHECK(!panel.CanSubmit() && panel.options.empty());
+        press(UI::Reset, 0);
+        press(UI::Roll, 0);
+        CHECK(panel.CanSubmit() && d.Request(*p).affixes[0].level == 9);
+    }
+    // A level change in Strict mode must not rewrite, or be blocked by,
+    // same-group extras previously applied in Free mode.
+    item.affixes[item.affixCount++] = {2876905323560435701LL, 3, 0, 7};
+    item.affixes[item.affixCount++] = {4125349338389302559LL, 4, 0, 9};
+    refresh();
+    panel.Open(item.itemRef);
+    press(UI::Level, 1);
+    CHECK(panel.strict && panel.CanSubmit() && !d.Request(*panel.Selected()).setAffixes);
     CHECK(!w.remoteServer_.IsRunning());
     w.SwitchTab(ActiveTab::Core);
     CHECK(!w.remoteServer_.IsRunning());

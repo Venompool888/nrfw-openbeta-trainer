@@ -73,6 +73,7 @@ struct Named {
 struct Profile : Named {
     int64_t guid = 0;
     int bit = 0, material = 0, weaponClass = 0, runeSlots = 0, durability = 0, maxRarity = 0;
+    int uniqueRarity = 3;
     bool twoHanded = false, unique = false, sockets = false, links = false, potential = false;
     std::string cat;
     std::wstring subtype;
@@ -102,6 +103,7 @@ struct Profile : Named {
         if (k == "materialType") return c.ParseBounded(material, 0, 4);
         if (k == "maxRuneSlots") return c.ParseBounded(runeSlots, 0, kMaxItemRunes);
         if (k == "isUnique") return c.ParseBool(unique);
+        if (k == "uniqueRarity") return c.ParseBounded(uniqueRarity, 0, 3);
         if (k == "itemSet") return Ids(c, sets);
         if (k == "innateAffixes") return Ids(c, innate);
         if (k == "weight") return Number(c, weight);
@@ -393,17 +395,29 @@ struct Catalog {
         return p.unique || g.rarity == 0 ? 4 : std::clamp(4 - Regular(g), 0, 3);
     }
 
-    // Additions can promote the draft and trade unused sockets for regular
-    // affixes. Never remove gems or links, or change rarity on replacement.
-    int AffixCapacity(const Profile& p, const Gear& g) const {
-        if (p.unique) return int(g.affixes.size());
+    bool Innate(const Profile& p, int64_t id) const {
+        const auto def = Lookup(affixes, id);
+        return (def && def->enchType == 3) || std::find(p.innate.begin(), p.innate.end(), id) != p.innate.end();
+    }
+    bool Editable(const Profile& p, int64_t id, bool strict) const {
+        return !p.unique || (!strict && p.bit && !Innate(p, id));
+    }
+    // Fixed templates use a separate socket count. Free mode can fill the
+    // remaining affix entries without changing the item's color or links.
+    int AffixCapacity(const Profile& p, const Gear& g, bool strict) const {
+        if (p.unique) return !strict && p.bit ? int(kMaxItemAffixes) : int(g.affixes.size());
         if (!p.bit || p.maxRarity < 1 || g.links || g.gems.size() >= kMaxItemGems) return 0;
         const int limit = p.maxRarity == 2 ? int(kMaxItemAffixes) : kMaxNonPurplePotentialAffixes;
         return std::max(0, limit - int(g.gems.size()));
     }
-    bool AppendAffix(const Profile& p, Gear& g, int64_t id) const {
+    bool AppendAffix(const Profile& p, Gear& g, int64_t id, bool strict) const {
         const auto def = Lookup(affixes, id);
-        if (!def || int(g.affixes.size()) >= AffixCapacity(p, g)) return false;
+        if (!def || !def->Selectable() || int(g.affixes.size()) >= AffixCapacity(p, g, strict)) return false;
+        if (p.unique) {
+            if (Innate(p, id)) return false;
+            g.affixes.push_back({id, 0, 10});
+            return true;
+        }
         const int required = def->Purple() ? 2 : 1;
         if (required > p.maxRarity) return false;
         g.rarity = std::max(g.rarity, required);
@@ -444,7 +458,9 @@ struct Catalog {
             if (def && def->retired) return en ? L"Retired class trait" : L"该职业词条已退役";
             if (!def || (!p.unique && (!def->Selectable() || (strict && !(def->mask & p.bit)))))
                 return en ? L"Incompatible affix" : L"词条与装备不匹配";
-            if (conflict(def->group)) return en ? L"Conflicting modifiers" : L"存在互斥词条";
+            // Fixed IDs cannot change in Strict mode (Draft::Validate).
+            // Register their groups for gems, but keep pre-existing extras.
+            if (conflict(def->group) && !p.unique) return en ? L"Conflicting modifiers" : L"存在互斥词条";
             for (size_t j = 0; j < i; ++j)
                 if (g.affixes[j].guid == a.guid) return en ? L"Duplicate affix" : L"词条重复";
         }
@@ -505,7 +521,7 @@ struct Draft {
                 gear.gems.push_back({g.gemGuid, a.guid, a.level, a.exaltStacks});
             }
         } else {
-            gear.rarity = p.unique ? 3 : std::max(0, p.maxRarity);
+            gear.rarity = p.unique ? p.uniqueRarity : std::max(0, p.maxRarity);
             gear.SetSockets(p, p.sockets ? (gear.rarity == 0 ? 4 : 1) : 0);
             gear.links = gear.MaxLinks(p);
             gear.repair = true;
@@ -542,6 +558,28 @@ struct Draft {
             expected.repair = false;
         if (!Dirty() || next.gear == expected) *this = std::move(next);
         else stale = next.gear != original || next.unresolved;
+    }
+    // Presets and mode changes can bypass the picker. Compare identities
+    // against the original so that tier and exalt edits remain possible.
+    const wchar_t* Validate(const Catalog& rules, const Profile& p, bool strict, bool en) const {
+        if (p.unique) {
+            auto sameId = [](const auto& a, const auto& b) { return a.guid == b.guid; };
+            const auto& before = original.affixes;
+            const auto& after = gear.affixes;
+            if (!std::equal(before.begin(), before.end(), after.begin(), after.end(), sameId)) {
+                if (!p.bit) return en ? L"No enchantment slots" : L"该装备不支持追加词条";
+                if (strict) return en ? L"Switch to Free mode to change affixes" : L"请切换到自由模式修改额外词条";
+                auto missing = [&](const auto& a, const auto& list) {
+                    return rules.Innate(p, a.guid) && std::none_of(list.begin(), list.end(),
+                        [&](const auto& b) { return sameId(a, b); });
+                };
+                for (const auto& a : before)
+                    if (missing(a, after)) return en ? L"Keep innate affixes" : L"请保留固有词条";
+                for (const auto& a : after)
+                    if (missing(a, before)) return en ? L"Cannot add innate affixes" : L"无法添加固有词条";
+            }
+        }
+        return rules.Check(p, gear, strict, en);
     }
     CustomizeGearRequest Request(const Profile& p) const {
         CustomizeGearRequest r{};

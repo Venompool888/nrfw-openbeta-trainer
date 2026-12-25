@@ -514,7 +514,7 @@ test('Safety caps: Pipe White-only, Ring Magic max & 0 sockets, Quiver Magic max
   assert.deepEqual(quiverR.map((r) => r.allowed), [true, true, false, false]);
   assert.equal(engine.getSlotBudget({ itemGuid: quiver.guid, rarity: 1 }).canHaveSockets, false);
 
-  const uniqBudget = engine.getSlotBudget({ itemGuid: uniqueWeapon.guid, rarity: uniqueWeapon.uniqueRarity || 3 });
+  const uniqBudget = engine.getSlotBudget({ itemGuid: uniqueWeapon.guid, rarity: uniqueWeapon.uniqueRarity ?? 3 });
   assert.equal(uniqBudget.usesPotential, false);
   assert.equal(uniqBudget.isUnique, true);
   assert.equal(uniqBudget.canAddFusionLinks, false);
@@ -524,6 +524,55 @@ test('Safety caps: Pipe White-only, Ring Magic max & 0 sockets, Quiver Magic max
     assert.equal(b.usesPotential, false);
     assert.equal(b.canAddFusionLinks, false);
   }
+});
+
+test('Fixed templates keep their configured color and innate effects, including slotless offhands', () => {
+  const templates = items.filter(i => i.isUnique);
+  assert.deepEqual([0, 1, 2, 3].map(r => templates.filter(i => i.uniqueRarity === r).length), [1, 15, 7, 21]);
+  for (const item of templates) {
+    const draft = { itemGuid: item.guid, rarity: item.uniqueRarity, affixes: item.innateAffixes.map(guid => ({ guid })) };
+    assert.deepEqual(engine.getAllowedRarities(item.guid).filter(r => r.allowed).map(r => r.rarity), [item.uniqueRarity]);
+    assert.equal(engine.autoNormalizeDraft(draft).draft.rarity, item.uniqueRarity);
+    assert.equal(engine.validateDraft(draft).valid, true, item.internalName);
+    assert.equal(engine.getSlotBudget(draft).usedBudget, draft.affixes.length);
+    assert.ok(!engine.getEligibleAffixes(item.guid, draft).some(o => o.compatible));
+    const options = { strict: false, adjustOnAdd: true };
+    const extra = engine.getEligibleAffixes(item.guid, draft, -1, options).filter(o => o.compatible);
+    assert.equal(extra.length > 0, !!item.enchantableBit, item.internalName);
+    assert.ok(extra.every(o => !o.adjustment && !o.blocked && o.affix.enchType < 3));
+    if (draft.affixes.length) assert.ok(!engine.getEligibleAffixes(item.guid, draft, 0, options).some(o => o.compatible));
+  }
+});
+
+test('Fixed gear in free mode can hold six effects separately from gems', () => {
+  const item = rulesData.items['3044636054273618990'];
+  const draft = { itemGuid: item.guid, rarity: 3, extraGemSlots: 3,
+    gems: [{ gemGuid: '2248649211323206320' }, { gemGuid: '4477757756196945340' }],
+    affixes: item.innateAffixes.map(guid => ({ guid })) };
+  const opts = { strict: false, adjustOnAdd: true };
+  const choices = engine.getEligibleAffixes(item.guid, draft, -1, opts).filter(o => o.compatible && !o.affix.groupType);
+  draft.affixes.push(...choices.slice(0, 4).map(o => ({ guid: o.affix.guid })));
+  assert.equal(engine.getSlotBudget(draft, opts).usedBudget, 6);
+  assert.equal(engine.getSlotBudget(draft, opts).remainingBudget, 0);
+  assert.ok(engine.validateDraft(draft, opts).valid);
+  assert.ok(!engine.getEligibleAffixes(item.guid, draft, -1, opts).some(o => o.compatible));
+  assert.ok(engine.getEligibleAffixes(item.guid, draft, 2, opts).some(o => o.compatible));
+  draft.affixes.push({ guid: choices[4].affix.guid });
+  assert.ok(!engine.validateDraft(draft, opts).valid);
+});
+
+test('Strict edits preserve existing fixed extras and Free mode cannot drop innate IDs', () => {
+  const item = rulesData.items['1422090269706676108'];
+  const original = { itemGuid: item.guid, mode: 'edit', rarity: 2, level: 7,
+    affixes: [...item.innateAffixes, '2754115586588700025'].map(guid => ({ guid })) };
+  assert.ok(engine.validateDraft({ ...original, level: 8 }, { original }).valid);
+  assert.equal(engine.autoNormalizeDraft(original).draft.rarity, 2);
+  assert.ok(!engine.validateDraft({ ...original, affixes: original.affixes.slice(1) }, { original, strict: false }).valid);
+  const rawGold = { ...original, affixes: [{ guid: '781525658515054458' }] };
+  assert.ok(!engine.validateDraft({ ...rawGold, affixes: [] }, { original: rawGold, strict: false }).valid);
+  assert.ok(!engine.validateDraft(rawGold, { original: { ...rawGold, affixes: [] }, strict: false }).valid);
+  assert.ok(!engine.validateDraft({ ...original, affixes: original.affixes.slice(0, 1) }, { original }).valid);
+  assert.ok(engine.validateDraft({ ...original, affixes: original.affixes.slice(0, 1) }, { original, strict: false }).valid);
 });
 
 test('Unique socket normalization keeps gems independently of the potential field', () => {

@@ -31,6 +31,14 @@ struct Block {
 constexpr EntityRef localHero{2, -2147483647};
 constexpr EntityRef peerHero{3, -2147483647};
 
+// Fixed enchantments and gold rarity are independent in the 37081 catalog.
+constexpr int64_t fixedRings[] = {
+    3169469747012599685LL, // Common Ring
+    1422090269706676108LL, // Silver Ring
+    806096773973871765LL,  // Thistle Ring
+    4058128398977305389LL, // Scarlet Ring
+};
+
 struct FrameFixture {
     Block frame, info, masks, sets, lookup, blocks, controllers, hero, health, level;
     Block inventory, wallet, equipment, shared, inventories, entries, items, stamina, focus, classes, attribute, stats;
@@ -1945,10 +1953,17 @@ struct EngineFixture {
             assert(f->items.data[kOffItemRarity] == 1 && f->items.data[itemLayout.enchantCount] == 3);
             assert(f->items.data[itemLayout.potentialGemSlots] == 1 && f->items.data[itemLayout.gemCount] == 1);
         }
-        seedItem(1, 0, {1, 2, 3, 4});
-        assert(worker.ApplyCustomizeGearToRef(w, promote.itemRef, kItemMayhem, promote, false));
-        for (auto* f : {&verified, &predicted}) {
-            assert(f->items.data[kOffItemRarity] == 2 && f->items.data[itemLayout.enchantCount] == 6);
+        for (uint8_t color : {1, 2}) {
+            seedItem(color, 0, {1, 2, 3, 4});
+            promote.setRarity = color == 1;
+            promote.setPotentialGemSlots = false;
+            assert(worker.ApplyCustomizeGearToRef(w, promote.itemRef, kItemMayhem, promote, false));
+            for (auto* f : {&verified, &predicted}) {
+                assert(f->items.data[kOffItemRarity] == 2 && f->items.data[itemLayout.enchantCount] == 6);
+            }
+            const auto updated = tick();
+            assert(updated.bagItems.size() == 1 && updated.bagItems[0].affixCount == 6);
+            assert(updated.bagItems[0].affixes[4].guid == kClassTrait && updated.bagItems[0].affixes[5].guid == kCurse);
         }
 
         // A plain gathering tool starts without an enchantment component.
@@ -1982,6 +1997,54 @@ struct EngineFixture {
             std::memcpy(&first, f->items.data + itemLayout.enchantments, sizeof(first));
             assert(first.smallRefId == 10 && first.level == 10);
         }
+
+        // Preserve the actual roll on edits, including copies from older
+        // builds whose rarity differs from today's template.
+        for (uint8_t rarity = 0; rarity < std::size(fixedRings); ++rarity) {
+            const auto id = fixedRings[rarity];
+            const auto other = uint8_t((rarity + 1) % std::size(fixedRings));
+            const auto source = fixedRings[other];
+            auto seedRing = [&](int64_t guid, uint8_t color) {
+                seedItem(color, 0, {1});
+                for (auto* f : {&verified, &predicted}) f->items.put(kOffItemDataGuid, guid);
+            };
+            auto checkRing = [&](uint8_t color) {
+                for (auto* f : {&verified, &predicted}) {
+                    assert(ReadSlot<int64_t>(f->items.data, kOffItemDataGuid) == id);
+                    assert(f->items.data[kOffItemRarity] == color);
+                    assert(f->items.data[itemLayout.enchantCount] == 1);
+                    assert(ReadSlot<RawEnchantment>(f->items.data, itemLayout.enchantments).smallRefId == 1);
+                }
+            };
+            CustomizeGearRequest fixed{};
+            fixed.itemRef = {1, 1};
+            fixed.targetGuid = id;
+            fixed.setRarity = false;
+            fixed.level = 38;
+            fixed.mode = "edit";
+            for (const auto color : {rarity, other}) {
+                seedRing(id, color);
+                assert(worker.ApplyCustomizeGearToRef(w, fixed.itemRef, id, fixed, false));
+                checkRing(color);
+                assert(verified.items.data[kOffItemLevel] == fixed.level);
+            }
+            fixed.mode = "grant_and_forge";
+            seedRing(id, other);
+            assert(worker.ApplyCustomizeGearToRef(w, fixed.itemRef, id, fixed, false));
+            checkRing(rarity);
+            fixed.mode = "transform";
+            seedRing(source, other);
+            assert(worker.ApplyCustomizeGearToRef(w, fixed.itemRef, source, fixed, true));
+            checkRing(rarity);
+            seedRing(source, other);
+            TransformItemRequest swap{};
+            swap.itemRef = fixed.itemRef;
+            swap.expectedGuid = source;
+            swap.targetGuid = id;
+            worker.ExecuteTransformBagItem(w, swap);
+            checkRing(rarity);
+        }
+        std::puts("PASS Fixed Common/Magic/Plagued/Unique rolls on edit, grant and transform");
 
         // Falling Sky uses one base socket plus extras, even when the nullable
         // enchantment component needs to be initialized by this same edit.
@@ -2029,7 +2092,9 @@ struct EngineFixture {
         worker.itemTables.gemGuidToId[ruby] = 4;
         worker.itemTables.gemIdToGuid[3] = amethyst;
         worker.itemTables.gemIdToGuid[4] = ruby;
-        seedItem(3, 0, {1});
+        constexpr int64_t innate[] = {1758728209324592189LL, 678290240872653236LL, 691658876148210236LL};
+        for (uint16_t i = 0; i < 3; ++i) addEnch(11 + i, innate[i], 3, true);
+        seedItem(3, 0, {11, 12, 13});
         for (auto* f : {&verified, &predicted}) f->items.put(kOffItemDataGuid, midnightBlade);
         forge.expectedGuid = midnightBlade;
         forge.setAffixes = false;
@@ -2048,7 +2113,7 @@ struct EngineFixture {
                 assert(f->items.data[itemLayout.extraGemSlots] == extras);
                 assert(f->items.data[itemLayout.potentialFusionLinks] == 0);
                 assert(f->items.data[itemLayout.potentialGemSlots] == 0);
-                assert(f->items.data[itemLayout.gemCount] == 2 && f->items.data[itemLayout.enchantCount] == 1);
+                assert(f->items.data[itemLayout.gemCount] == 2 && f->items.data[itemLayout.enchantCount] == 3);
             }
             const auto updated = tick();
             assert(updated.bagItems.size() == 1);
@@ -2057,6 +2122,25 @@ struct EngineFixture {
             assert(item.gems[0].gemGuid == amethyst && item.gems[1].gemGuid == ruby);
             assert(item.gems[0].enchantment.guid == amethystEnch && item.gems[1].enchantment.guid == rubyEnch);
         }
+        // Add three regular effects to a linked pair with three innate effects.
+        // No quality, socket or gem fields are sent by the native Forge.
+        auto extend = forge;
+        extend.setRarity = extend.setExtraGemSlots = extend.setGems = false;
+        extend.setAffixes = true;
+        extend.affixes = {{innate[0], 1, 10}, {innate[1], 1, 10}, {innate[2], 1, 10},
+                          {kReg1, 0, 8}, {kReg2, 0, 7}, {kReg3, 0, 6}};
+        assert(worker.ApplyCustomizeGearToRef(w, extend.itemRef, midnightBlade, extend, false));
+        const auto six = tick();
+        assert(six.bagItems.size() == 1);
+        const auto& blade = six.bagItems[0];
+        assert(blade.rarity == 3 && blade.affixCount == 6 && blade.extraGemSlots == 3);
+        assert(blade.fusionLinks == 1 && blade.gemCount == 2);
+        assert(blade.gems[0].gemGuid == amethyst && blade.gems[1].gemGuid == ruby);
+        for (size_t i = 0; i < extend.affixes.size(); ++i) {
+            assert(blade.affixes[i].guid == extend.affixes[i].guid && blade.affixes[i].level == extend.affixes[i].level);
+            assert(blade.affixes[i].exaltStacks == extend.affixes[i].exaltStacks);
+        }
+        std::puts("PASS Forge six-affix readback for Magic, Plagued and linked Unique equipment");
         forge.extraGemSlots = 0;
         forge.setGems = false;
         assert(!worker.ApplyCustomizeGearToRef(w, forge.itemRef, midnightBlade, forge, false));
@@ -2534,6 +2618,18 @@ void checkDemo() {
     assert(updated.level == 23 && updated.lockHp && updated.freeUpgrades);
     assert(!updated.pendingToggleMask && !updated.unlockRecipesInFlight);
     assert(!worker.proc.IsAttached());
+    for (uint8_t rarity = 0; rarity < std::size(nrfw::fixedRings); ++rarity) {
+        nrfw::CustomizeGearRequest req{};
+        req.mode = "grant_and_forge";
+        req.targetGuid = nrfw::fixedRings[rarity];
+        req.setRarity = false;
+        assert(engine.RequestCustomizeGear(demo.worldRevision, req));
+        worker.TickDemoOnce();
+        const auto bag = engine.GetSnapshot().bagItems;
+        assert(bag.size() == demo.bagItems.size() + rarity + 1);
+        const auto& ring = bag[bag.size() - 1];
+        assert(ring.itemGuid == req.targetGuid && ring.rarity == rarity);
+    }
     engine.Stop();
     std::puts("PASS demo controls and snapshot revisions work without a game session");
 }

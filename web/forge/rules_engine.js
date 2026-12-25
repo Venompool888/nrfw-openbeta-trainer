@@ -176,7 +176,13 @@ export function createRulesEngine(rulesData) {
     return lang === 'en' ? info.en : info.zh;
   }
 
-  function getAllowedRarities(itemGuid) {
+  // A fixed template can be Common, Magic or Plagued as well as gold. Its
+  // innate effects can also be ordinary modifiers rather than type 3.
+  function isInnateAffix(itemGuid, guid) {
+    return affixesMap[guid]?.enchType === 3 || !!getItemProfile(itemGuid)?.innateAffixes?.includes(String(guid));
+  }
+
+  function getAllowedRarities(itemGuid, liveRarity = null) {
     const item = getItemProfile(itemGuid);
     const cap = item?.capabilities || defaultCapabilities();
     const out = [];
@@ -190,7 +196,7 @@ export function createRulesEngine(rulesData) {
         reasonsZh.push('未知装备');
         reasonsEn.push('Unknown item');
       } else if (cap.isUnique) {
-        const uRar = item.uniqueRarity || 3;
+        const uRar = liveRarity ?? item.uniqueRarity ?? 3;
         if (r === uRar) {
           allowed = true;
         } else {
@@ -263,7 +269,7 @@ export function createRulesEngine(rulesData) {
       : [];
   }
 
-  function getSlotBudget(draft) {
+  function getSlotBudget(draft, { strict = true } = {}) {
     const item = getItemProfile(draft?.itemGuid);
     const cap = item?.capabilities || defaultCapabilities();
     const rarity = clamp(draft?.rarity ?? 0, 0, 3);
@@ -288,16 +294,13 @@ export function createRulesEngine(rulesData) {
     let maxGemSlots = 0;
     let maxFusionLinks = 0;
 
-    if (!item || !cap.isEnchantable) {
-      maxAffixes = 0;
-      maxNonPurple = 0;
-      maxGemSlots = 0;
-      maxFusionLinks = 0;
-    } else if (isUnique) {
-      maxAffixes = (item.innateAffixes || []).length;
+    if (isUnique) {
+      maxAffixes = !strict && item.enchantableBit ? 6 : Math.max(activeAffixes.length, item.innateAffixes?.length ?? 0);
       maxNonPurple = maxAffixes;
       maxGemSlots = canHaveSockets ? 4 : 0;
       maxFusionLinks = canHaveSockets ? 1 : 0;
+    } else if (!item || !cap.isEnchantable) {
+      // No available slots.
     } else if (rarity === 0) {
       maxAffixes = 0;
       maxNonPurple = 0;
@@ -331,17 +334,8 @@ export function createRulesEngine(rulesData) {
       ? Number(gemSlots >= 2)
       : Math.floor(clamp(draft?.fusionLinks ?? 0, 0, Math.min(maxFusionLinks, Math.floor(gemSlots / 2))));
 
-    const usedBudget =
-      rarity === 0
-        ? gemSlots
-        : isUnique
-        ? usedNonPurple
-        : usedNonPurple + gemSlots;
-
-    const remainingBudget =
-      rarity === 0
-        ? Math.max(0, maxGemSlots - gemSlots)
-        : Math.max(0, maxNonPurple - usedBudget);
+    const usedBudget = isUnique ? activeAffixes.length : rarity === 0 ? gemSlots : usedNonPurple + gemSlots;
+    const remainingBudget = Math.max(0, (rarity === 0 && !isUnique ? maxGemSlots : maxNonPurple) - usedBudget);
 
     return {
       maxAffixes,
@@ -523,12 +517,12 @@ export function createRulesEngine(rulesData) {
     });
   }
 
-  function getEligibleAffixes(itemGuid, draft = null, slotIndex = -1, { adjustOnAdd = false } = {}) {
+  function getEligibleAffixes(itemGuid, draft = null, slotIndex = -1, { adjustOnAdd = false, strict = true } = {}) {
     const item = getItemProfile(itemGuid);
     const cap = item?.capabilities || defaultCapabilities();
     const d = draft || { itemGuid, rarity: 1, level: 10, affixes: [], gems: [] };
     const rarity = clamp(d.rarity ?? 1, 0, 3);
-    const budget = getSlotBudget(d);
+    const budget = getSlotBudget(d, { strict });
     const groupOwners = collectGroupOwners(d, item, { skipAffixIdx: slotIndex });
 
     const existingGuidSet = new Set();
@@ -567,17 +561,24 @@ export function createRulesEngine(rulesData) {
       const nextSlots = adjust ? Math.min(budget.gemSlots, socketLimit) : budget.gemSlots;
       const overBudget = nextRegular + nextSlots > regularLimit;
       const overPurple = plagued + Number(purple) > 2;
-      const blocked = !cap.isEnchantable || cap.isUnique || nextRarity < required ||
-        nextRarity > cap.maxSafeForcedRarity || overBudget || overPurple || nextSlots < occupied ||
-        (adding && d.affixes?.length >= 6) || existingGuidSet.has(affix.guid) ||
-        affix.retired || affix.isFacet || affix.isGemOnly || affix.enchType === 3;
+      const unavailable = !cap.isEnchantable || (adding && d.affixes?.length >= 6) ||
+        existingGuidSet.has(affix.guid) || affix.retired || affix.isFacet || affix.isGemOnly ||
+        isInnateAffix(itemGuid, affix.guid);
+      const blocked = unavailable || (cap.isUnique
+        ? strict || !itemBit || isInnateAffix(itemGuid, replacingDef?.guid)
+        : nextRarity < required || nextRarity > cap.maxSafeForcedRarity || overBudget || overPurple || nextSlots < occupied);
 
       if (!item || !cap.isEnchantable) {
         reasonsZh.push('该装备不可附魔');
         reasonsEn.push('Item cannot be enchanted');
       } else if (cap.isUnique) {
-        reasonsZh.push('独特装备词条为固有锁定');
-        reasonsEn.push('Unique item affixes are innate/locked');
+        if (strict) {
+          reasonsZh.push('固有词条已锁定，切换到自由模式可添加额外词条');
+          reasonsEn.push('Innate affixes are locked. Switch to Free mode to add extra affixes.');
+        } else if (blocked) {
+          reasonsZh.push('仅能编辑额外词条，含固有词条最多 6 条');
+          reasonsEn.push('Only extra affixes are editable. Limit of 6 including innate affixes.');
+        }
       } else {
         if (affix.retired) {
           reasonsZh.push('该职业词条已退役');
@@ -834,12 +835,12 @@ export function createRulesEngine(rulesData) {
     return results;
   }
 
-  function validateDraft(draft, { strict = true } = {}) {
+  function validateDraft(draft, { strict = true, original = null } = {}) {
     const rawGemSlotsInput = draft?.potentialGemSlots != null ? Math.floor(Number(draft.potentialGemSlots)) : null;
     const rawFusionInput = draft?.fusionLinks != null ? Math.floor(Number(draft.fusionLinks)) : null;
     const d = cloneDraft(draft);
     const item = getItemProfile(d.itemGuid);
-    const budget = getSlotBudget(d);
+    const budget = getSlotBudget(d, { strict });
     const hardErrors = [];
     const ruleWarnings = [];
 
@@ -855,7 +856,7 @@ export function createRulesEngine(rulesData) {
     }
 
     const cap = item.capabilities || defaultCapabilities();
-    const allowedRars = getAllowedRarities(d.itemGuid);
+    const allowedRars = getAllowedRarities(d.itemGuid, d.mode === 'edit' ? original?.rarity ?? d.rarity : null);
     const rEntry = allowedRars[d.rarity];
     if (!rEntry || !rEntry.allowed) {
       addIssue(true, rEntry?.reasonsZh[0] || '非法稀有度', rEntry?.reasonsEn[0] || 'Invalid rarity', 'rarity_cap');
@@ -894,6 +895,23 @@ export function createRulesEngine(rulesData) {
       );
     }
 
+    if (d.affixes.length > 6) addIssue(true, '词条总数不能超过 6 条', 'Maximum of 6 affixes', 'affix_limit');
+    const expected = original?.affixes || [];
+    const sameFixedIds = cap.isUnique && expected.length === d.affixes.length &&
+      expected.every((a, i) => a.guid === d.affixes[i]?.guid);
+    if (cap.isUnique && !sameFixedIds) {
+      const missingInnate = (from, to) => from.some(a => a && isInnateAffix(d.itemGuid, a.guid) && !to.some(b => b?.guid === a.guid));
+      if (missingInnate(expected, d.affixes)) {
+        addIssue(true, '不可删除或替换固有词条', 'Cannot remove or replace innate affixes', 'innate_missing');
+      } else if (original && missingInnate(d.affixes, expected)) {
+        addIssue(true, '不可添加固有词条', 'Cannot add innate affixes', 'innate_added');
+      }
+      if ((original || d.affixes.some(a => a && !isInnateAffix(d.itemGuid, a.guid))) && (strict || !item.enchantableBit)) {
+        addIssue(true, strict ? '请切到自由模式编辑额外词条' : '该装备没有附魔位',
+          strict ? 'Switch to Free mode to edit extra affixes' : 'No enchantment slots', 'fixed_affix');
+      }
+    }
+
     // Blue/Purple budget invariants
     if (!cap.isUnique && (d.rarity === 1 || d.rarity === 2)) {
       if (budget.gemSlots > 3 || (rawGemSlotsInput != null && rawGemSlotsInput > 3)) {
@@ -901,17 +919,17 @@ export function createRulesEngine(rulesData) {
       }
       if (budget.usedNonPurple + budget.gemSlots > 4) {
         addIssue(
-          strict,
+          true,
           `常规词条(${budget.usedNonPurple}) + 宝石槽(${budget.gemSlots}) 超出上限 4`,
           `Regular affixes (${budget.usedNonPurple}) + gem slots (${budget.gemSlots}) exceed max 4`,
           'budget_over_4'
         );
       }
       if (d.rarity === 1 && budget.usedPurple > 0) {
-        addIssue(strict, '魔法(蓝装)不可包含瘟疫增益/诅咒词条', 'Magic items cannot have Plagued buff/curse affixes', 'blue_purple_affix');
+        addIssue(true, '魔法(蓝装)不可包含瘟疫增益/诅咒词条', 'Magic items cannot have Plagued buff/curse affixes', 'blue_purple_affix');
       }
       if (d.rarity === 2 && budget.usedPurple > 2) {
-        addIssue(strict, `瘟疫增益/诅咒词条超出上限 2（当前 ${budget.usedPurple}）`, `Plagued affixes exceed max 2 (${budget.usedPurple})`, 'purple_over_2');
+        addIssue(true, `瘟疫增益/诅咒词条超出上限 2（当前 ${budget.usedPurple}）`, `Plagued affixes exceed max 2 (${budget.usedPurple})`, 'purple_over_2');
       }
     }
     if (!cap.isUnique && d.rarity === 0) {
@@ -919,7 +937,7 @@ export function createRulesEngine(rulesData) {
         addIssue(true, '白装宝石槽上限为 4', 'Common items allow at most 4 gem sockets', 'gem_max_white');
       }
       if (d.affixes.some(Boolean)) {
-        addIssue(strict, '普通(白装)不可附加常规词条', 'Common items cannot hold regular affixes', 'white_affixes');
+        addIssue(true, '普通(白装)不可附加常规词条', 'Common items cannot hold regular affixes', 'white_affixes');
       }
     }
 
@@ -953,11 +971,11 @@ export function createRulesEngine(rulesData) {
         addIssue(true, `词条重复：「${def.nameZh}」`, `Duplicate affix: "${def.nameEn}"`, 'affix_dup');
       }
       seenAffixGuids.add(def.guid);
-      if ((def.allowedItemMask & item.enchantableBit) === 0) {
+      if (!sameFixedIds && !(cap.isUnique && isInnateAffix(item.guid, def.guid)) && (def.allowedItemMask & item.enchantableBit) === 0) {
         addIssue(strict, `词条「${def.nameZh}」不适用于该部位`, `Affix "${def.nameEn}" is not allowed on this slot`, 'affix_mask');
       }
       if (def.groupType > 0) {
-        if (seenGroups.has(def.groupType)) {
+        if (!sameFixedIds && seenGroups.has(def.groupType)) {
           const prev = seenGroups.get(def.groupType);
           addIssue(
             strict,
@@ -1049,7 +1067,7 @@ export function createRulesEngine(rulesData) {
 
     // 1. Rarity normalization
     if (cap.isUnique) {
-      const target = item.uniqueRarity || 3;
+      const target = d.mode === 'edit' ? d.rarity : item.uniqueRarity ?? 3;
       if (d.rarity !== target) {
         changesZh.push(`独特装备稀有度已锁定为 ${rarityLabels[String(target)]?.zh || target}`);
         changesEn.push(`Unique rarity locked to ${rarityLabels[String(target)]?.en || target}`);
@@ -1094,16 +1112,11 @@ export function createRulesEngine(rulesData) {
     let purpleCount = 0;
 
     if (cap.isUnique) {
-      const innate = new Set(item.innateAffixes || []);
       for (const a of d.affixes) {
-        if (!a || !innate.delete(a.guid)) continue;
+        if (!a) continue;
         keptAffixes.push(a);
         const def = affixesMap[a.guid];
         if (def?.groupType > 0) seenGroups.set(def.groupType, def.nameZh);
-      }
-      if (keptAffixes.length < d.affixes.filter(Boolean).length) {
-        changesZh.push('独特装备已移除自定义词条（保留固有词条）');
-        changesEn.push('Cleared custom affixes on Unique item');
       }
     } else if (d.rarity === 0) {
       const removedCnt = d.affixes.filter(Boolean).length;
@@ -1274,6 +1287,7 @@ export function createRulesEngine(rulesData) {
 
   return {
     getItemProfile,
+    isInnateAffix,
     getAllowedRarities,
     getSlotBudget,
     getEligibleRunes,

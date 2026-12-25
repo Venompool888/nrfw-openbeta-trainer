@@ -1010,7 +1010,7 @@ function applyTranslations() {
   $('btn-preset-save-current').textContent = t('存当前装备', 'Save Item');
   $('sheet-finley-spots-title').textContent = t('芬利全部出没点位', 'All Finley Spots');
 
-  populateRaritySelect($('select-spawn-rar'), true, -1);
+  syncSpawnRarity(api.itemsByGuid.get(state.spawnerSelectedGuid));
 
   renderBagCatChips();
   renderSpawnerCatChips();
@@ -1051,6 +1051,18 @@ function populateRaritySelect(selectEl, includeAuto, maxRarity) {
     selectEl.appendChild(opt);
   }
   if ([...selectEl.options].some((o) => o.value === prev)) selectEl.value = prev;
+}
+
+function syncSpawnRarity(item) {
+  const select = $('select-spawn-rar');
+  select.disabled = !!item?.isUnique;
+  if (item?.isUnique) {
+    // Keep the automatic grant/transform value even when showing a fixed color.
+    const label = item.uniqueRarity == null ? t('自动/默认', 'Auto') : rarityName(item.uniqueRarity);
+    select.replaceChildren(new Option(label, '-1'));
+  } else {
+    populateRaritySelect(select, true, item ? itemCapabilities(item).maxRarity : -1);
+  }
 }
 
 // ==================== STATUS PILL & CONNECTION ====================
@@ -3549,6 +3561,7 @@ function openSpawner(mode = 'give', opts = {}) {
   state.spawnerMode = mode;
   state.spawnerPage = 1;
   state.spawnerSelectedGuid = '';
+  syncSpawnRarity();
 
   const isTx = mode === 'transform' && state.inspItem;
   const canEdit = !!api.lastSnapshot?.writeAllowed;
@@ -3625,8 +3638,12 @@ function renderSpawnerResults() {
     img.loading = 'lazy';
     if (it.icon >= 0) setImgSrc(img, itemIconUrl(it.icon));
     const meta = el('div', 'picker-meta');
-    meta.appendChild(el('span', 'picker-title', getItemLabel(it, guid)));
-    meta.appendChild(el('span', 'picker-sub', `${itemCatName(it.cat)} · ${guid.slice(-8)}`));
+    const fixed = it.isUnique ? it.uniqueRarity : null;
+    const title = el('span', 'picker-title', getItemLabel(it, guid));
+    if (fixed != null) title.style.color = RARITY_COLORS[fixed];
+    meta.appendChild(title);
+    const label = fixed != null ? ` · ${rarityName(fixed)}` : '';
+    meta.appendChild(el('span', 'picker-sub', `${itemCatName(it.cat)}${label} · ${guid.slice(-8)}`));
     btn.appendChild(img);
     btn.appendChild(meta);
     btn.addEventListener('click', () => {
@@ -3636,8 +3653,7 @@ function renderSpawnerResults() {
       btn.classList.add('is-selected');
       $('btn-spawn-give').disabled = !api.lastSnapshot?.writeAllowed;
       $('btn-spawn-transform').disabled = !api.lastSnapshot?.writeAllowed;
-      const cap = itemCapabilities(it);
-      populateRaritySelect($('select-spawn-rar'), true, cap.maxRarity);
+      syncSpawnRarity(it);
     });
     frag.appendChild(btn);
   }

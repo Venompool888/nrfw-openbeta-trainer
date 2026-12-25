@@ -2530,6 +2530,17 @@ function syncDraftFromSelectedBagItem(force = false) {
   $('selectFusionLinks').value = String(clamp(bi.fusionLinks || 0, 0, 2));
 }
 
+// A fixed template must not leave its color selected for the next editable item.
+function syncFixedRarity(select, fixed, value) {
+  if (fixed) {
+    if (!select.disabled) select.dataset.previousRarity = select.value;
+    select.value = String(value ?? '');
+  } else if (select.disabled) {
+    select.value = select.dataset.previousRarity ?? '0';
+  }
+  select.disabled = !!fixed;
+}
+
 function renderInspector() {
   const bi = getSelectedBagItem();
   const slotBox = $('inspectorSlot'), iconEl = $('inspectorIcon'), nameEl = $('inspectorName'), rarBadge = $('inspectorRarityBadge');
@@ -2544,8 +2555,9 @@ function renderInspector() {
   $('btnAffixApply').disabled = $('btnForgeGodRoll').disabled = !bi || !state.snapshot?.writeAllowed || unsupportedTool;
   $('btnAffixAdd').disabled = $('btnAffixReplace').disabled = unsupportedTool;
   $('btnAffixSetFacet').disabled = $('btnFacetClear').disabled = cap.tool;
-  $('selectForgeSlots').disabled = $('selectForgeLinks').disabled = cap.tool;
+  $('selectForgeSlots').disabled = $('selectForgeLinks').disabled = cap.tool || !!meta?.isUnique;
   const forgeRarity = $('selectForgeRar');
+  syncFixedRarity(forgeRarity, meta?.isUnique, bi?.rarity);
   for (const option of forgeRarity.options) option.disabled = cap.tool && Number(option.value) > cap.maxRarity;
   if (cap.tool && cap.canSetRarity && Number(forgeRarity.value) > cap.maxRarity) forgeRarity.value = String(cap.maxRarity);
 
@@ -2624,6 +2636,10 @@ function renderInspector() {
 
 function renderSpawnCatalog() {
   const listEl = $('spawnList');
+  const selected = api.itemsByGuid.get(state.selectedCatalogGuid);
+  syncFixedRarity($('selectSpawnRarity'), selected?.isUnique, selected?.uniqueRarity);
+  $('chkSpawnRarity').disabled = !!selected?.isUnique;
+  if (selected?.isUnique) $('chkSpawnRarity').checked = false;
   const q = state.spawnSearch.trim().toLowerCase();
   const filtered = api.items.filter((it) => {
     if (state.spawnCat >= 0 && Number(it.cat) !== state.spawnCat) return false;
@@ -2636,6 +2652,7 @@ function renderSpawnCatalog() {
   const frag = document.createDocumentFragment();
   for (const it of shown) {
     const iconUrl = itemIconUrl(it.icon);
+    const fixed = it.isUnique ? it.uniqueRarity : null;
     frag.appendChild(el('button', {
       type: 'button', className: 'catalog-row', role: 'option',
       'aria-selected': state.selectedCatalogGuid === String(it.guid) ? 'true' : 'false',
@@ -2643,9 +2660,10 @@ function renderSpawnCatalog() {
     }, [
       iconUrl ? el('img', { className: 'catalog-row-icon', src: iconUrl, alt: '', loading: 'lazy' }) : el('span', { className: 'catalog-row-icon' }),
       el('div', { className: 'catalog-row-main' }, [
-        el('span', { className: 'catalog-row-name' }, [it.isUnique ? el('img', { className: 'inline-badge-icon', src: spriteUrl('SlotExaltedIndicator'), alt: '' }) : null, itemDisplayName(it)]),
+        el('span', { className: 'catalog-row-name', textContent: itemDisplayName(it) }),
         el('span', { className: 'catalog-row-meta', textContent: `${itemCatName(it.cat)} · Lv.${it.dropLevel || 1}${it.subTag ? ` · ${it.subTag}` : ''}` }),
       ]),
+      fixed != null ? el('span', { className: `badge rarity-${fixed}`, textContent: rarityName(fixed) }) : null,
       el('span', { className: 'hint mono', textContent: String(it.guid).slice(-6) }),
     ]));
   }
@@ -4572,15 +4590,16 @@ function bindEvents() {
   $('btnForgeGodRoll').addEventListener('click', async () => {
     const bi = getSelectedBagItem();
     if (!bi) return showToast(t('请先从左侧选择一件装备', 'Select a bag item first'), false);
-    const cap = itemCapabilities(api.itemsByGuid.get(String(bi.itemGuid)), bi);
+    const meta = api.itemsByGuid.get(String(bi.itemGuid));
+    const cap = itemCapabilities(meta, bi);
     if (cap.tool && !cap.enchantable) return;
     try {
       await api.forgeItem({
         ...itemTarget(bi),
         level: clamp($('inputForgeLvl').value, 1, 40),
-        rarity: clamp($('selectForgeRar').value, 0, cap.tool ? cap.maxRarity : 3),
-        potentialGemSlots: cap.tool ? 0 : clamp($('selectForgeSlots').value, 0, 4),
-        fusionLinks: cap.tool ? 0 : clamp($('selectForgeLinks').value, 0, 2),
+        rarity: meta?.isUnique ? bi.rarity : clamp($('selectForgeRar').value, 0, cap.tool ? cap.maxRarity : 3),
+        potentialGemSlots: cap.tool || meta?.isUnique ? 0 : clamp($('selectForgeSlots').value, 0, 4),
+        fusionLinks: cap.tool || meta?.isUnique ? 0 : clamp($('selectForgeLinks').value, 0, 2),
         affixes: state.draftAffixes.map((af) => ({ guid: af.guid, level: 10, exaltStacks: 3 })),
       });
       $('inspectorCard')?.classList.remove('shimmer');

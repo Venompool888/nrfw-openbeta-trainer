@@ -12,6 +12,7 @@ const { JSDOM } = createRequire(new URL('../obj/dom/package.json', import.meta.u
 const read = file => readFileSync(new URL('../web/forge/' + file, import.meta.url), 'utf8');
 const rules = JSON.parse(read('forge_rules.json'));
 const fallingSky = rules.items['3044636054273618990'];
+const fixedRings = ['3169469747012599685', '1422090269706676108', '806096773973871765'].map(g => rules.items[g]);
 const pickaxeGuid = '4493727730268945488';
 const rodGuid = '3281884552852974859';
 const hoeGuid = '749825899546659772';
@@ -37,11 +38,15 @@ localStorage.setItem('nrfw_forge_presets_v1', JSON.stringify([{
     potentialGemSlots: 3, extraGemSlots: 1, fusionLinks: 2, storedPotential: 999,
     gems: [], affixes: [], runes: [],
   },
+}, {
+  name: 'Missing innate', draft: { mode: 'edit', itemGuid: fallingSky.guid,
+    itemRef: { refIndex: 21, refVersion: 1 }, rarity: 1, level: 8, affixes: [{ guid: fallingSky.innateAffixes[1] }] },
 }]));
 const sent = [];
 TrainerApiClient.prototype.getInfo = async () => ({});
 TrainerApiClient.prototype.loadCatalogs = async function () {
   this.items = [{ ...fallingSky, cat: 0 }, { guid: hoeGuid, cat: 12 },
+    ...fixedRings.map(item => ({ ...item, cat: 6 })),
     ...Object.values(rules.items).filter(i => i.cat === 'tool').map(i => ({ ...i, cat: 12 }))];
 };
 const ready = new Promise(resolve => {
@@ -167,6 +172,8 @@ for (const strict of [true, false]) {
 
   $('btnModeNew').click();
   $('catalogGearGrid').querySelector('button').click();
+  assert.equal($('ttAffixList').children.length, fallingSky.innateAffixes.length);
+  assert.ok(!$('ttAffixList').querySelector('.tt-affix-rm'));
   preview(1);
   button(4).click();
   preview(4);
@@ -235,12 +242,87 @@ const affixRow = guid => {
   assert.ok(row, name);
   return row;
 };
+// Fixed templates have different colors. Extra effects in Free mode use the
+// remaining space after innate effects, independently of occupied sockets.
+for (const item of fixedRings) {
+  $('btnModeNew').click();
+  $('catalogRarityPills').children[1 + item.uniqueRarity].click();
+  [...$('catalogGearGrid').children].find(b => b.title === item.nameZh || b.title === item.nameEn).click();
+  assert.equal($('ttAffixList').children.length, item.innateAffixes.length);
+  assert.equal($('rarityCards').querySelector('.r-' + item.uniqueRarity).getAttribute('aria-pressed'), 'true');
+  const created = await apply();
+  assert.equal(created.targetGuid, item.guid);
+  assert.equal(created.rarity, item.uniqueRarity);
+  assert.equal(created.affixes, undefined);
+  if (item.uniqueRarity === 1) {
+    $('chkStrictMode').click();
+    $('btnQuickAddAffix').click();
+    affixRow(regular[0]).click();
+    const custom = await apply();
+    assert.equal(custom.rarity, item.uniqueRarity);
+    assert.deepEqual(custom.affixes.slice(0, -1), item.innateAffixes.map(guid => ({ guid, level: 10, exaltStacks: 0 })));
+    assert.equal(custom.affixes.at(-1).guid, regular[0]);
+    $('chkStrictMode').click();
+  }
+}
+$('catalogRarityPills').children[0].click();
+const equipped = [fallingSky, ...fixedRings.slice(1)].map((item, i) => ({
+  ...gear(21 + i, item, i ? 6 : 0, item.uniqueRarity, 0, i ? 0 : 3),
+  affixes: item.innateAffixes.map(guid => ({ guid, level: 8, exaltStacks: 2 })),
+  gems: i ? [] : [{ gemGuid: '2248649211323206320', enchGuid: '1792526894503115817', level: 8 }],
+}));
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 6, bagItems: equipped });
+for (const it of equipped) {
+  if (!$('chkStrictMode').checked) $('chkStrictMode').click();
+  w.__nrfwSelectItem(it.refIndex, 1);
+  $('btnQuickAddAffix').click();
+  assert.match($('affixTargetBanner').textContent, /自由模式|Free mode/i);
+  assert.ok(!$('ttAffixList').querySelector('.tt-affix-rm'));
+  affixRow(regular[0]).click();
+  assert.equal($('ttAffixList').children.length, it.affixes.length);
+  $('chkStrictMode').click();
+  $('ttAffixList').querySelector('.tt-affix-body').click();
+  assert.ok(!$('ttAffixList').querySelector('.is-selected'));
+  for (const guid of regular) affixRow(guid).click();
+  const custom = await apply(it.refIndex);
+  assert.equal(custom.rarity, it.rarity);
+  assert.deepEqual(custom.affixes.slice(0, it.affixes.length), it.affixes);
+  assert.deepEqual(custom.affixes.slice(it.affixes.length).map(a => a.guid), regular);
+  assert.equal(custom.gems, undefined);
+  assert.equal(custom.extraGemSlots, undefined);
+  assert.equal($('ttAffixList').querySelectorAll('.tt-affix-rm').length, 4);
+  $('ttAffixList').lastElementChild.querySelector('.tt-affix-body').click();
+  $('affixTargetBanner').querySelector('button').click();
+  assert.ok(!$('ttAffixList').querySelector('.is-selected'));
+  $('ttAffixList').lastElementChild.querySelector('.tt-affix-body').click();
+  affixRow(trait).click();
+  const replaced = await apply(it.refIndex);
+  assert.equal(replaced.affixes.at(-1).guid, trait);
+  assert.equal(replaced.affixes.length, custom.affixes.length);
+  $('ttAffixList').lastElementChild.querySelector('.tt-affix-rm').click();
+  assert.equal($('ttAffixList').children.length, custom.affixes.length - 1);
+}
+$('presetList').children[1].querySelector('button').click();
+assert.ok($('btnApplyForge').disabled);
+assert.match($('validationList').textContent, /固有词条|innate/i);
+$('btnResetDraft').click();
+assert.equal($('ttAffixList').children.length, fallingSky.innateAffixes.length);
+$('chkStrictMode').click();
+const extraRing = { ...equipped[1], rarity: 2, affixes: [...equipped[1].affixes, { guid: regular[1], level: 4 }] };
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 7, bagItems: [extraRing] });
+w.__nrfwSelectItem(extraRing.refIndex, 1);
+$('rangeForgeLevel').value = '11';
+$('rangeForgeLevel').dispatchEvent(new w.Event('input'));
+const editExtra = await apply(extraRing.refIndex);
+assert.equal(editExtra.rarity, 2);
+assert.equal(editExtra.level, 11);
+assert.equal(editExtra.affixes, undefined);
 const four = { ...cloak, affixes: regular.map(guid => ({ guid, level: 7 })) };
 const emptySocket = { ...four, refIndex: 7, affixes: four.affixes.slice(0, 3), potentialGemSlots: 1 };
 const gem = rules.gems['2248649211323206320'];
 const filledSocket = { ...emptySocket, refIndex: 8, gems: [{ gemGuid: gem.guid, enchGuid: gem.slotEnchMap['3'] }] };
 const linked = { ...gear(12, sword, 0, 0, 4, 0), fusionLinks: 2 };
-api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 6, bagItems: [four, emptySocket, filledSocket, linked] });
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 8, bagItems: [four, emptySocket, filledSocket, linked] });
 w.__nrfwSelectItem(6, 1);
 $('ttAffixList').querySelector('.tt-affix-body').click();
 affixRow(trait).click();
@@ -298,7 +380,7 @@ assert.equal(keptLinks.affixes.length, 0);
 // Only tools with a real enchantment pool may enter Forge. Old picks lack
 // an enchantment component and have to start from Common.
 const tool = (id, guid) => ({ ...gear(id, { guid }, 12, 0, 0, 0), hasEnchantment: false });
-api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 7,
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 9,
   bagItems: [tool(9, pickaxeGuid), { ...tool(10, rodGuid), cat: 'tool' }, tool(11, hoeGuid)] });
 assert.equal($('bagGearCount').textContent, '2');
 w.__nrfwSelectItem(9, 1);

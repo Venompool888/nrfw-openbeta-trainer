@@ -2425,6 +2425,10 @@ std::string BuildItemsCatalogJson() {
         AppendJsonI64(out, it.maxStack);
         out += ",\"isUnique\":";
         AppendJsonBool(out, it.isUnique);
+        if (it.isUnique) {
+            out += ",\"uniqueRarity\":";
+            AppendJsonI64(out, it.uniqueRarity);
+        }
         out += ",\"icon\":";
         AppendJsonI64(out, icon);
         out += ",\"cap\":{\"stackable\":";

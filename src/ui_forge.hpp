@@ -308,7 +308,7 @@ private:
             }
             if (draft.guid == p.guid && (b ? draft.ref == b->itemRef : draft.New())) selected = int(rows.size());
             rows.push_back({p.guid, b ? b->itemRef : nrfw::ItemRefHandle{},
-                            b ? b->rarity : p.unique ? 3 : 0, b ? b->level : 0, b && b->equipped});
+                            b ? b->rarity : p.unique ? p.uniqueRarity : 0, b ? b->level : 0, b && b->equipped});
         };
         if (source == Catalog) {
             for (const auto& pair : rules.items) add(pair.second, nullptr);
@@ -340,9 +340,10 @@ private:
     }
     bool Insert(Gear& g, const Profile& p, Id id) const {
         if (page == Affixes) {
-            if (p.unique) return false;
-            if (slot >= 0 && slot < int(g.affixes.size())) g.affixes[slot].guid = id;
-            else if (!rules.AppendAffix(p, g, id)) return false;
+            if (slot >= 0 && slot < int(g.affixes.size())) {
+                if (!rules.Editable(p, g.affixes[slot].guid, strict) || (p.unique && rules.Innate(p, id))) return false;
+                g.affixes[slot].guid = id;
+            } else if (!rules.AppendAffix(p, g, id, strict)) return false;
         } else if (page == Facets) {
             if (!p.CanSetFacet()) return false;
             g.facet = {id, 0, 1};
@@ -449,7 +450,7 @@ private:
             if ((r.setAffixes && !p->Tool()) || r.hasFacet || r.setGems || r.setStoredPotential || r.setPotentialGemSlots || r.setFusionLinks)
                 return T(L"该装备没有附魔数据", L"No enchantment data");
         }
-        return rules.Check(*p, draft.gear, strict, en());
+        return draft.Validate(rules, *p, strict, en());
     }
     bool CanSubmit() const { return !Blocker(); }
     void Apply() {
@@ -477,6 +478,7 @@ private:
             }
             const auto live = draft.Live(Snap());
             auto g = d.gear;
+            if (Selected()->unique) g.rarity = draft.original.rarity;
             for (int j = 0; j < int(g.runes.size()); ++j) {
                 if (RuneLocked(j) || j >= Selected()->runeSlots) g.runes[j] = draft.original.runes[j];
             }
@@ -506,7 +508,7 @@ private:
                 MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
             rowsCopy.erase(rowsCopy.begin() + i);
         } else if (auto p = Selected()) {
-            if (auto error = rules.Check(*p, draft.gear, strict, en())) { Say(error); return; }
+            if (auto error = draft.Validate(rules, *p, strict, en())) { Say(error); return; }
             auto name = GetEditText(query);
             if (name.empty()) name = p->Name(en()) + L"  Lv." + N(draft.gear.level);
             rowsCopy.insert(rowsCopy.begin(), {name, draft.guid, draft.gear});
@@ -569,7 +571,11 @@ private:
         }
         case ConfigTab: ChangePage(Page(arg)); return;
         case EditEffect: ChangePage(Affixes, arg); return;
-        case Strict: strict = !strict; Update(); return;
+        case Strict:
+            strict = !strict;
+            if (page == Affixes && p && p->unique) slot = -1;
+            Update();
+            return;
         case Pick: PickOption(); return;
         case Save: case Erase: SaveDesign(action == Erase); return;
         case Submit: Apply(); return;
@@ -587,6 +593,7 @@ private:
         case Level: g.level = std::clamp(g.level + arg, 1, nrfw::kMaxItemLevel); break;
         case Points: g.points = std::clamp(g.points + arg, 0, nrfw::kMaxStoredPotential); break;
         case Rarity: {
+            if (p->unique) return;
             Gear trial = g;
             trial.rarity = arg;
             if (arg == 0 && !g.affixes.empty()) { Say(T(L"切回普通品质前请移除词条", L"Remove affixes before switching to Common.")); return; }
@@ -612,7 +619,10 @@ private:
             if (page == Facets) g.facet = {};
             break;
         case Remove:
-            if (!p->unique && arg >= 0 && arg < int(g.affixes.size())) { g.affixes.erase(g.affixes.begin() + arg); slot = -1; }
+            if (arg >= 0 && arg < int(g.affixes.size()) && rules.Editable(*p, g.affixes[arg].guid, strict)) {
+                g.affixes.erase(g.affixes.begin() + arg);
+                slot = -1;
+            }
             break;
         case Roll: case Exalt: {
             if (arg < -1 || arg >= int(g.affixes.size())) return;
@@ -773,7 +783,7 @@ private:
         auto p = Selected();
         for (int i = 0; i < 6; ++i) {
             bool enabled = i == Presets || (p && (i == Base || (i == Gems && p->sockets) || (i == Runes && p->runeSlots) ||
-                (i == Affixes && !p->unique && p->bit && p->maxRarity >= 1) || (i == Facets && p->CanSetFacet())));
+                (i == Affixes && p->bit && (p->unique || p->maxRarity >= 1)) || (i == Facets && p->CanSetFacet())));
             Button(dc, Segment(x, S(44), end, S(30), i, 6), tabs[i], ConfigTab, i, page == i, enabled);
         }
         if (page == Base) {
@@ -791,12 +801,12 @@ private:
         } else if (p) {
             bool aff = page == Affixes, rune = page == Runes, gem = page == Gems;
             int count = aff ? int(g.affixes.size()) : rune ? p->runeSlots : gem ? int(g.gems.size()) : 0;
-            bool add = (aff && count < rules.AffixCapacity(*p, g)) || (gem && count < g.sockets);
+            bool add = (aff && count < rules.AffixCapacity(*p, g, strict)) || (gem && count < g.sockets);
             int n = count + int(add);
             for (int i = 0; i < n; ++i) {
                 int pos = i == count ? -1 : i;
                 Button(dc, Segment(x, S(123), end, S(28), i, n), pos < 0 ? L"+" : N(i + 1),
-                       SelectSlot, pos, slot == pos);
+                       SelectSlot, pos, slot == pos, !aff || pos < 0 || rules.Editable(*p, g.affixes[pos].guid, strict));
             }
             bool removable = false;
             std::wstring text;
@@ -814,15 +824,18 @@ private:
                     if (rune && RuneLocked(slot)) empty = T(L"固有符文已锁定", L"Innate rune is locked");
                 } else if (gem && !g.sockets) empty = T(L"请先在基础页开启宝石孔", L"Open a socket in Base first");
                 else if (gem && !add) empty = T(L"选择一个孔位替换宝石", L"Select a socket to replace a gem");
-            } else if (aff && g.links) empty = T(L"已有融合链接，请先在基础页调整品质", L"Fusion links present. Change rarity in Base first.");
+            } else if (aff && p->unique && strict) {
+                text = T(L"保留固有词条", L"Innate affixes locked");
+                empty = T(L"切换到自由模式可编辑额外词条", L"Switch to Free mode to edit extra affixes");
+            } else if (aff && !p->unique && g.links) empty = T(L"已有融合链接，请先在基础页调整品质", L"Fusion links present. Change rarity in Base first.");
             else if (aff && slot < 0 && !add)
-                empty = !g.gems.empty() ? T(L"请先卸下宝石，或选择词条替换", L"Remove a gem or select an affix to replace") :
+                empty = !p->unique && !g.gems.empty() ? T(L"请先卸下宝石，或选择词条替换", L"Remove a gem or select an affix to replace") :
                     T(L"词条已满，选择已有词条可替换", L"Full. Select an affix to replace");
             else if (page == Facets) {
                 removable = g.facet.guid != 0;
                 text = removable ? rules.Format(*p, g.facet, en()) : T(L"未设置切面", L"No facet selected");
             }
-            if (aff && slot < 0 && add && rules.Regular(g) == nrfw::kMaxNonPurplePotentialAffixes)
+            if (aff && !p->unique && slot < 0 && add && rules.Regular(g) == nrfw::kMaxNonPurplePotentialAffixes)
                 text = T(L"可新增瘟疫词条", L"Add a Plagued affix");
             if (text.empty()) text = (slot < 0 ? T(L"新增", L"Add") : T(L"替换", L"Replace")) +
                 std::wstring(L"   ·   ") + N(int(options.size())) + T(L" 个可选", L" available");
@@ -859,7 +872,7 @@ private:
     void PaintEffect(HDC dc, RECT rc, const Profile& p, int index, const nrfw::EditAffixSpec& a, bool expanded = false) {
         const bool facet = index == -1;
         const bool active = facet ? page == Facets : page == Affixes && slot == index;
-        const bool canChange = !p.unique && (facet || draft.gear.rarity);
+        const bool canChange = facet ? p.CanSetFacet() : rules.Editable(p, a.guid, strict);
         const auto def = nrfw::forge::Lookup(rules.affixes, a.guid);
         const auto color = forge_ink::EffectColor(def);
         std::wstring detail = def ? def->Detail(en()) : L"";
@@ -873,7 +886,7 @@ private:
             Button(dc, Box(end - S(size), cy - S(12), S(size), S(24)), s, act, index, gold);
             end -= S(size + 4);
         };
-        if (!p.unique && !facet) control(25, L"×", Remove);
+        if (canChange && !facet) control(25, L"×", Remove);
         control(33, L"+" + N(a.exaltStacks), Exalt, a.exaltStacks > 0);
         control(36, L"T" + N(a.level), Roll);
         RECT name{rc.left + S(21), top, end, bottom};
@@ -960,11 +973,12 @@ private:
         y += S(31);
         host.DrawPainterlyDivider(dc, Box(x, y, w, S(5)), 184);
         y += S(9);
-        const int capacity = rules.AffixCapacity(*p, g);
+        const int capacity = rules.AffixCapacity(*p, g, false);
         Label(dc, Box(x, y, half, S(26)), T(L"附魔   ", L"Enchantments   ") + N(int(g.affixes.size())) +
               L" / " + N(capacity), Fonts().bodyBold, forge_ink::white);
-        if (!p->unique && p->bit && capacity > int(g.affixes.size()))
-            Button(dc, Box(last - S(104), y, S(104), S(25)), T(L"+ 添加词条", L"+ Add affix"), ConfigTab, Affixes);
+        if (p->bit && capacity > int(g.affixes.size()))
+            Button(dc, Box(last - S(104), y, S(104), S(25)), p->unique && strict ?
+                T(L"自由模式可加", L"Free mode only") : T(L"+ 添加词条", L"+ Add affix"), ConfigTab, Affixes);
         y += S(32);
         int details = 0;
         for (const auto& a : g.affixes)

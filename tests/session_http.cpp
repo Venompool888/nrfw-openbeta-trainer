@@ -812,6 +812,8 @@ void CheckHttp(TrainerEngine& engine) {
                 const auto initialCount = demoEngine.GetSnapshot().bagItems.size();
                 postOn(demoServer, "/api/inventory/customize-gear", "{\"worldRevision\":" + demoRev +
                     R"(,"mode":"grant_and_forge","targetGuid":"3220022798894100568","rarity":3,"extraGemSlots":1,)"
+                    R"("affixes":[{"guid":"1758728209324592189"},{"guid":"678290240872653236"},{"guid":"691658876148210236"},)"
+                    R"({"guid":"2322257165694503480"},{"guid":"1497191308546585326"},{"guid":"1454564697787309264"}],)"
                     R"("gems":[{"gemGuid":"2248649211323206320","enchGuid":"1792526894503115817"},)"
                     R"({"gemGuid":"4477757756196945340","enchGuid":"677874019925330239"}]})", 200);
                 for (int tries = 0; tries < 20; ++tries) {
@@ -826,6 +828,11 @@ void CheckHttp(TrainerEngine& engine) {
                 int64_t guid = 0;
                 int32_t value = 0;
                 assert(TryGetInt64(blade, "itemGuid", guid) && guid == 3220022798894100568LL);
+                assert(TryGetInt32(blade, "rarity", value) && value == 3);
+                const auto* affixes = blade.Find("affixes");
+                assert(affixes && affixes->arrVal.size() == 6);
+                assert(TryGetInt64(affixes->arrVal.front(), "guid", guid) && guid == 1758728209324592189LL);
+                assert(TryGetInt64(affixes->arrVal.back(), "guid", guid) && guid == 1454564697787309264LL);
                 assert(TryGetInt32(blade, "extraGemSlots", value) && value == 1);
                 assert(TryGetInt32(blade, "fusionLinks", value) && value == 1);
                 assert(blade.Find("gems") && blade.Find("gems")->arrVal.size() == 2);

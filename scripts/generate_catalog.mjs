@@ -765,6 +765,7 @@ for (const it of items) {
   const f = snapshot.read(it.guid).fields;
   it.maxStack = Math.max(1, Math.min(65535, Math.trunc(Number(f.MaxItemsInStack) || 1)));
   it.isUnique = Boolean(f.UniqueItemConfig?.IsUnique);
+  it.uniqueRarity = Number(f.UniqueItemConfig?.UniqueRarity ?? 3);
   it.dropLevel = Math.max(0, Math.min(255, Number(f.DropLevel) || 1));
   if (it.isUnique) uniqueItemCount++;
   const isGearOrTool = [
@@ -850,6 +851,7 @@ for (const [guid, o] of qdbIndex.itemByGuid) {
     subTag: tagParts.join(' '),
     maxStack,
     isUnique,
+    uniqueRarity: Number(f.UniqueItemConfig?.UniqueRarity ?? 3),
   });
   if (isUnique) uniqueItemCount++;
   patchAddedCount++;
@@ -1199,6 +1201,7 @@ struct CatalogItem {
     uint16_t maxStack;
     bool isUnique;
     int8_t toolMaxRarity = -1; // Only gathering tools with a known affix pool.
+    uint8_t uniqueRarity = 3; // Fixed templates may be Common, Magic or Plagued too.
 };
 
 // enchType values:
@@ -1270,8 +1273,11 @@ cppLines.push(`const CatalogItem kCatalogItems[${items.length}] = {`);
 for (const it of items) {
   const tool = snapshot.assets.get(it.guid)?.cls === 'GenericToolItemDataAsset'
     ? gatheringTools[snapshot.read(it.guid).fields.ItemType?.ToolType] : null;
+  const overrides = it.isUnique && it.uniqueRarity !== 3
+    ? `, ${tool?.maxRarity ?? -1}, ${it.uniqueRarity}`
+    : tool ? `, ${tool.maxRarity}` : '';
   cppLines.push(
-    `    {${it.guid}LL, ${it.cat}, ${it.dropLevel}u, ${escapeWideLiteral(it.nameZh)}, ${escapeWideLiteral(it.nameEn)}, ${escapeWideLiteral(it.subTag)}, ${it.maxStack}u, ${it.isUnique ? 'true' : 'false'}${tool ? ', ' + tool.maxRarity : ''}},`
+    `    {${it.guid}LL, ${it.cat}, ${it.dropLevel}u, ${escapeWideLiteral(it.nameZh)}, ${escapeWideLiteral(it.nameEn)}, ${escapeWideLiteral(it.subTag)}, ${it.maxStack}u, ${it.isUnique ? 'true' : 'false'}${overrides}},`
   );
 }
 cppLines.push('};');

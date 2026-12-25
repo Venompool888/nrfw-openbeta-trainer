@@ -9513,8 +9513,8 @@ private:
                     infoText = T(L"⚠ 烟斗仅支持白色品质", L"⚠ Pipe: White-only");
                     infoCol = kStatusWaiting;
                 } else if (targetItem->isUnique) {
-                    infoText = T(L"★ 独特物品保留原属性", L"★ Unique keeps native stats");
-                    infoCol = RarityColor(3);
+                    infoText = std::wstring(T(L"固定品质 · ", L"Fixed rarity · ")) + RarityName(targetItem->uniqueRarity, isEn_);
+                    infoCol = RarityColor(targetItem->uniqueRarity);
                 } else {
                     infoText = T(L"双击卡片或点 +1/+10 快速发放", L"Dbl-click card or +1/+10");
                     infoCol = kTextMuted;
@@ -10708,7 +10708,7 @@ private:
                 const int midY = (cRc.top + cRc.bottom) / 2;
                 DrawTextStyled(hdc, ItemDisplayName(&it), { tx, cRc.top + S(4), tr, midY + S(1) },
                                selected ? venompoolFonts_.bodyBold : venompoolFonts_.body,
-                               it.isUnique ? RarityColor(3) : kTextPrimary,
+                               it.isUnique ? RarityColor(it.uniqueRarity) : kTextPrimary,
                                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 std::wstring sub = std::wstring(CatName(it.cat)) + L" · " +
                                    ((it.dropLevel > 0) ? (L"Lv." + std::to_wstring(it.dropLevel))

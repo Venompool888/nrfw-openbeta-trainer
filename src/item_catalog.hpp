@@ -33,6 +33,7 @@ struct CatalogItem {
     uint16_t maxStack;
     bool isUnique;
     int8_t toolMaxRarity = -1; // Only gathering tools with a known affix pool.
+    uint8_t uniqueRarity = 3; // Fixed templates may be Common, Magic or Plagued too.
 };
 
 // enchType values:
