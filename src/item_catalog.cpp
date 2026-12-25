@@ -180,7 +180,7 @@ const CatalogItem kCatalogItems[2246] = {
     {1558135172378036248LL, ItemCat::Weapon, 11u, L"水手佩刀", L"Scimitar", L"弯刀 curvedSwords 割喉者 scimitar 在加入水手公会时，你会领取到一只罗盘，一张灰海地图，以及一柄佩刀。这几样东西都会派的上用场。", 1u, false},
     {4008560343105315002LL, ItemCat::Weapon, 21u, L"死亡之牙", L"Deadfang", L"拳套 gauntlets 僧人 deadfang 夜深人静时，你隐约能听到它在低声乞求下一顿餐食。", 1u, false},
     {3373349906113071313LL, ItemCat::Weapon, 31u, L"碎牙", L"Broken Fang", L"巨斧 greatAxes 狂战士 brokenFang 长久以来这把巨斧在敌人的头颅和肋骨间留下了不少碎屑，其斧刃早已破碎，不过依然非常致命。", 1u, false},
-    {753669731274473924LL, ItemCat::Weapon, 13u, L"提灯", L"Lantern", L"火把照明 lights lantern 黑暗中的一丝亮光，寒冷中的一片温暖。很多人误以为它的光芒是安全的。", 1u, false},
+    {753669731274473924LL, ItemCat::Weapon, 3u, L"提灯", L"Lantern", L"火把照明 lights lantern 黑暗中的一丝亮光，寒冷中的一片温暖。很多人误以为它的光芒是安全的。", 1u, false},
     {3044636054273618990LL, ItemCat::Weapon, 21u, L"天幕坠落", L"Falling Sky", L"法杖 staves 冰霜法师 fallingSky 这柄长杖是用从天而降的一颗环形陨石所制，其弧度呈现出一种诡异的完美感。", 1u, true},
     {4017108762704977288LL, ItemCat::Weapon, 21u, L"天象簿册", L"Celestial Ledger", L"宝典 法典 魔典 tomes celestialLedger 一部天文学专著，记述了夜空中的某片区域——周围的星辰似乎正缓缓沉入其中。", 1u, false},
     {2917265454818029008LL, ItemCat::Weapon, 11u, L"铁钉审讯者", L"Ironstud Interrogators", L"拳套 gauntlets 僧人 ironstudInterrogators 坦斯骑士团推广了这种设计，既用于正面作战，也用于密室“审讯”。用上它，答案和牙齿往往一起飞出来。", 1u, false},

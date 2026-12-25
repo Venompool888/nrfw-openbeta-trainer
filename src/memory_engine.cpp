@@ -462,7 +462,7 @@ inline void FillWeatherPreset(int32_t presetId, WeatherSnapshot& w) {
         case 2: // LightRain
         case 6: // Snow
         case 7: // HeavyRain
-            // WeatherPresetData.Snapshot, identical in 36880 and 37072.
+            // WeatherPresetData.Snapshot, identical in 36880, 37072 and 37081.
             w.cloudCover = 0.5f;
             w.precipitation = presetId == 7 ? 0.75f : 0.25f;
             w.temperature = presetId == 6 ? 0.0f : 1.0f;
@@ -6205,7 +6205,7 @@ struct TrainerEngine::Impl {
         // Boxed ItemDescription offsets include the same 0x10 prefix as
         // InventoryItem.ItemDesc. A loaded field can identify the layout on
         // hotfixes, but it never authorizes F7 for an unknown image.
-        const bool expanded = build == &upgrade_costs::kBuild37072 ||
+        const bool expanded = build == &upgrade_costs::kBuild37072 || build == &upgrade_costs::kBuild37081 ||
             (!build && durabilityField == static_cast<int32_t>(kItems37072.hasDurability));
         itemLayout = expanded ? kItems37072 : kItems36880;
         offStatsUpdateRequestedDyn = static_cast<uint16_t>(
@@ -8214,9 +8214,10 @@ struct TrainerEngine::Impl {
     // Require both the local deterministic transport and a local session type.
     bool LocalUpgradeSession(const ActiveWorldContext& w) const {
         if (activeAccessMode == AccessMode::ReadOnly || w.access == WorldAccess::Unavailable) return false;
-        // 37072 is verified for local solo use only, regardless of the UI mode.
+        // Only the legacy 36880 profile supports the override. Keep all
+        // newer and unknown builds local-only regardless of the UI mode.
         const bool riskOverride = activeAccessMode == AccessMode::RiskAll &&
-                                  simTargets.recovery.profile != &upgrade_costs::kBuild37072;
+                                  simTargets.recovery.profile == &upgrade_costs::kBuild36880;
         uintptr_t online = 0, quantum = 0, game = 0, network = 0, klass = 0, owner = 0;
         int32_t type = -1, mode = -1, sessionState = 0;
         uint8_t inserted = 0;

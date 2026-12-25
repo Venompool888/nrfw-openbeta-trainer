@@ -124,6 +124,24 @@ inline constexpr Profile kBuild37072{0x7743000, 0x6b2d34ee, {
     kBuild36880.sites[8].Relocated(0x4f943c6)  // DanosProjectResourceSlot.SetNumbers
 }};
 
+// Steam 27657695 has the same image size as 27653031. The simulation
+// methods moved by 0x160, the UI by 0x210. Verify the new relative call
+// to InventoryAPI.HasItemOfType as part of the original window.
+inline constexpr Profile kBuild37081{0x7743000, 0x6b2d75d3, {
+    kBuild37072.sites[0].Relocated(0x3c0579c),
+    kBuild37072.sites[1].Relocated(0x39e19b6),
+    kBuild37072.sites[2].Relocated(0x39e1886),
+    kBuild37072.sites[3].Relocated(0x3c03725),
+    kBuild37072.sites[4].Relocated(0x3c038b5),
+    kBuild37072.sites[5].Relocated(0x502ee04),
+    {0x502ef76, "\xe8\x65\xf5\xb7\xfb\x84\xc0\x74\x10\x48\x8b\x84\x24\xb0\x02\x00\x00\xff\xc6"sv,
+                8, "\x00"sv},
+    kBuild37072.sites[7].Relocated(0x502e708),
+    kBuild37072.sites[8].Relocated(0x4f945d6)
+}};
+
+inline constexpr const Profile* kProfiles[] = {&kBuild36880, &kBuild37072, &kBuild37081};
+
 constexpr bool ValidProfile(const Profile& profile) {
     for (const Site& s : profile.sites) {
         if (!s.rva || s.original.size() > kWindow || s.offset + s.replacement.size() > s.original.size() ||
@@ -136,11 +154,20 @@ constexpr bool ValidProfile(const Profile& profile) {
     }
     return true;
 }
-static_assert(ValidProfile(kBuild36880) && ValidProfile(kBuild37072));
+static_assert(ValidProfile(kBuild36880) && ValidProfile(kBuild37072) && ValidProfile(kBuild37081));
+
+constexpr const Profile* ProfileForImage(uint32_t size, uint32_t stamp) {
+    for (const auto* profile : kProfiles) {
+        if (size == profile->imageSize && stamp == profile->timeStamp) return profile;
+    }
+    return nullptr;
+}
 
 inline const Profile* FindProfile(const ProcessMemory& proc, const ModuleInfo& module) {
-    if (!module.base || (module.size != kBuild36880.imageSize && module.size != kBuild37072.imageSize))
-        return nullptr;
+    if (!module.base) return nullptr;
+    bool knownSize = false;
+    for (const auto* profile : kProfiles) knownSize |= module.size == profile->imageSize;
+    if (!knownSize) return nullptr;
     IMAGE_DOS_HEADER dos{};
     IMAGE_NT_HEADERS64 nt{};
     if (!proc.Read(module.base, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE ||
@@ -150,11 +177,7 @@ inline const Profile* FindProfile(const ProcessMemory& proc, const ModuleInfo& m
         nt.FileHeader.SizeOfOptionalHeader != sizeof(IMAGE_OPTIONAL_HEADER64) ||
         nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
         nt.OptionalHeader.SizeOfImage != module.size) return nullptr;
-    for (const auto* profile : {&kBuild36880, &kBuild37072}) {
-        if (module.size == profile->imageSize && nt.FileHeader.TimeDateStamp == profile->timeStamp)
-            return profile;
-    }
-    return nullptr;
+    return ProfileForImage(nt.OptionalHeader.SizeOfImage, nt.FileHeader.TimeDateStamp);
 }
 
 inline State Inspect(const auto& proc, uintptr_t base, const Site& s) {

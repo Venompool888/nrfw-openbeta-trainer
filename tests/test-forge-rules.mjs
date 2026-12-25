@@ -110,8 +110,8 @@ test('Snout Master’s Cloak shows rolled percentages and the actual triggered b
 
 // 1. Catalog & schema integrity
 test('Catalog counts & localization completeness', () => {
-  assert.equal(rulesData.meta.build, '27653031');
-  assert.equal(rulesData.meta.gameBuild, 37072);
+  assert.equal(rulesData.meta.build, '27657695');
+  assert.equal(rulesData.meta.gameBuild, 37081);
   assert.equal(items.length, 761);
   assert.equal(affixes.length, 1071);
   assert.equal(runes.length, 535);
@@ -126,7 +126,7 @@ test('Catalog counts & localization completeness', () => {
   assert.ok(sizeBytes >= 500_000 && sizeBytes <= 2_100_000, `Compact JSON size ${sizeBytes} in range`);
 });
 
-test('37072 catalogs agree on gear, runes, gems, affixes and the complete scribe list', () => {
+test('37081 catalogs agree on gear, runes, gems, affixes and the complete scribe list', () => {
   const read = file => fs.readFileSync(path.resolve(__dirname, '..', 'src', file), 'utf8');
   const catalog = read('item_catalog.cpp');
   const ids = new Set([...catalog.matchAll(/\{(\d+)LL, ItemCat::/g)].map(m => m[1]));
@@ -137,7 +137,10 @@ test('37072 catalogs agree on gear, runes, gems, affixes and the complete scribe
   const affixIDs = new Set([...affixRows.matchAll(/\{(\d+)LL,/g)].map(m => m[1]));
   assert.deepEqual(affixIDs, new Set(Object.keys(rulesData.affixes)));
   const recipes = [...read('scribe_recipe_catalog.hpp').matchAll(/(\d+)LL/g)].map(m => m[1]);
-  assert.equal(recipes.length, 949);
+  assert.equal(recipes.length, 950);
+  assert.ok(recipes.includes('753669731274473924'), 'lantern is now craftable');
+  assert.equal(rulesData.items['753669731274473924'].dropLevel, 3);
+  assert.match(catalog, /\{753669731274473924LL, ItemCat::Weapon, 3u,/);
   recipes.forEach((id, i) => {
     assert.ok(ids.has(id), id);
     if (i) assert.ok(BigInt(recipes[i - 1]) < BigInt(id), 'sorted and unique');

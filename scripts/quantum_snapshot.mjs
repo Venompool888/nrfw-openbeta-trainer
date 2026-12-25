@@ -15,8 +15,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-export const steamBuild = '27653031';
-export const gameBuild = 37072;
+export const steamBuild = '27657695';
+export const gameBuild = 37081;
 
 export function getSnapshotDir(root) {
   return process.env.NRFW_QUANTUM_DIR
@@ -34,7 +34,7 @@ export async function loadSnapshot(root) {
   const raw = fs.readFileSync(rawPath);
   const qdb = fs.readFileSync(qdbPath);
   const sha = data => createHash('sha256').update(data).digest('hex');
-  if (sha(raw) !== 'd6cbe1a0842d8075967c32c004e6c0ba0cd5fc0cb367e145b7f726e5e4396fc9' ||
+  if (sha(raw) !== '24d1473fb16b1e88bb49b67441dca13ed41d12df5891652e210115d0cb86b98b' ||
       sha(qdb) !== '7df88aacfc5b3ec7158c3848d80dc8bfd10a8e97d529bba05b64d2e64ed7b1e1') {
     throw new Error(`Unexpected Quantum export for ${steamBuild} / ${gameBuild}. Check both input files.`);
   }

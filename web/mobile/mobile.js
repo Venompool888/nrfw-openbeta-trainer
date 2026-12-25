@@ -993,13 +993,13 @@ function applyTranslations() {
     $('btn-mode-default').textContent = t('默认', 'Auto');
     $('btn-mode-risk').textContent = t('风险', 'Risk');
     $('access-mode-hint').textContent = t(
-      '默认按会话判断权限。风险模式下，37072 的 F7 仍限本地单人，风险自负。',
-      'Auto checks each session. Use Risk Mode at your own risk. On 37072, F7 still requires local solo play.',
+      '默认按会话判断权限。风险模式下，37072 和 37081 的 F7 仍限本地单人，风险自负。',
+      'Auto checks each session. Use Risk Mode at your own risk. On 37072 and 37081, F7 still requires local solo play.',
     );
     $('dialog-risk-title').textContent = t('启用风险模式？', 'Enable Risk Mode?');
     $('dialog-risk-desc').textContent = t(
-      '风险模式会放宽联机或未确认会话的写入限制。在 37072 中，F7 仍限本地单人王国。启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。重启修改器后恢复默认。',
-      'Risk Mode relaxes write restrictions in co-op or unverified sessions. On build 37072, F7 still requires a local solo realm. Risk Mode can cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Restarting the trainer restores the default mode.',
+      '风险模式会放宽联机或未确认会话的写入限制。在 37072 和 37081 中，F7 仍限本地单人王国。启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。重启修改器后恢复默认。',
+      'Risk Mode relaxes write restrictions in co-op or unverified sessions. On builds 37072 and 37081, F7 still requires a local solo realm. Risk Mode can cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Restarting the trainer restores the default mode.',
     );
     $('btn-risk-cancel').textContent = t('取消', 'Cancel');
     $('btn-risk-confirm').textContent = t('风险自负并启用', 'Assume Risk & Enable');
@@ -5142,7 +5142,7 @@ function bindEvents() {
             riskDlg.showModal();
             return;
           }
-          if (!window.confirm(t('风险模式可能导致回滚或存档异常。37072 的 F7 仍限本地单人。风险自负，确定启用？', 'Risk Mode may cause rollbacks or save corruption. F7 on 37072 still requires local solo play. Enable at your own risk?'))) return;
+          if (!window.confirm(t('风险模式可能导致回滚或存档异常。37072 和 37081 的 F7 仍限本地单人。风险自负，确定启用？', 'Risk Mode may cause rollbacks or save corruption. F7 on 37072 and 37081 still requires local solo play. Enable at your own risk?'))) return;
           applyMobileMode('risk', true);
           return;
         }

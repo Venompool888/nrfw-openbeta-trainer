@@ -425,7 +425,7 @@ async function readWorldObjects(whispers) {
   const found = new Map();
   const table = path.join(dir, 'beta-chunks.tsv');
   const tableHash = createHash('sha256').update(fs.readFileSync(table, 'utf8').replace(/\r\n/g, '\n')).digest('hex');
-  if (tableHash !== 'db39251bebbc52867a88428bea111efa9112e36592ca85bd737d119b03e55f14') {
+  if (tableHash !== 'e51129bfc722c30165544563d68962afec295dfc72b6dc2357836a5c43fab554') {
     throw new Error(`Unexpected world chunk table for Open Beta ${gameBuild}`);
   }
   const rows = parseTsv(table);

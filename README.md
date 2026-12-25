@@ -14,9 +14,9 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
 
 ---
 
-> **Development build · Steam 27653031 / game 37072** — F7 now supports local solo realms on 37072 and 36880. [Offline checks](docs/build-37072.md) cover the updated catalogs and all nine F7 locations. In-game transactions and saves on 37072 remain unverified. The published v0.4.4 files are unchanged.
+> **Development build · Steam 27657695 / game 37081** — F7 supports local solo realms on 37081, 37072 and 36880. The Scribe Table now includes the Lantern recipe. [Offline checks](docs/build-37081.md) cover all nine F7 locations and the updated catalogs. In-game transactions and saves on 37081 remain unverified. The published v0.4.4 files are unchanged.
 >
-> **开发版 · Steam 27653031 / 游戏 37072** — F7 现支持 37072 和 36880 的本地单人王国。[离线核对](docs/build-37072.md)覆盖新版数据目录和 F7 的九处费用判断。37072 的游戏内交易和存档结果仍待验证。已发布的 v0.4.4 文件保持原样。
+> **开发版 · Steam 27657695 / 游戏 37081** — F7 支持 37081、37072 和 36880 的本地单人王国，抄写台新增提灯配方。[离线核对](docs/build-37081.md)覆盖 F7 的九处费用判断和新版数据目录。37081 的游戏内交易和存档结果仍待验证。已发布的 v0.4.4 文件保持原样。
 
 ## Quick Overview (English)
 
@@ -30,7 +30,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - XP and Insight rates run from 1.00× to 10.00× in 0.05× steps. Gathering uses whole-number multipliers in solo play.
   - Real-time 20Hz painterly **HP / Stamina / Focus** bars.
   - Global hotkeys (**F1–F6**, avoiding F8/F9): **Lock HP**, **Lock Stamina**, **Infinite Focus**, **Invincible / Prevent Death**, **Invisibility**, **Infinite Durability**. After a crash or forced exit, each simulation frame releases the flags set by this trainer on its next update. If paused, cleanup runs when simulation resumes. Refills stop immediately. Previously restored HP, stamina, focus and durability remain available for normal use. **Infinite Durability (F6)** continuously keeps equipped gear, tools, torches, fishing rods, and damaged bag items at max durability so all active `*ScalesWithDurability` affixes stay at maximum bonus (items already broken at `0` durability before enabling F6 may need to be unequipped and re-equipped to refresh modifiers).
-  - **[F7 · Free gear upgrades, enchants, gem insertion and Danos projects](docs/free-upgrades.md)** works in local solo realms only. The development build supports both `37072` and `36880`. Wait for F7 to turn on before opening the vendor menu. Gem insertion still uses the selected gem. Level limits, project requirements, construction time and shop prices stay in effect. Turn F7 off and reopen the menu to restore normal costs.
+  - **[F7 · Free gear upgrades, enchants, gem insertion and Danos projects](docs/free-upgrades.md)** works in local solo realms only. The development build supports `37081`, `37072` and `36880`. Wait for F7 to turn on before opening the vendor menu. Gem insertion still uses the selected gem. Level limits, project requirements, construction time and shop prices stay in effect. Turn F7 off and reopen the menu to restore normal costs.
   - **Level Editor (1–60)** + **Cerim Core Currency Editor (0–99,999)** + **24-Class Insights Editor (0–60,000)** with real class crests and batch actions.
 - **Tab 2 — World & Nav**
   - **v0.4.4 map hotfix** aligns the player, Whispers and Finley with the Isola Sacra terrain on Windows, web and Android. Update both apps and reopen any browser tabs. Black Trench retains its separate map.
@@ -42,7 +42,7 @@ A standalone, zero-dependency, pure-external Windows desktop trainer for **No Re
   - Game-authentic 5-column visual inventory grid with 6 hand-painted category tabs, real item icons, rarity frames, equipped badges, **click-to-edit inline quantity popover** (for stackables; non-stackable gear safely guarded), and native **Gold / Silver / Copper (`1G = 100S = 10,000C`) + Gloamseed** currency editing (with `+10G` / `+100G` quick buttons and in-game HUD refresh).
   - **2,246-Item Native Grant & In-Place Spawner**: Grant any item directly into your bag using the game's own `InventoryAPI::CreateInto` logic (auto-stacks, allocates new slots, rolls native stats/affixes, triggers in-game loot toasts, and drops overflow at your feet in local solo play only), or transform an existing slot in place + **1,071-Affix Search & Editor** (including 128 retired traits for identification; up to 6 affixes with `4 non-purple + 2 purple` Potential guardrails, Tier 1–10, Exalt 0–3, 1-click Max Exalt, instant live stats recalculation).
   - **Open Beta Potential System Editor**: Dedicated controls for **Gem Sockets** (`1–4` White / `0–3` Enchanted / `+0–3` Unique Extra), **Fusion Links** (`0–2`, White non-offhand Potential gear requiring `sockets >= links * 2`), and **Stored Potential** (`0–999`), with capability-aware guardrails (Pipes forced White-only for Build `27503322` safety; Rings/Quivers capped at Magic).
-  - **1-Click Scribe Table Recipe Unlock (`949` entries in the development catalog)**: Live learned-recipe progress counter + idempotent, toast-free batch unlock via `RuntimeCharacterDataAPI::MarkItemKnown` inside the W^X SimBridge (v9, 64 items/tick, immediately updates the Scribe Table UI via `KnownItemsViewAPI`).
+  - **1-Click Scribe Table Recipe Unlock (`950` entries in the development catalog)** shows live progress and skips recipes already learned. The trainer processes up to 64 recipes per frame and refreshes the Scribe Table without showing a notification for each entry.
   - **Keyboard Shortcuts**: `Ctrl+F` focuses the catalog/affix search box (`Shift+Ctrl+F` focuses bag search), `Esc` clears search text or closes the quantity popover, and `Up`/`Down` navigate search results directly from the search box.
 - **Shortcuts and Radar (Tab 2)**
   - Real-time proximity scanner (active only while viewing the Radar view; paused automatically when away or minimized) detecting nearby **kick-down ladders/ropes, drawbridges, one-way shortcut doors, gate/bridge/elevator levers, trapdoors, key doors, and turnable push-cog cranks** with live Hero `(X, Y, Z)` + zone name, exact distance, 8-way compass direction, height delta (`ΔY`), and live **Closed / Open / Reusable / Locked** state badges.
@@ -132,7 +132,7 @@ The filenames below match this source revision. Check the download page for the 
 | 模块 | 功能 | 说明 |
 | --- | --- | --- |
 | 顶部状态栏 | 连接状态 / PID / 语言切换 / 窗口置顶 | 自动检测并附加 `NoRestForTheWicked.exe`，支持 `EN/中文` 一键切换与置顶显示 |
-| [免费升级与建造](docs/free-upgrades.md) | `F7` 装备升级、附魔、宝石镶嵌与达诺斯建造免费 | 限本地单人王国。开发版支持 `37072` 和 `36880`。等 F7 提示已开启再打开商人菜单。镶嵌仍需所选宝石。装备等级上限、项目条件、施工时间和商店价格不变。关闭后重新打开菜单恢复原费用。 |
+| [免费升级与建造](docs/free-upgrades.md) | `F7` 装备升级、附魔、宝石镶嵌与达诺斯建造免费 | 限本地单人王国。开发版支持 `37081`、`37072` 和 `36880`。等 F7 提示已开启再打开商人菜单。镶嵌仍需所选宝石。装备等级上限、项目条件、施工时间和商店价格不变。关闭后重新打开菜单恢复原费用。 |
 | 实时状态 | 原版手绘 HP / 体力 / 专注条 | 20Hz 实时监控当前值与上限 |
 | 实时保护开关 | `F1` 实时锁血 / `F2` 实时锁体力 / `F3` 无限专注 / `F4` 无敌防死 / `F5` 隐身模式 / `F6` 无限耐久 | `F6` 实时将已装备装备、工具、火把、鱼竿及背包内受损物品保持满耐久，使所有 `*ScalesWithDurability` 词条始终保持最高加成（开启 `F6` 前已归 `0` 损坏的物品如需恢复词条加成请卸下重装） |
 | 角色等级与塞利姆核心 | 等级修改（1–60）与核心货币（0–99,999） | 实时显示当前等级、经验与未花费塞利姆核心，支持手动输入或等级（`-1` / `+1` / `+5` / `设为 60`）与核心（`-1` / `+1` / `+5` / `+10`）（双帧写入，重开核心界面刷新显示，联机存档另待核对） |
@@ -161,7 +161,7 @@ The filenames below match this source revision. Check the download page for the 
 | 物品详情与潜能编辑 | 大图预览 + 双行属性/潜能编辑 | 上行一键修改等级（1–40）、稀有度（白/蓝/紫/金）、数量与满耐久；下行直接编辑 **潜能宝石槽（白装 1–4 孔 / 附魔 0–3 孔 / 独特外孔 0–3）、融合链（0–2，白装非副手且 `孔位≥链×2`）与已存潜能（0–999）**，并按游戏规则自动拦截不合法组合 |
 | 刷装备 · 凭空添加 / 原地替换 | 内置 **2,246** 项 Open Beta 全量物品库（**2,234** 个内嵌图标） | 支持**直接凭空添加到背包**（调用游戏原生 `InventoryAPI::CreateInto` 逻辑，自动堆叠/开新格/触发拾取提示，本地单人满包时溢出物品掉在脚下，联机只请求入包；烟斗自动锁定普通白品质防止断言崩溃，戒指/箭袋最高魔法蓝品质）；亦支持原地安全替换选中槽位并触发即时属性重算 |
 | 装备词条搜索与编辑 | 开发版收录 **1,071** 条词条（含 128 条已退役职业词条）+ 最多 6 条词条 | 按属性关键词（如 `暴击`/`生命`/`攻击`/`crit`/`health`）及类型搜索（支持 `Ctrl+F` 快捷搜索、`Esc` 清空、上下方向键选结果），支持添加、替换、移除、清空、自定义阶级（1–10）与升华（0–3）、一键 `全满级升华` 并遵循潜能孔数校验（非紫词条+孔位≤4，允许 4 常规+2 紫顶配）立即写入重算 |
-| 抄写台配方全解锁 | 开发版收录 **949** 项配方（按 `37072` 配置筛选） | 底部实时显示 `抄写台配方：X / 949`，一键通过 W^X 模拟桥（v9）调用原生 `RuntimeCharacterDataAPI::MarkItemKnown` 分批静默解锁（64 项/帧，无弹窗轰炸、幂等跳过已学配方并即时刷新游戏抄写台 UI） |
+| 抄写台配方全解锁 | 开发版按 `37081` 配置收录 **950** 项配方，含提灯 | 底部实时显示已学数量。每帧最多处理 64 项，跳过已学配方并刷新抄写台，不逐项弹窗。 |
 
 ##### 世界与导航中的捷径与雷达 (`Radar`)
 | 模块 | 功能 | 说明 |

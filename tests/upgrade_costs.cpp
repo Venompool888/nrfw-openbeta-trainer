@@ -50,14 +50,14 @@ struct Image {
     const Profile& profile;
     static std::wstring Name(DWORD id) { return L"Local\\NRFW_TestImage_F7_" + std::to_wstring(id); }
 
-    // Child processes use the size in the shared fixture's header. The
-    // production guard still has to verify the complete PE and all windows.
+    // The two hotfixes share an image size. The production guard still
+    // has to verify the complete PE and all windows independently.
     static const Profile& FixtureBuild(const uint8_t* data) {
         CHECK(data);
         const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(data + 0x100);
-        const auto size = nt->OptionalHeader.SizeOfImage;
-        CHECK(size == kBuild36880.imageSize || size == kBuild37072.imageSize);
-        return size == kBuild37072.imageSize ? kBuild37072 : kBuild36880;
+        const auto* profile = ProfileForImage(nt->OptionalHeader.SizeOfImage, nt->FileHeader.TimeDateStamp);
+        CHECK(profile);
+        return *profile;
     }
     explicit Image(DWORD host)
         : mapping(OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, Name(host).c_str())),
@@ -287,6 +287,15 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     const auto* other = &image.profile == &kBuild36880 ? &kBuild37072 : &kBuild36880;
     CHECK(FindProfile(e.proc, e.gameAssembly) == &image.profile);
     CHECK(e.simTargets.recovery.profile == &image.profile);
+    if (&image.profile != &kBuild36880) {
+        const auto& sibling = &image.profile == &kBuild37072 ? kBuild37081 : kBuild37072;
+        CHECK(sibling.imageSize == image.profile.imageSize);
+        nt->FileHeader.TimeDateStamp = sibling.timeStamp;
+        CHECK(FindProfile(e.proc, e.gameAssembly) == &sibling);
+        Changes mixed;
+        CHECK(!mixed.Enable(e.proc, image.base, sibling));
+        CHECK(!mixed.Pending() && image.profile.Matches(e.proc, image.base, State::Original));
+    }
     nt->FileHeader.TimeDateStamp = other->timeStamp;
     CHECK(!FindProfile(e.proc, e.gameAssembly));
     nt->FileHeader.TimeDateStamp = image.profile.timeStamp;
@@ -379,7 +388,7 @@ void Lifecycle(TrainerEngine& trainer, Image& image) {
     tick();
     restored();
     CHECK(!snap.freeUpgradesAvailable);
-    if (&image.profile == &kBuild37072) {
+    if (&image.profile != &kBuild36880) {
         e.activeAccessMode = AccessMode::RiskAll;
         e.upgrades.lastProbe = 0;
         tick();
@@ -1057,8 +1066,9 @@ void RunSuite(const Profile& profile) {
     Self(e.proc);
     CHECK(FindProfile(e.proc, e.gameAssembly) == &profile);
     CHECK(profile.Matches(e.proc, image.base, State::Original));
-    const auto& other = &profile == &kBuild37072 ? kBuild36880 : kBuild37072;
-    CHECK(!other.Matches(e.proc, image.base, State::Original));
+    for (const auto* other : kProfiles) {
+        if (other != &profile) CHECK(!other->Matches(e.proc, image.base, State::Original));
+    }
     Transactions(e.proc, profile);
     // Simulate the guard's first read hitting a transient I/O failure.
     {
@@ -1191,8 +1201,8 @@ int main(int argc, char** argv) {
         Sleep(10000);
         return 2;
     }
-    for (const auto* profile : {&kBuild36880, &kBuild37072}) {
-        std::printf("F7 build %s\n", profile == &kBuild37072 ? "37072" : "36880");
+    for (const auto* profile : kProfiles) {
+        std::printf("F7 build %s\n", profile == &kBuild37081 ? "37081" : profile == &kBuild37072 ? "37072" : "36880");
         RunSuite(*profile);
     }
 }

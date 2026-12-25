@@ -69,7 +69,7 @@ inline constexpr int32_t  kDailyContentResetHour             = 7; // 07:00 realm
 enum class FinleySpotKind : uint8_t {
     Roaming       = 0, // Active rotating merchant spawn (indices 0..6)
     TrappedCell   = 1, // Nameless Pass prison cell prior to rescue (index 7)
-    SacramentSign = 2, // Reserved for legacy catalogs. No sign in Build 37072.
+    SacramentSign = 2, // Reserved for legacy catalogs. No sign in Build 37081.
 };
 
 struct FinleySpotEntry {

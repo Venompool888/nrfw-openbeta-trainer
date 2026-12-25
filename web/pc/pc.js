@@ -363,8 +363,8 @@ const I18N_DICT = {
   modeDefault: ['恢复默认（自动检测）', 'Auto Detect (Default)'],
   riskConfirmTitle: ['启用风险模式？', 'Enable Risk Mode?'],
   riskConfirmDesc: [
-    '风险模式会放宽联机或未确认会话的写入限制。在 37072 中，F7 仍限本地单人王国。启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。重启修改器后恢复默认。',
-    'Risk Mode relaxes write restrictions in co-op or unverified sessions. On build 37072, F7 still requires a local solo realm. Risk Mode can cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Restarting the trainer restores the default mode.',
+    '风险模式会放宽联机或未确认会话的写入限制。在 37072 和 37081 中，F7 仍限本地单人王国。启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。重启修改器后恢复默认。',
+    'Risk Mode relaxes write restrictions in co-op or unverified sessions. On builds 37072 and 37081, F7 still requires a local solo realm. Risk Mode can cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk. Restarting the trainer restores the default mode.',
   ],
   riskConfirmBtn: ['风险自负并启用', 'Assume Risk & Enable'],
   pinDialogDesc: [

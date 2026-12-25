@@ -7878,11 +7878,11 @@ private:
         if (target == nrfw::AccessMode::RiskAll && snapshot_.accessMode != nrfw::AccessMode::RiskAll) {
             const wchar_t* title = T(L"启用风险模式？", L"Enable Risk Mode?");
             const wchar_t* body = T(
-                L"风险模式会放宽联机或未确认会话的写入限制。在 37072 中，F7 仍限本地单人王国。\n\n"
+                L"风险模式会放宽联机或未确认会话的写入限制。在 37072 和 37081 中，F7 仍限本地单人王国。\n\n"
                 L"启用后可能导致联机不同步、回滚、掉线、崩溃或存档异常，风险由玩家自行承担。\n"
                 L"该设置仅在本次运行有效，重启修改器后自动恢复默认。\n\n"
                 L"确定要切换到「风险模式」吗？",
-                L"Risk Mode relaxes write restrictions in co-op or unverified sessions. On build 37072, F7 still requires a local solo realm.\n\n"
+                L"Risk Mode relaxes write restrictions in co-op or unverified sessions. On builds 37072 and 37081, F7 still requires a local solo realm.\n\n"
                 L"Risk Mode can cause desync, rollbacks, disconnects, crashes, or save corruption. You assume all risk.\n"
                 L"Restarting the trainer restores the default mode.\n\n"
                 L"Switch to Risk Mode?");
@@ -8848,7 +8848,7 @@ private:
                          [this]() { RequestSwitchAccessMode(nrfw::AccessMode::ReadOnly); } });
         cmds.push_back({ "access_risk", L"模式", L"Mode",
                          L"切换风险模式", L"Switch to Risk Mode",
-                         L"风险自负，37072 的 F7 仍限本地单人", L"At your own risk. F7 on 37072 requires local solo play.",
+                         L"风险自负，37072 和 37081 的 F7 仍限本地单人", L"At your own risk. F7 on 37072 and 37081 requires local solo play.",
                          L"risk mode override unlock all 风险 解锁 全部", L"RISK",
                          [this]() { RequestSwitchAccessMode(nrfw::AccessMode::RiskAll); } });
         cmds.push_back({ "access_default", L"模式", L"Mode",

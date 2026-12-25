@@ -152,7 +152,7 @@ struct EngineFixture {
         assert(worker.proc.IsProcessAlive());
         worker.gameAssembly.base = 1;
         worker.ConfigureInventoryLayout(&build, 0);
-        if (&build == &upgrade_costs::kBuild37072) {
+        if (&build == &upgrade_costs::kBuild37072 || &build == &upgrade_costs::kBuild37081) {
             for (auto* f : {&verified, &predicted}) {
                 f->sets.put(12 * kSparseSetStride + offsetof(SparseSetRaw, componentStride), 0x518);
                 f->sets.put(12 * kSparseSetStride + offsetof(SparseSetRaw, denseBlockSize), 32 + 4 * 0x518);
@@ -261,8 +261,8 @@ struct EngineFixture {
         assert(!bad.hasRecipeProgress && bad.learnedRecipeCount == 0);
     }
 
-    void soloInventory37072() {
-        // Independent fixture offsets from the 37072 metadata. The old
+    void soloExpandedInventory() {
+        // Independent fixture offsets from the 37072 and 37081 metadata. The old
         // durability fields now fall inside the expanded stats payload.
         assert(itemLayout.stride == 504 && worker.offStatsUpdateRequestedDyn == 0x514);
         worker.compIds.inventory = 5;
@@ -317,7 +317,7 @@ struct EngineFixture {
         assert(itemLayout.stride == 504);
         worker.ConfigureInventoryLayout(&upgrade_costs::kBuild36880, 0);
         assert(itemLayout.stride == 440 && worker.offStatsUpdateRequestedDyn == 0x4dc);
-        std::puts("PASS 37072 solo inventory stride, owner, transfer time, F6, legacy bytes, stat refresh, sockets and weapon index");
+        std::puts("PASS solo inventory stride, owner, transfer time, F6, legacy bytes, stat refresh, sockets and weapon index");
     }
 
     void inventoryIsolation(uint64_t rev) {
@@ -2779,12 +2779,14 @@ int main() {
     checkDemo();
     std::make_unique<nrfw::EngineFixture>()->fourPlayers();
     std::make_unique<nrfw::EngineFixture>()->sharedHero();
-    const auto& current = nrfw::upgrade_costs::kBuild37072;
-    std::make_unique<nrfw::EngineFixture>(current)->soloWeather();
-    std::make_unique<nrfw::EngineFixture>(current)->soloInventory37072();
-    std::make_unique<nrfw::EngineFixture>(current)->potentialAffixCapAndSockets();
-    std::make_unique<nrfw::EngineFixture>(current)->forgedItemIdentity();
-    std::make_unique<nrfw::EngineFixture>(current)->sharedHero();
+    for (const auto* build : {&nrfw::upgrade_costs::kBuild37072, &nrfw::upgrade_costs::kBuild37081}) {
+        std::puts(build == &nrfw::upgrade_costs::kBuild37081 ? "Session build 37081" : "Session build 37072");
+        std::make_unique<nrfw::EngineFixture>(*build)->soloWeather();
+        std::make_unique<nrfw::EngineFixture>(*build)->soloExpandedInventory();
+        std::make_unique<nrfw::EngineFixture>(*build)->potentialAffixCapAndSockets();
+        std::make_unique<nrfw::EngineFixture>(*build)->forgedItemIdentity();
+        std::make_unique<nrfw::EngineFixture>(*build)->sharedHero();
+    }
     nrfw::EngineFixture fixture;
     fixture.run();
     std::puts("session tests passed");
