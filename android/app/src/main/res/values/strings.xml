@@ -9,7 +9,7 @@
 <resources>
     <string name="app_name">NRFW 伴侣</string>
     <string name="app_subtitle">Open Beta 局域网 / VPN 随行控制台 · mDNS Companion</string>
-    <string name="version_badge">v0.4.5</string>
+    <string name="version_badge">v0.4.6</string>
 
     <string name="freeware_title">MoonKnight (Venompool888) · 100% 免费防倒卖</string>
     <string name="freeware_body">Original Author: MoonKnight (Venompool888 / venompool). 100% Freeware / Not For Sale. 若您在任何平台付费购买，请立即退款并举报倒卖者。</string>

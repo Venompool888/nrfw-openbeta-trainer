@@ -10,7 +10,7 @@
  * See LICENSE and NOTICE in the repository root.
  * ============================================================================ */
 
-export const CLIENT_VERSION = '0.4.5';
+export const CLIENT_VERSION = '0.4.6';
 
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?$/;
 const DIGITS_RE = /^\d+$/;
