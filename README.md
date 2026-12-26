@@ -74,6 +74,21 @@ The filenames below match this source revision. Check the download page for the 
 | **Android Companion App (`NRFW_OpenBeta_Companion_v0.4.6.apk`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-openbeta-trainer/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/f2975fac53da) | [百度网盘](https://pan.baidu.com/s/1Lumh8FP1W9fK_2gofd68bA?pwd=3068)（提取码 `3068`） |
 | **Companion Chinese Patch (`nrfw_zh`)** | [GitHub Latest Release](https://github.com/Venompool888/nrfw-zh/releases/latest) | [夸克网盘永久链接](https://pan.quark.cn/s/41f4b68413eb) | [百度网盘](https://pan.baidu.com/s/1saW6_cbAy3s7u5jBrmXj7w?pwd=d2zg)（提取码 `d2zg`） |
 
+### Linux (Steam / Proton)
+
+Community-tested on CachyOS with Proton-cachyos-11 and trainer v0.4.6. Not officially supported. The phone/web companion has not been tested on Linux.
+
+1. Save the trainer `.exe` to a folder with no spaces in its path, such as `/home/YOU/nrfw/`.
+2. In Steam, open the game's **Properties → General → Launch Options** and paste the following, replacing `YOU` and the version number as needed:
+
+   ```
+   PROTON_REMOTE_DEBUG_CMD="/home/YOU/nrfw/NRFW_OpenBeta_Trainer_v0.4.6.exe" PRESSURE_VESSEL_FILESYSTEMS_RW="/home/YOU/nrfw" %command%
+   ```
+
+3. Start the game from Steam. The trainer opens alongside it and attaches automatically. Borderless or windowed mode makes it easier to switch between them.
+
+**Updating:** download the new `.exe` manually and change the filename in Launch Options. The built-in updater relies on PowerShell and may not work under Proton.
+
 ---
 
 ## Mobile App & Web Companion Connection Guide / 手机 App 与网页版连接教程
