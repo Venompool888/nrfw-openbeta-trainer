@@ -1068,6 +1068,18 @@
         </div>
       </div>
 
+      <!-- Gear Forge 2.0 Mode & Hero Budget Strip -->
+      <div class="mob-forge2-strip" id="mob-forge2-strip">
+        <label class="mob-free-toggle">
+          <input type="checkbox" id="chk-mob-free-mode">
+          <span id="lbl-mob-free-mode">深度自由模式</span>
+        </label>
+        <div class="mob-meters">
+          <span class="insp-chip mono" id="insp-hero-mod-meter">效果 0/81</span>
+          <span class="insp-chip mono" id="insp-passive-rune-meter">被动 0/16</span>
+        </div>
+      </div>
+
       <!-- Stats Card -->
       <section class="sheet-section">
         <h2 class="sheet-sec-title" id="lbl-insp-stats">基础属性</h2>
@@ -1081,19 +1093,45 @@
             </div>
           </label>
           <label class="field-box" id="wrap-insp-level">
-            <span id="lbl-insp-level">等级 (1–40)</span>
-            <input type="number" class="m3-num-input sm" id="input-insp-level" min="1" max="40" inputmode="numeric" value="1">
+            <span id="lbl-insp-level">等级 (1–34)</span>
+            <input type="number" class="m3-num-input sm" id="input-insp-level" min="1" max="34" inputmode="numeric" value="1">
+            <div class="mob-lvl-chips" id="mob-lvl-tier-chips" role="group" aria-label="Quick level presets">
+              <button type="button" class="mob-lvl-chip" data-lvl="11">Lv11</button>
+              <button type="button" class="mob-lvl-chip" data-lvl="19">Lv19</button>
+              <button type="button" class="mob-lvl-chip" data-lvl="34">Lv34</button>
+            </div>
           </label>
           <label class="field-box" id="wrap-insp-rarity">
             <span id="lbl-insp-rarity">品质</span>
             <select class="m3-select" id="select-insp-rarity"></select>
           </label>
         </div>
+        <details class="mob-adv-details" id="insp-adv-details">
+          <summary class="mob-adv-summary" id="lbl-insp-adv-summary">高级底材（生成等级 / 种子 / 耐久）</summary>
+          <div class="insp-stats-grid mob-adv-grid">
+            <label class="field-box">
+              <span id="lbl-insp-clvl">生成等级</span>
+              <input type="number" class="m3-num-input sm" id="input-insp-clvl" min="1" max="34" inputmode="numeric" value="1">
+            </label>
+            <label class="field-box">
+              <span id="lbl-insp-seed">种子</span>
+              <div class="mini-stepper">
+                <input type="number" class="m3-num-input sm" id="input-insp-seed" step="1" inputmode="numeric" value="0">
+                <button type="button" class="mini-step-btn" id="btn-insp-seed-reroll" aria-label="Reroll">🎲</button>
+              </div>
+            </label>
+            <label class="field-box">
+              <span id="lbl-insp-dur">自定义耐久</span>
+              <input type="number" class="m3-num-input sm" id="input-insp-dur" min="0" max="100000" inputmode="numeric" value="100">
+            </label>
+          </div>
+          <button type="button" class="m3-btn-outlined full-w" id="btn-insp-save-adv">应用高级底材</button>
+        </details>
         <p class="cap-note" id="insp-cap-note" hidden></p>
         <div class="insp-btn-row">
           <button type="button" class="m3-btn-tonal-gold grow" id="btn-insp-save-stats">保存属性</button>
           <button type="button" class="m3-btn-outlined" id="btn-insp-repair" hidden>满耐久</button>
-          <button type="button" class="m3-btn-outlined" id="btn-insp-transform">幻化/替换</button>
+          <button type="button" class="m3-btn-outlined" id="btn-insp-transform">替换模板</button>
           <button type="button" class="m3-btn-outlined" id="btn-insp-open-forge">极品锻造</button>
         </div>
       </section>
@@ -1139,6 +1177,37 @@
         <div class="affix-slot-list" id="insp-affix-list"></div>
         <button type="button" class="m3-btn-tonal-gold full-w" id="btn-insp-save-affixes">保存词缀改动</button>
       </section>
+
+      <!-- Inline Gem Socketing Card (Gear Forge 2.0 Parity) -->
+      <section class="sheet-section" id="sec-insp-gems" hidden>
+        <div class="sheet-sec-head">
+          <h2 class="sheet-sec-title" id="lbl-insp-gems">宝石镶嵌 (0/4)</h2>
+          <div class="inline-actions">
+            <button type="button" class="m3-mini-btn" id="btn-mob-gems-max">全满级</button>
+            <button type="button" class="m3-mini-btn" id="btn-mob-gems-clear">清空</button>
+          </div>
+        </div>
+        <div class="affix-slot-list" id="insp-gem-list"></div>
+        <input type="search" class="m3-text-input sm" id="input-mob-gem-search" placeholder="搜索 21 系宝石…">
+        <div class="mob-gem-picker-grid" id="mob-gem-picker-grid"></div>
+        <button type="button" class="m3-btn-tonal-gold full-w" id="btn-insp-save-gems">保存宝石镶嵌</button>
+      </section>
+
+      <!-- Inline Rune Editing Card (Gear Forge 2.0 Parity) -->
+      <section class="sheet-section" id="sec-insp-runes" hidden>
+        <div class="sheet-sec-head">
+          <h2 class="sheet-sec-title" id="lbl-insp-runes">符文槽位 (0/8)</h2>
+          <div class="inline-actions">
+            <button type="button" class="m3-mini-btn" id="btn-mob-runes-unlock">全解锁</button>
+            <button type="button" class="m3-mini-btn" id="btn-mob-runes-clear">清空</button>
+          </div>
+        </div>
+        <p class="cap-note" id="insp-rune-hud-note" hidden></p>
+        <div class="affix-slot-list" id="insp-rune-list"></div>
+        <input type="search" class="m3-text-input sm" id="input-mob-rune-search" placeholder="搜索符文插入选中槽位…">
+        <div class="mob-rune-picker-list" id="mob-rune-picker-list"></div>
+        <button type="button" class="m3-btn-tonal-gold full-w" id="btn-insp-save-runes">保存符文改动</button>
+      </section>
     </div>
   </dialog>
 
@@ -1158,6 +1227,10 @@
       <div class="chip-scroller" role="region" tabindex="0" aria-label="Item catalog categories">
         <div class="chip-row" id="spawner-cat-chips"></div>
       </div>
+      <div class="mob-class-filter-row">
+        <select class="m3-select xs" id="select-spawner-weapon-class" aria-label="Weapon Class"></select>
+        <select class="m3-select xs" id="select-spawner-char-class" aria-label="Character Class"></select>
+      </div>
     </div>
     <div class="sheet-body sheet-scroll-list" id="spawner-results"></div>
     <footer class="sheet-footer">
@@ -1168,16 +1241,20 @@
         </label>
         <label class="opt-mini">
           <span id="lbl-spawn-lvl">等级</span>
-          <input type="number" class="m3-num-input xs" id="input-spawn-lvl" min="0" max="40" inputmode="numeric" value="0">
+          <input type="number" class="m3-num-input xs" id="input-spawn-lvl" min="0" max="34" inputmode="numeric" value="0">
         </label>
         <label class="opt-mini">
           <span id="lbl-spawn-rar">品质</span>
           <select class="m3-select xs" id="select-spawn-rar"></select>
         </label>
       </div>
+      <label class="mob-clear-runes-opt" id="wrap-spawn-clear-runes" hidden>
+        <input type="checkbox" id="chk-spawn-clear-runes" checked>
+        <span id="lbl-spawn-clear-runes">替换武器时清理不兼容符文 (#23)</span>
+      </label>
       <div class="spawn-action-row">
         <button type="button" class="m3-btn-tonal-gold grow" id="btn-spawn-give" disabled>发放到背包</button>
-        <button type="button" class="m3-btn-outlined grow" id="btn-spawn-transform" hidden disabled>幻化当前物品</button>
+        <button type="button" class="m3-btn-outlined grow" id="btn-spawn-transform" hidden disabled>替换物品模板</button>
       </div>
     </footer>
   </dialog>
@@ -1249,6 +1326,11 @@
       <div class="preset-save-row">
         <input type="text" class="m3-text-input sm" id="input-preset-name" maxlength="40" placeholder="输入新预设名称…">
         <button type="button" class="m3-mini-btn mini-gold" id="btn-preset-save-current">存当前装备</button>
+      </div>
+      <div class="preset-io-bar">
+        <button type="button" class="m3-mini-btn" id="btn-mob-preset-export">导出 JSON</button>
+        <button type="button" class="m3-mini-btn" id="btn-mob-preset-import">导入 JSON</button>
+        <input type="file" id="input-mob-preset-file" accept=".json,application/json" hidden>
       </div>
     </div>
     <div class="sheet-body sheet-scroll-list" id="presets-list"></div>

@@ -644,7 +644,8 @@ async function buildVisualGuidePng(opts, outPngPath) {
         <div class="hk-item"><span class="hk-key">F4</span>无敌防死</div>
         <div class="hk-item"><span class="hk-key">F5</span>隐身</div>
         <div class="hk-item"><span class="hk-key">F6</span>无限耐久</div>
-        <div class="hk-item"><span class="hk-key">F7</span>单人免费升级</div>
+        <div class="hk-item"><span class="hk-key">F7</span>免费升级</div>
+        <div class="hk-item"><span class="hk-key">Num 6</span>秒杀</div>
       </div>
     </div>
 
@@ -660,16 +661,16 @@ async function buildVisualGuidePng(opts, outPngPath) {
           <div class="step-circle">2</div>
           <div class="card-title-group">
             <div class="card-title">核心与职业</div>
-            <div class="card-sub">页签一 · 生存开关 / 倍率调节 / 职业洞察</div>
+            <div class="card-sub">页签一 · 单人秒杀 / 小键盘快捷键</div>
           </div>
         </div>
         <div class="shot-frame">
           <img src="${tab0DataUrl}" alt="页签一 核心与职业" />
         </div>
         <div class="callouts">
-          <div class="callout-row"><span class="diamond">◆</span><span>按 <span class="hl">F1–F6</span> 切换生存功能。F7 免费升级、附魔与建造仅限单人。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>在「倍率调节」拖动滑块或输入数值。经验与洞察每档 <span class="hl">0.05×</span>，单人采集按整数倍调节。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>选择职业徽章调整洞察。核心全解锁包括 39 个商店核心和 9 个 Boss 脓液核心。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>本地单人王国打开「扩展 · Num」，点击<span class="hl">「秒杀(单人慎用)」</span>。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>开启 Num Lock 后按 <span class="hl">Num 6</span> 切换。关闭后伤害恢复正常。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>剧情首领战前建议关闭秒杀，避免跳过战斗阶段。</span></div>
         </div>
       </div>
 
@@ -679,16 +680,16 @@ async function buildVisualGuidePng(opts, outPngPath) {
           <div class="step-circle">3</div>
           <div class="card-title-group">
             <div class="card-title">物品与背包</div>
-            <div class="card-sub">页签三 · 全身装备 / 备用件 / 物品与词条</div>
+            <div class="card-sub">页签三 · 全身装备 / 备用件 / 工坊精修</div>
           </div>
         </div>
         <div class="shot-frame">
           <img src="${tab1DataUrl}" alt="页签三 物品与背包" />
         </div>
         <div class="callouts">
-          <div class="callout-row"><span class="diamond">◆</span><span>打开<span class="hl">「全身」</span>，按部位选择主副手、护甲、戒指和工具。空槽保留在原位。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span><span class="hl">「装备」</span>只列出未穿戴的物品。同款备用件仍在这里，穿上后会从列表移除。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>选择可堆叠物品可改数量。修改装备前核对目标、等级和孔位，保存前先备份存档。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>在<span class="hl">「全身」</span>查看穿戴中的物品，在「装备」选择备用件。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>按 <span class="hl">Ctrl+4</span> 打开装备工坊 2.0，按职业或武器类型筛选。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>修改装备前先备份存档。替换武器模板前先卸下武器。</span></div>
         </div>
       </div>
 
@@ -705,9 +706,9 @@ async function buildVisualGuidePng(opts, outPngPath) {
           <img src="${tab2DataUrl}" alt="页签五 升级与伴侣" />
         </div>
         <div class="callouts">
-          <div class="callout-row"><span class="diamond">◆</span><span>在 GitHub 或夸克下载同版本的电脑端和安卓伴侣。仅用电脑时只需 EXE。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>手机与电脑连入同一可信局域网。在电脑顶栏打开「网页」，按提示连接。</span></div>
-          <div class="callout-row"><span class="diamond">◆</span><span>使用配套汉化包时可在本页检测本地版本，按 <span class="hl-teal">F9</span> 热重载汉化。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>仅用电脑时下载 EXE 即可。安卓伴侣请安装同版本 APK。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>手机和电脑连入同一局域网。在电脑顶栏打开「网页」。</span></div>
+          <div class="callout-row"><span class="diamond">◆</span><span>本页可检查更新。使用配套汉化包时可按 <span class="hl-teal">F9</span> 热重载。</span></div>
         </div>
       </div>
     </div>
@@ -743,7 +744,7 @@ async function buildVisualGuidePng(opts, outPngPath) {
           <div class="mini-step">
             <div class="mini-step-top">
               <div class="mini-badge">③</div>
-              <div class="mini-step-title">实时改属性</div>
+              <div class="mini-step-title">查看地图</div>
             </div>
             <div class="mini-step-desc">在「世界与导航」查看圣地岛或黑沟渠地图，追踪芬利和附近捷径。</div>
           </div>
@@ -856,10 +857,10 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256, apkInfo) {
   -> QQ 文件闪传备用入口：https://qfile.qq.com/q/HEeMhTzJOW
 
 【本版更新与首次升级】
-  - 修复 Windows 版点击「更新并重启」后，旧窗口关闭却没有启动新版的问题。
-  - 从 v0.4.5 或更早版本升级时，若窗口关闭后没有重开，请直接下载本目录的 ${exeName}，关闭旧版后手动运行一次。
-  - 从 v0.4.6 起，修改器会等更新脚本在目标目录备好新文件再退出。若准备失败，旧窗口会保留并显示提示。
-  - 安卓伴侣请同步安装 v${version} 并重新连接。网页端请刷新。游戏适配与 v0.4.5 相同，图解沿用原版。
+  - 在本地单人王国打开「核心与职业 → 扩展 · Num → 秒杀(单人慎用)」。已在游戏 37081 版实测，开启后秒杀生效，关闭后伤害恢复正常。
+  - 按 Ctrl+4 打开装备工坊 2.0，可按职业和武器类型筛选、给采集工具附魔，并在符合条件的装备上预览第五、第六条词条。替换武器模板前请先卸下武器。
+  - 改善低语传送和读图后的单人开关恢复，修复重复读图后采集倍率叠加的问题。
+  - 退出旧版后运行 ${exeName}。旧版更新后若没有自动重启，请手动下载并运行新版。安卓伴侣请同步安装 v${version} 并重新连接，网页端请刷新。
 
 ====================================================================
 【首次使用】
@@ -879,11 +880,12 @@ function buildPinnedMustReadTxt(version, exeSize, exeSha256, apkInfo) {
      - F4：无敌防死      - F5：隐身模式（敌人无视玩家）
      - F6：无限耐久（持续保持装备/工具满耐久，维持耐久缩放词条最高加成）
      - F7：免费装备升级、附魔与达诺斯建造（仅限 37081、37072 或 36880 的本地单人王国，打开商人菜单前开启）
+     - Num 6：切换一击必杀（仅限本地单人王国，请开启 Num Lock。剧情首领战前建议关闭）
    * 【核心与职业】：改角色等级 (1–60)、改塞利姆核心货币 (0–99,999)、改全部 24 个职业洞察（上限 60000）与解锁全职业。
    * 【世界与导航】查看圣地岛与黑沟渠地图、芬利位置和附近捷径。世界操作会影响王国，请先备份。
    * 【物品与背包】去「全身」选穿戴中的物品，去「装备」选备用件。点可堆叠物品可修改数量。
      支持配装预设（Loadouts）与一键神装锻造、改金/银/铜币与幽光之种、刷取 2,246 件物品（单人模式满格时掉到脚下）、编辑 4 孔潜能系统与 1,071 条词条，以及抄写台 950 项配方一键静默全解锁（SimBridge v12）。
-   * 【装备工坊（Gear Forge Studio）】按 Ctrl+4 打开原生工坊，从穿戴、背包或图鉴选择装备，预览等级、耐久、词条、宝石和符文。局域网网页端仍可通过 /forge/ 访问。
+   * 【装备工坊】按 Ctrl+4 打开工坊，从穿戴、背包或图鉴选择装备，预览等级、耐久、词条、宝石和符文。局域网网页端可通过 /forge/ 访问。
    * 【捷径与雷达】位于「世界与导航」内，可筛选并查看附近机关。
    * 【升级与伴侣】检查电脑端与汉化包更新。安卓端与网页伴侣请按下方步骤连接。
 
@@ -960,6 +962,7 @@ function buildFaqTxt(version) {
   F5  -  隐身模式（敌人忽略玩家仇恨）
   F6  -  无限耐久（持续保持已装备装备、工具、火把、鱼竿及背包内受损物品满耐久，使 *ScalesWithDurability 词条始终维持最高加成；开启 F6 前已归 0 损坏的物品如需恢复词条加成，请卸下后重新装备）
   F7  -  免费装备升级、附魔与达诺斯建造（仅限 37081、37072 或 36880 的本地单人王国；打开商人菜单前开启，保留装备等级上限、项目条件及施工时间，关闭后重开菜单恢复原费用）
+  Num 6  -  切换一击必杀（本地单人王国，需开启 Num Lock）。也可点击「核心与职业 → 扩展 · Num → 秒杀(单人慎用)」。
   * 特意避让 F8 / F9，完全不与汉化补丁 (nrfw_zh) 的 F8 切换译文 / F9 热重载冲突。
 
 【三、五个页签的使用方法】
@@ -992,17 +995,18 @@ function buildFaqTxt(version) {
      * 其他分类保留食物、消耗、材料和杂物。换装后按当前穿戴状态刷新。
      * 【点击格子秒改数量】：点击任意可堆叠物品（材料、食物、消耗品等），格子旁会自动弹出浮动输入框，直接输入数量按回车（或点 ×10 / ×99）即可即时生效。
      * 【不可堆叠安全保护】：武器、防具、工具、戒指等不可堆叠物品会自动拦截堆叠修改，防止背包数据错乱。
-   - 右上【选中物品详情】：一键调整等级 (1–40)、稀有度 (白/蓝/紫/金)、数量、一键满耐久，并支持完整潜能编辑（白装 1–4 孔 / 蓝紫装 0–3 孔且常规词条+孔位≤4、白装非副手融合连结 0–2、潜能点数 0–999；独特非戒指仍支持最多 3 个额外孔）。
+   - 右上【选中物品详情】：一键调整等级（常规强化上限 34 级）、稀有度 (白/蓝/紫/金)、数量、一键满耐久，并支持完整潜能编辑（白装 1–4 孔 / 蓝紫装 0–3 孔且常规词条+孔位≤4、白装非副手融合连结 0–2、潜能点数 0–999；独特非戒指仍支持最多 3 个额外孔）。
    - 右下模式一【刷装备 / 物品替换】：内置 2,246 件 Open Beta 全量物品库（带实景缩略图，已通过 oldZh/本地化回退补全 360 项遗漏中文译名），按中/英文名、武器类型、职业或套装搜索，支持「添加到背包」或「替换选中槽位」（烟斗类武器安全锁定白装直出，已装备槽位禁止跨大类替换）。
      * 【已装备安全保护】：已穿戴在身上的槽位禁止跨大类替换（例如不能把已装备的胸甲直接换成大剑），请先在游戏内卸下，或先选中背包里未装备的普通格子再替换。
    - 右下模式二【词条搜索与编辑】：内置 1,071 条词条（已自动区分新版/旧版/来源无重名歧义），支持按「暴击 / 生命 / 攻击 / 专注 / 吸血 / 护甲」等关键词搜索，自由添加/替换/移除/清空（最多 6 条）、调整阶级 (1–10) 与升华 (0–3) 或一键「全满级升华」，点「应用词条」立即重算属性。
      * 提示：若修改背包或词条时游戏里正打开着背包窗口，关闭再重开背包（或移开鼠标再悬停）即可刷新图标与浮窗说明。
    - 底部【抄写台配方一键全解锁】：实时显示「抄写台配方：X / 950」已学进度；一键通过 SimBridge v12 调用原生 RuntimeCharacterDataAPI::MarkItemKnown 分批静默解锁（64 项/帧、无弹窗轰炸、幂等跳过已学配方，并通过 KnownItemsViewAPI 即时刷新游戏抄写台 UI）。
 
-4. 页签四【装备工坊（Gear Forge Studio）】
+4. 页签四【装备工坊 2.0】
    - 桌面工坊使用原生 Windows 界面，无需安装 WebView2，也不会自动启动局域网服务。局域网网页端可通过 /forge/ 访问，网页和桌面各自保存预设。
    - 左侧从「穿戴」「背包」选择已有装备，或点「新锻造」浏览图鉴。中间显示护甲预览、实时耐久和附魔效果。点词条可替换，点 T 调整阶级，点 + 调整升华。右侧配置基础属性、切面、宝石和符文。
-   - 基于 Build 27544212 / Quantum 数据逆向构建规则引擎：支持 8 槽符文兼容校验、4 槽宝石与族系/互斥校验、白装宝石融合（93 组协同配方）、词条/特质组互斥与升华编辑，纯双帧直写即时刷新。
+   - 按 Ctrl+4 打开工坊，可按职业和武器类型筛选。右上角可切换「原版规则」和「深度自由」。桌面、网页和安卓伴侣使用一致的编辑规则。常规强化上限为 34 级。
+   - 在「采集工具」选择镐、铲、樵夫斧或钓竿，再点「添加词条」。钓竿最高为魔法品质。替换武器模板前请先在游戏中卸下武器。
 
 5. 页签五【升级与伴侣】
    - 检测到可直连下载的新版时，点击「更新并重启」。修改器准备好文件后会自动关闭并启动新版。也可点击「GitHub Release」或「前往夸克网盘」手动下载。
@@ -1019,9 +1023,18 @@ function buildFaqTxt(version) {
   - 适配 Steam 27657695（37081），更新背包、耐久和 F7。F7 仅用于本地单人王国，版本不匹配时保持关闭。
   - 电脑端装备工坊改用原生界面，可悬停预览词条数值。提灯掉落等级调整至 3，抄写台新增提灯配方。
   - 电脑、网页和安卓伴侣的「世界与导航」新增雪天和暴雨。选择「自动」恢复动态天气。
-  - 已完成离线回归，真实交易和存档仍待实测。请先备份角色与王国。图解沿用旧版基础操作，功能以本版说明为准。
+  - 修改装备或世界前，请先备份角色与王国存档。
 
 【四、常见问题排查 (FAQ)】
+
+Q：一击必杀开关是灰色的，或按 6 没反应，怎么办？
+A：先确认已进入适配版本的本地单人王国。共享王国或无法识别的版本会禁用秒杀。
+   打开 Num Lock 后按小键盘 6，或直接点击「核心与职业 → 扩展 · Num → 秒杀(单人慎用)」。
+   护盾、免疫和防死机制仍按游戏规则生效。剧情首领战前建议关闭，避免跳过战斗阶段。关闭后伤害恢复正常。
+
+Q：装备工坊为什么不能添加第五、第六条词条？
+A：常规词条和宝石孔共用四格。支持瘟疫品质的装备已有四条常规词条时，点「添加词条」，查看可选的瘟疫增益、职业特质或诅咒。
+   可用数量取决于装备类型和品质。确认预览后再应用修改。
 
 Q：点「更新并重启」后窗口消失，或提示「更新脚本未就绪」，怎么办？
 A：从 ${LINKS.trainerGithub} 或 ${LINKS.trainerQuark} 下载 ${exeName}。
@@ -1085,6 +1098,14 @@ function buildChangelogTxt(version, exeSize, exeSha256, apkInfo) {
 - 汉化包 · 海外 GitHub Release：        ${LINKS.zhGithub}
 
 --------------------------------------------------------------------
+■ v0.4.7 装备工坊 2.0 与单人一击必杀修复
+  - 修复本地单人王国一击必杀开启后仍按普通伤害扣血的问题。维护者已在 37081 版实机确认，开启后秒杀生效，关闭后伤害恢复正常。小键盘 6 切换，剧情首领战前建议关闭。
+  - 装备工坊 2.0 统一桌面、网页和安卓伴侣的编辑规则，支持职业和武器类型筛选、采集工具附魔，以及符合条件的装备第五、第六条词条预览。
+  - 校准常规强化上限（34 级）、词条百分比、耐久和工具附魔数量。替换武器模板前请先卸下武器，修改装备前请备份存档。
+  - 改善同一角色低语传送、读图后的单人开关恢复，修复 F7 可能影响锁血、无限体力和无限专注恢复的问题。
+  - 采集倍率新增鲎等资源，修复重复读图后同一份资源再次叠加倍率的问题。
+  - 退出旧版后运行新版 EXE。安卓伴侣请同步安装 v0.4.7 APK 并重新连接，网页端请刷新。
+
 ■ v0.4.6 Windows 更新后自动重启修复
   - 修复下载完成后旧版关闭、新版未启动的问题。更新脚本备好文件后才通知旧版退出。
   - 更新准备失败时保留当前窗口并提示手动下载。启动新版成功后才清理不同文件名的旧版。

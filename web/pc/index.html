@@ -818,9 +818,17 @@
           <!-- Right: Inspector + 3-Mode Editor (Spawner / Affixes / Forge & Presets) -->
           <div class="col-stack items-right-pane">
             <section class="card" id="inspectorCard">
-              <div class="card-header">
+              <div class="card-header inspector-header-wrap">
                 <h2 class="card-title" data-i18n="secInspector">物品检查器与潜能编辑</h2>
-                <span id="inspectorMeta" class="hint mono">—</span>
+                <div class="pc-forge2-bar">
+                  <span id="pcHeroModMeter" class="badge badge-muted mono" title="角色全身活跃效果上限 81 (#24)">0/81</span>
+                  <span id="pcPassiveRuneMeter" class="badge badge-muted mono" title="全身被动修饰符文上限 16 (#23)">0/16</span>
+                  <label class="inline-opt pc-free-toggle" title="深度自由模式：解锁 0–4 孔、蓝紫融合、6词条+4宝石、全词条池与戒指/箭袋孔位">
+                    <input id="chkPcFreeMode" type="checkbox" />
+                    <span data-i18n="freeModeLabel">深度自由</span>
+                  </label>
+                  <span id="inspectorMeta" class="hint mono">—</span>
+                </div>
               </div>
 
               <div class="inspector-hero" id="inspectorHero">
@@ -839,8 +847,13 @@
 
               <div class="inspector-fields">
                 <div class="field-cell">
-                  <label class="field-label-sm" for="inputItemLevel" data-i18n="itemLevel">等级 (1–40)</label>
-                  <input id="inputItemLevel" type="number" min="1" max="40" value="1" class="input input-sm mono" />
+                  <label class="field-label-sm" for="inputItemLevel" data-i18n="itemLevel">等级 (1–34)</label>
+                  <input id="inputItemLevel" type="number" min="1" max="34" value="1" class="input input-sm mono" />
+                  <div class="pc-lvl-chips" id="pcLevelTierBtns" role="group" aria-label="Quick level presets">
+                    <button type="button" class="pc-lvl-chip" data-lvl="11">Lv11</button>
+                    <button type="button" class="pc-lvl-chip" data-lvl="19">Lv19</button>
+                    <button type="button" class="pc-lvl-chip" data-lvl="34">Lv34</button>
+                  </div>
                 </div>
                 <div class="field-cell">
                   <label class="field-label-sm" for="selectItemRarity" data-i18n="rarity">稀有度</label>
@@ -877,13 +890,39 @@
                   <button id="btnPotentialApply" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="applyPotential">应用潜能</button>
                 </div>
               </div>
+
+              <details id="pcAdvancedBase" class="pc-adv-details">
+                <summary class="pc-adv-summary" data-i18n="advBaseSummary">高级底材（生成等级 / 种子 / 自定义耐久）</summary>
+                <div class="pc-adv-grid">
+                  <div class="field-cell">
+                    <label class="field-label-sm" for="inputItemCreationLevel" data-i18n="creationLevel">生成等级 (1–34)</label>
+                    <input id="inputItemCreationLevel" type="number" min="1" max="34" value="1" class="input input-sm mono" />
+                  </div>
+                  <div class="field-cell">
+                    <label class="field-label-sm" for="inputItemSeed" data-i18n="itemSeed">种子 (Seed)</label>
+                    <div class="pc-seed-row">
+                      <input id="inputItemSeed" type="number" step="1" value="0" class="input input-sm mono" />
+                      <button id="btnItemSeedReroll" type="button" class="btn btn-xs" data-i18n="rerollSeed">随机</button>
+                    </div>
+                  </div>
+                  <div class="field-cell">
+                    <label class="field-label-sm" for="inputItemDurability" data-i18n="customDurability">耐久值</label>
+                    <input id="inputItemDurability" type="number" min="0" max="100000" value="100" class="input input-sm mono" />
+                  </div>
+                  <div class="field-cell field-actions">
+                    <button id="btnItemAdvApply" type="button" class="btn btn-sm btn-tonal-gold" data-i18n="applyAdvBase">应用高级底材</button>
+                  </div>
+                </div>
+              </details>
             </section>
 
             <section class="card card-fill">
-              <div class="mode-switch-bar mode-switch-3" role="tablist" aria-label="Editor mode">
-                <button id="btnModeSpawn" type="button" role="tab" class="mode-btn" aria-selected="true" data-i18n="modeSpawn">刷装备 / 替换</button>
-                <button id="btnModeAffix" type="button" role="tab" class="mode-btn" aria-selected="false" data-i18n="modeAffix">词条编辑</button>
-                <button id="btnModeForge" type="button" role="tab" class="mode-btn" aria-selected="false" data-i18n="modeForge">预设与神装锻造</button>
+              <div class="mode-switch-bar mode-switch-5" role="tablist" aria-label="Editor mode">
+                <button id="btnModeSpawn" type="button" role="tab" class="mode-btn" aria-selected="true" data-i18n="modeSpawn">刷装/替换</button>
+                <button id="btnModeAffix" type="button" role="tab" class="mode-btn" aria-selected="false" data-i18n="modeAffix">词条</button>
+                <button id="btnModeGems" type="button" role="tab" class="mode-btn" aria-selected="false" data-i18n="modeGems">宝石</button>
+                <button id="btnModeRunes" type="button" role="tab" class="mode-btn" aria-selected="false" data-i18n="modeRunes">符文</button>
+                <button id="btnModeForge" type="button" role="tab" class="mode-btn" aria-selected="false" data-i18n="modeForge">预设/锻造</button>
               </div>
 
               <!-- Spawner Pane -->
@@ -895,6 +934,10 @@
                   </div>
                   <select id="selectSpawnCat" class="input input-sm"></select>
                 </div>
+                <div class="filter-row pc-class-filter-row">
+                  <select id="selectSpawnWeaponClass" class="input input-sm" aria-label="Weapon Class"></select>
+                  <select id="selectSpawnCharClass" class="input input-sm" aria-label="Character Class"></select>
+                </div>
                 <div id="spawnList" class="catalog-list" role="listbox" aria-label="Item catalog"></div>
                 <div class="catalog-more-row">
                   <span id="spawnCountHint" class="hint mono">0</span>
@@ -902,13 +945,15 @@
                 </div>
                 <div class="spawn-options">
                   <label class="inline-opt"><span data-i18n="qty">数量</span><input id="inputSpawnQty" type="number" min="1" max="9999" value="1" class="input input-xs mono" /></label>
-                  <label class="inline-opt"><input id="chkSpawnLvl" type="checkbox" /><span data-i18n="overrideLvl">指定等级</span><input id="inputSpawnLvl" type="number" min="1" max="40" value="40" class="input input-xs mono" /></label>
+                  <label class="inline-opt"><input id="chkSpawnLvl" type="checkbox" /><span data-i18n="overrideLvl">指定等级</span><input id="inputSpawnLvl" type="number" min="1" max="34" value="34" class="input input-xs mono" /></label>
                   <label class="inline-opt"><input id="chkSpawnRarity" type="checkbox" /><span data-i18n="overrideRarity">品质</span><select id="selectSpawnRarity" class="input input-xs"></select></label>
                   <label class="inline-opt"><input id="chkTransformReset" type="checkbox" /><span data-i18n="resetAffixes">替换清空词条</span></label>
+                  <label class="inline-opt"><input id="chkTransformClearRunes" type="checkbox" checked /><span data-i18n="clearIncompatRunes">清理不兼容符文</span></label>
                 </div>
+                <div class="cap-note" id="pcTransformNote" data-i18n="transformNote">替换物品模板（非幻化，属性与重量会变化）</div>
                 <div class="spawn-actions">
                   <button id="btnGiveItem" type="button" class="btn btn-primary flex-1" data-i18n="giveItem">刷入背包 (Grant)</button>
-                  <button id="btnTransformItem" type="button" class="btn btn-tonal-gold flex-1" data-i18n="transformItem">原地替换所选物品 (Transform)</button>
+                  <button id="btnTransformItem" type="button" class="btn btn-tonal-gold flex-1" data-i18n="transformItem">替换物品模板（非幻化）</button>
                 </div>
               </div>
 
@@ -948,6 +993,49 @@
                 </div>
               </div>
 
+              <!-- Gems Socketing Pane (Gear Forge 2.0 Parity) -->
+              <div id="paneGems" class="sub-pane" hidden>
+                <div class="affix-top-bar">
+                  <span id="pcGemSlotCount" class="hint mono">0 / 4</span>
+                  <div class="header-btn-group">
+                    <button id="btnPcGemsMaxAll" type="button" class="btn btn-sm" data-i18n="maxAll">全满级</button>
+                    <button id="btnPcGemsClearAll" type="button" class="btn btn-sm" data-i18n="clearAll">清空</button>
+                    <button id="btnPcGemsApply" type="button" class="btn btn-sm btn-primary" data-i18n="applyGems">应用宝石</button>
+                  </div>
+                </div>
+                <div id="pcActiveGemsList" class="active-affix-list"></div>
+                <div class="filter-row">
+                  <div class="search-wrap flex-1">
+                    <img class="search-icon" data-sprite="IconSearch" alt="" aria-hidden="true" />
+                    <input id="inputPcGemSearch" type="search" class="input input-search" data-i18n-placeholder="searchGem" placeholder="搜索 21 系宝石 / 效果..." />
+                  </div>
+                  <span id="pcGemCatalogCount" class="hint mono">0</span>
+                </div>
+                <div id="pcGemFamilyGrid" class="pc-gem-family-grid"></div>
+              </div>
+
+              <!-- Runes Editor Pane (Gear Forge 2.0 Parity) -->
+              <div id="paneRunes" class="sub-pane" hidden>
+                <div class="affix-top-bar">
+                  <span id="pcRuneSlotSummary" class="hint mono">0 / 8</span>
+                  <div class="header-btn-group">
+                    <button id="btnPcRunesUnlockAll" type="button" class="btn btn-sm" data-i18n="unlockAllSlots">全解锁</button>
+                    <button id="btnPcRunesClearAll" type="button" class="btn btn-sm" data-i18n="clearAll">清空</button>
+                    <button id="btnPcRunesApply" type="button" class="btn btn-sm btn-primary" data-i18n="applyRunes">应用符文</button>
+                  </div>
+                </div>
+                <div id="pcRuneHudNote" class="cap-note" hidden></div>
+                <div id="pcRuneSlotsList" class="active-affix-list"></div>
+                <div class="filter-row">
+                  <div class="search-wrap flex-1">
+                    <img class="search-icon" data-sprite="IconSearch" alt="" aria-hidden="true" />
+                    <input id="inputPcRuneSearch" type="search" class="input input-search" data-i18n-placeholder="searchRune" placeholder="搜索符文名 / 效果..." />
+                  </div>
+                  <span id="pcRuneCatalogCount" class="hint mono">0</span>
+                </div>
+                <div id="pcRuneCatalogList" class="catalog-list catalog-list-compact" role="listbox" aria-label="Rune catalog"></div>
+              </div>
+
               <!-- God-Roll Forge & Build Presets Pane -->
               <div id="paneForge" class="sub-pane" hidden>
                 <div class="forge-quick-box">
@@ -957,6 +1045,11 @@
                   </div>
                   <div class="forge-opts-row">
                     <label class="inline-opt"><span data-i18n="lblForgeLvl">等级</span><input id="inputForgeLvl" type="number" min="1" max="40" value="40" class="input input-xs mono" /></label>
+                    <span class="pc-lvl-chips pc-lvl-chips-inline" id="pcForgeLvlTierBtns" role="group" aria-label="Forge level presets">
+                      <button type="button" class="pc-lvl-chip" data-lvl="11">Lv11</button>
+                      <button type="button" class="pc-lvl-chip" data-lvl="19">Lv19</button>
+                      <button type="button" class="pc-lvl-chip" data-lvl="34">Lv34</button>
+                    </span>
                     <label class="inline-opt"><span data-i18n="lblForgeRar">品质</span><select id="selectForgeRar" class="input input-xs"></select></label>
                     <label class="inline-opt"><span data-i18n="lblForgeSlots">槽位</span><select id="selectForgeSlots" class="input input-xs"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option></select></label>
                     <label class="inline-opt"><span data-i18n="lblForgeLinks">融合</span><select id="selectForgeLinks" class="input input-xs"><option value="0" selected>0</option><option value="1">1</option><option value="2">2</option></select></label>

@@ -65,19 +65,21 @@ node scripts/bump_version.mjs 0.4.0        # 正式转正（自动计算单调�
 
 ## 五、多对话并行开发规范（Worktree 隔离）
 
-- **主目录职责单一**：`Desktop/nrfw-openbeta-trainer` 固定只保留 `dev` 分支（用于集成与日常自玩构建），不要在主目录同时开多个对话改代码。
-- **1 对话 = 1 worktree = 1 分支**：统一用 `.\scripts\wt.ps1` 在 `..\nrfw-openbeta-trainer-wt\<任务名>` 下创建与清理独立工作区，合并完成后立刻移除，避免长期堆积僵尸 worktree。
+- **主目录职责单一**：`Desktop/nrfw/nrfw-openbeta-trainer` 固定只保留 `dev` 分支（用于集成与日常自玩构建），不要在主目录同时开多个对话改代码。
+- **1 对话 = 1 worktree = 1 分支**：统一用 `.\scripts\wt.ps1` 在 `%LOCALAPPDATA%\NRFW\nrfw-openbeta-trainer-wt\<任务名>` 下创建与清理短命工作区（绝不污染桌面或主仓同级目录），合并完成后立刻清理。
 
 ```powershell
-# 查看当前所有 worktree 与合并状态
+# 查看当前所有 worktree 与漂移状态（含落后 dev 提示）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 list
-# 从 dev 新建并行工作区（默认分支 feat/<name>）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 new my-task
+# 从 dev 新建并行工作区（默认分支 feat/<name>，修 Bug 用 -Kind fix）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 start -Name my-task
 # 从 main 新建紧急热修工作区（默认分支 fix/<name>）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 new hotfix-crash -Base main
-# 合入后安全清理工作区与分支
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 remove my-task -DeleteBranch
-# 清理无效记录并查看已合并可删的 worktree
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 start -Name hotfix-crash -Base main
+# 追齐最新 dev（干净工作区 rebase）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 sync -Name my-task
+# 获授权合并后快进合入 dev 并清理工作区与分支
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 finish -Name my-task
+# 清理无效记录并查看已合并可删的 worktree（旧目录工作树可用 remove 清理）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wt.ps1 prune
 ```
 

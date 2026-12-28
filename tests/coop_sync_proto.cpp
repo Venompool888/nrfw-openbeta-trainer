@@ -426,7 +426,7 @@ void TestStubSize() {
     assert(stubWithRec.size() <= nrfw::kSimBridgeCodeSz);
     assert(stubWithRec.size() > stub.size());
     assert(sizeof(nrfw::SimBridgeMailbox) <= nrfw::kSimBridgeDataSz);
-    std::printf("PASS BuildSimBridgeStub (TGLC) empty=%zu / %zu B, withUpgradeRecovery=%zu / %zu B, mailbox=%zu / %zu B\n",
+    std::printf("PASS BuildSimBridgeStub (coop) empty=%zu / %zu B, withUpgradeRecovery=%zu / %zu B, mailbox=%zu / %zu B\n",
                 stub.size(), nrfw::kSimBridgeCodeSz,
                 stubWithRec.size(), nrfw::kSimBridgeCodeSz,
                 sizeof(nrfw::SimBridgeMailbox), nrfw::kSimBridgeDataSz);

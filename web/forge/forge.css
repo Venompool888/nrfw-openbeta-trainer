@@ -1921,7 +1921,8 @@ body.is-embedded .forge-panel {
 /* ==================== RIGHT PANEL: SMART CONFIGURATOR ==================== */
 .config-tabs {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   border-bottom: 1px solid var(--fg-line);
   background: var(--fg-surface-deep);
   flex-shrink: 0;
@@ -2676,4 +2677,437 @@ body.is-embedded .forge-panel {
   .tt-fusion-bridge {
     width: 18px;
   }
+}
+
+
+/* ==================== GEAR FORGE 2.0 HUMANIZED UPGRADES ==================== */
+.panel-mode-tabs-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.transform-source-banner {
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid rgba(224, 173, 85, 0.45);
+  background: rgba(224, 173, 85, 0.11);
+  color: var(--unique-bright);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.transform-source-banner.is-blocked {
+  border-color: rgba(217, 107, 107, 0.55);
+  background: rgba(217, 107, 107, 0.12);
+  color: #f49b9b;
+}
+
+.catalog-class-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.forge-select {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fg-line);
+  background: var(--fg-surface-deep);
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+
+.forge-select:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 1px;
+}
+
+.sr-only-check {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.mode-seg-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fg-line-brass);
+  background: var(--fg-surface-deep);
+  gap: 2px;
+}
+
+.rule-seg-btn {
+  padding: 4px 10px;
+  min-height: 28px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+
+.rule-seg-btn.is-active {
+  background: rgba(207, 166, 91, 0.22);
+  color: var(--brass-bright);
+  box-shadow: inset 0 0 0 1px rgba(207, 166, 91, 0.45);
+}
+
+.rule-seg-btn#btnRuleFree.is-active {
+  background: linear-gradient(135deg, rgba(184, 108, 230, 0.28), rgba(207, 166, 91, 0.28));
+  color: #f6d896;
+  box-shadow: inset 0 0 0 1px rgba(217, 160, 250, 0.55);
+}
+
+.hero-meters-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.budget-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--fg-line);
+  background: rgba(16, 15, 13, 0.82);
+  color: var(--text-secondary);
+}
+
+.budget-meter.is-ok {
+  border-color: rgba(104, 184, 124, 0.32);
+  color: #9ed9ac;
+}
+
+.budget-meter.is-warn {
+  border-color: rgba(224, 173, 85, 0.55);
+  background: rgba(224, 173, 85, 0.12);
+  color: var(--unique-bright);
+}
+
+.budget-meter.is-high,
+.budget-meter.is-danger {
+  border-color: rgba(217, 107, 107, 0.65);
+  background: rgba(217, 107, 107, 0.16);
+  color: #ffb0b0;
+}
+
+.hazard-banner {
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid rgba(224, 173, 85, 0.52);
+  background: rgba(128, 76, 18, 0.24);
+  color: #f5d28b;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+/* Inline Tier Stepper & Clickable Star Exalt Controls */
+.tt-tier-stepper {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 4px;
+  border: 1px solid rgba(207, 166, 91, 0.32);
+  background: rgba(16, 15, 13, 0.85);
+  overflow: hidden;
+}
+
+.tt-step-btn {
+  width: 20px;
+  min-width: 20px;
+  height: 22px;
+  border: 0;
+  background: transparent;
+  color: var(--brass-bright);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
+.tt-step-btn:hover:not(:disabled) {
+  background: rgba(207, 166, 91, 0.22);
+}
+
+.tt-step-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tt-tier-stepper .tt-tier-btn {
+  border: 0;
+  border-left: 1px solid rgba(207, 166, 91, 0.18);
+  border-right: 1px solid rgba(207, 166, 91, 0.18);
+  border-radius: 0;
+  min-width: 28px;
+  height: 22px;
+  padding: 0 4px;
+  background: transparent;
+}
+
+.tt-exalt-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 3px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid rgba(207, 166, 91, 0.22);
+  background: rgba(16, 15, 13, 0.72);
+}
+
+.tt-star-btn {
+  border: 0;
+  background: transparent;
+  padding: 0 1px;
+  font-size: 12px;
+  line-height: 1;
+  color: rgba(232, 224, 210, 0.25);
+  cursor: pointer;
+}
+
+.tt-star-btn.is-on {
+  color: var(--unique-bright);
+  text-shadow: 0 0 6px rgba(230, 177, 74, 0.65);
+}
+
+.tt-star-btn:hover {
+  transform: scale(1.15);
+}
+
+/* Collapsible Advanced Base Strip (<details>) */
+.cfg-advanced-details {
+  border: 1px solid var(--fg-line);
+  border-radius: var(--radius-xs);
+  background: rgba(16, 15, 13, 0.56);
+  padding: 8px 10px;
+}
+
+.cfg-advanced-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brass-bright);
+  user-select: none;
+}
+
+.cfg-advanced-summary::before {
+  content: "▸";
+  display: inline-block;
+  transition: transform 0.18s ease;
+}
+
+.cfg-advanced-details[open] > .cfg-advanced-summary::before {
+  transform: rotate(90deg);
+}
+
+.cfg-advanced-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.cfg-adv-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.adv-inline-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.adv-inline-row .forge-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Rune Slot Actions Bar & Gem Active Detail Card */
+.rune-slot-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.gem-active-detail {
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fg-line-brass);
+  background: rgba(28, 24, 19, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gem-active-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.gem-active-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brass-bright);
+}
+
+.gem-active-ctrls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.gem-ench-override {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.gem-ench-override select {
+  flex: 1;
+  min-width: 0;
+}
+
+.preset-kind-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(207, 166, 91, 0.35);
+  color: var(--brass-bright);
+  background: rgba(207, 166, 91, 0.12);
+}
+
+.preset-kind-badge.is-template {
+  border-color: rgba(128, 184, 255, 0.45);
+  color: var(--magic-bright);
+  background: rgba(78, 142, 230, 0.14);
+}
+
+
+/* ==================== IN-GAME TOOLTIP TYPOGRAPHY & COMPACT LAYOUT POLISH ==================== */
+.nr-tooltip {
+  min-height: 0 !important;
+  height: auto !important;
+}
+
+.tt-content {
+  padding: 18px 20px 14px;
+  gap: 10px;
+}
+
+.tt-item-name {
+  font-size: 21px;
+  line-height: 1.28;
+  letter-spacing: 0.03em;
+}
+
+.tt-item-sub {
+  font-size: 13px;
+  color: rgba(220, 212, 198, 0.78);
+}
+
+.tt-icon-stage {
+  margin: 2px 0;
+}
+
+.tt-affix-row {
+  padding: 6px 8px;
+  gap: 8px;
+  align-items: center;
+}
+
+.tt-affix-text {
+  font-size: 13.5px;
+  line-height: 1.48;
+  color: #bce4f8;
+}
+
+.tt-affix-row.type-2 .tt-affix-text {
+  color: #f39ea7;
+}
+
+.tt-affix-row.type-3 .tt-affix-text {
+  color: #f3d285;
+}
+
+.tt-effect-value {
+  color: #8ee09c;
+  font-weight: 600;
+}
+
+.tt-exalt-diamond {
+  display: inline-block;
+  margin-right: 4px;
+  color: #f5cc6c;
+  font-weight: 700;
+  text-shadow: 0 0 6px rgba(245, 204, 108, 0.55);
+}
+
+.tt-flavor-text {
+  margin: 6px 0 2px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(232, 224, 210, 0.14);
+  font-size: 13px;
+  line-height: 1.55;
+  color: rgba(232, 224, 210, 0.86);
+  font-style: normal;
+}
+
+.tt-card-foot {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(232, 224, 210, 0.14);
+  font-size: 12.5px;
+}
+
+.level-tier-row {
+  margin-top: 6px;
+}
+
+.level-tier-row .seg-btn {
+  font-size: 11.5px;
+  padding: 4px 6px;
+}
+
+.cfg-label,
+.cfg-sublabel {
+  font-size: 13px;
+}
+
+.pick-title {
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.pick-sub {
+  font-size: 12px;
+  line-height: 1.45;
 }

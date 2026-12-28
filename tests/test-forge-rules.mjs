@@ -112,7 +112,8 @@ test('Snout Master’s Cloak shows rolled percentages and the actual triggered b
 test('Catalog counts & localization completeness', () => {
   assert.equal(rulesData.meta.build, '27657695');
   assert.equal(rulesData.meta.gameBuild, 37081);
-  assert.equal(items.length, 761);
+  assert.equal(items.length, 773);
+  assert.equal(rulesData.meta.counts.items, items.length);
   assert.equal(affixes.length, 1071);
   assert.equal(runes.length, 535);
   assert.equal(gems.length, 63);
@@ -151,6 +152,40 @@ test('37081 catalogs agree on gear, runes, gems, affixes and the complete scribe
   }
 });
 
+test('Gathering tools use their own affix pools and have no sockets, facets or runes', () => {
+  const tools = items.filter(i => i.cat === 'tool');
+  assert.equal(tools.length, 12);
+  for (const [subType, bit] of [
+    ['pickaxe', 0x08000], ['shovel', 0x10000], ['woodcuttingAxe', 0x40000], ['fishingRod', 0x02000],
+  ]) {
+    const group = tools.filter(i => i.subType === subType);
+    assert.deepEqual(group.map(i => i.dropLevel).sort((a, b) => a - b), [1, 8, 21]);
+    const pools = new Set(affixes.filter(a => !a.retired && a.dropFreq > 0 && (a.allowedItemMask & bit)).map(a => a.enchType));
+    const maxRarity = subType === 'fishingRod' ? 1 : 2;
+    assert.ok(pools.has(0));
+    assert.equal(pools.has(1) && pools.has(2), maxRarity === 2);
+    for (const tool of group) {
+      const cap = tool.capabilities;
+      assert.equal(tool.enchantableBit, bit);
+      assert.ok(cap.isEnchantable && cap.hasStatsAndDurability);
+      assert.ok(!cap.usesPotential && !cap.canHaveSockets && !cap.canHaveRunes && !cap.canAddFusionLinks);
+      assert.equal(cap.maxSafeForcedRarity, maxRarity);
+      assert.equal(tool.maxRuneSlots, 0);
+      assert.ok(!engine.getEligibleFacets(tool.guid).some(x => x.compatible));
+      assert.ok(!engine.getEligibleGems(tool.guid).some(x => x.compatible));
+      assert.ok(!engine.getEligibleRunes(tool.guid).some(x => x.compatible));
+    }
+  }
+  for (const guid of ['3809816377762620217', '4493727730268945488', '71153730994955898']) {
+    assert.equal(rulesData.items[guid].subType, 'pickaxe');
+    const draft = { itemGuid: guid, rarity: 1, level: 10 };
+    const choices = engine.getEligibleAffixes(guid, draft).filter(x => x.compatible).map(x => x.affix.guid);
+    assert.ok(choices.includes('4071462994323852596'), 'pickaxe allows double tool damage');
+    assert.ok(!choices.includes('229540490301892281'), 'reel speed is only for fishing rods');
+    assert.ok(engine.validateDraft({ ...draft, affixes: [{ guid: '4071462994323852596' }] }).valid);
+  }
+});
+
 test('37072 added gear, retired traits, tool masks and removed runes', () => {
   assert.equal(affixes.filter(a => a.retired).length, 128);
   assert.equal(rulesData.affixes['1812091804164438958'].internalName, 'warlordButcherTraitBloodOffering');
@@ -167,15 +202,39 @@ test('37072 added gear, retired traits, tool masks and removed runes', () => {
   assert.ok(engine.validateDraft(draft).hardErrors.some(e => e.code === 'affix_retired'));
 });
 
-test('Fusion previews use socket rolls even when both drops are level 41', () => {
-  const pair = ['2248649211323206320', '4477757756196945340'];
-  for (const [a, b, expected] of [[2, 8, '7%'], [8, 2, '7%'], [10, 10, '10%'], [40, 40, '10%']]) {
-    const draft = { itemGuid: sword1H.guid, rarity: 0, potentialGemSlots: 2, fusionLinks: 1,
-      gems: pair.map((gemGuid, i) => ({gemGuid, level: i ? b : a})) };
-    const [bonus] = engine.getActiveFusionBonuses(draft);
-    assert.equal(bonus.formattedZh, '≈ 伤害增加' + expected);
-    assert.equal(bonus.formattedEn, '≈ Damage increased by ' + expected);
-  }
+test('Fusion previews use exact FP mean of DropLevel-derived gem native levels, independent of per-gem level edits', () => {
+  const amethystChip = gems.find((g) => g.familyName === 'Amethyst' && g.tier === 1); // dropLevel 1 -> native 0
+  const amethystMot = gems.find((g) => g.familyName === 'Amethyst' && g.tier === 2);  // dropLevel 21 -> native 5
+  const amethystClr = gems.find((g) => g.familyName === 'Amethyst' && g.tier === 3);  // dropLevel 41 -> native 10
+  const rubyClr = gems.find((g) => g.familyName === 'Ruby' && g.tier === 3);          // dropLevel 41 -> native 10
+  assert.equal(engine.getGemNativeLevel(amethystChip), 0);
+  assert.equal(engine.getGemNativeLevel(amethystMot), 5);
+  assert.equal(engine.getGemNativeLevel(amethystClr), 10);
+
+  // Chipped(0) + Clear(10) -> FP mean 5.0; Mottled(5) + Clear(10) -> FP mean 7.5; Clear(10)+Clear(10) -> 10.0
+  const dChipClr = {
+    itemGuid: sword1H.guid, rarity: 0, potentialGemSlots: 2, fusionLinks: 1,
+    gems: [{ gemGuid: amethystChip.guid, level: 10 }, { gemGuid: rubyClr.guid, level: 0 }],
+  };
+  const [bChipClr] = engine.getActiveFusionBonuses(dChipClr);
+  assert.equal(bChipClr.fusionLevel, 5);
+  assert.match(bChipClr.formattedZh, /≈/);
+
+  const dMotClr = {
+    itemGuid: sword1H.guid, rarity: 0, potentialGemSlots: 2, fusionLinks: 1,
+    gems: [{ gemGuid: amethystMot.guid, level: 0 }, { gemGuid: rubyClr.guid, level: 0 }],
+  };
+  const [bMotClr] = engine.getActiveFusionBonuses(dMotClr);
+  assert.equal(bMotClr.fusionLevel, 7.5);
+
+  const dClrClr = {
+    itemGuid: sword1H.guid, rarity: 0, potentialGemSlots: 2, fusionLinks: 1,
+    gems: [{ gemGuid: amethystClr.guid, level: 0 }, { gemGuid: rubyClr.guid, level: 0 }],
+  };
+  const [bClrClr] = engine.getActiveFusionBonuses(dClrClr);
+  assert.equal(bClrClr.fusionLevel, 10);
+  assert.equal(bClrClr.formattedZh, '≈ 伤害增加10%');
+  assert.equal(bClrClr.formattedEn, '≈ Damage increased by 10%');
 });
 
 // 2. Rune compatibility across weapon classes
@@ -479,7 +538,7 @@ test('Safety caps: Pipe White-only, Ring Magic max & 0 sockets, Quiver Magic max
   assert.deepEqual(quiverR.map((r) => r.allowed), [true, true, false, false]);
   assert.equal(engine.getSlotBudget({ itemGuid: quiver.guid, rarity: 1 }).canHaveSockets, false);
 
-  const uniqBudget = engine.getSlotBudget({ itemGuid: uniqueWeapon.guid, rarity: uniqueWeapon.uniqueRarity || 3 });
+  const uniqBudget = engine.getSlotBudget({ itemGuid: uniqueWeapon.guid, rarity: uniqueWeapon.uniqueRarity ?? 3 });
   assert.equal(uniqBudget.usesPotential, false);
   assert.equal(uniqBudget.isUnique, true);
   assert.equal(uniqBudget.canAddFusionLinks, false);
@@ -489,6 +548,61 @@ test('Safety caps: Pipe White-only, Ring Magic max & 0 sockets, Quiver Magic max
     assert.equal(b.usesPotential, false);
     assert.equal(b.canAddFusionLinks, false);
   }
+});
+
+test('Fixed templates keep their configured color and innate effects in Vanilla, and unlock full editing in Free mode', () => {
+  const templates = items.filter(i => i.isUnique);
+  assert.deepEqual([0, 1, 2, 3].map(r => templates.filter(i => i.uniqueRarity === r).length), [1, 15, 7, 21]);
+  for (const item of templates) {
+    const draft = { itemGuid: item.guid, rarity: item.uniqueRarity, affixes: item.innateAffixes.map(guid => ({ guid })) };
+    assert.deepEqual(engine.getAllowedRarities(item.guid).filter(r => r.allowed).map(r => r.rarity), [item.uniqueRarity]);
+    assert.equal(engine.autoNormalizeDraft(draft).draft.rarity, item.uniqueRarity);
+    assert.equal(engine.validateDraft(draft).valid, true, item.internalName);
+    assert.equal(engine.getSlotBudget(draft).usedBudget, draft.affixes.length);
+    assert.ok(!engine.getEligibleAffixes(item.guid, draft).some(o => o.compatible));
+    const options = { strict: false, adjustOnAdd: true };
+    const extra = engine.getEligibleAffixes(item.guid, draft, -1, options).filter(o => o.compatible);
+    assert.equal(extra.length > 0, Boolean(item.capabilities.isSimEnchantable || item.enchantableBit), item.internalName);
+    assert.ok(extra.every(o => !o.adjustment && !o.blocked));
+    // Gear Forge 2.0 Free Mode unlocks editing/replacing innate slots too!
+    if (draft.affixes.length && (item.capabilities.isSimEnchantable || item.enchantableBit)) {
+      assert.ok(engine.getEligibleAffixes(item.guid, draft, 0, options).some(o => o.compatible));
+    }
+  }
+});
+
+test('Fixed gear in free mode can hold six effects separately from gems', () => {
+  const item = rulesData.items['3044636054273618990'];
+  const draft = { itemGuid: item.guid, rarity: 3, extraGemSlots: 3,
+    gems: [{ gemGuid: '2248649211323206320' }, { gemGuid: '4477757756196945340' }],
+    affixes: item.innateAffixes.map(guid => ({ guid })) };
+  const opts = { strict: false, adjustOnAdd: true };
+  const choices = engine.getEligibleAffixes(item.guid, draft, -1, opts).filter(o => o.compatible && !o.affix.groupType);
+  draft.affixes.push(...choices.slice(0, 4).map(o => ({ guid: o.affix.guid })));
+  assert.equal(engine.getSlotBudget(draft, opts).usedBudget, 6);
+  assert.equal(engine.getSlotBudget(draft, opts).remainingBudget, 0);
+  assert.ok(engine.validateDraft(draft, opts).valid);
+  assert.ok(!engine.getEligibleAffixes(item.guid, draft, -1, opts).some(o => o.compatible));
+  assert.ok(engine.getEligibleAffixes(item.guid, draft, 2, opts).some(o => o.compatible));
+  draft.affixes.push({ guid: choices[4].affix.guid });
+  assert.ok(!engine.validateDraft(draft, opts).valid);
+});
+
+test('Strict edits lock innate IDs while Deep Free mode allows editing/removing/adding Unique innate affixes & facets', () => {
+  const item = rulesData.items['1422090269706676108'];
+  const original = { itemGuid: item.guid, mode: 'edit', rarity: 2, level: 7,
+    affixes: [...item.innateAffixes, '106301669951071304'].map(guid => ({ guid })) };
+  assert.ok(engine.validateDraft({ ...original, level: 8 }, { original }).valid);
+  assert.equal(engine.autoNormalizeDraft(original).draft.rarity, 2);
+  // Strict blocks removing/modifying innate IDs
+  assert.ok(!engine.validateDraft({ ...original, affixes: original.affixes.slice(1) }, { original, strict: true }).valid);
+  assert.ok(!engine.validateDraft({ ...original, affixes: original.affixes.slice(0, 1) }, { original, strict: true }).valid);
+  // Deep Free Mode unlocks full Unique innate editing + custom facet on Unique!
+  assert.ok(engine.validateDraft({ ...original, affixes: original.affixes.slice(1) }, { original, strict: false }).valid);
+  const ringSafeFacet = affixes.find((a) => a.isFacet && engine.affixActivatesOn(a, item));
+  assert.ok(ringSafeFacet);
+  assert.ok(engine.validateDraft({ ...original, facet: { guid: ringSafeFacet.guid, level: 10, exaltStacks: 3 } }, { original, strict: false }).valid);
+  assert.ok(!engine.validateDraft({ ...original, facet: { guid: ringSafeFacet.guid, level: 10, exaltStacks: 3 } }, { original, strict: true }).valid);
 });
 
 test('Unique socket normalization keeps gems independently of the potential field', () => {
@@ -548,8 +662,8 @@ test('All 63 gems resolve valid enchantments across all 8 GemEnchantSlots', () =
   }
 });
 
-// 9. Value curve interpolation (Level 1..10, ExaltStacks 0..3, twoHandedDoubleScaling)
-test('formatAffixText interpolates real curves, Exalt bonus, and 2H double scaling', () => {
+// 9. Value curve interpolation (Level 1..10, ExaltStacks 0..3; 2H double scaling removed in Open Beta)
+test('formatAffixText interpolates real curves and Exalt bonus without legacy 2H doubling', () => {
   const maxStam = affixes.find((a) => a.internalName === 'maxStaminaIncreased');
   assert.ok(maxStam);
   const t10_e0_1H = engine.formatAffixText(maxStam, 10, 0, 'zh', sword1H.guid);
@@ -559,12 +673,39 @@ test('formatAffixText interpolates real curves, Exalt bonus, and 2H double scali
   assert.ok(t0_e0_1H.includes('5'), `Level 0 expected 5, got: ${t0_e0_1H}`);
   assert.ok(t10_e0_1H.includes('15'), `Level 10 expected 15, got: ${t10_e0_1H}`);
   assert.ok(t10_e3_1H.includes('30'), `Level 10 Exalt 3 expected 30, got: ${t10_e3_1H}`);
-  assert.ok(t10_e0_2H.includes('30'), `Level 10 2H double scaling expected 30, got: ${t10_e0_2H}`);
+  assert.ok(t10_e0_2H.includes('15'), `Level 10 2H expected 15 (no double scaling), got: ${t10_e0_2H}`);
   assert.ok(!t10_e0_1H.includes('X') && !t10_e0_1H.includes('{0}'), 'No raw placeholders left');
 
   // Exalt 1 (+20%) & Exalt 2 (+50%)
   assert.ok(engine.formatAffixText(maxStam, 10, 1, 'zh', sword1H.guid).includes('18'));
   assert.ok(engine.formatAffixText(maxStam, 10, 2, 'zh', sword1H.guid).includes('22.5'));
+});
+
+test('Spliced Hammer matches in-game level scaling, poise scale, rounding, affixes and 8 rune slots', () => {
+  const hammerGuid = '4220696937069008185';
+  const hammer = rulesData.items[hammerGuid];
+  assert.ok(hammer);
+  assert.equal(hammer.maxRuneSlots, 8);
+  assert.equal(sword1H.maxRuneSlots, 4);
+  assert.equal(bow.maxRuneSlots, 8);
+  assert.equal(shield.maxRuneSlots, 4);
+  const doubleDagger = findItem((x) => x.subType === 'doubleDagger' && !x.isUnique);
+  const gauntlet = findItem((x) => x.subType === 'gauntlet' && !x.isUnique);
+  assert.equal(doubleDagger.maxRuneSlots, 8);
+  assert.equal(gauntlet.maxRuneSlots, 8);
+
+  assert.equal(hammer.damageBase, 30);
+  assert.equal(engine.getWeaponDamageAtLevel(hammerGuid, 11), 90);
+  assert.equal(engine.getWeaponDamageAtLevel(hammerGuid, 1), 30);
+  assert.equal(engine.getWeaponDamageAtLevel(hammerGuid, 40), 420);
+  assert.equal(hammer.poise, 30);
+  assert.equal(Math.round(hammer.staminaCost), 23);
+  assert.equal(hammer.focusGain, 10);
+
+  assert.equal(engine.formatAffixText('4425643603318192696', 2, 0, 'zh', hammerGuid), '背刺时获得14体力');
+  assert.equal(engine.formatAffixText('106301669951071304', 4, 0, 'zh', hammerGuid), '最大体力增加9');
+  assert.ok(hammer.descZh && hammer.descZh.includes('砸碎头颅'), 'hammer flavor text Zh');
+  assert.ok(hammer.descEn && hammer.descEn.length > 10, 'hammer flavor text En');
 });
 
 // 10. autoNormalizeDraft transitions
@@ -629,6 +770,351 @@ test('autoNormalizeDraft cleans transitions cleanly', () => {
   });
   assert.equal(normBlue.draft.affixes.length, 0);
   assert.equal(engine.validateDraft(normBlue.draft).valid, true);
+});
+
+// ==================== GEAR FORGE 2.0: TIER 0 / TIER 2 / #19 / #23 / #24 TESTS ====================
+
+test('Gear Forge 2.0 Tier 0 Hard Engine Guards are ALWAYS enforced even in Free Mode', () => {
+  const validAffixes = affixes.filter((a) => !a.isFacet && !a.retired).slice(0, 7);
+  // >6 affixes hard blocked in Free Mode
+  const over6 = engine.validateDraft({
+    itemGuid: sword1H.guid, rarity: 2, affixes: validAffixes.map((a) => ({ guid: a.guid })),
+  }, { strict: false });
+  assert.equal(over6.valid, false);
+  assert.ok(over6.hardErrors.some((e) => e.code === 'affix_limit'));
+
+  // >4 gem sockets hard blocked
+  const over4Sock = engine.validateDraft({
+    itemGuid: sword1H.guid, rarity: 2, potentialGemSlots: 5,
+  }, { strict: false });
+  assert.equal(over4Sock.valid, false);
+  assert.ok(over4Sock.hardErrors.some((e) => e.code === 'socket_limit'));
+
+  // >2 fusion links or insufficient sockets hard blocked
+  assert.ok(engine.validateDraft({ itemGuid: sword1H.guid, rarity: 2, potentialGemSlots: 4, fusionLinks: 3 }, { strict: false }).hardErrors.some((e) => e.code === 'fusion_max'));
+  assert.ok(engine.validateDraft({ itemGuid: sword1H.guid, rarity: 2, potentialGemSlots: 3, fusionLinks: 2 }, { strict: false }).hardErrors.some((e) => e.code === 'fusion_sockets'));
+
+  // Gem level outside 0..10 or exalt outside 0..3 hard blocked; level 0 (Chipped) & 10 (Clear) allowed!
+  const chip = gems.find((g) => g.tier === 1);
+  assert.equal(engine.validateDraft({
+    itemGuid: sword1H.guid, rarity: 1, potentialGemSlots: 1,
+    gems: [{ gemGuid: chip.guid, level: 0, exaltStacks: 3 }],
+  }, { strict: false }).valid, true);
+  assert.equal(engine.validateDraft({
+    itemGuid: sword1H.guid, rarity: 1, potentialGemSlots: 1,
+    gems: [{ gemGuid: chip.guid, level: 11, exaltStacks: 0 }],
+  }, { strict: false }).valid, false);
+  assert.equal(engine.validateDraft({
+    itemGuid: sword1H.guid, rarity: 1, potentialGemSlots: 1,
+    gems: [{ gemGuid: chip.guid, level: -1, exaltStacks: 0 }],
+  }, { strict: false }).valid, false);
+
+  // Engine no-op: Orb/Light cannot hold affixes or gems even in Free Mode
+  assert.equal(engine.validateDraft({
+    itemGuid: orb.guid, rarity: 0, potentialGemSlots: 1, gems: [{ gemGuid: chip.guid }],
+  }, { strict: false }).valid, false);
+  assert.equal(engine.validateDraft({
+    itemGuid: light.guid, rarity: 0, affixes: [{ guid: validAffixes[0].guid }],
+  }, { strict: false }).valid, false);
+});
+
+test('Issue #19: Deep Free Mode allows 6 affixes + 4 gems + 2 fusion links on Blue/Purple with NPC downgrade warning', () => {
+  const sixRegular = affixes.filter((a) => !a.retired && !a.isFacet && a.enchType === 0).slice(0, 6);
+  const fourGems = ['Amethyst', 'Ruby', 'Sapphire', 'Diamond'].map((fam) => gems.find((g) => g.familyName === fam && g.tier === 3));
+  for (const rarity of [1, 2]) {
+    const draft = {
+      itemGuid: sword1H.guid,
+      rarity,
+      potentialGemSlots: 4,
+      fusionLinks: 2,
+      affixes: sixRegular.map((a) => ({ guid: a.guid, level: 10, exaltStacks: 3 })),
+      gems: fourGems.map((g) => ({ gemGuid: g.guid, level: 10, exaltStacks: 3 })),
+    };
+    // Vanilla blocks
+    assert.equal(engine.validateDraft(draft, { strict: true }).valid, false);
+    // Deep Free Mode passes + emits NPC white-downgrade trap warning + computes 2 fusion bonuses!
+    const freeRes = engine.validateDraft(draft, { strict: false });
+    assert.equal(freeRes.valid, true, JSON.stringify(freeRes.hardErrors));
+    assert.ok(freeRes.ruleWarnings.some((w) => w.code === 'npc_white_downgrade_trap'));
+    assert.equal(engine.getActiveFusionBonuses(draft, { strict: false }).length, 2);
+  }
+});
+
+test('Exact Unique BaseGemSlots[Rarity] = {0:2, 1:0, 2:0, 3:1} + extraGemSlots, and Unique Ring rarity==0 ? 1 : 0', () => {
+  const uniqueRing = findItem((x) => x.cat === 'ring' && x.isUnique);
+  // Non-ring Unique across rarities 0..3
+  assert.deepEqual([0, 1, 2, 3].map((r) => engine.getUniqueBaseGemSlots(uniqueWeapon, r)), [2, 0, 0, 1]);
+  assert.equal(engine.getUniqueEffectiveGemSlots(uniqueWeapon, 0, 0), 2); // White Unique: 2 base -> auto-link at extra=0
+  assert.equal(engine.getSlotBudget({ itemGuid: uniqueWeapon.guid, rarity: 0, extraGemSlots: 0 }, { strict: false }).fusionLinks, 1);
+  assert.equal(engine.getUniqueEffectiveGemSlots(uniqueWeapon, 1, 0), 0); // Blue Unique: 0 base
+  assert.equal(engine.getUniqueEffectiveGemSlots(uniqueWeapon, 1, 2), 2); // Blue Unique + 2 extra -> 2 sockets & 1 link
+  assert.equal(engine.getSlotBudget({ itemGuid: uniqueWeapon.guid, rarity: 1, extraGemSlots: 2 }, { strict: false }).fusionLinks, 1);
+  assert.equal(engine.getUniqueEffectiveGemSlots(uniqueWeapon, 2, 3), 3); // Purple Unique max 3
+  assert.equal(engine.getUniqueEffectiveGemSlots(uniqueWeapon, 3, 3), 4); // Gold Unique max 4
+
+  // Unique Ring: rarity==0 ? 1 : 0
+  assert.deepEqual([0, 1, 2, 3].map((r) => engine.getUniqueBaseGemSlots(uniqueRing, r)), [1, 0, 0, 0]);
+  assert.equal(engine.getUniqueEffectiveGemSlots(uniqueRing, 0, 3), 1);
+  assert.equal(engine.getUniqueEffectiveGemSlots(uniqueRing, 3, 3), 0);
+});
+
+test('Non-Unique Gold keeps CanUsePotential=true and non-Unique Rings/Quivers unlock 1..4 sockets in Free Mode', () => {
+  // Non-Unique sword set to Gold (rarity 3) in Free Mode stays Potential!
+  const goldSword = { itemGuid: sword1H.guid, rarity: 3, potentialGemSlots: 4, fusionLinks: 2 };
+  const gb = engine.getSlotBudget(goldSword, { strict: false });
+  assert.equal(gb.isUnique, false);
+  assert.equal(gb.usesPotential, true);
+  assert.equal(gb.gemSlots, 4);
+  assert.equal(gb.fusionLinks, 2);
+  const gv = engine.validateDraft(goldSword, { strict: false });
+  assert.equal(gv.valid, true, JSON.stringify(gv.hardErrors));
+  assert.ok(gv.ruleWarnings.some((w) => w.code === 'non_unique_gold_note'));
+
+  // Non-Unique Ring & Quiver: 0 sockets in Vanilla, 1..4 sockets + 0..2 fusion links in Free Mode
+  const ruby = gems.find((g) => g.familyName === 'Ruby' && g.tier === 3);
+  const sapphire = gems.find((g) => g.familyName === 'Sapphire' && g.tier === 3);
+  for (const item of [ring, quiver]) {
+    assert.equal(engine.getSlotBudget({ itemGuid: item.guid, rarity: 1 }, { strict: true }).canHaveSockets, false);
+    const freeDraft = {
+      itemGuid: item.guid, rarity: 2, potentialGemSlots: 4, fusionLinks: 2,
+      gems: [{ gemGuid: ruby.guid, level: 10 }, { gemGuid: sapphire.guid, level: 10 }],
+    };
+    const fb = engine.getSlotBudget(freeDraft, { strict: false });
+    assert.equal(fb.canHaveSockets, true);
+    assert.equal(fb.maxGemSlots, 4);
+    assert.equal(fb.fusionLinks, 2);
+    assert.equal(engine.validateDraft(freeDraft, { strict: false }).valid, true);
+  }
+});
+
+test('Deep Free Mode unlocks White+affixes, Blue+purple, 0-downside Plagued, item-local duplicates, custom gem enchGuid', () => {
+  const blueAff = affixes.find((a) => !a.retired && !a.isFacet && !a.deadStub && a.enchType === 0 && engine.affixActivatesOn(a, sword1H));
+  const localItemAff = affixes.find((a) => !a.retired && !a.isFacet && !a.deadStub && a.hasHeroModifier === false && engine.affixActivatesOn(a, sword1H));
+  const purpleBuff = affixes.find((a) => !a.retired && !a.isFacet && !a.deadStub && a.enchType === 1 && engine.affixActivatesOn(a, sword1H));
+  const gemEnch = affixes.find((a) => a.isGemOnly && engine.affixActivatesOn(a, sword1H));
+  const ruby = gems.find((g) => g.familyName === 'Ruby' && g.tier === 1);
+  assert.ok(blueAff && localItemAff && purpleBuff && gemEnch);
+
+  // White + affixes
+  assert.equal(engine.validateDraft({ itemGuid: sword1H.guid, rarity: 0, affixes: [{ guid: blueAff.guid }] }, { strict: false }).valid, true);
+  // Blue + purple
+  assert.equal(engine.validateDraft({ itemGuid: sword1H.guid, rarity: 1, affixes: [{ guid: purpleBuff.guid }] }, { strict: false }).valid, true);
+  // Pure item-local duplicate + gem-only affix + custom gem enchGuid (with native gem level 0)
+  const dupRes = engine.validateDraft({
+    itemGuid: sword1H.guid, rarity: 2, potentialGemSlots: 1,
+    affixes: [{ guid: localItemAff.guid }, { guid: localItemAff.guid }, { guid: gemEnch.guid }],
+    gems: [{ gemGuid: ruby.guid, enchGuid: blueAff.guid, level: 0, exaltStacks: 3 }],
+  }, { strict: false });
+  assert.equal(dupRes.valid, true, JSON.stringify(dupRes.hardErrors));
+  assert.ok(dupRes.ruleWarnings.some((w) => w.code === 'duplicate_affix_note'));
+});
+
+test('Unmodded Vanilla Activation & Gem Persistence Tier 0 Guards (enforced in BOTH Vanilla and Free Mode)', () => {
+  // 1. Dead empty stub (extraGemSlot 1998447882062557331) blocked in BOTH Vanilla & Free Mode on Shield
+  const deadStub = rulesData.affixes['1998447882062557331'];
+  assert.equal(deadStub.deadStub, true);
+  for (const strict of [true, false]) {
+    const res = engine.validateDraft({ itemGuid: shield.guid, rarity: 1, affixes: [{ guid: deadStub.guid }] }, { strict });
+    assert.equal(res.valid, false);
+    assert.ok(res.hardErrors.some((e) => e.code === 'vanilla_dead_stub'));
+    assert.equal(engine.getEligibleAffixes(shield.guid, { itemGuid: shield.guid, rarity: 1 }, -1, { strict }).find((x) => x.affix.guid === deadStub.guid).compatible, false);
+  }
+
+  // 2. Slot-incompatible ItemStatModifier & DamageSchoolOverride blocked in BOTH modes; Hero-global cross-slot remains unlocked!
+  const dmgOverride = affixes.find((a) => a.isDamageOverride);
+  const weaponLocalStat = affixes.find((a) => (a.itemStatMask & (1 << 1)) !== 0 && !a.isFacet); // weapon damage ItemStatType=1
+  const durabilityAffix = affixes.find((a) => (a.itemStatMask & (1 << 12)) !== 0 && !a.isFacet);
+  const heroGlobalAffix = affixes.find((a) => !a.retired && !a.isFacet && !a.deadStub && !a.isDamageOverride && !(a.itemStatMask) && a.hasHeroModifier !== false && a.enchType === 0);
+  assert.ok(dmgOverride && weaponLocalStat && durabilityAffix && heroGlobalAffix);
+
+  assert.equal(engine.affixActivatesOn(dmgOverride, sword1H), true);
+  assert.equal(engine.affixActivatesOn(dmgOverride, body), false);
+  assert.equal(engine.affixActivatesOn(weaponLocalStat, body), false);
+  assert.equal(engine.affixActivatesOn(durabilityAffix, ring), false);
+  assert.equal(engine.affixActivatesOn(heroGlobalAffix, ring), true);
+  assert.equal(engine.affixActivatesOn(heroGlobalAffix, body), true);
+
+  assert.ok(engine.validateDraft({ itemGuid: body.guid, rarity: 2, affixes: [{ guid: dmgOverride.guid }] }, { strict: false }).hardErrors.some((e) => e.code === 'vanilla_slot_noop'));
+  assert.ok(engine.validateDraft({ itemGuid: body.guid, rarity: 2, affixes: [{ guid: weaponLocalStat.guid }] }, { strict: false }).hardErrors.some((e) => e.code === 'vanilla_slot_noop'));
+  assert.ok(engine.validateDraft({ itemGuid: ring.guid, rarity: 1, affixes: [{ guid: durabilityAffix.guid }] }, { strict: false }).hardErrors.some((e) => e.code === 'vanilla_slot_noop'));
+  assert.equal(engine.validateDraft({ itemGuid: ring.guid, rarity: 2, affixes: [{ guid: heroGlobalAffix.guid }] }, { strict: false }).valid, true);
+
+  // 3. Same-item duplicate Hero modifier blocked in BOTH modes (vanilla_dup_no_stack)
+  const dupHeroRes = engine.validateDraft({
+    itemGuid: sword1H.guid, rarity: 2,
+    affixes: [{ guid: heroGlobalAffix.guid }, { guid: heroGlobalAffix.guid }],
+  }, { strict: false });
+  assert.equal(dupHeroRes.valid, false);
+  assert.ok(dupHeroRes.hardErrors.some((e) => e.code === 'vanilla_dup_no_stack'));
+
+  // 4. Same-item ExclusiveGroup != 0 blocked in BOTH modes (vanilla_exclusive_group)
+  const cloned = structuredClone(rulesData);
+  const heroPool = Object.values(cloned.affixes).filter((a) => !a.retired && !a.isFacet && !a.deadStub && !a.isDamageOverride && !a.itemStatMask && a.enchType === 0);
+  heroPool[0].exclusiveGroup = 7;
+  heroPool[1].exclusiveGroup = 7;
+  const mini = createRulesEngine(cloned);
+  const exclRes = mini.validateDraft({
+    itemGuid: sword1H.guid, rarity: 2,
+    affixes: [{ guid: heroPool[0].guid }, { guid: heroPool[1].guid }],
+  }, { strict: false });
+  assert.equal(exclRes.valid, false);
+  assert.ok(exclRes.hardErrors.some((e) => e.code === 'vanilla_exclusive_group'));
+
+  // 5. Gem Level Save-Persistence Guard (gem_level_not_persistent) + GemTierSibling + maximizeDraft
+  const chipRuby = gems.find((g) => g.familyName === 'Ruby' && g.tier === 1);
+  const motRuby = gems.find((g) => g.familyName === 'Ruby' && g.tier === 2);
+  const clrRuby = gems.find((g) => g.familyName === 'Ruby' && g.tier === 3);
+  assert.equal(engine.getGemTierSibling(chipRuby, 0).guid, chipRuby.guid);
+  assert.equal(engine.getGemTierSibling(chipRuby, 1).guid, motRuby.guid);
+  assert.equal(engine.getGemTierSibling(chipRuby, 2).guid, clrRuby.guid);
+
+  // Non-native level (e.g. Chipped gem forced to level 10) hard-blocked in BOTH modes!
+  const nonPersist = engine.validateDraft({
+    itemGuid: sword1H.guid, rarity: 1, potentialGemSlots: 1,
+    gems: [{ gemGuid: chipRuby.guid, level: 10, exaltStacks: 3 }],
+  }, { strict: false });
+  assert.equal(nonPersist.valid, false);
+  assert.ok(nonPersist.hardErrors.some((e) => e.code === 'gem_level_not_persistent'));
+
+  // maximizeDraft upgrades Chipped gem to Clear (T10) + 3★ while preserving custom enchGuid!
+  const maxed = engine.maximizeDraft({
+    itemGuid: sword1H.guid, rarity: 2, level: 5, potentialGemSlots: 1,
+    affixes: [{ guid: heroGlobalAffix.guid, level: 2, exaltStacks: 0 }],
+    gems: [{ gemGuid: chipRuby.guid, enchGuid: heroGlobalAffix.guid, level: 0, exaltStacks: 0 }],
+  });
+  assert.equal(maxed.level, 34);
+  assert.equal(maxed.affixes[0].level, 10);
+  assert.equal(maxed.affixes[0].exaltStacks, 3);
+  assert.equal(maxed.gems[0].gemGuid, clrRuby.guid);
+  assert.equal(maxed.gems[0].level, 10);
+  assert.equal(maxed.gems[0].exaltStacks, 3);
+  assert.equal(maxed.gems[0].enchGuid, heroGlobalAffix.guid, 'Custom gem enchGuid preserved across Maximize');
+  assert.equal(engine.validateDraft(maxed, { strict: false }).valid, true);
+});
+
+test('Issue #23: 16 passive-modifier rune hard cap, equipped-weapon transform guard, anim-risk & 1H HUD hints', () => {
+  const passiveRunes = runes.filter((r) => r.hasEquippedModifier);
+  assert.ok(passiveRunes.length >= 20, `Expected >=20 passive runes, got ${passiveRunes.length}`);
+
+  // Equipped weapon transform hard blocked even in Free Mode
+  const txGuard = engine.validateDraft({ itemGuid: sword1H.guid, rarity: 1 }, { strict: false, isEquippedWeaponTransform: true });
+  assert.equal(txGuard.valid, false);
+  assert.ok(txGuard.hardErrors.some((e) => e.code === 'equipped_weapon_transform'));
+
+  // Passive-modifier rune hard cap: 16 total warns, 17 hard-blocks!
+  const with2Passive = {
+    itemGuid: sword1H.guid, rarity: 1,
+    runes: [
+      { slot: 0, runeGuid: passiveRunes[0].guid, unlocked: true },
+      { slot: 1, runeGuid: passiveRunes[1].guid, unlocked: true },
+    ],
+  };
+  const at16 = engine.validateDraft(with2Passive, { strict: false, heroPassiveRunes: 14 });
+  assert.equal(at16.valid, true);
+  assert.ok(at16.ruleWarnings.some((w) => w.code === 'passive_rune_cap_high'));
+
+  const at17 = engine.validateDraft(with2Passive, { strict: false, heroPassiveRunes: 15 });
+  assert.equal(at17.valid, false);
+  assert.ok(at17.hardErrors.some((e) => e.code === 'passive_rune_cap'));
+
+  // Cross-WeaponClass rune in Free Mode allowed with anim-risk warning, and 1H slot 5 emits 1h_rune_hud_hint
+  const only2H = runes.find((r) => r.compatibleClasses.includes(greatsword2H.weaponClass) && !r.compatibleClasses.includes(sword1H.weaponClass));
+  assert.ok(only2H);
+  const crossRes = engine.validateDraft({
+    itemGuid: sword1H.guid, rarity: 1,
+    runes: [{ slot: 5, runeGuid: only2H.guid, unlocked: true }],
+  }, { strict: false });
+  assert.equal(crossRes.valid, true);
+  assert.ok(crossRes.ruleWarnings.some((w) => w.code === 'rune_anim_risk'));
+  assert.ok(crossRes.ruleWarnings.some((w) => w.code === '1h_rune_hud_hint'));
+});
+
+test('Issue #24: Whole-hero 81 active modifier budget calculation and threshold warnings', () => {
+  const resLow = engine.validateDraft({ itemGuid: sword1H.guid, rarity: 1 }, { strict: false, heroActiveMods: 50 });
+  assert.ok(!resLow.ruleWarnings.some((w) => w.code.startsWith('hero_mod_')));
+
+  const resHigh = engine.validateDraft({ itemGuid: sword1H.guid, rarity: 1 }, { strict: false, heroActiveMods: 70 });
+  assert.ok(resHigh.ruleWarnings.some((w) => w.code === 'hero_mod_budget_high'));
+
+  const resCap = engine.validateDraft({ itemGuid: sword1H.guid, rarity: 1 }, { strict: false, heroActiveMods: 81 });
+  assert.equal(resCap.valid, true, '81 cap is a non-blocking alert, not a single-item hard block');
+  assert.ok(resCap.ruleWarnings.some((w) => w.code === 'hero_mod_cap_reached'));
+
+  const bud = engine.calculateHeroModifierBudget(
+    { heroActiveModifierCount: 78, heroModifierCapacity: 81, heroPassiveRuneModCount: 15, heroPassiveRuneCapacity: 16 },
+    { mode: 'edit', itemGuid: sword1H.guid, affixes: [{ guid: affixes[0].guid }, { guid: affixes[1].guid }, { guid: affixes[2].guid }] },
+    { _equipped: true, itemGuid: sword1H.guid, affixes: [] }
+  );
+  assert.equal(bud.delta, 3);
+  assert.equal(bud.projected, 81);
+  assert.equal(bud.severity, 'danger');
+});
+
+test('Build 37081 (#38): Open Beta Lv34 cap, Ring/Tool untouched on Maximize, 30%/17% formatting, Tool 3/3 cap & tooltip visibility', () => {
+  const spruceRod = rulesData.items['519310767279555426'];
+  const bandOfCalmness = rulesData.items['354700320897262116'];
+  assert.ok(spruceRod, 'Spruce Fishing Rod present in rules');
+  assert.ok(bandOfCalmness, 'Band of Calmness present in rules');
+
+  // 1. Spruce Fishing Rod (云杉钓竿): 30% formatting (never 0.3), Req Lv 8, hidden diamond & weight, 3/3 Vanilla cap
+  const fishingAffixGuids = ['901108175084073593', '839627911448432948', '442516742511064750', '229540490301892281'];
+  for (const g of fishingAffixGuids) {
+    const txtZh = engine.formatAffixText(g, 10, 0, 'zh');
+    assert.ok(txtZh.includes('%'), `Fishing affix ${g} must format as %, got: ${txtZh}`);
+    assert.ok(!/0\.3\b/.test(txtZh), `Fishing affix ${g} must not format as raw 0.3: ${txtZh}`);
+  }
+  assert.equal(engine.isItemUpgradeable(spruceRod), false);
+  assert.equal(engine.showLevelDiamond(spruceRod), false);
+  assert.equal(engine.showRequiredLevel(spruceRod), true);
+  assert.equal(engine.showWeight(spruceRod), false);
+  assert.equal(engine.getRequiredLevel(spruceRod, { level: 1 }), 8);
+  assert.equal(engine.getTooltipAffixCap(spruceRod, { rarity: 1 }, { strict: true }), 3);
+
+  const rod3 = {
+    itemGuid: spruceRod.guid, rarity: 1, level: 1,
+    affixes: fishingAffixGuids.slice(0, 3).map((guid) => ({ guid, level: 10, exaltStacks: 0 })),
+  };
+  assert.equal(engine.validateDraft(rod3, { strict: true }).valid, true, '3 fishing affixes valid on Blue rod (3/3)');
+
+  const rod4 = {
+    itemGuid: spruceRod.guid, rarity: 1, level: 1,
+    affixes: fishingAffixGuids.map((guid) => ({ guid, level: 10, exaltStacks: 0 })),
+  };
+  const rod4Vanilla = engine.validateDraft(rod4, { strict: true });
+  assert.equal(rod4Vanilla.valid, false, '4th affix on Blue tool blocked in Vanilla (3/3 cap)');
+  assert.equal(engine.validateDraft(rod4, { strict: false }).valid, true, '4th affix on Blue tool allowed in Free Mode');
+
+  const maxedRod = engine.maximizeDraft(rod3);
+  assert.equal(maxedRod.level, 1, 'maximizeDraft must leave non-upgradeable tool level untouched');
+  assert.equal(maxedRod.affixes[0].exaltStacks, 3);
+
+  // 2. Band of Calmness (冷静扳指) & 17% (not 18%) Q16.16 precision rounding
+  const nearbyDmg = engine.formatAffixText('72764995111685221', 10, 0, 'zh');
+  assert.match(nearbyDmg, /17%/, `damageIncreasedPerNearbyEnemy T10 must round to 17%, got: ${nearbyDmg}`);
+  assert.doesNotMatch(nearbyDmg, /18%/);
+  assert.equal(engine.isItemUpgradeable(bandOfCalmness), false);
+  assert.equal(engine.showLevelDiamond(bandOfCalmness), false);
+  assert.equal(engine.showRequiredLevel(bandOfCalmness), false);
+  assert.equal(engine.getRequiredLevel(bandOfCalmness, { level: 1 }), 0);
+  assert.equal(engine.showWeight(bandOfCalmness), true);
+  assert.equal(engine.getTooltipAffixCap(bandOfCalmness, { rarity: 1 }, { strict: true }), 0);
+  const maxedRing = engine.maximizeDraft({ itemGuid: bandOfCalmness.guid, rarity: 1, level: 1, affixes: [] });
+  assert.equal(maxedRing.level, 1, 'maximizeDraft must leave non-upgradeable ring level untouched');
+
+  // 3. Upgradeable Weapon: Lv 34 Vanilla cap, Lv 35..40 Free Mode only, autoNormalizeDraft clamps 40->34
+  assert.equal(engine.isItemUpgradeable(sword1H), true);
+  assert.equal(engine.showLevelDiamond(sword1H), true);
+  assert.equal(engine.showRequiredLevel(sword1H), true);
+  assert.equal(engine.showWeight(sword1H), true);
+  assert.equal(engine.validateDraft({ itemGuid: sword1H.guid, rarity: 1, level: 34 }, { strict: true }).valid, true);
+  const lv35Vanilla = engine.validateDraft({ itemGuid: sword1H.guid, rarity: 1, level: 35 }, { strict: true });
+  assert.equal(lv35Vanilla.valid, false);
+  assert.ok(lv35Vanilla.hardErrors.some((e) => e.code === 'vanilla_level_cap'));
+  assert.equal(engine.validateDraft({ itemGuid: sword1H.guid, rarity: 1, level: 40 }, { strict: false }).valid, true);
+  const normSword = engine.autoNormalizeDraft({ itemGuid: sword1H.guid, rarity: 1, level: 40 }, { strict: true });
+  assert.equal(normSword.draft.level, 34, 'autoNormalizeDraft clamps Lv 40 to Open Beta Lv 34 in Vanilla');
+  assert.equal(engine.getRequiredLevel(sword1H, { level: 34, creationLevel: 34 }), 55);
+  assert.ok(engine.getRequiredLevel(sword1H, { level: 34, creationLevel: 11 }) < 55, 'Required level uses CreationLevel');
 });
 
 console.log(`\nALL ${passed} TESTS PASSED!`);

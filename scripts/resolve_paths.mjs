@@ -15,8 +15,9 @@ import path from 'node:path';
 
 /**
  * Resolves the local `open beta/` research archive directory from either the
- * standalone Desktop repository (`../nrfw-encyclopedia/open beta`) or an
- * in-tree layout (`open beta/mods/OpenBetaTrainer`), with environment overrides.
+ * standalone Desktop repository (`../wicked-datamine/open beta`, fallback
+ * `../nrfw-encyclopedia/open beta`) or an in-tree layout
+ * (`open beta/mods/OpenBetaTrainer`), with environment overrides.
  */
 export function resolveOpenBetaRoot(trainerRoot, markerRelPath) {
   const candidates = [];
@@ -35,6 +36,7 @@ export function resolveOpenBetaRoot(trainerRoot, markerRelPath) {
     dir = parent;
     candidates.push(dir);
     candidates.push(path.join(dir, 'open beta'));
+    candidates.push(path.join(dir, 'wicked-datamine', 'open beta'));
     candidates.push(path.join(dir, 'nrfw-encyclopedia', 'open beta'));
   }
 
@@ -48,13 +50,14 @@ export function resolveOpenBetaRoot(trainerRoot, markerRelPath) {
   const markerInfo = markerRelPath ? ` (expected marker: ${markerRelPath})` : '';
   throw new Error(
     `Could not locate Open Beta data root${markerInfo}. ` +
-      'Set NRFW_OPEN_BETA_ROOT (or NRFW_ENCYCLOPEDIA_ROOT) or place nrfw-encyclopedia as a sibling directory.'
+      'Set NRFW_OPEN_BETA_ROOT (or NRFW_ENCYCLOPEDIA_ROOT) or place wicked-datamine (or nrfw-encyclopedia) as a sibling directory.'
   );
 }
 
 /**
  * Resolves the `sharp` package from env override, local node_modules,
- * sibling/ancestor `nrfw-encyclopedia/node_modules`, or standard module resolution.
+ * sibling/ancestor `wicked-datamine/node_modules` (fallback `nrfw-encyclopedia/node_modules`),
+ * or standard module resolution.
  */
 export function resolveSharp(trainerRoot) {
   const require = createRequire(import.meta.url);
@@ -75,6 +78,7 @@ export function resolveSharp(trainerRoot) {
     if (parent === dir) break;
     dir = parent;
     candidates.push(path.join(dir, 'node_modules', 'sharp'));
+    candidates.push(path.join(dir, 'wicked-datamine', 'node_modules', 'sharp'));
     candidates.push(path.join(dir, 'nrfw-encyclopedia', 'node_modules', 'sharp'));
   }
 
@@ -89,7 +93,7 @@ export function resolveSharp(trainerRoot) {
   } catch (err) {
     throw new Error(
       'Could not locate sharp package. Set NRFW_SHARP_PATH (or NRFW_ENCYCLOPEDIA_ROOT), ' +
-        'install sharp locally, or place nrfw-encyclopedia as a sibling directory. ' +
+        'install sharp locally, or place wicked-datamine (or nrfw-encyclopedia) as a sibling directory. ' +
         `Original error: ${err instanceof Error ? err.message : String(err)}`
     );
   }

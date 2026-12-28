@@ -4788,3 +4788,182 @@ dialog#dlg-version-mismatch::backdrop {
   flex-direction: column;
   gap: 8px;
 }
+
+
+/* ==================== GEAR FORGE 2.0 MOBILE PARITY ==================== */
+.mob-forge2-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: var(--m3-r-sm);
+  border: 1px solid var(--m3-gold-border);
+  background: var(--m3-surf-high);
+}
+
+.mob-free-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--m3-primary);
+  cursor: pointer;
+}
+
+.mob-meters {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.insp-chip.is-warn {
+  border-color: rgba(224, 173, 85, 0.55);
+  color: #f4cc78;
+}
+
+.insp-chip.is-danger {
+  border-color: rgba(217, 107, 107, 0.65);
+  color: #ffb0b0;
+}
+
+.mob-adv-details {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: var(--m3-r-sm);
+  border: 1px solid var(--m3-outline);
+  background: var(--m3-surf-low);
+}
+
+.mob-adv-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--m3-primary);
+  cursor: pointer;
+}
+
+.mob-adv-summary::before {
+  content: "▸";
+  transition: transform 0.16s ease;
+}
+
+.mob-adv-details[open] > .mob-adv-summary::before {
+  transform: rotate(90deg);
+}
+
+.mob-adv-grid {
+  margin: 8px 0;
+}
+
+.mob-class-filter-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.mob-clear-runes-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--m3-text-2);
+  margin: 4px 0 6px;
+}
+
+.mob-gem-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 8px 0;
+}
+
+.mob-gem-card {
+  padding: 8px;
+  border-radius: var(--m3-r-sm);
+  border: 1px solid var(--m3-outline);
+  background: var(--m3-surf-high);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mob-gem-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--m3-text);
+}
+
+.mob-gem-tier-row {
+  display: flex;
+  gap: 4px;
+}
+
+.mob-gem-tier-row .m3-mini-btn {
+  flex: 1;
+  min-height: 36px;
+  padding: 4px 2px;
+  font-size: 11px;
+}
+
+.mob-rune-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+  margin: 8px 0;
+}
+
+.mob-rune-slot-selected {
+  border-color: var(--m3-gold-border) !important;
+  background: var(--m3-primary-container) !important;
+}
+
+.preset-io-bar {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.preset-io-bar .m3-mini-btn {
+  flex: 1;
+  min-height: 36px;
+}
+
+/* Wave 3: Build 37081 quick level tier chips & readable affix typography */
+.mob-lvl-chips {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.mob-lvl-chip {
+  min-height: 36px;
+  padding: 2px 4px;
+  border-radius: var(--m3-r-xs, 8px);
+  border: 1px solid var(--m3-gold-border);
+  background: var(--m3-surf-high);
+  color: var(--m3-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mob-lvl-chip:active {
+  background: var(--m3-primary-container);
+  color: var(--m3-primary);
+}

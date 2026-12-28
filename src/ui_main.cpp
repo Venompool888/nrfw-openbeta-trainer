@@ -649,6 +649,7 @@ enum ControlId : int {
 
     // Right panel Mode 0: Spawner
     ID_EDIT_CATALOG_SEARCH,
+    ID_BTN_CATALOG_CLASS_FILTER,
     ID_COMBO_CATALOG_CAT,
     ID_LIST_CATALOG_ITEMS,
     ID_EDIT_GIVE_COUNT,
@@ -2478,7 +2479,8 @@ private:
                T(L"工坊精修 ↗", L"Forge ↗"));
 
         setBtn(ID_BTN_GIVE_ITEM,      hBtnGiveItem_,      T(L"添加到背包", L"Give Item"));
-        setBtn(ID_BTN_TRANSFORM_ITEM, hBtnTransformItem_, T(L"替换选中",   L"Replace"));
+        setBtn(ID_BTN_TRANSFORM_ITEM, hBtnTransformItem_, T(L"替换模板",   L"Replace Tpl"));
+        UpdateCatalogClassFilterButtonLabel();
         if (hEditCatalogSearch_) {
             SendMessageW(hEditCatalogSearch_, EM_SETCUEBANNER, TRUE,
                          reinterpret_cast<LPARAM>(T(L"搜中/英文/别名 (Ctrl+F)", L"Search name / alias (Ctrl+F)")));
@@ -2743,6 +2745,7 @@ private:
 
         // Right panel Mode 0: Item Spawner
         hEditCatalogSearch_ = CreateDarkEdit(hwnd_, ID_EDIT_CATALOG_SEARCH, L"", 0, false, 64);
+        hBtnCatalogClassFilter_ = CreateCustomButton(hwnd_, ID_BTN_CATALOG_CLASS_FILTER, L"职业/武器 ▾", ButtonStyle::Normal);
         hComboCatalogCat_   = CreateDarkComboBox(ID_COMBO_CATALOG_CAT);
         SendMessageW(hComboCatalogCat_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"全部分类"));
         for (uint8_t c = 0; c <= static_cast<uint8_t>(nrfw::ItemCat::Other); ++c) {
@@ -2768,7 +2771,7 @@ private:
         }
         SendMessageW(hComboGiveRarity_, CB_SETCURSEL, 0, 0);
         hBtnGiveItem_       = CreateCustomButton(hwnd_, ID_BTN_GIVE_ITEM,      L"添加到背包", ButtonStyle::PrimaryGold);
-        hBtnTransformItem_  = CreateCustomButton(hwnd_, ID_BTN_TRANSFORM_ITEM, L"替换选中",   ButtonStyle::Normal);
+        hBtnTransformItem_  = CreateCustomButton(hwnd_, ID_BTN_TRANSFORM_ITEM, L"替换模板",   ButtonStyle::Normal);
 
         // Right panel Mode 1: Affix Editor
         hListCurAffixes_     = CreateVirtualListBox(ID_LIST_CUR_AFFIXES);
@@ -2801,7 +2804,7 @@ private:
             hInvGrid_
         };
         itemSpawnControls_ = {
-            hEditCatalogSearch_, hListCatalogItems_,
+            hEditCatalogSearch_, hBtnCatalogClassFilter_, hListCatalogItems_,
             hEditGiveCount_, hEditGiveLevel_, hComboGiveRarity_, hBtnGiveItem_, hBtnTransformItem_
         };
         itemAffixControls_ = {
@@ -4298,13 +4301,19 @@ private:
                 layout_.presetBarRc = {};
                 layout_.rightDetailCard = { rx, contentTop, rx + rightW, contentBottom };
 
-                // Header band with inline search box on right
+                // Header band with inline class/weapon filter (#35) + search box on right
                 const int hdrY = contentTop + S(9);
-                const int searchW = std::min(S(250), std::max(S(165), inW * 42 / 100));
+                const int searchW = std::min(S(216), std::max(S(145), inW * 35 / 100));
+                const int clsFilterW = std::min(S(110), std::max(S(84), inW * 18 / 100));
                 layout_.catSearchFrame = { inR - searchW, hdrY, inR, hdrY + rowH };
                 MoveWindow(hEditCatalogSearch_,
                            layout_.catSearchFrame.left + S(6), hdrY + S(5),
                            searchW - S(12), rowH - S(8), TRUE);
+                if (hBtnCatalogClassFilter_) {
+                    MoveWindow(hBtnCatalogClassFilter_,
+                               layout_.catSearchFrame.left - S(6) - clsFilterW, hdrY + S(1),
+                               clsFilterW, rowH - S(2), TRUE);
+                }
 
                 // 9 Horizontal Category Filter Pills
                 const int pillY = contentTop + S(43);
@@ -4636,7 +4645,7 @@ private:
         const bool isStackable = hasSel && IsBagItemStackable(*bagItem);
         const bool showQty = onItems && hasSel && isStackable;
         const auto* gear = hasSel ? nrfw::FindCatalogItemByGuid(bagItem->itemGuid) : nullptr;
-        const bool showForge = gear && nrfw::IsEnchantableCategory(gear->cat);
+        const bool showForge = gear && nrfw::QueryItemCapabilities(gear->guid, gear->cat).isEnchantable;
         if (hEditItemCount_) ShowWindow(hEditItemCount_, showQty ? SW_SHOW : SW_HIDE);
         if (hBtnItemStatsApply_) ShowWindow(hBtnItemStatsApply_, showQty ? SW_SHOW : SW_HIDE);
         if (hBtnOpenForge_) ShowWindow(hBtnOpenForge_, showForge ? SW_SHOW : SW_HIDE);
@@ -5062,6 +5071,127 @@ private:
             : (L"已请求添加 [" + std::wstring(ItemDisplayName(&item)) + L"] ×" + std::to_wstring(req.count)), true);
     }
 
+    static const wchar_t* WeaponClassLabel(uint8_t wc, bool en) noexcept {
+        switch (wc) {
+        case 1:  return en ? L"Straight Sword" : L"单手剑";
+        case 2:  return en ? L"Curved Sword" : L"曲剑";
+        case 3:  return en ? L"Wakizashi" : L"胁差";
+        case 4:  return en ? L"Rapier" : L"刺剑";
+        case 5:  return en ? L"Spear" : L"长矛";
+        case 6:  return en ? L"Club" : L"单手棍";
+        case 7:  return en ? L"Axe" : L"单手斧";
+        case 8:  return en ? L"Hammer" : L"单手锤";
+        case 9:  return en ? L"Scythe" : L"镰刀";
+        case 10: return en ? L"Halberd" : L"戟";
+        case 11: return en ? L"Bo Staff" : L"长棍";
+        case 12: return en ? L"Great Hammer" : L"巨锤";
+        case 13: return en ? L"Great Axe" : L"巨斧";
+        case 14: return en ? L"Great Sword" : L"大剑";
+        case 15: return en ? L"Curved Greatsword" : L"大曲剑";
+        case 16: return en ? L"Great Club" : L"大棍";
+        case 17: return en ? L"Double Dagger" : L"双匕首";
+        case 18: return en ? L"Gauntlet" : L"拳套";
+        case 19: return en ? L"Unarmed" : L"徒手";
+        case 20: return en ? L"Bow" : L"弓";
+        case 21: return en ? L"Greatbow" : L"巨弓";
+        case 22: return en ? L"Dagger" : L"匕首";
+        case 23: return en ? L"Mace" : L"钉锤";
+        case 24: return en ? L"Staff" : L"法杖";
+        case 25: return en ? L"Wand" : L"魔杖";
+        case 26: return en ? L"Torch" : L"火把";
+        case 27: return en ? L"Knife" : L"小刀";
+        case 29: return en ? L"Scepter" : L"权杖";
+        case 30: return en ? L"Crossbow" : L"十字弩";
+        case 31: return en ? L"Orb" : L"法球";
+        case 32: return en ? L"Nunchaku" : L"双截棍";
+        case 33: return en ? L"Whip" : L"鞭";
+        case 34: return en ? L"Katana" : L"太刀";
+        case 35: return en ? L"Tome" : L"典籍";
+        case 36: return en ? L"Pipe" : L"烟斗";
+        case 37: return en ? L"Bowgun" : L"弩机";
+        case 38: return en ? L"Light Shield" : L"轻盾";
+        case 39: return en ? L"Medium Shield" : L"中盾";
+        case 40: return en ? L"Great Shield" : L"大盾";
+        default: return en ? L"Other" : L"其他";
+        }
+    }
+
+    void UpdateCatalogClassFilterButtonLabel() {
+        if (!hBtnCatalogClassFilter_) return;
+        std::wstring lbl;
+        if (catalogCharClassFilter_ > 0) {
+            lbl = std::wstring(isEn_ ? trainer::GetClassNameEn(catalogCharClassFilter_) : trainer::GetClassNameZh(catalogCharClassFilter_)) + L" ▾";
+        } else if (catalogWeaponClassFilter_ > 0) {
+            lbl = std::wstring(WeaponClassLabel(static_cast<uint8_t>(catalogWeaponClassFilter_), isEn_)) + L" ▾";
+        } else {
+            lbl = T(L"职业/武器 ▾", L"Class/Wep ▾");
+        }
+        auto it = buttonMeta_.find(ID_BTN_CATALOG_CLASS_FILTER);
+        if (it != buttonMeta_.end()) {
+            it->second.title = lbl;
+            it->second.active = (catalogCharClassFilter_ > 0 || catalogWeaponClassFilter_ > 0);
+        }
+        SetWindowTextW(hBtnCatalogClassFilter_, lbl.c_str());
+        InvalidateRect(hBtnCatalogClassFilter_, nullptr, FALSE);
+    }
+
+    void OpenCatalogClassFilterMenu() {
+        HMENU menu = CreatePopupMenu();
+        HMENU subChar = CreatePopupMenu();
+        HMENU subWep = CreatePopupMenu();
+        if (!menu || !subChar || !subWep) {
+            if (menu) DestroyMenu(menu);
+            if (subChar) DestroyMenu(subChar);
+            if (subWep) DestroyMenu(subWep);
+            return;
+        }
+        const bool isAll = (catalogCharClassFilter_ == 0 && catalogWeaponClassFilter_ == 0);
+        AppendMenuW(menu, MF_STRING | (isAll ? MF_CHECKED : 0), 1, T(L"全部职业与武器", L"All Classes & Weapons"));
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+        for (const auto& cls : trainer::kPlayableClasses) {
+            const UINT flags = MF_STRING | (catalogCharClassFilter_ == cls.classId ? MF_CHECKED : 0);
+            AppendMenuW(subChar, flags, UINT_PTR(100 + cls.classId), isEn_ ? cls.nameEn : cls.nameZh);
+        }
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(subChar), T(L"按角色职业 (CharacterClass)", L"By Character Class"));
+
+        size_t total = 0;
+        const auto* items = nrfw::GetCatalogItems(total);
+        std::array<bool, 64> seenWc{};
+        if (items) {
+            for (size_t i = 0; i < total; ++i) {
+                if (items[i].weaponClass > 0 && items[i].weaponClass < seenWc.size()) {
+                    seenWc[items[i].weaponClass] = true;
+                }
+            }
+        }
+        for (uint8_t wc = 1; wc < seenWc.size(); ++wc) {
+            if (!seenWc[wc]) continue;
+            const UINT flags = MF_STRING | (catalogWeaponClassFilter_ == wc ? MF_CHECKED : 0);
+            AppendMenuW(subWep, flags, UINT_PTR(300 + wc), WeaponClassLabel(wc, isEn_));
+        }
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(subWep), T(L"按武器类型 (WeaponClass)", L"By Weapon Class"));
+
+        RECT btnRc{};
+        GetWindowRect(hBtnCatalogClassFilter_, &btnRc);
+        const int picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, btnRc.left, btnRc.bottom, 0, hwnd_, nullptr);
+        DestroyMenu(menu);
+        if (picked == 1) {
+            catalogCharClassFilter_ = 0;
+            catalogWeaponClassFilter_ = 0;
+        } else if (picked >= 100 && picked < 300) {
+            catalogCharClassFilter_ = picked - 100;
+            catalogWeaponClassFilter_ = 0;
+        } else if (picked >= 300 && picked < 400) {
+            catalogWeaponClassFilter_ = picked - 300;
+            catalogCharClassFilter_ = 0;
+        } else {
+            return;
+        }
+        UpdateCatalogClassFilterButtonLabel();
+        RebuildCatalogItemFilter();
+    }
+
     void RebuildCatalogItemFilter() {
         filteredCatalogItems_.clear();
         size_t total = 0;
@@ -5074,6 +5204,8 @@ private:
         for (size_t i = 0; i < total; ++i) {
             const auto& it = items[i];
             if (!MatchesCatalogPill(it.cat, catalogCatPill_)) continue;
+            if (catalogWeaponClassFilter_ > 0 && it.weaponClass != catalogWeaponClassFilter_) continue;
+            if (catalogCharClassFilter_ > 0 && it.charClass != catalogCharClassFilter_) continue;
             if (!tokens.empty()) {
                 bool ok = true;
                 for (const auto& tok : tokens) {
@@ -5081,7 +5213,11 @@ private:
                         !ContainsAsciiICase(it.nameEn, tok) &&
                         !ContainsAsciiICase(it.subTag, tok) &&
                         !ContainsAsciiICase(nrfw::ItemCatNameZh(it.cat), tok) &&
-                        !ContainsAsciiICase(nrfw::ItemCatNameEn(it.cat), tok)) {
+                        !ContainsAsciiICase(nrfw::ItemCatNameEn(it.cat), tok) &&
+                        !(it.weaponClass > 0 && (ContainsAsciiICase(WeaponClassLabel(it.weaponClass, false), tok) ||
+                                                 ContainsAsciiICase(WeaponClassLabel(it.weaponClass, true), tok))) &&
+                        !(it.charClass > 0 && (ContainsAsciiICase(trainer::GetClassNameZh(it.charClass), tok) ||
+                                               ContainsAsciiICase(trainer::GetClassNameEn(it.charClass), tok)))) {
                         ok = false; break;
                     }
                 }
@@ -6076,8 +6212,11 @@ private:
         if (worldChanged) {
             rateDragIdx_ = -1;
         }
+        const bool forgeBudgetChanged =
+            (next.heroActiveModifierCount != snapshot_.heroActiveModifierCount) ||
+            (next.heroPassiveRuneModCount != snapshot_.heroPassiveRuneModCount);
         snapshot_ = std::move(next);
-        if (activeTab_ == ActiveTab::Forge && (bagChanged || permChanged || simBridgeChanged)) forge_.Sync();
+        if (activeTab_ == ActiveTab::Forge && (bagChanged || permChanged || simBridgeChanged || forgeBudgetChanged)) forge_.Sync();
         for (int row = 0; row < 3; ++row) {
             HWND edit = hRateEdits_[row];
             if (!edit) continue;
@@ -7313,16 +7452,20 @@ private:
                     : (std::wstring(L"正在添加 [") + ItemDisplayName(targetItem) + L"] ×" + std::to_wstring(cnt) + L"（超出背包将掉落地面）..."), true);
                 break;
             }
+            case ID_BTN_CATALOG_CLASS_FILTER: {
+                OpenCatalogClassFilterMenu();
+                break;
+            }
             case ID_BTN_TRANSFORM_ITEM: {
                 const auto* bagItem = GetSelectedBagItem();
                 const auto* targetItem = GetSelectedCatalogItem();
-                if (!snapshot_.inWorld || !bagItem) { SetToast(T(L"请先在左侧物品栏选中要替换的槽位", L"Select a bag slot on the left first"), false); return; }
-                if (!targetItem) { SetToast(T(L"请在右侧物品库中选中目标装备或物品", L"Select a target item from the catalog first"), false); return; }
+                if (!snapshot_.inWorld || !bagItem) { SetToast(T(L"请先在左侧物品栏选中要替换模板的槽位", L"Select a bag slot on the left first"), false); return; }
+                if (!targetItem) { SetToast(T(L"请在右侧物品库中选中目标物品模板", L"Select a target item template from the catalog first"), false); return; }
                 const auto* curCatItem = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
                 nrfw::ItemCat curCat = curCatItem ? curCatItem->cat : nrfw::ItemCat::Other;
-                if (bagItem->equipped && curCat != targetItem->cat) {
-                    SetToast(T(L"安全拦截：已装备槽位禁止跨类型替换！请先卸下装备，或选择未装备槽位",
-                               L"Blocked: Cannot cross-category transform an equipped slot — unequip it or select an unequipped bag slot"), false);
+                if (bagItem->equipped && (curCat == nrfw::ItemCat::Weapon || curCat != targetItem->cat)) {
+                    SetToast(T(L"安全拦截(#23)：已装备武器或跨类型槽位禁止原地替换模板！请先卸下装备，或选择未装备槽位",
+                               L"Blocked (#23): Unequip weapon or cross-category slot before replacing template"), false);
                     return;
                 }
                 nrfw::TransformItemRequest req{};
@@ -7335,12 +7478,13 @@ private:
                 req.rarity = 0xFF;
                 req.count = 0;
                 req.resetAffixes = false;
+                req.clearIncompatibleRunes = true;
                 workingAffixesDirty_ = false;
                 HideQuantityPopover();
                 if (!moonknightEngine_.RequestTransformBagItem(snapshot_.worldRevision, req)) return;
                 SetToast(isEn_
-                    ? (L"Requested Slot #" + std::to_wstring(bagItem->slotIndex) + L" -> [" + ItemDisplayName(targetItem) + L"] (reopen bag to refresh icon)")
-                    : (std::wstring(L"已请求将槽位 #") + std::to_wstring(bagItem->slotIndex) + L" 替换为 [" + ItemDisplayName(targetItem) + L"]（如背包已打开请重开刷新图标）"), true);
+                    ? (L"Requested Replace Template (stats & weight change; not transmog) #" + std::to_wstring(bagItem->slotIndex) + L" -> [" + ItemDisplayName(targetItem) + L"] (reopen bag to refresh)")
+                    : (std::wstring(L"已请求替换物品模板（非幻化，属性与重量会变化）#") + std::to_wstring(bagItem->slotIndex) + L" -> [" + ItemDisplayName(targetItem) + L"]（重开背包刷新图标）"), true);
                 break;
             }
             case ID_BTN_AFFIX_ADD: {
@@ -9112,7 +9256,14 @@ private:
         }
         cmds.push_back({ "util_lang", L"工具", L"Utility", L"切换语言 (中文 / EN)", L"Switch Language (ZH / EN)", L"", L"", L"lang chinese english", L"ZH/EN", [this]() { ApplyLanguage(!isEn_, true); } });
         cmds.push_back({ "util_web",   L"工具", L"Utility", L"打开 PC Web Studio", L"Open PC Web Studio", L"浏览器打开", L"Launch browser", L"web studio lan browser", L"WEB", [this]() { OpenWebStudioInBrowser(); } });
-        cmds.push_back({ "util_forge", L"工具", L"Utility", L"打开装备定制工坊 (Forge)", L"Open Forge Studio", L"原生符文/宝石/词条定制", L"Native Runes / Gems / Affixes", L"forge gear customizer rune gem affix 装备 定制 工坊 符文 宝石", L"FORGE", [this]() { SwitchTab(ActiveTab::Forge); } });
+        cmds.push_back({ "util_forge", L"工坊 2.0", L"Forge 2.0", L"打开装备定制工坊 (Forge 2.0)", L"Open Gear Forge 2.0", L"原生符文/宝石/词条定制", L"Native Runes / Gems / Affixes", L"forge gear customizer rune gem affix 装备 定制 工坊 符文 宝石", L"FORGE", [this]() { SwitchTab(ActiveTab::Forge); } });
+        cmds.push_back({ "forge_free", L"工坊 2.0", L"Forge 2.0", L"切换工坊模式：原版规则 / 深度自由", L"Toggle Forge: Vanilla / Free Mode", L"解除原版软限制(保留引擎崩溃保护)", L"Unlock soft vanilla limits (Tier 0 safe)", L"forge free mode strict vanilla 自由 严格 原版", L"MODE", [this]() { SwitchTab(ActiveTab::Forge); forge_.ToggleFreeMode(); } });
+        cmds.push_back({ "forge_max", L"工坊 2.0", L"Forge 2.0", L"工坊一键拉满 (Lv34 / T10 / 3★)", L"Forge: Max All Rolls (Lv34 / T10 / 3★)", L"当前装备全部词条与宝石满强化", L"Max level (34), tier & exalt on current draft", L"forge max all tier exalt 满强化 拉满", L"MAX", [this]() { SwitchTab(ActiveTab::Forge); forge_.MaxAllCurrent(); } });
+        cmds.push_back({ "forge_copy", L"工坊 2.0", L"Forge 2.0", L"工坊：复制当前词条/宝石方案", L"Forge: Copy Build to Clipboard", L"跨装备复制词条、切面与宝石", L"Copy affixes, facet & gems JSON", L"forge copy build template 复制 方案", L"COPY", [this]() { SwitchTab(ActiveTab::Forge); forge_.CopyCurrentBuild(); } });
+        cmds.push_back({ "forge_paste", L"工坊 2.0", L"Forge 2.0", L"工坊：粘贴词条/宝石方案", L"Forge: Paste Build from Clipboard", L"应用剪贴板中的工坊模板", L"Apply build template to current item", L"forge paste build template 粘贴 方案", L"PASTE", [this]() { SwitchTab(ActiveTab::Forge); forge_.PasteCurrentBuild(); } });
+        cmds.push_back({ "forge_gems", L"工坊 2.0", L"Forge 2.0", L"工坊：跳转到宝石镶嵌与融合", L"Forge: Jump to Gems & Fusion", L"21族宝石 / 融合链 / 自定义词条", L"21 gem families / fusion / custom fx", L"forge gem socket fusion 宝石 融合", L"GEMS", [this]() { SwitchTab(ActiveTab::Forge); forge_.OpenPage(3); } });
+        cmds.push_back({ "forge_runes", L"工坊 2.0", L"Forge 2.0", L"工坊：跳转到符文槽位编辑 (0–7)", L"Forge: Jump to Rune Slots (0–7)", L"解锁槽位 / 自由覆盖 / 重排", L"Unlock / static overwrite / reorder", L"forge rune slot 符文 槽位", L"RUNE", [this]() { SwitchTab(ActiveTab::Forge); forge_.OpenPage(4); } });
+        cmds.push_back({ "forge_presets", L"工坊 2.0", L"Forge 2.0", L"工坊：打开预设与跨装模板 (JSON导入/导出)", L"Forge: Open Saved Presets & Templates", L"与网页端同步 designs.json", L"Synced with Web designs.json", L"forge preset template json 预设 模板", L"SAVE", [this]() { SwitchTab(ActiveTab::Forge); forge_.OpenPage(5); } });
         cmds.push_back({ "util_lan",  L"工具", L"Utility", L"打开手机/网页伴侣设置", L"Open LAN Companion Dialog", L"二维码 / PIN", L"QR / PIN", L"lan qr mobile android", L"LAN", [this]() { OpenOrFocusLanDialog(); } });
         cmds.push_back({ "util_diag", L"工具", L"Utility", L"复制诊断信息", L"Copy Diagnostics", L"", L"", L"diag log copy", L"COPY", [this]() { CopyDiagnosticsToClipboard(); } });
         cmds.push_back({ "util_export_log", L"工具", L"Utility", L"导出诊断日志", L"Export Diagnostic Log", L"保存到本地并定位", L"Save to disk & reveal", L"diag log export bug 导出 日志", L"LOG", [this]() { ExportDiagnosticsLog(); } });
@@ -9399,7 +9550,13 @@ private:
             // Header row: title + match count + status tag (search input sits on right)
             const int hdrTop = layout_.catSearchFrame.top;
             const int hdrBot = layout_.catSearchFrame.bottom;
-            const int titleR = layout_.catSearchFrame.left - S(10);
+            RECT clsBtnRc{};
+            int titleR = layout_.catSearchFrame.left - S(10);
+            if (hBtnCatalogClassFilter_ && IsWindowVisible(hBtnCatalogClassFilter_)) {
+                GetWindowRect(hBtnCatalogClassFilter_, &clsBtnRc);
+                MapWindowPoints(HWND_DESKTOP, hwnd_, reinterpret_cast<LPPOINT>(&clsBtnRc), 2);
+                titleR = clsBtnRc.left - S(8);
+            }
             std::wstring hdrTitle = isEn_
                 ? (L"Item Spawner (" + std::to_wstring(filteredCatalogItems_.size()) + L")")
                 : (L"物品图鉴工作台 (" + std::to_wstring(filteredCatalogItems_.size()) + L")");
@@ -9501,20 +9658,23 @@ private:
                 if (bagItem) {
                     const auto* curCat = nrfw::FindCatalogItemByGuid(bagItem->itemGuid);
                     nrfw::ItemCat cCat = curCat ? curCat->cat : nrfw::ItemCat::Other;
-                    if (bagItem->equipped && cCat != targetItem->cat) {
+                    if (bagItem->equipped && (cCat == nrfw::ItemCat::Weapon || cCat != targetItem->cat)) {
                         blockedReplace = true;
                     }
                 }
                 const auto tCaps = nrfw::QueryItemCapabilities(targetItem->guid, targetItem->cat);
                 if (blockedReplace) {
-                    infoText = T(L"⚠ 已装备禁跨类替换", L"⚠ Equipped cross-type blocked");
+                    infoText = T(L"⚠ 已装备武器/跨类禁原地替换 (#23)", L"⚠ Unequip weapon / cross-type first (#23)");
                     infoCol = kTextAlert;
                 } else if (tCaps.maxSafeForcedRarity == 0) {
-                    infoText = T(L"⚠ 烟斗仅支持白色品质", L"⚠ Pipe: White-only");
+                    infoText = T(L"⚠ 烟斗原版仅白色(工坊自由模式可突破)", L"⚠ Pipe: White-only (Free Mode in Forge)");
                     infoCol = kStatusWaiting;
                 } else if (targetItem->isUnique) {
-                    infoText = T(L"★ 独特物品保留原属性", L"★ Unique keeps native stats");
-                    infoCol = RarityColor(3);
+                    infoText = std::wstring(T(L"固定品质 · ", L"Fixed rarity · ")) + RarityName(targetItem->uniqueRarity, isEn_);
+                    infoCol = RarityColor(targetItem->uniqueRarity);
+                } else if (bagItem) {
+                    infoText = T(L"替换模板非幻化(属性与重量会变化)", L"Replace Tpl changes stats & weight");
+                    infoCol = kTextMuted;
                 } else {
                     infoText = T(L"双击卡片或点 +1/+10 快速发放", L"Dbl-click card or +1/+10");
                     infoCol = kTextMuted;
@@ -10708,7 +10868,7 @@ private:
                 const int midY = (cRc.top + cRc.bottom) / 2;
                 DrawTextStyled(hdc, ItemDisplayName(&it), { tx, cRc.top + S(4), tr, midY + S(1) },
                                selected ? venompoolFonts_.bodyBold : venompoolFonts_.body,
-                               it.isUnique ? RarityColor(3) : kTextPrimary,
+                               it.isUnique ? RarityColor(it.uniqueRarity) : kTextPrimary,
                                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 std::wstring sub = std::wstring(CatName(it.cat)) + L" · " +
                                    ((it.dropLevel > 0) ? (L"Lv." + std::to_wstring(it.dropLevel))
@@ -12393,6 +12553,8 @@ private:
     nrfw::ItemRefHandle selectedBagRef_{};
     int catalogCatPill_ = 0;
     int catalogHoverPill_ = -1;
+    int catalogWeaponClassFilter_ = 0;
+    int catalogCharClassFilter_ = 0;
     int selectedCatalogIdx_ = -1;
     int catalogHoverIdx_ = -1;
     int catalogHoverBtn_ = 0;
@@ -12637,6 +12799,7 @@ private:
     HWND hBtnOpenForge_  = nullptr;
 
     HWND hEditCatalogSearch_ = nullptr;
+    HWND hBtnCatalogClassFilter_ = nullptr;
     HWND hComboCatalogCat_   = nullptr;
     HWND hListCatalogItems_  = nullptr;
     HWND hEditGiveCount_     = nullptr;
@@ -12841,6 +13004,67 @@ void ActivateExistingInstanceAndNotify(bool legacyOtherVersion) {
     ShowAlreadyRunningNotice(legacyOtherVersion);
 }
 
+void WriteStartupBuildLog() noexcept {
+    wchar_t appData[MAX_PATH]{};
+    const DWORD envLen = GetEnvironmentVariableW(L"LOCALAPPDATA", appData, MAX_PATH);
+    if (envLen == 0 || envLen >= MAX_PATH) return;
+
+    wchar_t dirPath[MAX_PATH]{};
+    wchar_t logPath[MAX_PATH]{};
+    const bool hasSlash = (appData[envLen - 1] == L'\\' || appData[envLen - 1] == L'/');
+    if (swprintf_s(dirPath, hasSlash ? L"%sNRFWOpenBetaTrainer" : L"%s\\NRFWOpenBetaTrainer", appData) < 0) return;
+    if (!CreateDirectoryW(dirPath, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return;
+    if (swprintf_s(logPath, L"%s\\latest.log", dirPath) < 0) return;
+
+    char stampUtf8[512]{};
+    if (nrfw::kBuildStampUtf8[0] != '\0') {
+        std::snprintf(stampUtf8, sizeof(stampUtf8), "%s", nrfw::kBuildStampUtf8);
+    } else {
+        const int conv = WideCharToMultiByte(CP_UTF8, 0, nrfw::kTrainerVersion, -1,
+                                             stampUtf8, static_cast<int>(sizeof(stampUtf8)), nullptr, nullptr);
+        if (conv <= 0) {
+            std::snprintf(stampUtf8, sizeof(stampUtf8), "unknown");
+        }
+    }
+
+    char shaUtf8[128]{};
+    if (nrfw::kBuildGitSha[0] != L'\0') {
+        const int conv = WideCharToMultiByte(CP_UTF8, 0, nrfw::kBuildGitSha, -1,
+                                             shaUtf8, static_cast<int>(sizeof(shaUtf8)), nullptr, nullptr);
+        if (conv <= 0) {
+            std::snprintf(shaUtf8, sizeof(shaUtf8), "unknown");
+        }
+    } else {
+        std::snprintf(shaUtf8, sizeof(shaUtf8), "unknown");
+    }
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char content[1024]{};
+    const int n = std::snprintf(
+        content, sizeof(content),
+        "[%04u-%02u-%02u %02u:%02u:%02u] [NRFWTrainer] Build: %s\r\n"
+        "[%04u-%02u-%02u %02u:%02u:%02u] [NRFWTrainer] Channel: %s | Commit: %s | PID: %lu\r\n",
+        static_cast<unsigned>(st.wYear), static_cast<unsigned>(st.wMonth), static_cast<unsigned>(st.wDay),
+        static_cast<unsigned>(st.wHour), static_cast<unsigned>(st.wMinute), static_cast<unsigned>(st.wSecond),
+        stampUtf8,
+        static_cast<unsigned>(st.wYear), static_cast<unsigned>(st.wMonth), static_cast<unsigned>(st.wDay),
+        static_cast<unsigned>(st.wHour), static_cast<unsigned>(st.wMinute), static_cast<unsigned>(st.wSecond),
+        nrfw::kBuildIsDev ? "dev" : "release",
+        shaUtf8,
+        static_cast<unsigned long>(GetCurrentProcessId()));
+    if (n <= 0) return;
+
+    HANDLE hFile = CreateFileW(logPath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    const DWORD toWrite = static_cast<DWORD>(
+        static_cast<size_t>(n) < sizeof(content) ? static_cast<size_t>(n) : (sizeof(content) - 1));
+    WriteFile(hFile, content, toWrite, &written, nullptr);
+    CloseHandle(hFile);
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR cmdLine, int nCmdShow) {
@@ -12954,6 +13178,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR cmdL
     SingleInstanceGuard provenanceMutex;
     provenanceMutex.hMutex = CreateMutexW(
         nullptr, FALSE, moonknight_venompool::provenance::kProvenanceMutexName);
+
+    WriteStartupBuildLog();
 
     int exitCode = 0;
     {

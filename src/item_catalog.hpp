@@ -32,6 +32,13 @@ struct CatalogItem {
     const wchar_t* subTag;
     uint16_t maxStack;
     bool isUnique;
+    int8_t toolMaxRarity = -1; // Only gathering tools with a known affix pool.
+    uint8_t uniqueRarity = 3; // Fixed templates may be Common, Magic or Plagued too.
+    uint8_t weaponClass = 0;  // Quantum.WeaponClass (0..40; 37 for Bowgun)
+    uint8_t charClass = 0;    // Quantum.CharacterClass (0..42)
+    bool isTwoHanded = false; // HandType == 2 or 5 (8 rune slots vs 4 for 1H)
+    bool hasEquippedModifier = false; // HeroRuneData.EquippedModifier != 0 (16-cap)
+    uint64_t runeCompatMask = 0; // Bitmask of compatible Quantum.WeaponClass (0 = universal)
 };
 
 // enchType values:
@@ -59,6 +66,20 @@ const CatalogAffix* GetCatalogAffixes(size_t& outCount) noexcept;
 // Fast O(log N) lookup by AssetGuid (returns nullptr if not in catalog).
 const CatalogItem* FindCatalogItemByGuid(int64_t guid) noexcept;
 const CatalogAffix* FindCatalogAffixByGuid(int64_t guid) noexcept;
+
+// O(log N) rune helpers backed by Build 37081 catalog metadata.
+inline bool IsPassiveModifierRune(int64_t runeGuid) noexcept {
+    const CatalogItem* it = FindCatalogItemByGuid(runeGuid);
+    return it != nullptr && it->cat == ItemCat::Rune && it->hasEquippedModifier;
+}
+
+inline bool IsRuneCompatibleWithWeaponClass(int64_t runeGuid, uint8_t weaponClass) noexcept {
+    if (weaponClass == 37u) return false; // Bowgun has 0 compatible runes in Build 37081
+    const CatalogItem* it = FindCatalogItemByGuid(runeGuid);
+    if (!it || it->cat != ItemCat::Rune) return false;
+    if (it->runeCompatMask == 0u) return true; // Universal / utility rune
+    return weaponClass < 64u && ((it->runeCompatMask & (uint64_t{1} << weaponClass)) != 0u);
+}
 
 const wchar_t* ItemCatNameZh(ItemCat cat) noexcept;
 const wchar_t* ItemCatNameEn(ItemCat cat) noexcept;

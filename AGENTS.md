@@ -48,9 +48,43 @@
 
 - **开工先读**：[docs/ai-dev-guide.md](docs/ai-dev-guide.md)（0 秒分诊、巨型文件锚点、逆向/日志路径、命令速查）。禁止整读 5 个大文件，按锚点 grep + ≤100 行切片读取。
 - **每次新增功能都必须通过下方两套单人开关回归测试**，包括仅新增界面、网页或安卓功能。与开发指南中各类任务的必跑验证合并执行，重复项只跑一次。
-- **双轨版本与并行（节奏 B）**：详见 [docs/versioning-workflow.md](docs/versioning-workflow.md)。改版只用 `node scripts/bump_version.mjs <ver>`；日常自玩走 `-Dev`（`dist/dev/`），正式发布前转正版本号再走 `-Release`；多对话并行开发走 `scripts/wt.ps1` 独立 worktree（主目录只留 `dev` 集成与自玩）。
+- **双轨版本与并行（节奏 B）**：详见 [docs/versioning-workflow.md](docs/versioning-workflow.md)。改版只用 `node scripts/bump_version.mjs <ver>`；日常自玩走 `-Dev`（`dist/dev/`），正式发布前转正版本号再走 `-Release`；多对话并行开发走 `scripts/wt.ps1` 短命 worktree（主目录固定留给 `dev` 集成与自玩）。
 - **三条底线**：禁抛 C++ 异常（Zig 静态构建会栈溢出闪退）；`src/web_assets.pak` 与 `android/app/src/main/assets/{web,nrfw_assets.pak}` 为 `.gitignore` 派生构建物（构建/测试自动增量生成，改图标加 `-RebuildWeb`，发 APK 必跑 `build-android.ps1`）；PS 5.1 用 `;` 不用 `&&`/`||`，`.ps1` 加 `-ExecutionPolicy Bypass`，保留 PE 无非系统 DLL 与 MoonKnight 署名。
-- **完结即备份推送（远端 `dev`）**：每次开发任务改动完成并**通过全部必跑测试**后，无需用户另行提醒，自动在当前分支执行：① 检查 `git status` 与差异，确认不含临时文件、截图、日志、私钥或 `.gitignore` 派生构建物；② 规范撰写提交信息并执行 `git commit`；③ 推送到 GitHub 远端同名分支（在 `dev` 分支上即 `git push origin dev`；在独立 worktree 分支上即推送对应分支，不要强推 `git push --force`）。**未通过测试、存在冲突或用户明确要求暂不提交/推送时停止并说明原因。** 此备份推送不动 `main` 分支、标签、GitHub Release 或夸克网盘公开目录；交付时报告提交哈希与远端分支链接。
+
+### DEV 目录自动整理（每次由 AI 执行，无需提醒）
+
+- `dist/dev/` 只允许保留 `NRFW_OpenBeta_Trainer_DEV.exe` 和 `NRFW_OpenBeta_Companion_DEV.apk`。保持这两个文件的原名和位置，整理时不得覆盖、删除或为补齐缺件而擅自构建、部署。
+- 每次任务开始时检查，凡涉及 DEV 构建、部署或向该目录写入文件，结束时再次检查。将其余文件和子目录全部自动移到本工作树的 `backups/dev/`，保留原修改时间，同名加后缀防止覆盖。截图、临时包和带版本号的副本不要放进 `dist/dev/`。
+- 归档核对成功后，递归统计 `backups/dev/` 下的所有文件，**合计只留最新 7 个文件**。按 `LastWriteTimeUtc` 降序，同一时间按相对路径升序，每个文件单独计数（同版 EXE 和 APK 算 2 个）。从第 8 个起自动移入回收站，清理空子目录，最后复核两处目录。
+- 清理前核对实际路径，禁止跟随符号链接或目录联接。仅对 `backups/dev/` 执行限额清理，严禁波及 `backups/deploy-*/`、正式发布包或夸克历史归档。遇到文件占用、路径异常或归档校验失败，保留原件并报告，暂停删旧。
+
+### 全自动异步开发工作流（模仿 wicked-eclipse，由 AI 执行，维护者只提需求）
+
+详见 [docs/issue-workflow.md](docs/issue-workflow.md)。
+
+1. **开工前自动分流（不问维护者、不撞车）**：动手改代码前先查 `git status -sb`、`.\scripts\wt.ps1 list` 与 `.\scripts\issues.ps1 list`：
+   - **修 Bug / 小改**：默认在 `dev` 做（若 `dev` 已有未提交无关改动或已有同分支认领的 `开发中` 工单，禁止混写，用 `.\scripts\wt.ps1 start -Kind fix -Name <slug>` 隔离）。
+   - **大重构 / 双会话并行**：用 `.\scripts\wt.ps1 start -Kind feat -Name <slug>` 创建短命 worktree。
+   - **紧急正式热修**：用 `.\scripts\wt.ps1 start -Kind fix -Name <slug> -Base main` 从 `main` 切出。
+   - **严禁污染桌面或主仓同级目录**：所有临时 worktree 一律由 `scripts/wt.ps1 start` 创建在 `%LOCALAPPDATA%\NRFW\nrfw-openbeta-trainer-wt\` 下。
+2. **短命分支防漂移**：落后 `dev` 时先跑 `.\scripts\wt.ps1 sync -Name <slug>` 追齐 `dev` 并重测；**仅在获得合并授权后**执行 `.\scripts\wt.ps1 finish -Name <slug>` 快进合并并清理。
+3. **先查工单再改代码**：所有会话共用 [GitHub Issues](https://github.com/Venompool888/nrfw-openbeta-trainer/issues) 与 [工单操作说明](docs/issue-workflow.md)。用**主工作树**的 `.\scripts\issues.ps1 list -Area <area> -All` 查重，`show` 看历史；新需求 `new` 后 `start` 认领，跨工作树传 `-Worktree`。
+4. **本地提交与 `ready` 交付**：提交正文专行写 `Refs #N`（多单 `Refs #12, #13`），严禁使用 `Fixes`/`Closes`/`Resolves` 等自动关单关键字。通过必跑测试并本地提交后执行 `ready` 记录已测提交 SHA。**未经维护者明确授权，不合并、不部署自玩包、不自动推送远端。**
+5. **任意会话统一查账**：问到安装、进度或版本时从主工作树运行 `.\scripts\issues.ps1 overview`，区分开发中、待部署、已装、最近启动加载及待核实。断网或不一致必须说明未知。
+6. **维护者明确授权本地部署时**：确认 `NRFW_OpenBeta_Trainer_DEV.exe` 未在运行（不强杀进程），从主工作树 `dev` 运行 `.\scripts\deploy-local.ps1 -Issues '<编号列表>' -Note '<一句话变更>'`（可选 `-RebuildWeb`、`-Android`）。脚本注入唯一 `buildId = trainer-<32位hex>` 至 PE `ProductVersion` 与 `%LOCALAPPDATA%\NRFWOpenBetaTrainer\latest.log` 的 `Build:` 行，并写入本机台账 `%LOCALAPPDATA%\NRFW\nrfw-trainer.deployed.json`。
+7. **维护者试玩验收**：先按台账与 `latest.log` 的 `Build:` 行核实实际加载版本。对明确反馈通过的单项执行 `verify -Confirmed` 关单，失败用 `fail` 退回 `开发中`，复发用 `reopen`，回写失败用 `sync` 补写不重复部署。
+
+### 隐私与公开仓库规范
+
+- 源码、提交、工单、评论与附件一律按公开标准处理。严禁写入本机绝对路径、真实邮箱、SteamID、角色名、存档文件名或服务器地址。
+- 提交身份使用 GitHub noreply 邮箱；推送前对全部待推补丁和提交信息跑正则隐私扫描，确认零命中：
+
+```powershell
+git log -p --format='%an <%ae>%n%B' origin/dev..HEAD |
+  Select-String -Pattern '[A-Za-z]:[\\/]Users[\\/]', '\b7656119\d{10}\b', '(?<!noreply)@(?!users\.noreply\.github\.com)[\w-]+\.[a-z]{2,}'
+```
+
+- 试玩日志、截图、部署备份（`backups/`）与临时测试目录（`.tmp/`）仅留本机，不入库。
 
 ### 新功能必测：防止单人锁血、无限体力、无限专注等开关意外失效
 

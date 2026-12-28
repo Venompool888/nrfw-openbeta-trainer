@@ -31,6 +31,14 @@ struct Block {
 constexpr EntityRef localHero{2, -2147483647};
 constexpr EntityRef peerHero{3, -2147483647};
 
+// Fixed enchantments and gold rarity are independent in the 37081 catalog.
+constexpr int64_t fixedRings[] = {
+    3169469747012599685LL, // Common Ring
+    1422090269706676108LL, // Silver Ring
+    806096773973871765LL,  // Thistle Ring
+    4058128398977305389LL, // Scarlet Ring
+};
+
 struct FrameFixture {
     Block frame, info, masks, sets, lookup, blocks, controllers, hero, health, level;
     Block inventory, wallet, equipment, shared, inventories, entries, items, stamina, focus, classes, attribute, stats;
@@ -526,6 +534,12 @@ struct EngineFixture {
         swap.targetGuid = uniqueWeapon;
         swap.level = 35;
         swap.resetAffixes = true;
+        // #23 Tier 0 guard: transforming a currently equipped weapon in-place must be rejected.
+        assert(engine.RequestTransformBagItem(rev, swap));
+        assert(!tick().lastActionSuccess && ReadSlot<int64_t>(verified.items.data, kOffItemDataGuid) == weapon);
+        for (auto* f : {&verified, &predicted}) {
+            f->equipment.put(32 + kOffEquipCompItems + 26 * 8, ItemRefHandle{});
+        }
         assert(engine.RequestTransformBagItem(rev, swap));
         assert(tick().lastActionSuccess);
         for (auto* f : {&verified, &predicted}) {
@@ -545,6 +559,9 @@ struct EngineFixture {
         assert(engine.RequestEditBagItemStats(rev, extra));
         assert(tick().lastActionSuccess);
         assert(predicted.items.data[itemLayout.extraGemSlots] == 3 && verified.items.data[itemLayout.extraGemSlots] == 3);
+        for (auto* f : {&verified, &predicted}) {
+            f->equipment.put(32 + kOffEquipCompItems + 26 * 8, edit.itemRef);
+        }
         verified.items = beforeV;
         predicted.items = beforeP;
         verified.frame.put(kOffFrameArmamentSystem, uintptr_t{});
@@ -1270,6 +1287,217 @@ struct EngineFixture {
         std::puts("PASS solo loading recovery keeps toggle intent only for the same uninterrupted identity");
     }
 
+    void soloTeleportAndHeroRecreation() {
+        Block globalsV, globalsP;
+        verified.frame.link(kOffFrameGlobals, globalsV);
+        predicted.frame.link(kOffFrameGlobals, globalsP);
+        auto setHeroEntity = [&](FrameFixture& f, EntityRef ref) {
+            f.info.put(ref.index * kEntityInfoStride, ref);
+            f.masks.put(ref.index * 8, uint64_t{0x1ffe});
+            f.lookup.put(ref.index * 2, uint16_t{0});
+            f.controllers.put(32 + kOffPlayerCtrlHero, ref);
+            for (Block* comp : {&f.hero, &f.health, &f.level, &f.inventory, &f.wallet,
+                                &f.equipment, &f.stamina, &f.focus, &f.classes, &f.attribute, &f.stats}) {
+                comp->put(0, ref);
+            }
+        };
+        auto enableToggles = [&] {
+            const auto solo = tick();
+            assert(solo.inWorld && solo.realmWriteAllowed && solo.accessMode == AccessMode::Default);
+            TogglePatch patch{};
+            patch.lockHp = true;
+            patch.qol.emplace().losslessFishing = true;
+            assert(engine.SetToggles(solo.worldRevision, patch));
+            const auto on = tick();
+            assert(on.lockHp && on.qol.losslessFishing);
+            assert(engine.RequestSetLevel(solo.worldRevision, 44));
+            return solo.worldRevision;
+        };
+
+        // 1) Direct Local -> Local hero EntityRef version bump & index change (same characterRef + session):
+        // preserves toggles while clearing queued commands and bumping worldRevision.
+        const auto rev1 = enableToggles();
+        constexpr EntityRef respawnedVer{2, -2147483646};
+        setHeroEntity(verified, respawnedVer);
+        setHeroEntity(predicted, respawnedVer);
+        const auto afterVer = tick();
+        assert(afterVer.inWorld && afterVer.realmWriteAllowed && afterVer.worldRevision != rev1);
+        assert(afterVer.lockHp && afterVer.qol.losslessFishing);
+        assert(worker.commandQueue.empty() && verified.currentLevel() == 11 && predicted.currentLevel() == 11);
+
+        assert(engine.RequestSetLevel(afterVer.worldRevision, 45));
+        constexpr EntityRef teleportedIdx{4, -2147483645};
+        setHeroEntity(verified, teleportedIdx);
+        setHeroEntity(predicted, teleportedIdx);
+        const auto afterIdx = tick();
+        assert(afterIdx.inWorld && afterIdx.realmWriteAllowed && afterIdx.worldRevision != afterVer.worldRevision);
+        assert(afterIdx.lockHp && afterIdx.qol.losslessFishing);
+        assert(worker.commandQueue.empty() && verified.currentLevel() == 11 && predicted.currentLevel() == 11);
+
+        // Direct characterRef change on same session must still hard-reset toggles.
+        for (auto* f : {&verified, &predicted}) f->hero.put(32 + kOffHeroCharacterRef, 8);
+        const auto diffChar = tick();
+        assert(diffChar.inWorld && !diffChar.lockHp && !diffChar.qol.losslessFishing);
+        for (auto* f : {&verified, &predicted}) f->hero.put(32 + kOffHeroCharacterRef, 7);
+        setHeroEntity(verified, localHero);
+        setHeroEntity(predicted, localHero);
+        assert(tick().inWorld);
+
+        // 2) Solo loading recovery (Unverified and Unavailable) across hero EntityRef recreation.
+        const auto revUnv = enableToggles();
+        session.put(kOffSessionDefinitionType, 0);
+        const auto unvPaused = tick();
+        assert(unvPaused.inWorld && !unvPaused.writeAllowed && !unvPaused.lockHp && worker.pausedSolo);
+        assert(worker.commandQueue.empty() && unvPaused.worldRevision != revUnv);
+        setHeroEntity(verified, respawnedVer);
+        setHeroEntity(predicted, respawnedVer);
+        assert(!tick().writeAllowed && worker.pausedSolo);
+        session.put(kOffSessionDefinitionType, 1);
+        const auto unvBack = tick();
+        assert(unvBack.inWorld && unvBack.realmWriteAllowed && unvBack.lockHp && unvBack.qol.losslessFishing);
+        assert(verified.currentLevel() == 11 && predicted.currentLevel() == 11);
+
+        const auto revUna = enableToggles();
+        verified.frame.put(kOffFrameVerified, uint8_t{0});
+        for (uint32_t i = 0; i < TrainerEngine::Impl::kMaxTransientGraceTicks + 1; ++i) worker.TickOnce([] {});
+        assert(!engine.GetSnapshot().inWorld && !engine.GetSnapshot().lockHp && worker.pausedSolo);
+        assert(engine.GetSnapshot().worldRevision != revUna && worker.commandQueue.empty());
+        setHeroEntity(verified, teleportedIdx);
+        setHeroEntity(predicted, teleportedIdx);
+        verified.frame.put(kOffFrameVerified, uint8_t{1});
+        const auto unaBack = tick();
+        assert(unaBack.inWorld && unaBack.realmWriteAllowed && unaBack.lockHp && unaBack.qol.losslessFishing);
+
+        // 3) PlayerNotInserted (sessionState == Running, insertedPlayer == 0) pauses safely and resumes.
+        const auto revPni = enableToggles();
+        session.put(kOffSessionInsertedPlayer, uint8_t{0});
+        worker.TickOnce([] {});
+        const auto pniPaused = engine.GetSnapshot();
+        assert(!pniPaused.inWorld && !pniPaused.lockHp && worker.pausedSolo && worker.commandQueue.empty());
+        assert(pniPaused.worldRevision != revPni);
+        setHeroEntity(verified, localHero);
+        setHeroEntity(predicted, localHero);
+        session.put(kOffSessionInsertedPlayer, uint8_t{1});
+        const auto pniBack = tick();
+        assert(pniBack.inWorld && pniBack.lockHp && pniBack.qol.losslessFishing);
+
+        // PlayerNotInserted with handleId change must reject resume.
+        enableToggles();
+        const int origHandle = session.number(kOffSessionHandleId);
+        session.put(kOffSessionInsertedPlayer, uint8_t{0});
+        worker.TickOnce([] {});
+        assert(worker.pausedSolo.has_value());
+        session.put(kOffSessionHandleId, origHandle + 1);
+        worker.TickOnce([] {});
+        assert(!worker.pausedSolo.has_value());
+        session.put(kOffSessionHandleId, origHandle);
+        session.put(kOffSessionInsertedPlayer, uint8_t{1});
+        assert(!tick().lockHp);
+
+        // 4) Solo HeroMismatch and LocalViewMismatch pause safely and resume on return.
+        enableToggles();
+        setHeroEntity(verified, respawnedVer);
+        // predicted still has localHero -> HeroMismatch
+        worker.TickOnce([] {});
+        assert(!engine.GetSnapshot().inWorld && !engine.GetSnapshot().lockHp && worker.pausedSolo);
+        setHeroEntity(predicted, respawnedVer);
+        const auto hmBack = tick();
+        assert(hmBack.inWorld && hmBack.lockHp && hmBack.qol.losslessFishing);
+
+        players.link(kOffPlayersLocalPlayerState, localView);
+        localView.put(kOffPlayerViewPlayerRef, 1);
+        localView.put(kOffPlayerViewHeroEnt, respawnedVer);
+        enableToggles();
+        setHeroEntity(verified, teleportedIdx);
+        setHeroEntity(predicted, teleportedIdx);
+        // localView still points to respawnedVer -> LocalViewMismatch
+        worker.TickOnce([] {});
+        assert(!engine.GetSnapshot().inWorld && !engine.GetSnapshot().lockHp && worker.pausedSolo);
+        localView.put(kOffPlayerViewHeroEnt, teleportedIdx);
+        const auto lvmBack = tick();
+        assert(lvmBack.inWorld && lvmBack.lockHp && lvmBack.qol.losslessFishing);
+        players.put(kOffPlayersLocalPlayerState, uintptr_t{0});
+
+        // 5) Mid-tick RefreshWritableWorld catching Local -> Local hero recreation (#34):
+        //    must still set writeInvalidated=true, set loadingDuringWrite=true (not unverifiedDuringWrite),
+        //    abort the in-flight command, pause toggles cleanly on CommitSnapshot, and resume on the next tick.
+        {
+            const auto midRev = enableToggles();
+            struct MidHook {
+                EngineFixture* self;
+                int calls = 0;
+                bool changeChar = false;
+                EntityRef targetHero{};
+            } hook{this, 0, false, respawnedVer};
+            worker.resolveAttemptHookCtx = &hook;
+            worker.resolveAttemptHook = [](void* raw, int) {
+                auto* h = static_cast<MidHook*>(raw);
+                ++h->calls;
+                if (h->calls == 2) {
+                    if (h->changeChar) {
+                        for (auto* f : {&h->self->verified, &h->self->predicted}) {
+                            f->hero.put(32 + kOffHeroCharacterRef, 8);
+                        }
+                    } else {
+                        for (auto* f : {&h->self->verified, &h->self->predicted}) {
+                            f->info.put(h->targetHero.index * kEntityInfoStride, h->targetHero);
+                            f->masks.put(h->targetHero.index * 8, uint64_t{0x1ffe});
+                            f->lookup.put(h->targetHero.index * 2, uint16_t{0});
+                            f->controllers.put(32 + kOffPlayerCtrlHero, h->targetHero);
+                            for (Block* comp : {&f->hero, &f->health, &f->level, &f->inventory, &f->wallet,
+                                                &f->equipment, &f->stamina, &f->focus, &f->classes, &f->attribute, &f->stats}) {
+                                comp->put(0, h->targetHero);
+                            }
+                        }
+                    }
+                }
+            };
+            const auto midOut = tick();
+            worker.resolveAttemptHook = nullptr;
+            worker.resolveAttemptHookCtx = nullptr;
+            assert(hook.calls >= 2);
+            assert(!midOut.inWorld && midOut.worldRevision != midRev && !midOut.lockHp);
+            assert(worker.pausedSolo && worker.commandQueue.empty());
+            assert(verified.currentLevel() == 11 && predicted.currentLevel() == 11);
+            const auto midResumed = tick();
+            assert(midResumed.inWorld && midResumed.realmWriteAllowed && midResumed.lockHp && midResumed.qol.losslessFishing);
+
+            // Contrast: mid-tick characterRef change must NOT set loadingDuringWrite and must hard-reset.
+            enableToggles();
+            hook.calls = 0;
+            hook.changeChar = true;
+            worker.resolveAttemptHookCtx = &hook;
+            worker.resolveAttemptHook = [](void* raw, int) {
+                auto* h = static_cast<MidHook*>(raw);
+                ++h->calls;
+                if (h->calls == 2) {
+                    for (auto* f : {&h->self->verified, &h->self->predicted}) {
+                        f->hero.put(32 + kOffHeroCharacterRef, 8);
+                    }
+                }
+            };
+            const auto diffOut = tick();
+            worker.resolveAttemptHook = nullptr;
+            worker.resolveAttemptHookCtx = nullptr;
+            assert(hook.calls >= 2);
+            assert(!diffOut.inWorld && !diffOut.lockHp && !worker.pausedSolo && worker.commandQueue.empty());
+            for (auto* f : {&verified, &predicted}) f->hero.put(32 + kOffHeroCharacterRef, 7);
+            setHeroEntity(verified, localHero);
+            setHeroEntity(predicted, localHero);
+            assert(!tick().lockHp);
+        }
+
+        // 6) sessionState == 5 still hard-resets immediately with 0 retries and no pausedSolo.
+        enableToggles();
+        session.put(kOffSessionState, 5);
+        int yields = 0;
+        worker.TickOnce([&] { ++yields; });
+        assert(yields == 0 && !engine.GetSnapshot().inWorld && !engine.GetSnapshot().lockHp && !worker.pausedSolo);
+        session.put(kOffSessionState, kSessionStateRunning);
+        assert(!tick().lockHp);
+        std::puts("PASS solo Whisper teleport hero recreation, PlayerNotInserted, HeroMismatch and LocalViewMismatch recovery");
+    }
+
     void soloWeather() {
         Block globalsV, globalsP;
         verified.frame.link(kOffFrameGlobals, globalsV);
@@ -1783,15 +2011,52 @@ struct EngineFixture {
             [&] { session.put(kOffSessionState, kSessionStateRunning); },
             "SessionNotRunning");
         expectImmediateExit(
-            [&] { session.put(kOffSessionInsertedPlayer, uint8_t(0)); },
-            [&] { session.put(kOffSessionInsertedPlayer, uint8_t(1)); },
-            "SessionNotRunning");
-        expectImmediateExit(
             [&] { handler.put(kOffSessionHandlerBoundHandle, uintptr_t{0}); },
             [&] { handler.link(kOffSessionHandlerBoundHandle, session); },
             "SessionUnavailable");
 
-        // Verify classification invariants for recheck & access-torn branches.
+        // (c2) PlayerNotInserted (sessionState == Running, insertedPlayer == 0) is a
+        // loading-transient failure: retries, fails closed with 0 multi-tick write-grace,
+        // pauses solo toggles cleanly, and resumes on return.
+        {
+            const uint64_t r = engine.GetSnapshot().worldRevision;
+            assert(engine.SetLockHp(r, true));
+            assert(engine.RequestSetLevel(r, 55));
+            const uint64_t prevRetries = engine.GetSnapshot().traceResolveRetries;
+            const uint64_t prevFailures = engine.GetSnapshot().traceResolveFailures;
+            ctx.attempts = 0;
+            session.put(kOffSessionInsertedPlayer, uint8_t(0));
+            auto out = tick();
+            assert(ctx.attempts == TrainerEngine::Impl::kResolveMaxAttempts);
+            assert(!out.inWorld && out.worldRevision != r);
+            assert(!out.lockHp && worker.commandQueue.empty() && worker.pausedSolo);
+            assert(out.traceResolveRetries == prevRetries + static_cast<uint64_t>(TrainerEngine::Impl::kResolveMaxAttempts - 1));
+            assert(out.traceResolveFailures == prevFailures + 1);
+            assert(std::string(out.traceLastResolveFailure) == "PlayerNotInserted");
+            session.put(kOffSessionInsertedPlayer, uint8_t(1));
+            auto resumed = tick();
+            assert(resumed.inWorld && resumed.lockHp && worker.commandQueue.empty());
+            assert(engine.SetLockHp(resumed.worldRevision, false));
+            assert(!tick().lockHp);
+        }
+
+        // Verify classification invariants for recheck, access-torn & loading-pause branches.
+        assert(TrainerEngine::Impl::IsTransientWorldResolveFailure(
+            TrainerEngine::Impl::WorldResolveFailure::PlayerNotInserted));
+        assert(!TrainerEngine::Impl::IsSoloGraceableFailure(
+            TrainerEngine::Impl::WorldResolveFailure::PlayerNotInserted));
+        assert(TrainerEngine::Impl::IsSoloLoadingPauseFailure(
+            TrainerEngine::Impl::WorldResolveFailure::PlayerNotInserted));
+        assert(TrainerEngine::Impl::IsSoloLoadingPauseFailure(
+            TrainerEngine::Impl::WorldResolveFailure::HeroMismatch));
+        assert(TrainerEngine::Impl::IsSoloLoadingPauseFailure(
+            TrainerEngine::Impl::WorldResolveFailure::LocalViewMismatch));
+        assert(!TrainerEngine::Impl::IsSoloLoadingPauseFailure(
+            TrainerEngine::Impl::WorldResolveFailure::SessionNotRunning));
+        assert(!TrainerEngine::Impl::IsSoloLoadingPauseFailure(
+            TrainerEngine::Impl::WorldResolveFailure::PlayerLinkMismatch));
+        assert(!TrainerEngine::Impl::IsSoloLoadingPauseFailure(
+            TrainerEngine::Impl::WorldResolveFailure::SessionChanged));
         assert(TrainerEngine::Impl::IsTransientWorldResolveFailure(
             TrainerEngine::Impl::WorldResolveFailure::RecheckFramesChanged));
         assert(TrainerEngine::Impl::IsTransientWorldResolveFailure(
@@ -1928,6 +2193,116 @@ struct EngineFixture {
         rawSlot.assign(verified.items.data, verified.items.data + itemLayout.stride);
         assert(CountNonPurpleAffixesInRawSlot(itemLayout, rawSlot, worker.itemTables) == 3);
 
+        // Adding the fourth regular affix may reclaim an empty socket. Reject
+        // the entire edit if a gem was inserted after the draft was opened.
+        CustomizeGearRequest promote{};
+        promote.mode = "edit";
+        promote.itemRef = {1, 1};
+        promote.expectedGuid = kItemMayhem;
+        promote.setPotentialGemSlots = promote.setRarity = promote.setAffixes = true;
+        promote.potentialGemSlots = 0;
+        promote.rarity = 2;
+        promote.affixes = affixReq.affixes;
+        seedItem(1, 1, {1, 2, 3});
+        for (auto* f : {&verified, &predicted}) f->items.put(itemLayout.gemCount, uint8_t(1));
+        assert(!worker.ApplyCustomizeGearToRef(w, promote.itemRef, kItemMayhem, promote, false));
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->items.data[kOffItemRarity] == 1 && f->items.data[itemLayout.enchantCount] == 3);
+            assert(f->items.data[itemLayout.potentialGemSlots] == 1 && f->items.data[itemLayout.gemCount] == 1);
+        }
+        for (uint8_t color : {1, 2}) {
+            seedItem(color, 0, {1, 2, 3, 4});
+            promote.setRarity = color == 1;
+            promote.setPotentialGemSlots = false;
+            assert(worker.ApplyCustomizeGearToRef(w, promote.itemRef, kItemMayhem, promote, false));
+            for (auto* f : {&verified, &predicted}) {
+                assert(f->items.data[kOffItemRarity] == 2 && f->items.data[itemLayout.enchantCount] == 6);
+            }
+            const auto updated = tick();
+            assert(updated.bagItems.size() == 1 && updated.bagItems[0].affixCount == 6);
+            assert(updated.bagItems[0].affixes[4].guid == kClassTrait && updated.bagItems[0].affixes[5].guid == kCurse);
+        }
+
+        // A plain gathering tool starts without an enchantment component.
+        // Apply the same request that the Forge emits for the first affix.
+        constexpr int64_t pickaxe = 4493727730268945488LL, toolDamage = 4071462994323852596LL;
+        const auto pickCaps = QueryItemCapabilities(pickaxe, ItemCat::Tool);
+        assert(pickCaps.isEnchantable && pickCaps.hasStatsAndDurability && pickCaps.maxSafeForcedRarity == 2);
+        assert(!pickCaps.isStackable && !pickCaps.usesPotential && !pickCaps.canHaveSockets && !pickCaps.canAddFusionLinks);
+        assert(QueryItemCapabilities(3281884552852974859LL, ItemCat::Tool).maxSafeForcedRarity == 1); // Rod
+        assert(!QueryItemCapabilities(749825899546659772LL, ItemCat::Tool).isEnchantable); // Hoe
+        assert(!QueryItemCapabilities(0, ItemCat::Tool).isEnchantable);
+        addEnch(10, toolDamage, 0, true);
+        CustomizeGearRequest tool{};
+        tool.mode = "edit";
+        tool.itemRef = {1, 1};
+        tool.expectedGuid = pickaxe;
+        tool.setRarity = tool.setAffixes = true;
+        tool.rarity = 1;
+        tool.affixes = {{toolDamage, 0, 10}};
+        seedItem(0, 0, {});
+        for (auto* f : {&verified, &predicted}) {
+            f->items.put(kOffItemDataGuid, pickaxe);
+            f->items.put(itemLayout.hasEnchantment, uint8_t(0));
+            f->items.put(itemLayout.gemCount, uint8_t(3)); // unused bytes must be reset
+        }
+        assert(worker.ApplyCustomizeGearToRef(w, tool.itemRef, pickaxe, tool, false));
+        for (auto* f : {&verified, &predicted}) {
+            assert(f->items.data[kOffItemRarity] == 1 && f->items.data[itemLayout.hasEnchantment] == 1);
+            assert(f->items.data[itemLayout.enchantCount] == 1 && f->items.data[itemLayout.gemCount] == 0);
+            RawEnchantment first{};
+            std::memcpy(&first, f->items.data + itemLayout.enchantments, sizeof(first));
+            assert(first.smallRefId == 10 && first.level == 10);
+        }
+
+        // Preserve the actual roll on edits, including copies from older
+        // builds whose rarity differs from today's template.
+        for (uint8_t rarity = 0; rarity < std::size(fixedRings); ++rarity) {
+            const auto id = fixedRings[rarity];
+            const auto other = uint8_t((rarity + 1) % std::size(fixedRings));
+            const auto source = fixedRings[other];
+            auto seedRing = [&](int64_t guid, uint8_t color) {
+                seedItem(color, 0, {1});
+                for (auto* f : {&verified, &predicted}) f->items.put(kOffItemDataGuid, guid);
+            };
+            auto checkRing = [&](uint8_t color) {
+                for (auto* f : {&verified, &predicted}) {
+                    assert(ReadSlot<int64_t>(f->items.data, kOffItemDataGuid) == id);
+                    assert(f->items.data[kOffItemRarity] == color);
+                    assert(f->items.data[itemLayout.enchantCount] == 1);
+                    assert(ReadSlot<RawEnchantment>(f->items.data, itemLayout.enchantments).smallRefId == 1);
+                }
+            };
+            CustomizeGearRequest fixed{};
+            fixed.itemRef = {1, 1};
+            fixed.targetGuid = id;
+            fixed.setRarity = false;
+            fixed.level = 38;
+            fixed.mode = "edit";
+            for (const auto color : {rarity, other}) {
+                seedRing(id, color);
+                assert(worker.ApplyCustomizeGearToRef(w, fixed.itemRef, id, fixed, false));
+                checkRing(color);
+                assert(verified.items.data[kOffItemLevel] == fixed.level);
+            }
+            fixed.mode = "grant_and_forge";
+            seedRing(id, other);
+            assert(worker.ApplyCustomizeGearToRef(w, fixed.itemRef, id, fixed, false));
+            checkRing(rarity);
+            fixed.mode = "transform";
+            seedRing(source, other);
+            assert(worker.ApplyCustomizeGearToRef(w, fixed.itemRef, source, fixed, true));
+            checkRing(rarity);
+            seedRing(source, other);
+            TransformItemRequest swap{};
+            swap.itemRef = fixed.itemRef;
+            swap.expectedGuid = source;
+            swap.targetGuid = id;
+            worker.ExecuteTransformBagItem(w, swap);
+            checkRing(rarity);
+        }
+        std::puts("PASS Fixed Common/Magic/Plagued/Unique rolls on edit, grant and transform");
+
         // Falling Sky uses one base socket plus extras, even when the nullable
         // enchantment component needs to be initialized by this same edit.
         constexpr int64_t fallingSky = 3044636054273618990LL;
@@ -1974,7 +2349,9 @@ struct EngineFixture {
         worker.itemTables.gemGuidToId[ruby] = 4;
         worker.itemTables.gemIdToGuid[3] = amethyst;
         worker.itemTables.gemIdToGuid[4] = ruby;
-        seedItem(3, 0, {1});
+        constexpr int64_t innate[] = {1758728209324592189LL, 678290240872653236LL, 691658876148210236LL};
+        for (uint16_t i = 0; i < 3; ++i) addEnch(11 + i, innate[i], 3, true);
+        seedItem(3, 0, {11, 12, 13});
         for (auto* f : {&verified, &predicted}) f->items.put(kOffItemDataGuid, midnightBlade);
         forge.expectedGuid = midnightBlade;
         forge.setAffixes = false;
@@ -1993,7 +2370,7 @@ struct EngineFixture {
                 assert(f->items.data[itemLayout.extraGemSlots] == extras);
                 assert(f->items.data[itemLayout.potentialFusionLinks] == 0);
                 assert(f->items.data[itemLayout.potentialGemSlots] == 0);
-                assert(f->items.data[itemLayout.gemCount] == 2 && f->items.data[itemLayout.enchantCount] == 1);
+                assert(f->items.data[itemLayout.gemCount] == 2 && f->items.data[itemLayout.enchantCount] == 3);
             }
             const auto updated = tick();
             assert(updated.bagItems.size() == 1);
@@ -2002,6 +2379,25 @@ struct EngineFixture {
             assert(item.gems[0].gemGuid == amethyst && item.gems[1].gemGuid == ruby);
             assert(item.gems[0].enchantment.guid == amethystEnch && item.gems[1].enchantment.guid == rubyEnch);
         }
+        // Add three regular effects to a linked pair with three innate effects.
+        // No quality, socket or gem fields are sent by the native Forge.
+        auto extend = forge;
+        extend.setRarity = extend.setExtraGemSlots = extend.setGems = false;
+        extend.setAffixes = true;
+        extend.affixes = {{innate[0], 1, 10}, {innate[1], 1, 10}, {innate[2], 1, 10},
+                          {kReg1, 0, 8}, {kReg2, 0, 7}, {kReg3, 0, 6}};
+        assert(worker.ApplyCustomizeGearToRef(w, extend.itemRef, midnightBlade, extend, false));
+        const auto six = tick();
+        assert(six.bagItems.size() == 1);
+        const auto& blade = six.bagItems[0];
+        assert(blade.rarity == 3 && blade.affixCount == 6 && blade.extraGemSlots == 3);
+        assert(blade.fusionLinks == 1 && blade.gemCount == 2);
+        assert(blade.gems[0].gemGuid == amethyst && blade.gems[1].gemGuid == ruby);
+        for (size_t i = 0; i < extend.affixes.size(); ++i) {
+            assert(blade.affixes[i].guid == extend.affixes[i].guid && blade.affixes[i].level == extend.affixes[i].level);
+            assert(blade.affixes[i].exaltStacks == extend.affixes[i].exaltStacks);
+        }
+        std::puts("PASS Forge six-affix readback for Magic, Plagued and linked Unique equipment");
         forge.extraGemSlots = 0;
         forge.setGems = false;
         assert(!worker.ApplyCustomizeGearToRef(w, forge.itemRef, midnightBlade, forge, false));
@@ -2478,7 +2874,35 @@ void checkDemo() {
     const auto updated = engine.GetSnapshot();
     assert(updated.level == 23 && updated.lockHp && updated.freeUpgrades);
     assert(!updated.pendingToggleMask && !updated.unlockRecipesInFlight);
+    assert(!updated.bagItems.empty());
+    {
+        const auto& targetItem = updated.bagItems[0];
+        const uint64_t prevBagRev = updated.bagRevision;
+        nrfw::EditItemStatsRequest es{};
+        es.itemRef = targetItem.itemRef;
+        es.expectedGuid = targetItem.itemGuid;
+        es.setLevel = true;
+        es.level = 16;
+        es.repairDurability = true;
+        assert(engine.RequestEditBagItemStats(updated.worldRevision, es));
+        worker.TickDemoOnce();
+        const auto edited = engine.GetSnapshot();
+        assert(edited.bagRevision > prevBagRev && !edited.bagItems.empty());
+        assert(edited.bagItems[0].level == 16);
+    }
     assert(!worker.proc.IsAttached());
+    for (uint8_t rarity = 0; rarity < std::size(nrfw::fixedRings); ++rarity) {
+        nrfw::CustomizeGearRequest req{};
+        req.mode = "grant_and_forge";
+        req.targetGuid = nrfw::fixedRings[rarity];
+        req.setRarity = false;
+        assert(engine.RequestCustomizeGear(demo.worldRevision, req));
+        worker.TickDemoOnce();
+        const auto bag = engine.GetSnapshot().bagItems;
+        assert(bag.size() == demo.bagItems.size() + rarity + 1);
+        const auto& ring = bag[bag.size() - 1];
+        assert(ring.itemGuid == req.targetGuid && ring.rarity == rarity);
+    }
     engine.Stop();
     std::puts("PASS demo controls and snapshot revisions work without a game session");
 }
@@ -2664,7 +3088,12 @@ void CheckNewFeaturesRiskLockAndDemo() {
         assert(activeCount == 0);
     }
 
-    // C4: ApplyGatherDropMultiplier two-phase validation & mid-loop write-failure rollback + fail-closed/dedup checks.
+    // C4: ApplyGatherDropMultiplier two-phase validation & mid-loop write-failure rollback + catalog checks.
+    static_assert(kResourceLootSourceCount == 49u, "Expected 49 Build 37081 resource LootSources");
+    static_assert(IsResourceLootSourceGuid(1147639769189290294LL), "horseshoeCrabLootSourceData must be whitelisted");
+    static_assert(IsResourceLootSourceGuid(4555293537027968619LL), "copperOreLootSourceData must be whitelisted");
+    static_assert(!IsResourceLootSourceGuid(0LL) && !IsResourceLootSourceGuid(201659223859094910LL),
+                  "Non-resource LootSources must not be whitelisted");
     {
         auto fxG = std::make_unique<EngineFixture>();
         auto soloW = fxG->tick();
@@ -2772,6 +3201,7 @@ int main() {
     std::make_unique<nrfw::EngineFixture>()->coreUnlockAndParry();
     std::make_unique<nrfw::EngineFixture>()->pollFrameChanges();
     std::make_unique<nrfw::EngineFixture>()->soloLoadingRecovery();
+    std::make_unique<nrfw::EngineFixture>()->soloTeleportAndHeroRecreation();
     std::make_unique<nrfw::EngineFixture>()->soloControls();
     std::make_unique<nrfw::EngineFixture>()->soloWeather();
     std::make_unique<nrfw::EngineFixture>()->accessModeOverrides();

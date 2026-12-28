@@ -85,6 +85,7 @@ int main() {
     w.hBtnGiveItem_ = w.CreateCustomButton(w.hwnd_, ID_BTN_GIVE_ITEM, L"Give", ButtonStyle::PrimaryGold);
     w.hBtnTransformItem_ = w.CreateCustomButton(w.hwnd_, ID_BTN_TRANSFORM_ITEM, L"Replace", ButtonStyle::Normal);
     w.hBtnItemRepair_ = w.CreateCustomButton(w.hwnd_, ID_BTN_ITEM_REPAIR, L"Repair All", ButtonStyle::Normal);
+    w.hBtnOpenForge_ = w.CreateCustomButton(w.hwnd_, ID_BTN_OPEN_FORGE, L"Forge", ButtonStyle::AccentTonal);
     w.hBtnUnlockRecipes_ = w.CreateCustomButton(w.hwnd_, ID_BTN_UNLOCK_RECIPES, L"Recipes", ButtonStyle::AccentTonal);
 
     const int rows[4][6] = {

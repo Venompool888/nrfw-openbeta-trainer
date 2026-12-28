@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { loadSnapshot, steamBuild } from './quantum_snapshot.mjs';
+import { gatheringTools, loadSnapshot, steamBuild } from './quantum_snapshot.mjs';
 import { resolveOpenBetaRoot } from './resolve_paths.mjs';
 import {
   resolveNrfwZhDir,
@@ -758,6 +758,26 @@ for (const r of itemRows) {
   });
 }
 
+function extractItemCombatMeta(f) {
+  const wt = Number(f.ItemType?.WeaponType || 0);
+  const rawWc = Number(f.Class || 0);
+  const weaponClass = Math.max(0, Math.min(255, (wt === 40 && !rawWc) ? 37 : rawWc));
+  const charClass = Math.max(0, Math.min(255, Number(f.CharacterClass || 0)));
+  const ht = Number(f.HandType || 0);
+  const isTwoHanded = ht === 2 || ht === 5;
+  const hasEquippedModifier = String(f.EquippedModifier?.Id?.Value || '0') !== '0';
+  let runeCompatMask = 0n;
+  if (Array.isArray(f.CompatibleClasses)) {
+    for (const rawC of f.CompatibleClasses) {
+      const c = Number(rawC);
+      if (Number.isInteger(c) && c >= 0 && c < 64) {
+        runeCompatMask |= (1n << BigInt(c));
+      }
+    }
+  }
+  return { weaponClass, charClass, isTwoHanded, hasEquippedModifier, runeCompatMask };
+}
+
 // The TSV is a localization source. Use current stack limits and item flags.
 let uniqueItemCount = 0;
 let nonStackableInStackCat = 0;
@@ -765,7 +785,9 @@ for (const it of items) {
   const f = snapshot.read(it.guid).fields;
   it.maxStack = Math.max(1, Math.min(65535, Math.trunc(Number(f.MaxItemsInStack) || 1)));
   it.isUnique = Boolean(f.UniqueItemConfig?.IsUnique);
+  it.uniqueRarity = Number(f.UniqueItemConfig?.UniqueRarity ?? 3);
   it.dropLevel = Math.max(0, Math.min(255, Number(f.DropLevel) || 1));
+  Object.assign(it, extractItemCombatMeta(f));
   if (it.isUnique) uniqueItemCount++;
   const isGearOrTool = [
     'ItemCat::Weapon', 'ItemCat::Shield', 'ItemCat::Helm', 'ItemCat::Body',
@@ -850,6 +872,8 @@ for (const [guid, o] of qdbIndex.itemByGuid) {
     subTag: tagParts.join(' '),
     maxStack,
     isUnique,
+    uniqueRarity: Number(f.UniqueItemConfig?.UniqueRarity ?? 3),
+    ...extractItemCombatMeta(f),
   });
   if (isUnique) uniqueItemCount++;
   patchAddedCount++;
@@ -1198,6 +1222,13 @@ struct CatalogItem {
     const wchar_t* subTag;
     uint16_t maxStack;
     bool isUnique;
+    int8_t toolMaxRarity = -1; // Only gathering tools with a known affix pool.
+    uint8_t uniqueRarity = 3; // Fixed templates may be Common, Magic or Plagued too.
+    uint8_t weaponClass = 0;  // Quantum.WeaponClass (0..40; 37 for Bowgun)
+    uint8_t charClass = 0;    // Quantum.CharacterClass (0..42)
+    bool isTwoHanded = false; // HandType == 2 or 5 (8 rune slots vs 4 for 1H)
+    bool hasEquippedModifier = false; // HeroRuneData.EquippedModifier != 0 (16-cap)
+    uint64_t runeCompatMask = 0; // Bitmask of compatible Quantum.WeaponClass (0 = universal)
 };
 
 // enchType values:
@@ -1225,6 +1256,20 @@ const CatalogAffix* GetCatalogAffixes(size_t& outCount) noexcept;
 // Fast O(log N) lookup by AssetGuid (returns nullptr if not in catalog).
 const CatalogItem* FindCatalogItemByGuid(int64_t guid) noexcept;
 const CatalogAffix* FindCatalogAffixByGuid(int64_t guid) noexcept;
+
+// O(log N) rune helpers backed by Build 37081 catalog metadata.
+inline bool IsPassiveModifierRune(int64_t runeGuid) noexcept {
+    const CatalogItem* it = FindCatalogItemByGuid(runeGuid);
+    return it != nullptr && it->cat == ItemCat::Rune && it->hasEquippedModifier;
+}
+
+inline bool IsRuneCompatibleWithWeaponClass(int64_t runeGuid, uint8_t weaponClass) noexcept {
+    if (weaponClass == 37u) return false; // Bowgun has 0 compatible runes in Build 37081
+    const CatalogItem* it = FindCatalogItemByGuid(runeGuid);
+    if (!it || it->cat != ItemCat::Rune) return false;
+    if (it->runeCompatMask == 0u) return true; // Universal / utility rune
+    return weaponClass < 64u && ((it->runeCompatMask & (uint64_t{1} << weaponClass)) != 0u);
+}
 
 const wchar_t* ItemCatNameZh(ItemCat cat) noexcept;
 const wchar_t* ItemCatNameEn(ItemCat cat) noexcept;
@@ -1267,8 +1312,17 @@ cppLines.push('};');
 cppLines.push('');
 cppLines.push(`const CatalogItem kCatalogItems[${items.length}] = {`);
 for (const it of items) {
+  const tool = snapshot.assets.get(it.guid)?.cls === 'GenericToolItemDataAsset'
+    ? gatheringTools[snapshot.read(it.guid).fields.ItemType?.ToolType] : null;
+  const toolMax = tool?.maxRarity ?? -1;
+  const uniqRar = it.isUnique ? it.uniqueRarity : 3;
+  const wc = it.weaponClass || 0;
+  const cc = it.charClass || 0;
+  const twoH = it.isTwoHanded ? 'true' : 'false';
+  const passiveMod = it.hasEquippedModifier ? 'true' : 'false';
+  const compatMask = `0x${(it.runeCompatMask || 0n).toString(16)}ULL`;
   cppLines.push(
-    `    {${it.guid}LL, ${it.cat}, ${it.dropLevel}u, ${escapeWideLiteral(it.nameZh)}, ${escapeWideLiteral(it.nameEn)}, ${escapeWideLiteral(it.subTag)}, ${it.maxStack}u, ${it.isUnique ? 'true' : 'false'}},`
+    `    {${it.guid}LL, ${it.cat}, ${it.dropLevel}u, ${escapeWideLiteral(it.nameZh)}, ${escapeWideLiteral(it.nameEn)}, ${escapeWideLiteral(it.subTag)}, ${it.maxStack}u, ${it.isUnique ? 'true' : 'false'}, ${toolMax}, ${uniqRar}u, ${wc}u, ${cc}u, ${twoH}, ${passiveMod}, ${compatMask}},`
   );
 }
 cppLines.push('};');

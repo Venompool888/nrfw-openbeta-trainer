@@ -379,6 +379,91 @@ for (const control of [qolButton(), noon, ...weatherButtons(), id('btn-finley-re
 await flush();
 document.querySelector(mobile ? '[data-tab="inventory"]' : '[data-tab="items"]').click();
 
+// Fixed templates can have any rarity. The catalog and grant controls must
+// agree, and selecting a template must not send a previously chosen override.
+const fixedRings = ['3169469747012599685', '794941576187610883', '1570082056291742367', '4058128398977305389']
+  .map((guid, uniqueRarity) => ({ guid, uniqueRarity, isUnique: true, cat: 6, icon: -1, nameEn: 'Ring ' + uniqueRarity }));
+api.items = [...fixedRings, { guid: '4410110109858048500', isUnique: false, cat: 0, icon: -1, nameEn: 'Hammer' }];
+for (const item of api.items) api.itemsByGuid.set(item.guid, item);
+if (mobile) document.getElementById('btn-fab-spawn').click();
+else {
+  document.getElementById('inputSpawnSearch').dispatchEvent(new w.Event('input'));
+  document.getElementById('chkSpawnRarity').checked = true;
+}
+const spawnRows = () => document.querySelectorAll(mobile ? '#spawner-results button' : '#spawnList button');
+const spawnRarity = id('select-spawn-rar', 'selectSpawnRarity');
+spawnRarity.value = '3';
+for (const { uniqueRarity: r } of fixedRings) {
+  const label = [/普通|Common/, /魔法|Magic/, /瘟疫|Plagued/, /独特|Unique/][r];
+  assert.match(spawnRows()[r].textContent, label);
+  spawnRows()[r].click();
+  assert.ok(spawnRarity.disabled);
+  assert.match(spawnRarity.selectedOptions[0].textContent, label);
+}
+spawnRows()[4].click();
+assert.equal(spawnRarity.disabled, false);
+spawnRows()[1].click();
+id('btn-spawn-give', 'btnGiveItem').click();
+assert.equal(sent.at(-1)[0], '/api/inventory/give');
+assert.equal(sent.at(-1)[1].itemGuid, fixedRings[1].guid);
+assert.equal(sent.at(-1)[1].overrideRarity, false);
+await flush();
+
+// The host distinguishes gathering tools from farm tools in the same category.
+const pickaxe = { ...stack, itemGuid: '4493727730268945488', count: 1, hasStats: true, hasEnchantment: false };
+const hoe = { ...pickaxe, itemGuid: '749825899546659772', hasEnchantment: true };
+for (const tool of [pickaxe, hoe]) {
+  api.itemsByGuid.set(tool.itemGuid, { guid: tool.itemGuid, cat: 12, icon: -1, nameEn: tool === hoe ? 'Hoe' : 'Pickaxe',
+    cap: { stats: true, enchantable: tool === pickaxe, maxRarity: tool === pickaxe ? 2 : -1, sockets: false, potential: false } });
+}
+const damage = { guid: '4071462994323852596', nameEn: 'Double tool damage', enchType: 0 };
+api.affixes = [damage];
+api.affixesByGuid.set(damage.guid, damage);
+api._handleSnapshot({ ...world, bagRevision: 74, bagItems: [pickaxe] });
+bagTab(1).click();
+pick();
+if (mobile) {
+  assert.equal(document.getElementById('sec-insp-affixes').hidden, false);
+  assert.ok(document.getElementById('sec-insp-potential').hidden);
+  assert.ok(document.getElementById('insp-facet-box').hidden);
+  document.getElementById('btn-affix-add').click();
+  document.querySelector('#affix-results button').click();
+} else {
+  assert.ok(document.getElementById('selectPotSockets').disabled);
+  assert.ok(document.getElementById('selectForgeSlots').disabled);
+  assert.ok(document.getElementById('selectForgeLinks').disabled);
+  assert.ok(document.getElementById('selectForgeRar').options[3].disabled);
+  assert.ok(document.getElementById('btnAffixSetFacet').disabled);
+  document.getElementById('btnModeAffix').click();
+  document.getElementById('inputAffixSearch').dispatchEvent(new w.Event('input'));
+  document.querySelector('#affixCatalogList button').click();
+  document.getElementById('btnAffixAdd').click();
+}
+clickPost(id('btn-insp-save-affixes', 'btnAffixApply'), '/api/inventory/edit-affixes', {
+  refIndex: 5, refVersion: 1, expectedGuid: pickaxe.itemGuid, autoUpgradeRarity: true,
+  affixes: [{ guid: damage.guid, level: 10, exaltStacks: 0 }],
+});
+await flush();
+if (mobile) document.getElementById('btn-close-sheet-item').click();
+else {
+  document.getElementById('btnModeForge').click();
+  clickPost(document.getElementById('btnForgeGodRoll'), '/api/inventory/forge', {
+    refIndex: 5, refVersion: 1, expectedGuid: pickaxe.itemGuid, level: 40, rarity: 2,
+    potentialGemSlots: 0, fusionLinks: 0, affixes: [{ guid: damage.guid, level: 10, exaltStacks: 3 }],
+  });
+  await flush();
+}
+api._handleSnapshot({ ...world, bagRevision: 75, bagItems: [hoe] });
+pick();
+if (mobile) {
+  assert.ok(document.getElementById('sec-insp-affixes').hidden);
+  assert.ok(document.getElementById('btn-insp-open-forge').hidden);
+  document.getElementById('btn-close-sheet-item').click();
+} else {
+  assert.ok(document.getElementById('btnAffixApply').disabled);
+  assert.ok(document.getElementById('btnForgeGodRoll').disabled);
+}
+
 // Regular inventory controls use the same single extra socket for Unique 2+1.
 const blade = { ...stack, itemGuid: '3220022798894100568', rarity: 3, count: 1,
   hasStats: true, extraGemSlots: 0, fusionLinks: 0 };
@@ -499,14 +584,31 @@ bagTab(3).click();
 pick();
 assert.ok(mobile ? document.getElementById('wrap-insp-count').hidden : quantity.disabled);
 assert.ok(save.disabled, 'an uneditable item must not send an empty or invalid count request');
+// An existing copy can differ from its template. Show the live color, lock
+// rarity, and never make a fixed ring socketable.
+const liveRing = { ...equipment, itemGuid: fixedRings[1].guid, count: 1, rarity: 2 };
+api._handleSnapshot({ ...world, bagRevision: 85, bagItems: [liveRing] });
+bagTab(1).click();
+pick();
+assert.equal(id('select-insp-rarity', 'selectItemRarity').value, '2');
+if (mobile) {
+  assert.ok(document.getElementById('sec-insp-potential').hidden);
+  document.getElementById('btn-close-sheet-item').click();
+} else {
+  assert.ok(document.getElementById('selectPotSockets').disabled);
+  assert.ok(document.getElementById('selectForgeRar').disabled);
+  assert.ok(document.getElementById('selectForgeSlots').disabled);
+  assert.equal(document.getElementById('selectForgeRar').value, '2');
+}
 // For unique gear the catalogue permits a level change but locks the rarity.
 const unique = { ...equipment, itemGuid: '443366552211005544', count: 1, rarity: 3 };
 api.itemsByGuid.set(unique.itemGuid, { nameEn: 'Unique', cat: 0, icon: -1, isUnique: true,
   cap: { stackable: false, stats: true, enchantable: true, maxRarity: -1 } });
-api._handleSnapshot({ ...world, bagRevision: 85, bagItems: [unique] });
+api._handleSnapshot({ ...world, bagRevision: 86, bagItems: [unique] });
 bagTab(1).click();
 pick();
 assert.ok(mobile ? document.getElementById('wrap-insp-rarity').hidden : document.getElementById('selectItemRarity').disabled);
+if (!mobile) assert.equal(document.getElementById('selectForgeRar').value, '3');
 id('input-insp-level', 'inputItemLevel').value = '15';
 clickPost(save, '/api/inventory/edit-stats', { ...target, expectedGuid: unique.itemGuid, setLevel: true, level: 15 });
 if (!mobile) {

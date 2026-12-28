@@ -22,3 +22,7 @@ android/local.properties
 /src/web_assets.pak
 /android/app/src/main/assets/web/
 /android/app/src/main/assets/nrfw_assets.pak
+
+# Local deployment backups & workflow temporary fixtures
+/backups/
+/.tmp/

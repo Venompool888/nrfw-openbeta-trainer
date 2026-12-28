@@ -20,7 +20,7 @@
 
 namespace nrfw {
 
-inline constexpr const wchar_t* kTrainerVersion = L"0.4.6";
+inline constexpr const wchar_t* kTrainerVersion = L"0.4.7";
 #ifndef NRFW_BUILD_GIT_SHA
 #define NRFW_BUILD_GIT_SHA ""
 #endif
@@ -31,6 +31,13 @@ inline constexpr const wchar_t* kTrainerVersion = L"0.4.6";
 #define NRFW_WIDE(x) NRFW_WIDE_IMPL(x)
 inline constexpr const wchar_t* kBuildGitSha = NRFW_WIDE(NRFW_BUILD_GIT_SHA);
 inline constexpr bool kBuildIsDev = (NRFW_BUILD_IS_DEV != 0);
+#ifdef NRFW_HAS_BUILD_STAMP_H
+#include "build_stamp.h"
+#endif
+#ifndef NRFW_BUILD_STAMP_STR
+#define NRFW_BUILD_STAMP_STR ""
+#endif
+inline constexpr const char* kBuildStampUtf8 = NRFW_BUILD_STAMP_STR;
 inline constexpr const wchar_t* kMoonKnightVenompoolUpdaterOwner = moonknight_venompool::provenance::kAuthorDisplayW;
 inline constexpr const wchar_t* kDefaultConfigFileName = L"updater_config.json";
 inline constexpr const wchar_t* kZhVersionMetaFileName = L"nrfw_zh_version.json";

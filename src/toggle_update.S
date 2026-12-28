@@ -249,7 +249,14 @@ NrfwToggleUpdate:
     and [rdi], r10b
 .Lclear:
     test [rcx], al
-    jz .Lnext
+    jnz .LclearBit
+    // On Verified, owned[0] just transitioned 1 -> 0. Even if the game already
+    // cleared [rcx] without dirtying this block, mark Verified dirty so
+    // Predicted syncs 0 and does not strand pendingCopy on rebind.
+    cmp byte ptr [rsi + 0x18], 0
+    je .Lnext
+    jmp .Ldirty
+.LclearBit:
     not al
     lock and [rcx], al                  // preserve concurrent unrelated reasons
 .Ldirty:
@@ -387,7 +394,7 @@ NrfwQolToggleUpdate:
     mov rbx, rcx
     mov rsi, rdx
     call .LqInitFrame
-    jc .Lqreturn
+    jc .LqReleaseIfIdle                // process-wide restore needs no live ECS entity
     lea r8, [rbx + 56]                  // QolToggleField[5]
 .Lqfield:
     movzx r10d, byte ptr [r8 + 7]       // request bit
@@ -408,6 +415,17 @@ NrfwQolToggleUpdate:
 
     test r11b, r10b
     jz .Lqrelease
+    cmp r10b, 0x10                      // only arm after resolving the bound hero
+    jne .Lqset
+    or r11d, 0x100                      // local scratch, outside the request byte
+    test r11d, 0x1000                   // Predicted was clear on enable
+    jz .Lqset
+    cmp byte ptr [rsi + 0x18], 0
+    jne .Lqset
+    test [rbx + 4], r10b                // Verified has set the flag since then
+    jz .Lqset
+    or [rdi], r10b                      // adopt even if Frame::CopyFrom set it first
+.Lqset:
     test [rcx], al
     jnz .Lqnext                         // already set: never claim game-owned bits
     or [rdi], r10b
@@ -425,6 +443,72 @@ NrfwQolToggleUpdate:
     lea rax, [rbx + 96]
     cmp r8, rax
     jb .Lqfield
+    test r11d, 0x100
+    jz .LqReleaseIfIdle
+    test byte ptr [rbx], 0x10
+    jz .LqReleaseIfIdle
+    cmp byte ptr [rbx + 7], 0
+    jne .Lqreturn
+    lea r12, [rip + .LinstagibSite]
+    cmp qword ptr [r12], 0
+    je .LqConflict
+    lea r13, [r12 + 53]                // desired: store HP in AmountTaken
+    lea r14, [r12 + 24]                // require exact vanilla window first
+    cmp byte ptr [rbx + 6], 0
+    jne .LqVerify                      // already ours, never reapply over another editor
+    jmp .LqChange
+
+.LqReleaseIfIdle:
+    test byte ptr [rbx], 0x10
+    jnz .Lqreturn
+    mov byte ptr [rbx + 7], 0
+    cmp byte ptr [rbx + 6], 0
+    je .Lqreturn
+    lea r12, [rip + .LinstagibSite]
+    cmp qword ptr [r12], 0
+    je .LqConflict
+    lea r13, [r12 + 24]                // desired: restore original window
+    lea r14, [r12 + 53]
+    mov rdi, [r12]
+    mov rsi, r13
+    mov ecx, 29
+    repe cmpsb
+    je .LqFlush                        // retry a failed flush without rewriting
+.LqChange:
+    mov rdi, [r12]
+    mov rsi, r14
+    mov ecx, 29
+    repe cmpsb
+    jne .LqConflict
+    mov byte ptr [rbx + 6], 1          // retain ownership until a verified restore
+    mov rcx, -1
+    mov rdx, [r12]
+    add rdx, 23                        // displacement only, never the opcode
+    lea r8, [r13 + 23]
+    mov r9d, 1
+    mov qword ptr [rsp + 32], 0
+    call qword ptr [r12 + 8]
+    test eax, eax
+    jz .LqConflict
+.LqFlush:
+    mov rcx, -1
+    mov rdx, [r12]
+    mov r8d, 29
+    call qword ptr [r12 + 16]
+    test eax, eax
+    jz .LqConflict
+.LqVerify:
+    mov rdi, [r12]
+    mov rsi, r13
+    mov ecx, 29
+    repe cmpsb
+    jne .LqConflict
+    lea rax, [r12 + 53]
+    cmp r13, rax
+    sete byte ptr [rbx + 6]
+    jmp .Lqreturn
+.LqConflict:
+    mov byte ptr [rbx + 7], 1          // report to worker, retry owned restores
 .Lqreturn:
     add rsp, 40
     pop r14
@@ -926,4 +1010,5 @@ NrfwMultiplierUpdate:
     jmp .LqMarkDirty
 .Lmr_ret:
     ret
+.LinstagibSite:                         // immutable instagib::Site appended by BuildSimBridgeStub
 NrfwMultiplierUpdateEnd:

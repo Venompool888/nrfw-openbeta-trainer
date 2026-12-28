@@ -12,6 +12,10 @@ const { JSDOM } = createRequire(new URL('../obj/dom/package.json', import.meta.u
 const read = file => readFileSync(new URL('../web/forge/' + file, import.meta.url), 'utf8');
 const rules = JSON.parse(read('forge_rules.json'));
 const fallingSky = rules.items['3044636054273618990'];
+const fixedRings = ['3169469747012599685', '1422090269706676108', '806096773973871765'].map(g => rules.items[g]);
+const pickaxeGuid = '4493727730268945488';
+const rodGuid = '3281884552852974859';
+const hoeGuid = '749825899546659772';
 const dom = new JSDOM(read('index.html'), { url: 'http://localhost/forge/' });
 const w = dom.window;
 const errors = [];
@@ -34,11 +38,16 @@ localStorage.setItem('nrfw_forge_presets_v1', JSON.stringify([{
     potentialGemSlots: 3, extraGemSlots: 1, fusionLinks: 2, storedPotential: 999,
     gems: [], affixes: [], runes: [],
   },
+}, {
+  name: 'Missing innate', draft: { mode: 'edit', itemGuid: fallingSky.guid,
+    itemRef: { refIndex: 21, refVersion: 1 }, rarity: 1, level: 8, affixes: [{ guid: fallingSky.innateAffixes[1] }] },
 }]));
 const sent = [];
 TrainerApiClient.prototype.getInfo = async () => ({});
 TrainerApiClient.prototype.loadCatalogs = async function () {
-  this.items = [{ ...fallingSky, cat: 0 }];
+  this.items = [{ ...fallingSky, cat: 0 }, { guid: hoeGuid, cat: 12 },
+    ...fixedRings.map(item => ({ ...item, cat: 6 })),
+    ...Object.values(rules.items).filter(i => i.cat === 'tool').map(i => ({ ...i, cat: 12 }))];
 };
 const ready = new Promise(resolve => {
   TrainerApiClient.prototype.connectSSE = function () { resolve(this); };
@@ -157,12 +166,25 @@ for (const strict of [true, false]) {
   assert.equal(bridges(), 2);
 
   w.__nrfwSelectItem(4, 1);
-  assert.ok($('ttGemSection').hidden);
-  assert.equal(pairShortcut(), null);
-  for (const n of [1, 2, 3, 4]) assertUnavailable(n);
+  if (strict) {
+    assert.ok($('ttGemSection').hidden);
+    assert.equal(pairShortcut(), null);
+    for (const n of [1, 2, 3, 4]) assertUnavailable(n);
+  } else {
+    // Gear Forge 2.0: Non-Unique Ring unlocks 1..4 sockets in Free Mode!
+    assert.ok(!$('ttGemSection').hidden);
+    button(4).click();
+    preview(4);
+    const freeRing = await apply(4);
+    assert.equal(freeRing.freeMode, true);
+    assert.equal(freeRing.potentialGemSlots, 4);
+  }
 
   $('btnModeNew').click();
   $('catalogGearGrid').querySelector('button').click();
+  assert.equal($('ttAffixList').children.length, fallingSky.innateAffixes.length);
+  if (strict) assert.ok(!$('ttAffixList').querySelector('.tt-affix-rm'));
+  else assert.ok($('ttAffixList').querySelector('.tt-affix-rm'));
   preview(1);
   button(4).click();
   preview(4);
@@ -216,6 +238,305 @@ assert.deepEqual(rolled(), ['15%', '20%', '8', '13%']);
 assert.match($('ttSetDesc').textContent, /10%.*4%/);
 api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 5, bagItems: [{ ...cloak, durability: 0 }] });
 assert.match($('ttDurabilityText').textContent, /\b0\/100/);
+
+// Four regular affixes leave only the two Plagued slots. The picker must
+// preview promotion without editing the draft until a compatible row is used.
+if (!$('chkStrictMode').checked) $('chkStrictMode').click();
+const regular = ['106301669951071304', '876805194641067341', '451295366120013860', '1497191308546585326'];
+const trait = '296866293315070988';
+const curse = '87294062165085640';
+const affixRow = guid => {
+  const name = rules.affixes[guid].internalName;
+  $('inputAffixSearch').value = name;
+  $('inputAffixSearch').dispatchEvent(new w.Event('input'));
+  const row = $('affixPickerList').querySelector(`button[data-affix-guid="${guid}"]`);
+  assert.ok(row, name);
+  return row;
+};
+// Fixed templates have different colors. Extra effects in Free mode use the
+// remaining space after innate effects, independently of occupied sockets.
+for (const item of fixedRings) {
+  $('btnModeNew').click();
+  $('catalogRarityPills').children[1 + item.uniqueRarity].click();
+  [...$('catalogGearGrid').children].find(b => b.title === item.nameZh || b.title === item.nameEn).click();
+  assert.equal($('ttAffixList').children.length, item.innateAffixes.length);
+  assert.equal($('rarityCards').querySelector('.r-' + item.uniqueRarity).getAttribute('aria-pressed'), 'true');
+  const created = await apply();
+  assert.equal(created.targetGuid, item.guid);
+  assert.equal(created.rarity, item.uniqueRarity);
+  assert.equal(created.affixes, undefined);
+  if (item.uniqueRarity === 1) {
+    $('chkStrictMode').click();
+    $('btnQuickAddAffix').click();
+    affixRow(regular[0]).click();
+    const custom = await apply();
+    assert.equal(custom.rarity, item.uniqueRarity);
+    assert.deepEqual(custom.affixes.slice(0, -1), item.innateAffixes.map(guid => ({ guid, level: 10, exaltStacks: 0 })));
+    assert.equal(custom.affixes.at(-1).guid, regular[0]);
+    $('chkStrictMode').click();
+  }
+}
+$('catalogRarityPills').children[0].click();
+const equipped = [fallingSky, ...fixedRings.slice(1)].map((item, i) => ({
+  ...gear(21 + i, item, i ? 6 : 0, item.uniqueRarity, 0, i ? 0 : 3),
+  affixes: item.innateAffixes.map(guid => ({ guid, level: 8, exaltStacks: 2 })),
+  gems: i ? [] : [{ gemGuid: '2248649211323206320', enchGuid: '1792526894503115817', level: 8 }],
+}));
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 6, bagItems: equipped });
+for (const it of equipped) {
+  if (!$('chkStrictMode').checked) $('chkStrictMode').click();
+  w.__nrfwSelectItem(it.refIndex, 1);
+  $('btnQuickAddAffix').click();
+  assert.match($('affixTargetBanner').textContent, /自由模式|Free mode/i);
+  assert.ok(!$('ttAffixList').querySelector('.tt-affix-rm'));
+  affixRow(regular[0]).click();
+  assert.equal($('ttAffixList').children.length, it.affixes.length);
+  $('chkStrictMode').click();
+  // Gear Forge 2.0: Deep Free Mode unlocks editing Unique innate affixes too!
+  $('ttAffixList').querySelector('.tt-affix-body').click();
+  assert.ok($('ttAffixList').querySelector('.is-selected'));
+  $('ttAffixList').querySelector('.tt-affix-body').click(); // deselect back to add mode
+  for (const guid of regular) affixRow(guid).click();
+  const custom = await apply(it.refIndex);
+  assert.equal(custom.freeMode, true);
+  assert.equal(custom.rarity, it.rarity);
+  assert.deepEqual(custom.affixes.slice(0, it.affixes.length), it.affixes);
+  assert.deepEqual(custom.affixes.slice(it.affixes.length).map(a => a.guid), regular);
+  assert.equal(custom.gems, undefined);
+  assert.equal(custom.extraGemSlots, undefined);
+  assert.equal($('ttAffixList').querySelectorAll('.tt-affix-rm').length, it.affixes.length + 4);
+  $('ttAffixList').lastElementChild.querySelector('.tt-affix-body').click();
+  $('affixTargetBanner').querySelector('button').click();
+  assert.ok(!$('ttAffixList').querySelector('.is-selected'));
+  $('ttAffixList').lastElementChild.querySelector('.tt-affix-body').click();
+  affixRow(trait).click();
+  const replaced = await apply(it.refIndex);
+  assert.equal(replaced.affixes.at(-1).guid, trait);
+  assert.equal(replaced.affixes.length, custom.affixes.length);
+  $('ttAffixList').lastElementChild.querySelector('.tt-affix-rm').click();
+  assert.equal($('ttAffixList').children.length, custom.affixes.length - 1);
+}
+// In Vanilla (Strict) mode, missing innate affixes on a Unique preset remain blocked!
+if (!$('chkStrictMode').checked) $('chkStrictMode').click();
+$('presetList').children[1].querySelector('button').click();
+assert.ok($('btnApplyForge').disabled);
+assert.match($('validationList').textContent, /固有词条|innate/i);
+$('btnResetDraft').click();
+assert.equal($('ttAffixList').children.length, fallingSky.innateAffixes.length);
+const extraRing = { ...equipped[1], rarity: 2, affixes: [...equipped[1].affixes, { guid: regular[1], level: 4 }] };
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 7, bagItems: [extraRing] });
+w.__nrfwSelectItem(extraRing.refIndex, 1);
+$('rangeForgeLevel').value = '11';
+$('rangeForgeLevel').dispatchEvent(new w.Event('input'));
+const editExtra = await apply(extraRing.refIndex);
+assert.equal(editExtra.rarity, 2);
+assert.equal(editExtra.level, 11);
+assert.equal(editExtra.affixes, undefined);
+const four = { ...cloak, affixes: regular.map(guid => ({ guid, level: 7 })) };
+const emptySocket = { ...four, refIndex: 7, affixes: four.affixes.slice(0, 3), potentialGemSlots: 1 };
+const gem = rules.gems['2248649211323206320'];
+const filledSocket = { ...emptySocket, refIndex: 8, gems: [{ gemGuid: gem.guid, enchGuid: gem.slotEnchMap['3'] }] };
+const linked = { ...gear(12, sword, 0, 0, 4, 0), fusionLinks: 2 };
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 8, bagItems: [four, emptySocket, filledSocket, linked] });
+w.__nrfwSelectItem(6, 1);
+$('ttAffixList').querySelector('.tt-affix-body').click();
+affixRow(trait).click();
+const unchanged = await apply(6);
+assert.equal(unchanged.rarity, 1, 'Replacing an affix must not trigger promotion');
+assert.deepEqual(unchanged.affixes.map(a => a.guid), regular);
+$('btnQuickAddAffix').click();
+assert.match($('affixTargetBanner').textContent, /瘟疫|Plagued/);
+const fifth = affixRow(trait);
+assert.ok(!fifth.classList.contains('is-incompat'), 'offer promotion from four Magic affixes');
+assert.match(fifth.textContent, /染疫|瘟疫|Plagued/);
+assert.equal($('rarityCards').querySelector('.r-1').getAttribute('aria-pressed'), 'true');
+fifth.click();
+assert.equal($('ttBudgetPlagued').textContent, '1 / 2');
+affixRow(curse).click();
+const six = await apply(6);
+assert.equal(six.rarity, 2);
+assert.deepEqual(six.affixes.map(a => a.guid), [...regular, trait, curse]);
+assert.equal(six.potentialGemSlots, 0);
+assert.match($('affixTargetBanner').textContent, /替换|replace/);
+affixRow('58366624331873129').click();
+assert.equal($('ttAffixList').children.length, 6);
+
+w.__nrfwSelectItem(7, 1);
+const fourth = affixRow(regular[3]);
+assert.match(fourth.textContent, /空孔|空宝石孔|empty socket/i);
+fourth.click();
+const reclaimed = await apply(7);
+assert.equal(reclaimed.rarity, 1);
+assert.equal(reclaimed.potentialGemSlots, 0);
+assert.equal(reclaimed.gems, undefined, 'Reclaiming an empty socket must not request clearing live gems');
+assert.deepEqual(reclaimed.affixes.map(a => a.guid), regular);
+w.__nrfwSelectItem(8, 1);
+affixRow(regular[3]).click();
+const protectedGem = await apply(8);
+assert.equal(protectedGem.potentialGemSlots, 1);
+assert.equal(protectedGem.gems[0].gemGuid, gem.guid);
+assert.equal(protectedGem.affixes.length, 3);
+affixRow(trait).click();
+const promotedWithGem = await apply(8);
+assert.equal(promotedWithGem.rarity, 2);
+assert.equal(promotedWithGem.potentialGemSlots, 1);
+assert.deepEqual(promotedWithGem.gems, protectedGem.gems);
+
+w.__nrfwSelectItem(12, 1);
+const swordAffix = Object.values(rules.affixes).find(a => a.enchType === 0 && (a.allowedItemMask & sword.enchantableBit));
+const linkedOption = affixRow(swordAffix.guid);
+assert.match(linkedOption.textContent, /融合链接|Fusion links/);
+linkedOption.click();
+const keptLinks = await apply(12);
+assert.equal(keptLinks.rarity, 0);
+assert.equal(keptLinks.fusionLinks, 2);
+assert.equal(keptLinks.affixes.length, 0);
+
+// Only tools with a real enchantment pool may enter Forge. Old picks lack
+// an enchantment component and have to start from Common.
+const tool = (id, guid) => ({ ...gear(id, { guid }, 12, 0, 0, 0), hasEnchantment: false });
+api._handleSnapshot({ ...api.lastSnapshot, bagRevision: 9,
+  bagItems: [tool(9, pickaxeGuid), { ...tool(10, rodGuid), cat: 'tool' }, tool(11, hoeGuid)] });
+assert.equal($('bagGearCount').textContent, '2');
+w.__nrfwSelectItem(9, 1);
+assert.ok($('ttGemSection').hidden && $('ttRuneSection').hidden && $('cfgPotentialGroup').hidden);
+assert.ok($('facetList').closest('[hidden]'));
+for (const tab of ['gems', 'runes']) assert.ok(document.querySelector('[data-cfg-tab="' + tab + '"]').hidden);
+const damage = '2754115586588700025';
+const normalToolAffix = affixRow(damage);
+assert.match(normalToolAffix.textContent, /魔法|Magic/);
+normalToolAffix.click();
+const pick = await apply(9);
+assert.equal(pick.rarity, 1);
+assert.deepEqual(pick.affixes, [{ guid: damage, level: 10, exaltStacks: 0 }]);
+for (const key of ['gems', 'runes', 'potentialGemSlots', 'extraGemSlots', 'storedPotential', 'fusionLinks', 'facet', 'hasFacet'])
+  assert.equal(pick[key], undefined, key);
+affixRow('4278976926337886529').click();
+assert.equal((await apply(9)).rarity, 2);
+w.__nrfwSelectItem(10, 1);
+assert.ok($('rarityCards').querySelector('.r-2').disabled);
+affixRow('1508787641482892059').click();
+assert.equal($('ttAffixList').children.length, 0, 'A rod cannot be promoted to Plagued');
+affixRow('2718944201058858275').click();
+assert.equal((await apply(10)).rarity, 1);
+$('btnModeNew').click();
+[...$('catalogCatPills').children].find(b => /工具|Tool/.test(b.textContent)).click();
+assert.equal($('catalogGearCount').textContent, '12');
+$('catalogGearGrid').querySelector('button').click();
+const newTool = await apply();
+assert.equal(rules.items[newTool.targetGuid].cat, 'tool');
+assert.equal(newTool.gems, undefined);
+
+// Gear Forge 2.0 DOM verification: Free Mode #19 (Blue 6 affixes + 4 sockets + 2 fusion links + NPC warning),
+// inline +/- Tier & Star Exalt, Advanced Base fields, and 3-mode Replace Template (#29 + #23 equipped guard).
+api._handleSnapshot({
+  ...api.lastSnapshot,
+  bagRevision: 10,
+  heroActiveModifierCount: 79,
+  heroModifierCapacity: 81,
+  heroPassiveRuneModCount: 14,
+  heroPassiveRuneCapacity: 16,
+  bagItems: [
+    { ...gear(30, sword, 0, 1, 0, 0), affixes: regular.map(guid => ({ guid, level: 5, exaltStacks: 0 })) },
+    { ...gear(31, sword, 0, 1, 0, 0), equipped: true },
+  ],
+});
+w.__nrfwSelectItem(30, 1);
+$('btnRuleFree').click();
+button(4).click();
+button(2, 'fusionLinkBtns').click();
+$('btnQuickAddAffix').click();
+affixRow(trait).click();
+affixRow(curse).click();
+assert.ok(!$('npcDowngradeBanner').hidden, 'NPC white-downgrade warning must show when regular+sockets>4');
+assert.match($('meterHeroMods').textContent, /81/);
+$('inputCreationLevel').value = '35';
+$('inputCreationLevel').dispatchEvent(new w.Event('change'));
+$('inputItemSeed').value = '123456';
+$('inputItemSeed').dispatchEvent(new w.Event('change'));
+const freePayload = await apply(30);
+assert.equal(freePayload.freeMode, true);
+assert.equal(freePayload.potentialGemSlots, 4);
+assert.equal(freePayload.fusionLinks, 2);
+assert.equal(freePayload.affixes.length, 6);
+assert.equal(freePayload.creationLevel, 35);
+assert.equal(freePayload.seed, 123456);
+
+// Gear Forge 2.0 Persist-safe Gem Tier Switcher & Clear+3★ Maximize DOM test
+const chipRuby = Object.values(rules.gems).find((g) => g.familyName === 'Ruby' && g.tier === 1);
+const motRuby = Object.values(rules.gems).find((g) => g.familyName === 'Ruby' && g.tier === 2);
+const clrRuby = Object.values(rules.gems).find((g) => g.familyName === 'Ruby' && g.tier === 3);
+insertGem(0, chipRuby.guid);
+const motBtn = $('gemActiveDetail').querySelector('button[data-gem-tier="1"]');
+assert.ok(motBtn, 'Gem Tier switcher must render Mottled T5 button');
+motBtn.click();
+let gemPayload = await apply(30);
+assert.equal(gemPayload.gems[0].gemGuid, motRuby.guid);
+assert.equal(gemPayload.gems[0].level, 5);
+$('btnMaxExalt').click();
+gemPayload = await apply(30);
+assert.equal(gemPayload.level, 34, 'Max All caps upgradeable gear at Open Beta Lv 34');
+assert.equal(gemPayload.gems[0].gemGuid, clrRuby.guid, 'Max All upgrades socketed gem to persist-safe Clear T10');
+assert.equal(gemPayload.gems[0].level, 10);
+assert.equal(gemPayload.gems[0].exaltStacks, 3);
+
+// Build 37081 DOM checks: quick level tier chips, Spruce Fishing Rod (30%, 3/3, Req Lv 8, hidden level diamond & weight),
+// Band of Calmness (17%, hidden level diamond & Req Lv, plain Unique header), gold exalt diamond.
+$('levelTierBtns').querySelector('button[data-lvl-preset="11"]').click();
+assert.equal($('ttLevelBadge').hidden, false, 'Upgradeable weapon shows top-right level diamond');
+assert.equal($('ttLevelBadge').textContent, 'Lv. 11');
+
+const bandGuid = '354700320897262116';
+const spruceRodGuid = '519310767279555426';
+api._handleSnapshot({
+  ...api.lastSnapshot,
+  bagRevision: 11,
+  bagItems: [
+    {
+      ...gear(40, { guid: spruceRodGuid }, 12, 1, 0, 0),
+      level: 1,
+      affixes: [
+        { guid: '901108175084073593', level: 10, exaltStacks: 1 },
+        { guid: '839627911448432948', level: 10, exaltStacks: 0 },
+        { guid: '442516742511064750', level: 10, exaltStacks: 0 },
+      ],
+    },
+    {
+      ...gear(41, { guid: bandGuid }, 6, 1, 0, 0),
+      level: 1,
+      affixes: [{ guid: '72764995111685221', level: 10, exaltStacks: 0 }],
+    },
+  ],
+});
+$('btnRuleVanilla').click();
+w.__nrfwSelectItem(40, 1);
+assert.equal($('ttLevelBadge').hidden, true, 'Gathering tool hides top-right level diamond');
+assert.equal($('ttBudgetRegular').textContent, '3 / 3', 'Blue gathering tool shows 3 / 3 budget in Vanilla');
+assert.match($('ttSecondaryStats').textContent, /8/, 'Spruce Fishing Rod displays Req. level 8');
+assert.doesNotMatch($('ttSecondaryStats').textContent, /重量|Wt/, 'Gathering tool hides weight');
+assert.match($('ttAffixList').textContent, /30%/, 'Fishing rod affixes display 30% (not 0.3)');
+assert.doesNotMatch($('ttAffixList').textContent, /0\.3/);
+assert.ok($('ttAffixList').querySelector('.tt-exalt-diamond'), 'Exalted affix renders gold ◈ diamond');
+
+w.__nrfwSelectItem(41, 1);
+assert.equal($('ttLevelBadge').hidden, true, 'Ring hides top-right level diamond');
+assert.equal($('ttBudgetRegular').textContent, '', 'Unique item shows plain Enchantments header without X/Y');
+assert.doesNotMatch($('ttSecondaryStats').textContent, /需要等级|Req\. level/, 'Ring hides Req. level');
+assert.match($('ttAffixList').textContent, /17%/, 'Band of Calmness nearby-enemy damage rounds to 17% (not 18%)');
+assert.doesNotMatch($('ttAffixList').textContent, /18%/);
+
+// Replace Template mode (#29 wording & #23 equipped weapon block)
+api._handleSnapshot({
+  ...api.lastSnapshot,
+  bagRevision: 12,
+  bagItems: [{ ...gear(31, sword, 0, 1, 0, 0), equipped: true }],
+});
+w.__nrfwSelectItem(31, 1);
+$('btnModeTransform').click();
+assert.match($('transformSourceBanner').textContent, /已装备|equipped/i);
+$('catalogGearGrid').querySelector('button').click();
+assert.ok($('btnApplyForge').disabled, 'Equipped weapon transform must be hard-blocked (#23)');
+
 w.close();
 assert.deepEqual(errors, []);
-console.log('Forge socket controls, preview and submitted inventory requests passed.');
+console.log('Forge sockets, tool enchantments, six-affix previews and submitted inventory requests passed.');

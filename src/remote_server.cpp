@@ -28,6 +28,7 @@
 #include "finley_catalog.hpp"
 #include "i18n.hpp"
 #include "item_catalog.hpp"
+#include "forge_presets.hpp"
 #include "loadout_store.hpp"
 #include "presets_store.hpp"
 #include "shortcut_catalog.hpp"
@@ -308,6 +309,17 @@ void AppendBuildPresetJson(std::string& out, const BuildPreset& p) {
     AppendJsonI64(out, p.potentialGemSlots);
     out += ",\"fusionLinks\":";
     AppendJsonI64(out, p.fusionLinks);
+    out += ",\"freeMode\":";
+    AppendJsonBool(out, p.freeMode);
+    if (p.facet.guid != 0) {
+        out += ",\"facet\":{\"guid\":";
+        AppendJsonI64Str(out, p.facet.guid);
+        out += ",\"exaltStacks\":";
+        AppendJsonI64(out, p.facet.exaltStacks);
+        out += ",\"level\":";
+        AppendJsonI64(out, p.facet.level);
+        out.push_back('}');
+    }
     out += ",\"affixes\":[";
     for (size_t i = 0; i < p.affixes.size(); ++i) {
         const auto& a = p.affixes[i];
@@ -322,7 +334,25 @@ void AppendBuildPresetJson(std::string& out, const BuildPreset& p) {
         AppendJsonI64(out, a.level);
         out.push_back('}');
     }
-    out += "]}";
+    out += "]";
+    if (!p.gems.empty()) {
+        out += ",\"gems\":[";
+        for (size_t i = 0; i < p.gems.size(); ++i) {
+            const auto& g = p.gems[i];
+            if (i > 0) out.push_back(',');
+            out += "{\"gemGuid\":";
+            AppendJsonI64Str(out, g.gemGuid);
+            out += ",\"enchGuid\":";
+            AppendJsonI64Str(out, g.enchGuid);
+            out += ",\"exaltStacks\":";
+            AppendJsonI64(out, g.exaltStacks);
+            out += ",\"level\":";
+            AppendJsonI64(out, g.level);
+            out.push_back('}');
+        }
+        out.push_back(']');
+    }
+    out.push_back('}');
 }
 
 ItemCat FindItemCatByGuid(int64_t guid) noexcept {
@@ -1317,7 +1347,7 @@ bool StartsWithIgnoreCaseAscii(std::string_view text, std::string_view prefix) n
 
 void AppendCorsHeaders(std::string& hdr) {
     hdr += "Access-Control-Allow-Origin: *\r\n";
-    hdr += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
+    hdr += "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n";
     hdr += "Access-Control-Allow-Headers: Content-Type, X-NRFW-Pin, Authorization, X-NRFW-Client-Version, X-NRFW-Client-Kind\r\n";
     hdr += "Access-Control-Allow-Private-Network: true\r\n";
 }
@@ -1662,6 +1692,16 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
     AppendJsonBool(out, snap.simBridgeReady);
     out += ",\"bagRevision\":";
     AppendJsonU64(out, snap.bagRevision);
+    out += ",\"heroActiveModifierCount\":";
+    AppendJsonI64(out, snap.heroActiveModifierCount);
+    out += ",\"heroModifierCapacity\":";
+    AppendJsonI64(out, snap.heroModifierCapacity);
+    out += ",\"heroActiveModifierCountLive\":";
+    AppendJsonBool(out, snap.heroActiveModifierCountLive);
+    out += ",\"heroPassiveRuneModCount\":";
+    AppendJsonI64(out, snap.heroPassiveRuneModCount);
+    out += ",\"heroPassiveRuneCapacity\":";
+    AppendJsonI64(out, snap.heroPassiveRuneCapacity);
 
     if (includeLists) {
         out += ",\"bagItems\":[";
@@ -1682,6 +1722,8 @@ std::string SerializeSnapshot(const LiveSnapshot& snap, bool includeLists) {
             AppendJsonI64(out, item.level);
             out += ",\"rarity\":";
             AppendJsonI64(out, item.rarity);
+            out += ",\"seed\":";
+            AppendJsonI64(out, item.seed);
             out += ",\"count\":";
             AppendJsonI64(out, item.count);
             out += ",\"equipped\":";
@@ -2425,12 +2467,29 @@ std::string BuildItemsCatalogJson() {
         AppendJsonI64(out, it.maxStack);
         out += ",\"isUnique\":";
         AppendJsonBool(out, it.isUnique);
+        if (it.isUnique) {
+            out += ",\"uniqueRarity\":";
+            AppendJsonI64(out, it.uniqueRarity);
+        }
+        out += ",\"weaponClass\":";
+        AppendJsonI64(out, it.weaponClass);
+        out += ",\"charClass\":";
+        AppendJsonI64(out, it.charClass);
+        out += ",\"isTwoHanded\":";
+        AppendJsonBool(out, it.isTwoHanded);
+        if (it.hasEquippedModifier) {
+            out += ",\"hasEquippedModifier\":true";
+        }
         out += ",\"icon\":";
         AppendJsonI64(out, icon);
         out += ",\"cap\":{\"stackable\":";
         AppendJsonBool(out, cap.isStackable);
         out += ",\"enchantable\":";
         AppendJsonBool(out, cap.isEnchantable);
+        out += ",\"simEnchantable\":";
+        AppendJsonBool(out, cap.isSimEnchantable);
+        out += ",\"canHaveGems\":";
+        AppendJsonBool(out, cap.canHaveGems);
         out += ",\"stats\":";
         AppendJsonBool(out, cap.hasStatsAndDurability);
         out += ",\"potential\":";
@@ -3254,6 +3313,19 @@ struct RemoteServer::Impl {
     mutable std::mutex loadoutsMu;
     std::wstring loadoutsPath; // Empty = default GetLoadoutsFilePath()
     std::unordered_map<std::string, int64_t> loadoutUpdatedAtMs;
+
+    mutable std::mutex forgePresetsMutex;
+    forge::Catalog forgeCatalog;
+    bool forgeCatalogAttempted = false;
+    bool forgeCatalogReady = false;
+
+    const forge::Catalog* GetForgeCatalogLocked() {
+        if (!forgeCatalogAttempted) {
+            forgeCatalogAttempted = true;
+            forgeCatalogReady = forgeCatalog.Load();
+        }
+        return forgeCatalogReady ? &forgeCatalog : nullptr;
+    }
 
     static int64_t CurrentEpochMs() noexcept {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -4200,6 +4272,9 @@ struct RemoteServer::Impl {
             path != "/api/lang" &&
             path != "/api/presets/save" &&
             path != "/api/presets/delete" &&
+            path != "/api/forge/presets" &&
+            path != "/api/forge/presets/save" &&
+            path != "/api/forge/presets/delete" &&
             path != "/api/loadouts/delete";
         if (!engine && needsEngine) {
             SendJsonError(s, 503, "Service Unavailable", "engine_unavailable");
@@ -4556,6 +4631,8 @@ struct RemoteServer::Impl {
                 tr.count = static_cast<uint16_t>(std::clamp(cnt, 1, 9999));
             }
             TryGetBool(root, "resetAffixes", tr.resetAffixes);
+            TryGetBool(root, "freeMode", tr.freeMode);
+            TryGetBool(root, "clearIncompatibleRunes", tr.clearIncompatibleRunes);
 
             if (engine->RequestTransformBagItem(revision, tr)) SendJsonOk(s);
             else SendJsonError(s, 409, "Conflict", "request_rejected");
@@ -4571,6 +4648,7 @@ struct RemoteServer::Impl {
             }
 
             if (!pinItem(es.itemRef, es.expectedGuid)) return;
+            TryGetBool(root, "freeMode", es.freeMode);
             // A checked field needs its own valid value. Never substitute a
             // default level or apply just the valid half of a malformed edit.
             auto readField = [&](const char* key, const char* flag, bool& enabled, auto& dest, int lo, int hi) {
@@ -4583,15 +4661,26 @@ struct RemoteServer::Impl {
                 dest = std::clamp(value, lo, hi);
                 return true;
             };
+            auto readRawInt32 = [&](const char* key, const char* flag, bool& enabled, int32_t& dest) {
+                const bool present = root.Find(key) != nullptr;
+                enabled = present;
+                if (root.Find(flag) && !TryGetBool(root, flag, enabled)) return false;
+                if (!present) return !enabled;
+                return TryGetInt32(root, key, dest);
+            };
             if (!readField("level", "setLevel", es.setLevel, es.level, kMinItemLevel, kMaxItemLevel) ||
+                !readField("creationLevel", "setCreationLevel", es.setCreationLevel, es.creationLevel, kMinItemLevel, kMaxItemLevel) ||
+                !readRawInt32("seed", "setSeed", es.setSeed, es.seed) ||
                 !readField("rarity", "setRarity", es.setRarity, es.rarity, 0, 3) ||
                 !readField("count", "setCount", es.setCount, es.count, 1, 9999) ||
+                !readField("durability", "setDurability", es.setDurability, es.durability, 0, 100000) ||
                 !readField("extraGemSlots", "setExtraGemSlots", es.setExtraGemSlots, es.extraGemSlots, 0, kMaxExtraGemSlots) ||
                 !readField("potentialGemSlots", "setPotentialGemSlots", es.setPotentialGemSlots, es.potentialGemSlots, 0, kMaxPotentialGemSlots) ||
                 !readField("fusionLinks", "setFusionLinks", es.setFusionLinks, es.fusionLinks, 0, kMaxFusionLinks) ||
                 !readField("storedPotential", "setStoredPotential", es.setStoredPotential, es.storedPotential, 0, kMaxStoredPotential) ||
                 (root.Find("repairDurability") && !TryGetBool(root, "repairDurability", es.repairDurability)) ||
-                !(es.setLevel || es.setRarity || es.setCount || es.setExtraGemSlots || es.setPotentialGemSlots ||
+                !(es.setLevel || es.setCreationLevel || es.setSeed || es.setRarity || es.setCount ||
+                  es.setDurability || es.setExtraGemSlots || es.setPotentialGemSlots ||
                   es.setFusionLinks || es.setStoredPotential || es.repairDurability)) {
                 SendJsonError(s, 400, "Bad Request", "invalid_item_stats");
                 return;
@@ -4645,6 +4734,7 @@ struct RemoteServer::Impl {
                 return;
             }
             if (!pinItem(ea.itemRef, ea.expectedGuid)) return;
+            TryGetBool(root, "freeMode", ea.freeMode);
             TryGetBool(root, "autoUpgradeRarity", ea.autoUpgradeRarity);
 
             const JsonValue* facet = root.Find("facet");
@@ -4699,7 +4789,7 @@ struct RemoteServer::Impl {
                     return false;
                 }
                 EditGemSpec g{};
-                int32_t lv = 1, ex = 0;
+                int32_t lv = 0, ex = 0;
                 if (!TryGetInt64(elem, "gemGuid", g.gemGuid) ||
                     !TryGetInt64(elem, "enchGuid", g.enchGuid) ||
                     (elem.Find("level") && !TryGetInt32(elem, "level", lv)) ||
@@ -4707,7 +4797,7 @@ struct RemoteServer::Impl {
                     SendJsonError(s, 400, "Bad Request", "invalid_gem");
                     return false;
                 }
-                g.level = static_cast<int16_t>(std::clamp(lv, kMinAffixTier, kMaxAffixTier));
+                g.level = static_cast<int16_t>(std::clamp(lv, kMinGemTier, kMaxAffixTier));
                 g.exaltStacks = static_cast<int16_t>(std::clamp(ex, 0, kMaxAffixExalt));
                 dest.push_back(g);
             }
@@ -4722,6 +4812,7 @@ struct RemoteServer::Impl {
                 return;
             }
             if (!pinItem(er.itemRef, er.expectedGuid)) return;
+            TryGetBool(root, "freeMode", er.freeMode);
             const JsonValue* arr = root.Find("runes");
             if (!arr || !parseRuneList(*arr, er.runes)) return;
             if (engine->RequestSetBagItemRunes(revision, er)) SendJsonOk(s);
@@ -4737,6 +4828,7 @@ struct RemoteServer::Impl {
                 return;
             }
             if (!pinItem(eg.itemRef, eg.expectedGuid)) return;
+            TryGetBool(root, "freeMode", eg.freeMode);
             const JsonValue* arr = root.Find("gems");
             if (!arr || !parseGemList(*arr, eg.gems)) return;
             if (engine->RequestSetBagItemGems(revision, eg)) SendJsonOk(s);
@@ -4751,6 +4843,8 @@ struct RemoteServer::Impl {
                 SendJsonError(s, 400, "Bad Request", "invalid_mode");
                 return;
             }
+            TryGetBool(root, "freeMode", cg.freeMode);
+            TryGetBool(root, "clearIncompatibleRunes", cg.clearIncompatibleRunes);
             if (cg.mode == "edit" || cg.mode == "transform") {
                 if (!TryGetInt32(root, "refIndex", cg.itemRef.index) ||
                     !TryGetInt32(root, "refVersion", cg.itemRef.version)) {
@@ -4771,6 +4865,20 @@ struct RemoteServer::Impl {
                 if (!TryGetInt32(root, "level", v)) { SendJsonError(s, 400, "Bad Request", "invalid_level"); return; }
                 cg.level = static_cast<uint8_t>(std::clamp(v, kMinItemLevel, kMaxItemLevel));
             }
+            cg.setCreationLevel = (root.Find("creationLevel") != nullptr);
+            if (cg.setCreationLevel) {
+                if (!TryGetInt32(root, "creationLevel", v)) { SendJsonError(s, 400, "Bad Request", "invalid_creation_level"); return; }
+                cg.creationLevel = static_cast<uint8_t>(std::clamp(v, kMinItemLevel, kMaxItemLevel));
+            }
+            cg.setSeed = (root.Find("seed") != nullptr);
+            if (cg.setSeed) {
+                if (!TryGetInt32(root, "seed", cg.seed)) { SendJsonError(s, 400, "Bad Request", "invalid_seed"); return; }
+            }
+            cg.setCount = (root.Find("count") != nullptr);
+            if (cg.setCount) {
+                if (!TryGetInt32(root, "count", v)) { SendJsonError(s, 400, "Bad Request", "invalid_count"); return; }
+                cg.count = static_cast<uint16_t>(std::clamp(v, 1, 9999));
+            }
             cg.setRarity = (root.Find("rarity") != nullptr);
             if (cg.setRarity) {
                 if (!TryGetInt32(root, "rarity", v)) { SendJsonError(s, 400, "Bad Request", "invalid_rarity"); return; }
@@ -4779,6 +4887,11 @@ struct RemoteServer::Impl {
             if (root.Find("repairDurability") && !TryGetBool(root, "repairDurability", cg.repairDurability)) {
                 SendJsonError(s, 400, "Bad Request", "invalid_repair");
                 return;
+            }
+            cg.setDurability = (root.Find("durability") != nullptr);
+            if (cg.setDurability) {
+                if (!TryGetInt32(root, "durability", v)) { SendJsonError(s, 400, "Bad Request", "invalid_durability"); return; }
+                cg.durability = std::clamp(v, 0, 100000);
             }
             cg.setPotentialGemSlots = (root.Find("potentialGemSlots") != nullptr);
             if (cg.setPotentialGemSlots) {
@@ -5326,6 +5439,202 @@ struct RemoteServer::Impl {
             return;
         }
 
+        // ---- Unified Gear Forge 2.0 Presets (Full Item Designs + Cross-Item Templates + JSON Import/Export) ----
+        if (path == "/api/forge/presets" || path == "/api/forge/presets/save") {
+            std::lock_guard<std::mutex> lock(forgePresetsMutex);
+            const forge::Catalog* rulesPtr = GetForgeCatalogLocked();
+            forge::Designs store;
+            auto parseValI64 = [](const JsonValue& v, int64_t& out) -> bool {
+                if (v.type != JsonValue::Type::String && v.type != JsonValue::Type::Number) return false;
+                if (v.strVal.empty()) return false;
+                const auto [ptr, ec] = std::from_chars(v.strVal.data(), v.strVal.data() + v.strVal.size(), out);
+                return ec == std::errc{} && ptr == v.strVal.data() + v.strVal.size();
+            };
+            auto parseValI32 = [&](const JsonValue& v, int32_t& out) -> bool {
+                int64_t tmp = 0;
+                if (!parseValI64(v, tmp)) return false;
+                out = static_cast<int32_t>(tmp);
+                return true;
+            };
+            auto parseDesignObj = [&](const JsonValue& obj, forge::Design& d) -> bool {
+                if (obj.type != JsonValue::Type::Object) return false;
+                std::string tmp;
+                if (TryGetString(obj, "id", tmp)) d.id = detail_presets::SanitizePresetId(tmp);
+                if (TryGetString(obj, "kind", tmp)) d.kind = (tmp == "template") ? "template" : "design";
+                if (!TryGetString(obj, "name", tmp) || tmp.empty()) return false;
+                d.name = detail_presets::Utf8ToWide(tmp);
+                int64_t gid = 0;
+                if (TryGetInt64(obj, "guid", gid) || TryGetInt64(obj, "itemGuid", gid)) d.guid = gid;
+                if (d.guid == 0) d.kind = "template";
+                TryGetBool(obj, "freeMode", d.freeMode);
+                int32_t iv = 0;
+                if (TryGetInt32(obj, "level", iv)) d.gear.level = std::clamp(iv, kMinItemLevel, kMaxItemLevel);
+                if (TryGetInt32(obj, "creationLevel", iv)) d.gear.creationLevel = std::clamp(iv, kMinItemLevel, kMaxItemLevel);
+                else d.gear.creationLevel = d.gear.level;
+                if (TryGetInt32(obj, "seed", iv)) d.gear.seed = iv;
+                if (TryGetInt32(obj, "durability", iv)) d.gear.durability = std::clamp(iv, 0, 100000);
+                if (TryGetInt32(obj, "count", iv)) d.gear.count = std::clamp(iv, 1, 9999);
+                if (TryGetInt32(obj, "rarity", iv)) d.gear.rarity = std::clamp(iv, 0, 3);
+                if (TryGetInt32(obj, "sockets", iv) || TryGetInt32(obj, "potentialGemSlots", iv)) d.gear.sockets = std::clamp(iv, 0, int(kMaxItemGems));
+                if (TryGetInt32(obj, "links", iv) || TryGetInt32(obj, "fusionLinks", iv)) d.gear.links = std::clamp(iv, 0, kMaxFusionLinks);
+                if (TryGetInt32(obj, "points", iv) || TryGetInt32(obj, "storedPotential", iv)) d.gear.points = std::clamp(iv, 0, kMaxStoredPotential);
+                if (const JsonValue* fv = obj.Find("facet")) {
+                    if (fv->type == JsonValue::Type::Object) {
+                        parseAffixSpec(*fv, d.gear.facet);
+                    } else if (fv->type == JsonValue::Type::Array && fv->arrVal.size() >= 3) {
+                        int64_t fid = 0; int32_t flv = 1, fex = 0;
+                        parseValI64(fv->arrVal[0], fid);
+                        parseValI32(fv->arrVal[1], flv);
+                        parseValI32(fv->arrVal[2], fex);
+                        d.gear.facet = {fid, static_cast<int16_t>(std::clamp(fex, 0, kMaxAffixExalt)),
+                                        static_cast<int16_t>(std::clamp(flv, kMinAffixTier, kMaxAffixTier))};
+                    }
+                }
+                if (const JsonValue* av = obj.Find("affixes"); av && av->type == JsonValue::Type::Array) {
+                    for (const auto& el : av->arrVal) {
+                        if (d.gear.affixes.size() >= kMaxItemAffixes) break;
+                        EditAffixSpec spec{};
+                        if (el.type == JsonValue::Type::Object && parseAffixSpec(el, spec) && spec.guid) {
+                            d.gear.affixes.push_back(spec);
+                        } else if (el.type == JsonValue::Type::Array && el.arrVal.size() >= 3) {
+                            int64_t aid = 0; int32_t alv = 10, aex = 0;
+                            parseValI64(el.arrVal[0], aid);
+                            parseValI32(el.arrVal[1], alv);
+                            parseValI32(el.arrVal[2], aex);
+                            if (aid) d.gear.affixes.push_back({aid, static_cast<int16_t>(std::clamp(aex, 0, kMaxAffixExalt)),
+                                                               static_cast<int16_t>(std::clamp(alv, kMinAffixTier, kMaxAffixTier))});
+                        }
+                    }
+                }
+                if (const JsonValue* gv = obj.Find("gems"); gv && gv->type == JsonValue::Type::Array) {
+                    for (const auto& el : gv->arrVal) {
+                        if (d.gear.gems.size() >= kMaxItemGems) break;
+                        EditGemSpec gs{};
+                        if (el.type == JsonValue::Type::Object) {
+                            int32_t glv = 0, gex = 0;
+                            if (TryGetInt64(el, "gemGuid", gs.gemGuid) && gs.gemGuid) {
+                                TryGetInt64(el, "enchGuid", gs.enchGuid);
+                                TryGetInt32(el, "level", glv);
+                                TryGetInt32(el, "exaltStacks", gex);
+                                gs.level = static_cast<int16_t>(std::clamp(glv, kMinGemTier, kMaxAffixTier));
+                                gs.exaltStacks = static_cast<int16_t>(std::clamp(gex, 0, kMaxAffixExalt));
+                                d.gear.gems.push_back(gs);
+                            }
+                        } else if (el.type == JsonValue::Type::Array && el.arrVal.size() >= 3) {
+                            int64_t gg = 0, eg = 0; int32_t glv = 0, gex = 0;
+                            parseValI64(el.arrVal[0], gg);
+                            parseValI32(el.arrVal[1], glv);
+                            parseValI32(el.arrVal[2], gex);
+                            if (el.arrVal.size() >= 4) parseValI64(el.arrVal[3], eg);
+                            if (gg) d.gear.gems.push_back({gg, eg, static_cast<int16_t>(std::clamp(glv, kMinGemTier, kMaxAffixTier)),
+                                                           static_cast<int16_t>(std::clamp(gex, 0, kMaxAffixExalt))});
+                        }
+                    }
+                }
+                if (const JsonValue* rv = obj.Find("runes"); rv && rv->type == JsonValue::Type::Array) {
+                    for (size_t i = 0; i < rv->arrVal.size() && i < kMaxItemRunes; ++i) {
+                        const auto& el = rv->arrVal[i];
+                        if (el.type == JsonValue::Type::Object) {
+                            int32_t slot = static_cast<int32_t>(i);
+                            int64_t rguid = 0; bool unl = true;
+                            TryGetInt32(el, "slot", slot);
+                            TryGetInt64(el, "runeGuid", rguid);
+                            TryGetBool(el, "unlocked", unl);
+                            if (slot >= 0 && slot < static_cast<int32_t>(kMaxItemRunes)) {
+                                d.gear.runes[slot] = {static_cast<uint8_t>(slot), rguid, unl};
+                            }
+                        } else if (el.type == JsonValue::Type::Array && el.arrVal.size() >= 2) {
+                            int64_t rguid = 0; bool unl = false;
+                            parseValI64(el.arrVal[0], rguid);
+                            if (el.arrVal[1].type == JsonValue::Type::Bool) unl = el.arrVal[1].boolVal;
+                            d.gear.runes[i] = {static_cast<uint8_t>(i), rguid, unl};
+                        }
+                    }
+                }
+                if (rulesPtr && !d.IsTemplate()) {
+                    if (const auto* prof = rulesPtr->Item(d.guid)) {
+                        for (auto& gm : d.gear.gems) {
+                            if (!gm.enchGuid) {
+                                if (const auto* gdef = forge::Lookup(rulesPtr->gems, gm.gemGuid)) {
+                                    gm.enchGuid = gdef->affix[prof->GemIndex()];
+                                }
+                            }
+                        }
+                    }
+                }
+                return true;
+            };
+            // Batch JSON import: {"presets":[...], "merge":true}
+            if (const JsonValue* batch = root.Find("presets"); batch && batch->type == JsonValue::Type::Array) {
+                bool merge = true;
+                TryGetBool(root, "merge", merge);
+                if (!store.LoadOpt(rulesPtr)) {
+                    SendJsonError(s, 500, "Internal Server Error", "forge_presets_load_failed");
+                    return;
+                }
+                std::vector<forge::Design> updated = merge ? store.rows : std::vector<forge::Design>{};
+                size_t imported = 0;
+                for (const auto& item : batch->arrVal) {
+                    forge::Design d;
+                    if (!parseDesignObj(item, d)) {
+                        SendJsonError(s, 400, "Bad Request", "invalid_forge_preset");
+                        return;
+                    }
+                    if (d.id.empty()) d.id = forge::Designs::GenerateId();
+                    bool replaced = false;
+                    for (auto& row : updated) {
+                        if (row.id == d.id) { row = d; replaced = true; break; }
+                    }
+                    if (!replaced) updated.push_back(std::move(d));
+                    ++imported;
+                }
+                if (!store.SaveOpt(std::move(updated), rulesPtr)) {
+                    SendJsonError(s, 400, "Bad Request", "forge_presets_validation_failed");
+                    return;
+                }
+                std::string out = "{\"ok\":true,\"imported\":";
+                AppendJsonU64(out, imported);
+                out += ",\"count\":";
+                AppendJsonU64(out, store.rows.size());
+                out.push_back('}');
+                SendJson(s, 200, "OK", out);
+                return;
+            }
+            // Single upsert (supports both Design::Encode format and friendly object format)
+            forge::Design d;
+            if (!parseDesignObj(root, d)) {
+                SendJsonError(s, 400, "Bad Request", "invalid_forge_preset");
+                return;
+            }
+            std::string savedId;
+            if (!store.Upsert(d, rulesPtr, &savedId)) {
+                SendJsonError(s, 400, "Bad Request", "forge_preset_save_failed");
+                return;
+            }
+            std::string out = "{\"ok\":true,\"id\":";
+            AppendJsonEscaped(out, savedId);
+            out.push_back('}');
+            SendJson(s, 200, "OK", out);
+            return;
+        }
+
+        if (path == "/api/forge/presets/delete") {
+            std::string id;
+            if (!TryGetString(root, "id", id) || id.empty()) {
+                SendJsonError(s, 400, "Bad Request", "missing_preset_id");
+                return;
+            }
+            std::lock_guard<std::mutex> lock(forgePresetsMutex);
+            const forge::Catalog* rulesPtr = GetForgeCatalogLocked();
+            forge::Designs store;
+            if (!store.RemoveById(id, rulesPtr)) {
+                SendJsonError(s, 404, "Not Found", "preset_not_found");
+                return;
+            }
+            SendJsonOk(s);
+            return;
+        }
+
         // ---- Wave 2: Build Presets & God-Roll Templates ----
         if (path == "/api/presets/save") {
             BuildPreset p;
@@ -5355,6 +5664,7 @@ struct RemoteServer::Impl {
             // Import may replace an existing template. Reject malformed fields
             // before SavePreset rather than silently storing default values.
             if ((root.Find("hasHeroMeta") && !TryGetBool(root, "hasHeroMeta", p.hasHeroMeta)) ||
+                (root.Find("freeMode") && !TryGetBool(root, "freeMode", p.freeMode)) ||
                 (root.Find("itemGuid") && !TryGetInt64(root, "itemGuid", p.itemGuid)) ||
                 !readInt("heroLevel", p.heroLevel, kMinLevel, kMaxLevel) ||
                 !readInt("activeClassId", p.activeClassId, 0, kMaxClassId) ||
@@ -5367,7 +5677,16 @@ struct RemoteServer::Impl {
                 return;
             }
 
+            if (const JsonValue* fv = root.Find("facet")) {
+                if (fv->type == JsonValue::Type::Object && !parseAffixSpec(*fv, p.facet)) {
+                    SendJsonError(s, 400, "Bad Request", "invalid_facet");
+                    return;
+                }
+            }
             if (root.Find("affixes") && !parseAffixes(p.affixes)) return;
+            if (const JsonValue* gv = root.Find("gems")) {
+                if (!parseGemList(*gv, p.gems)) return;
+            }
 
             std::string savedId;
             if (!PresetsStore::SavePreset(p, &savedId)) {
@@ -5729,6 +6048,40 @@ struct RemoteServer::Impl {
                              "Cache-Control: public, max-age=3600\r\n");
         } else if (req.method == "GET" && req.path == "/api/presets") {
             SendJson(s, 200, "OK", BuildPresetsListJson());
+        } else if (req.method == "GET" && req.path == "/api/forge/presets") {
+            std::lock_guard<std::mutex> lock(forgePresetsMutex);
+            const forge::Catalog* rulesPtr = GetForgeCatalogLocked();
+            forge::Designs store;
+            if (!store.LoadOpt(rulesPtr)) {
+                SendJsonError(s, 500, "Internal Server Error", "forge_presets_load_failed");
+            } else {
+                std::string out = "{\"ok\":true,\"count\":";
+                AppendJsonU64(out, store.rows.size());
+                out += ",\"presets\":";
+                out += store.ExportAllJson();
+                out.push_back('}');
+                SendJson(s, 200, "OK", out);
+            }
+        } else if (req.method == "DELETE" && req.path == "/api/forge/presets") {
+            std::string id = GetQueryParam(req.query, "id");
+            if (id.empty() && !req.body.empty()) {
+                JsonValue delRoot;
+                if (ParseJson(req.body, delRoot) && delRoot.type == JsonValue::Type::Object) {
+                    TryGetString(delRoot, "id", id);
+                }
+            }
+            if (id.empty()) {
+                SendJsonError(s, 400, "Bad Request", "missing_preset_id");
+            } else {
+                std::lock_guard<std::mutex> lock(forgePresetsMutex);
+                const forge::Catalog* rulesPtr = GetForgeCatalogLocked();
+                forge::Designs store;
+                if (!store.RemoveById(id, rulesPtr)) {
+                    SendJsonError(s, 404, "Not Found", "preset_not_found");
+                } else {
+                    SendJsonOk(s);
+                }
+            }
         } else if (req.method == "GET" && req.path == "/api/loadouts") {
             SendJson(s, 200, "OK", BuildLoadoutsListJson());
         } else if (req.method == "GET" && req.path == "/api/capabilities") {

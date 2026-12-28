@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadSnapshot, steamBuild, gameBuild } from './quantum_snapshot.mjs';
+import { gatheringTools, loadSnapshot, steamBuild, gameBuild } from './quantum_snapshot.mjs';
 import { resolveOpenBetaRoot } from './resolve_paths.mjs';
 import {
   resolveNrfwZhDir,
@@ -150,7 +150,7 @@ function decodeExt42Curve(obj) {
   if (Array.isArray(obj)) {
     const pts = obj
       .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
-      .map((p) => [round(p[0], 3), round(p[1], 4)]);
+      .map((p) => [round(p[0], 3), round(p[1], 6)]);
     return pts.length > 0 ? pts : null;
   }
   if (obj.ext === 42 && typeof obj.data === 'string' && obj.data.length >= 4) {
@@ -161,7 +161,7 @@ function decodeExt42Curve(obj) {
       const t = Number(buf.readBigInt64LE(p)) / 65536;
       const v = Number(buf.readBigInt64LE(p + 8)) / 65536;
       if (Number.isFinite(t) && Number.isFinite(v)) {
-        pts.push([round(t, 3), round(v, 4)]);
+        pts.push([round(t, 3), round(v, 6)]);
       }
     }
     return pts.length > 0 ? pts : null;
@@ -791,14 +791,23 @@ function lookupLoc(internalName, pathHint = '', traitName = '', traitDesc = '') 
   return { zh, en, zhTpl, enTpl };
 }
 
-// These stats are stored as fractions even for an additive modifier.
-const fractionalStats = new Set([5, 21, 22, 23, 28, 45, 52, 71, 72, 77, 81, 82, 85, 87, 88, 89, 90, 91, 109, 110, 117, 145]);
+// Build 37081 ItemStatModifier (3c643c6d...) and Hero StatModifier (4edd3a7a...) use separate StatType enums.
+// StatType 32 collides: ItemStatModifier 32 = fishingRareBiteChance (%), Hero StatModifier 32 = regenHealthInCombat (flat).
+const ITEM_STAT_MODIFIER_TYPE = '3c643c6d2e274910947c06cd495e6f79';
+const itemStatPercentIds = new Set([2, 6, 13, 22, 23, 27, 28, 29, 30, 31, 32, 33, 34]);
+const heroFractionalStats = new Set([
+  5, 8, 12, 14, 19, 21, 22, 23, 28, 39, 45, 52, 55,
+  71, 72, 77, 81, 82, 85, 86, 87, 88, 89, 90, 91,
+  101, 102, 109, 110, 117, 123, 124, 128, 134, 144, 145,
+]);
 function extractModifierCurve(modifierGuid) {
   const rec = readRec(modifierGuid);
   if (!rec || !rec.fields) return null;
   const mods = rec.fields.Modifiers;
   if (!Array.isArray(mods)) return null;
   for (const mod of mods) {
+    const typeData = Array.isArray(mod) ? (mod[0]?.data || '') : '';
+    const isItemStat = typeData === ITEM_STAT_MODIFIER_TYPE;
     const payload = Array.isArray(mod) ? mod[1] : mod;
     if (!payload || typeof payload !== 'object') continue;
     const keys = decodeExt42Curve(payload?.ScalingData?.Scaling?.Keys);
@@ -806,8 +815,13 @@ function extractModifierCurve(modifierGuid) {
       const statType = Number.isInteger(payload.StatType) ? payload.StatType : -1;
       const modType = Number.isInteger(payload.ModificationType) ? payload.ModificationType : 0;
       const isConstant = keys.length === 1 || keys.every((p) => p[1] === keys[0][1]);
-      // Infer display unit: Percentage (1) or CompoundingPercentage (2) -> '%'
-      const unit = modType === 1 || modType === 2 || payload.AmountType === 1 || fractionalStats.has(statType) ? '%' : 'flat';
+      // Event/trigger modifiers (statType == -1, modType == 0) with fractional keys in (0, 1.5] are percentages.
+      const isFractionalEvent = statType === -1 && modType === 0 &&
+        keys.some((p) => Math.abs(p[1]) > 0 && Math.abs(p[1]) <= 1.5 && Math.abs(p[1] - Math.round(p[1])) > 1e-6);
+      const isPercent = modType === 1 || modType === 2 || payload.AmountType === 1 ||
+        (isItemStat ? itemStatPercentIds.has(statType) : heroFractionalStats.has(statType)) ||
+        isFractionalEvent;
+      const unit = isPercent ? '%' : 'flat';
       return { s: statType, m: modType, k: keys, c: isConstant ? 1 : 0, u: unit };
     }
   }
@@ -886,41 +900,39 @@ function keywordProc(internalName, modGuid, loc) {
   return info;
 }
 
+const WEAPON_STAT_TO_ITEM_STAT = { 0: '1', 1: '2', 2: '3', 3: '4', 4: '0', 5: '12' };
+const ARMOR_STAT_TO_ITEM_STAT = { 0: '5', 1: '6', 2: '0', 3: '12' };
+
 // ---- Compute base weapon & armor stats ----
 function computeWeaponBaseStats(fields) {
   const wt = fields?.ItemType?.WeaponType ?? 0;
   const level = Math.max(1, Number(fields?.DropLevel || 1));
   const wMods = weaponCfg.CoreStatModifiers?.[String(wt)] || weaponCfg.CoreStatModifiers?.['0'] || {};
   const iMods = fields?.ItemCoreStatsModifiers || {};
+  const weaponDmgCurve = weaponCfg.CoreStatScaling?.['0']?.PercentageGrowthCurve?.Keys || [];
 
   function calcStat(statIdx) {
     const base = weaponCfg.CoreStatScaling?.[String(statIdx)];
     const wm = wMods?.[String(statIdx)];
-    const im = iMods?.[String(statIdx)];
+    const im = iMods?.[WEAPON_STAT_TO_ITEM_STAT[statIdx]];
     if (!base || im?.IgnoreValue) return 0;
     if (statIdx === 4 && base.Value === 0) {
       return round(Math.max(0, (wm?.ValueMultiplier ?? 0) * fpVal(im?.ValueMultiplier, 1) + fpVal(im?.ValueOffset, 0)), 1);
     }
     const valMul = (wm?.ValueMultiplier ?? 1) * fpVal(im?.ValueMultiplier, 1);
     const valOff = (wm?.ValueOffset ?? 0) + fpVal(im?.ValueOffset, 0);
-    const growthMul = (wm?.GrowthMultiplier ?? 1) * fpVal(im?.GrowthMultiplier, 1);
-    let raw = (base.Value + valOff) * valMul;
-    const curve = base.PercentageGrowthCurve?.Keys;
-    if (Array.isArray(curve) && curve.length > 0 && growthMul !== 0) {
-      raw += base.Value * evalCurve(curve, level) * (growthMul / 10);
-    } else if (base.Growth && growthMul !== 0) {
-      raw += base.Growth * (level - 1) * growthMul * 0.05;
-    }
-    return round(Math.max(0, raw), 1);
+    return Math.max(0, base.Value * valMul + valOff);
   }
 
+  const damageBase = wt === 0 ? 0 : round(calcStat(0), 2);
   return {
-    baseDamage: wt === 0 ? 0 : calcStat(0),
-    poise: calcStat(1),
-    weight: calcStat(4),
+    damageBase,
+    baseDamage: wt === 0 ? 0 : round(Math.max(0, calcStat(0) * (1 + evalCurve(weaponDmgCurve, level))), 1),
+    poise: Math.round(calcStat(1) * 10),
+    weight: round(calcStat(4), 1),
     durability: Math.max(0, Math.round(calcStat(5) || 100)),
-    staminaCost: calcStat(2),
-    focusGain: calcStat(3),
+    staminaCost: round(calcStat(2), 1),
+    focusGain: round(calcStat(3), 1),
   };
 }
 
@@ -936,12 +948,12 @@ function computeArmorBaseStats(fields) {
     const base = armorCfg.CoreStatScaling?.[String(statIdx)];
     const am = aMods?.[String(statIdx)];
     const mm = mMods?.[String(statIdx)];
-    const im = iMods?.[String(statIdx)];
+    const im = iMods?.[ARMOR_STAT_TO_ITEM_STAT[statIdx]];
     if (!base || im?.IgnoreValue) return 0;
     const valMul = (am?.ValueMultiplier ?? 1) * (mm?.ValueMultiplier ?? 1) * fpVal(im?.ValueMultiplier, 1);
     const gMul = (am?.GrowthMultiplier ?? 1) * (mm?.GrowthMultiplier ?? 1) * fpVal(im?.GrowthMultiplier, 1);
     const off = (am?.ValueOffset ?? 0) + (mm?.ValueOffset ?? 0) + fpVal(im?.ValueOffset, 0);
-    const basePart = (base.Value + off) * valMul;
+    const basePart = base.Value * valMul + off;
     const growthPart = base.Growth * itemLevel * gMul;
     return Math.max(0, basePart + growthPart);
   }
@@ -1078,11 +1090,12 @@ function classifyWeapon(fields) {
 
   // Exact ItemTypeExtensions::CanHaveRunes (0x952AF8)
   const canHaveRunes = (wt !== 0 || st !== 0) && wt !== 41 && qt === 0;
-  // Exact CanHaveGems (0x9C8130) & UsesPotentialGemSlots & MaxSafeForcedRarity
+  // Build 37081 binary-verified CanHaveGems (0x0B49D18), CanUsePotential (0x0B485FC), IsEnchantable (0x0B49BC0)
   const isMainhandWeapon = !isPotentialOffhand && !isShield && !isQuiver;
-  const canHaveGems = isShield || isMainhandWeapon || wt === 40 || isTome || isPipe;
-  const usesPotential = !isUnique && !isNonPotentialOffhand && (enchantableBit !== 0);
-  const canHaveSockets = canHaveGems && !isNonPotentialOffhand;
+  const canHaveGems = isShield || isQuiver || isMainhandWeapon || wt === 40 || isTome || isPipe;
+  const isSimEnchantable = isMainhandWeapon || isShield || isQuiver || wt === 40 || isTome || isPipe || isTrinket;
+  const usesPotential = !isUnique && canHaveGems;
+  const canHaveSockets = canHaveGems;
   const canAddFusionLinks = usesPotential && !isPotentialOffhand;
 
   let maxSafeForcedRarity = 2;
@@ -1094,6 +1107,12 @@ function classifyWeapon(fields) {
     maxSafeForcedRarity = 1;
   }
 
+  // Build 37081 GetItemStatMask(ItemType) @ 0x00B4855C
+  let supportedItemStatMask = 0;
+  if (isShield) supportedItemStatMask = 0x010430C1;
+  else if (cat === 'weapon') supportedItemStatMask = 0x06CA101F;
+  else supportedItemStatMask = 0x00001001; // Offhand: Weight(0) + Durability(12)
+
   return {
     cat,
     subType,
@@ -1101,6 +1120,11 @@ function classifyWeapon(fields) {
     enchantableBit,
     capabilities: {
       isEnchantable: enchantableBit !== 0,
+      isSimEnchantable,
+      canHaveGems,
+      ...(cat === 'weapon' ? { canAttack: true, hasUpgradeLevel: true } : {}),
+      normalMaxLevel: (cat === 'weapon' || isShield) ? 34 : 1,
+      supportedItemStatMask: supportedItemStatMask >>> 0,
       hasStatsAndDurability: true,
       usesPotential,
       canHaveSockets,
@@ -1111,8 +1135,8 @@ function classifyWeapon(fields) {
       maxSafeForcedRarity,
       maxGemSlots: canHaveSockets ? 4 : 0,
       maxFusionLinks: canAddFusionLinks ? 2 : 0,
-      maxAffixes: enchantableBit !== 0 ? 6 : 0,
-      maxNonPurple: enchantableBit !== 0 ? 4 : 0,
+      maxAffixes: (isSimEnchantable || enchantableBit !== 0) ? 6 : 0,
+      maxNonPurple: (isSimEnchantable || enchantableBit !== 0) ? 4 : 0,
     },
   };
 }
@@ -1126,6 +1150,7 @@ const gearClasses = [
   ['GlovesDataAsset', 'gloves'],
   ['PantsDataAsset', 'pants'],
   ['RingsDataAsset', 'ring'],
+  ['GenericToolItemDataAsset', 'tool'],
 ];
 
 for (const [clsName, fallbackCat] of gearClasses) {
@@ -1137,7 +1162,8 @@ for (const [clsName, fallbackCat] of gearClasses) {
     if (!rec || !rec.fields) continue;
     const f = rec.fields;
     const itv = itemsTsvByGuid.get(row.guid);
-    const { nameZh, nameEn } = resolveItemNameLoc(row.guid, itv, row.name);
+    const { nameZh, nameEn, qit } = resolveItemNameLoc(row.guid, itv, row.name);
+    const { descZh, descEn } = resolveItemDescLoc(qit, itv);
     const isUnique = Boolean(f.UniqueItemConfig?.IsUnique);
     const uniqueRarity = isUnique ? Number(f.UniqueItemConfig?.UniqueRarity ?? 3) : 0;
     const innateAffixes = (f.UniqueItemConfig?.UniqueEnchantments?.m_list || [])
@@ -1151,6 +1177,11 @@ for (const [clsName, fallbackCat] of gearClasses) {
     if (clsName === 'WeaponStaticDataAsset') {
       const info = classifyWeapon(f);
       const stats = computeWeaponBaseStats(f);
+      // Refine Offhand/Weapon supportedItemStatMask using actual durability/weight
+      let effMask = info.capabilities.supportedItemStatMask >>> 0;
+      if (stats.durability <= 0) effMask = (effMask & ~0x1000) >>> 0;
+      if (info.cat === 'offhand' && stats.weight <= 0) effMask = (effMask & ~0x1) >>> 0;
+      info.capabilities.supportedItemStatMask = effMask >>> 0;
       const ds = DAMAGE_SCHOOL_NAMES[f.DamageSchool] || 'physical';
       const wt = Number(f.ItemType?.WeaponType || 0);
       const wc = (wt === 40 && !Number(f.Class)) ? 37 : Number(f.Class || 0);
@@ -1159,6 +1190,8 @@ for (const [clsName, fallbackCat] of gearClasses) {
         internalName: row.name,
         nameZh,
         nameEn,
+        ...(descZh ? { descZh } : {}),
+        ...(descEn ? { descEn } : {}),
         cat: info.cat,
         weaponClass: wc,
         weaponType: wt,
@@ -1173,6 +1206,7 @@ for (const [clsName, fallbackCat] of gearClasses) {
         isUnique,
         uniqueRarity,
         weight: stats.weight,
+        damageBase: stats.damageBase,
         baseDamage: stats.baseDamage,
         damageTypes: ds === 'none' ? [] : [ds],
         baseArmor: 0,
@@ -1185,25 +1219,32 @@ for (const [clsName, fallbackCat] of gearClasses) {
         innateRunes: [],
         innateAffixes,
         itemSet,
-        maxRuneSlots: info.capabilities.canHaveRunes ? 4 : 0,
+        maxRuneSlots: info.capabilities.canHaveRunes
+          ? ((Number(f.HandType || 0) === 2 || Number(f.HandType || 0) === 5) ? 8 : 4)
+          : 0,
         capabilities: info.capabilities,
       };
-    } else if (clsName === 'RingsDataAsset') {
+    } else if (fallbackCat === 'ring' || fallbackCat === 'tool') {
+      const tool = fallbackCat === 'tool' ? gatheringTools[f.ItemType?.ToolType] : null;
+      if (fallbackCat === 'tool' && !tool) continue;
+      const maxSafeForcedRarity = isUnique ? -1 : (tool?.maxRarity ?? 1);
       items[row.guid] = {
         guid: row.guid,
         internalName: row.name,
         nameZh,
         nameEn,
-        cat: 'ring',
+        ...(descZh ? { descZh } : {}),
+        ...(descEn ? { descEn } : {}),
+        cat: fallbackCat,
         weaponClass: 0,
         weaponType: 0,
         shieldType: 0,
         quiverType: 0,
-        subType: 'ring',
-        handedness: 'Ring',
+        subType: tool?.subType ?? 'ring',
+        handedness: tool ? 'Tool' : 'Ring',
         armorClass: 0,
         materialType: 0,
-        enchantableBit: ENCHANTABLE_BITS.Ring,
+        enchantableBit: tool ? ENCHANTABLE_BITS[tool.mask] : ENCHANTABLE_BITS.Ring,
         dropLevel,
         isUnique,
         uniqueRarity,
@@ -1223,18 +1264,24 @@ for (const [clsName, fallbackCat] of gearClasses) {
         maxRuneSlots: 0,
         capabilities: {
           isEnchantable: true,
+          isSimEnchantable: true,
+          canHaveGems: fallbackCat === 'ring',
+          normalMaxLevel: 1,
+          supportedItemStatMask: fallbackCat === 'ring'
+            ? 0
+            : (tool?.subType === 'fishingRod' ? (0xF801D010 >>> 0) : (0x1801D010 >>> 0)),
           hasStatsAndDurability: true,
-          usesPotential: false,
-          canHaveSockets: false,
+          usesPotential: fallbackCat === 'ring' && !isUnique,
+          canHaveSockets: fallbackCat === 'ring' && !isUnique,
           canAddFusionLinks: false,
           canHaveRunes: false,
           isPotentialOffhand: false,
           isUnique,
-          maxSafeForcedRarity: isUnique ? -1 : 1,
-          maxGemSlots: 0,
+          maxSafeForcedRarity,
+          maxGemSlots: (fallbackCat === 'ring' && !isUnique) ? 4 : 0,
           maxFusionLinks: 0,
-          maxAffixes: 4,
-          maxNonPurple: 4,
+          maxAffixes: fallbackCat === 'tool' ? (maxSafeForcedRarity === 2 ? 5 : 3) : (maxSafeForcedRarity === 2 ? 6 : 4),
+          maxNonPurple: fallbackCat === 'tool' ? 3 : 4,
         },
       };
     } else {
@@ -1254,6 +1301,8 @@ for (const [clsName, fallbackCat] of gearClasses) {
         internalName: row.name,
         nameZh,
         nameEn,
+        ...(descZh ? { descZh } : {}),
+        ...(descEn ? { descEn } : {}),
         cat: fallbackCat,
         weaponClass: 0,
         weaponType: 0,
@@ -1285,6 +1334,11 @@ for (const [clsName, fallbackCat] of gearClasses) {
         maxRuneSlots: 0,
         capabilities: {
           isEnchantable: true,
+          isSimEnchantable: true,
+          canHaveGems: true,
+          hasUpgradeLevel: true,
+          normalMaxLevel: 34,
+          supportedItemStatMask: (0x00301F61 & (stats.durability > 0 ? 0xFFFFFFFF : ~0x1000)) >>> 0,
           hasStatsAndDurability: true,
           usesPotential: !isUnique,
           canHaveSockets: true,
@@ -1407,6 +1461,30 @@ for (const row of catByCls.EnchantmentDataAsset || []) {
   if (valueCurve && /增加|提高|降低|减少|缩短|延长|几率/.test(loc.zhTpl)) {
     valueCurve.magnitude = true;
   }
+  const modRec = modGuid !== '0' ? readRec(modGuid) : null;
+  const modFields = modRec?.fields || null;
+  const exclusiveGroup = Number(modFields?.Group || 0);
+  const modList = Array.isArray(modFields?.Modifiers) ? modFields.Modifiers : [];
+  const modFlags = Number(modFields?.Flags || 0);
+  const deadStub = Boolean(modFields && modList.length === 0 && modFlags === 0 && internalName !== 'regular');
+  let itemStatMask = 0;
+  let isDamageOverride = false;
+  let hasHeroModifier = (modFlags & 4) !== 0; // Trait modifiers activate via RefreshGearTraits
+  for (const entry of modList) {
+    const typeData = entry?.[0]?.data || '';
+    const payload = entry?.[1] || {};
+    if (typeData === '3c643c6d2e274910947c06cd495e6f79') {
+      const st = Number(payload.StatType ?? -1);
+      if (st >= 0 && st < 32) itemStatMask = (itemStatMask | (1 << st)) >>> 0;
+    } else if (typeData === '6068254b76d743e888a91d7c55d6c6c6') {
+      isDamageOverride = true;
+    } else if (typeData === '2437d31fbe1b4b8f90fd563d856c4946') {
+      // ItemSpecialState (indestructible / repairDisabled) requires Durability (bit 12)
+      itemStatMask = (itemStatMask | (1 << 12)) >>> 0;
+    } else {
+      hasHeroModifier = true;
+    }
+  }
   affixes[row.guid] = {
     guid: row.guid,
     internalName,
@@ -1415,6 +1493,11 @@ for (const row of catByCls.EnchantmentDataAsset || []) {
     templateZh: loc.zhTpl,
     templateEn: loc.enTpl,
     groupType,
+    ...(exclusiveGroup ? { exclusiveGroup } : {}),
+    ...(itemStatMask ? { itemStatMask: itemStatMask >>> 0 } : {}),
+    ...(isDamageOverride ? { isDamageOverride: true } : {}),
+    ...(hasHeroModifier ? {} : { hasHeroModifier: false }),
+    ...(deadStub ? { deadStub: true } : {}),
     enchType,
     uiType,
     allowedItemMask: Number(f.ItemType || 0),
@@ -1538,6 +1621,21 @@ for (const row of catByCls.EnchantGemItemDataAsset || []) {
     slotEnchMap,
   };
 }
+// Link Chipped (tier 1) / Mottled (tier 2) / Clear (tier 3) siblings per gem family for persist-safe tier switching
+const gemFamilySiblings = new Map();
+for (const g of Object.values(gems)) {
+  if (!gemFamilySiblings.has(g.familyFlags)) gemFamilySiblings.set(g.familyFlags, {});
+  const entry = gemFamilySiblings.get(g.familyFlags);
+  if (g.tier === 1) entry.chippedGuid = g.guid;
+  else if (g.tier === 2) entry.mottledGuid = g.guid;
+  else if (g.tier === 3) entry.clearGuid = g.guid;
+}
+for (const g of Object.values(gems)) {
+  const sib = gemFamilySiblings.get(g.familyFlags) || {};
+  g.chippedGuid = sib.chippedGuid || g.guid;
+  g.mottledGuid = sib.mottledGuid || g.guid;
+  g.clearGuid = sib.clearGuid || g.guid;
+}
 
 // ---- 5. Build fusionRecipes (93 recipes from RarityConfigData.GemFusions.m_list) ----
 function expandFamilyMask(mask) {
@@ -1620,12 +1718,20 @@ for (const row of catByCls.ItemSetDataAsset || []) {
 const requiredLevelCurve = lootCfg.LevelRequirementsScalingCurve.Keys;
 const output = {
   meta: {
-    schemaVersion: 1,
+    schemaVersion: 2,
     build: steamBuild,
     gameBuild,
     author: 'MoonKnight (Venompool888 / venompool)',
+    heroModifierCapacity: 81,
+    heroPassiveRuneCapacity: 16,
+    normalMaxItemLevel: 34,
+    itemLevelTierCaps: [3, 7, 11, 15, 19, 34],
+    toolEnchantmentsMax: 3,
+    uniqueBaseGemSlots: [2, 0, 0, 1],
     exaltBonusPct: [0, 20, 50, 100],
     requiredLevels: Array.from({ length: 40 }, (_, i) => Math.round(evalCurve(requiredLevelCurve, i + 1))),
+    weaponDamageCurve: (weaponCfg.CoreStatScaling?.['0']?.PercentageGrowthCurve?.Keys || [])
+      .map(([x, y]) => [round(x, 3), round(y, 4)]),
     fusionPointCost: Number(rarityCfg.Potential?.FusionPointCost ?? 2),
     minExaltItemLevel: Number(rarityCfg.Potential?.MinimumExaltItemLevel ?? 13),
     maxExaltations: Number(rarityCfg.Potential?.MaxExaltations ?? 3),

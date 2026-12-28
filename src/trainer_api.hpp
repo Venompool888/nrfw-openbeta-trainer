@@ -60,17 +60,42 @@ inline constexpr std::array<int32_t, 13> kLoadoutCoreEquipSlots = {
     12, 13, 14        // Ring1..3
 };
 inline constexpr int32_t kMinItemLevel = 1;
-inline constexpr int32_t kMaxItemLevel = 40;
+inline constexpr int32_t kNormalMaxItemLevel = 34;     // Build 37081 Open Beta T6 Blacksmith UpgradeLevels.length cap (ActivityUpgradeLevelCapCurve: 3/7/11/15/19/34)
+inline constexpr int32_t kMaxItemLevel = 40;           // Engine global clamp (ItemConfigData.MaxUpgradeLevel)
 inline constexpr int32_t kMaxAffixExalt = 3;
 inline constexpr int32_t kMinAffixTier = 1;
+inline constexpr int32_t kMinGemTier = 0;           // Build 37081 EnchantGemItemData::get_EnchantmentLevel = (DropLevel + 1) / 4 -> Chipped=0, Mottled=5, Clear=10
 inline constexpr int32_t kMaxAffixTier = 10;
 inline constexpr int32_t kMaxExtraGemSlots = 3;
-inline constexpr int32_t kMaxPotentialGemSlots = 4; // WhiteGemSlotsMax=4, EnchantedGemSlotsMax=3
+inline constexpr int32_t kMaxPotentialGemSlots = 4; // WhiteGemSlotsMax=4, EnchantedGemSlotsMax=3 (Free Mode allows up to 4 on all CanUsePotential)
 inline constexpr int32_t kMaxFusionLinks = 2;       // RarityConfigData.Potential.FusionLinksMax=2
 inline constexpr int32_t kMaxStoredPotential = 999; // Safe trainer clamp for PotentialData.StoredPoints
 inline constexpr int32_t kMaxNonPurplePotentialAffixes = 4; // RarityConfigData.Potential.EnchantmentsMax=4
+inline constexpr int32_t kMaxToolNonPurpleAffixes = 3;      // Build 37081 RarityConfig Gathering Tool Blue max=3 (Purple=3+2=5)
+inline constexpr int32_t kHeroModifierCapacity = 81; // Quantum.ModifierSystem.MaxModifierListCapacityForHero = 0x51 (#24)
+inline constexpr int32_t kHeroPassiveRuneCapacity = 16; // ModifierSystem::RefreshRuneModifiers fixed 16-slot stack Span (#23)
+inline constexpr int64_t kDeadStubExtraGemSlotGuid = 1998447882062557331LL; // Legacy empty stub (Modifiers:[], Flags:0) — no-op in vanilla (#29)
 inline constexpr int32_t kMaxCurrency = 999999999;
 inline constexpr int64_t kHeroGoldDataGuid = 1842939164968590819LL; // heroGoldData (Copper / 铜币)
+
+// Build 37081 RarityConfig.BaseGemSlots[rarity] for Unique non-Ring gear:
+// White(0)=2, Blue(1)=0, Purple(2)=0, Gold(3)=1. Unique Ring: White(0)=1, others=0 (no m_extraGemSlots).
+inline constexpr int32_t UniqueBaseGemSlots(bool isRing, uint8_t rarity) noexcept {
+    if (isRing) return rarity == 0u ? 1 : 0;
+    switch (rarity) {
+        case 0u: return 2;
+        case 1u: return 0;
+        case 2u: return 0;
+        case 3u: return 1;
+        default: return 0;
+    }
+}
+
+inline constexpr int32_t UniqueEffectiveGemSlots(bool isRing, uint8_t rarity, uint8_t extraGemSlots) noexcept {
+    if (isRing) return UniqueBaseGemSlots(true, rarity);
+    const int32_t total = UniqueBaseGemSlots(false, rarity) + static_cast<int32_t>(extraGemSlots);
+    return total < 0 ? 0 : (total > kMaxPotentialGemSlots ? kMaxPotentialGemSlots : total);
+}
 
 // Shared Open Beta item category enum (used by item_catalog.hpp, memory_engine, and UI).
 enum class ItemCat : uint8_t {
@@ -101,6 +126,7 @@ inline constexpr bool IsWeaponOrShieldCategory(ItemCat cat) noexcept {
     return cat == ItemCat::Weapon || cat == ItemCat::Shield;
 }
 
+// Tools require a per-item affix pool. Use QueryItemCapabilities for an individual item.
 inline constexpr bool IsEnchantableCategory(ItemCat cat) noexcept {
     return IsWeaponOrShieldCategory(cat) || IsArmorCategory(cat) || cat == ItemCat::Ring;
 }
@@ -110,15 +136,19 @@ inline constexpr bool IsStackableCategory(ItemCat cat) noexcept {
 }
 
 // Authoritative per-item capability query (implemented in memory_engine.cpp).
-// Mirrors Build 27503322 (36823) GameAssembly.dll rules so UI and engine never drift.
+// Mirrors Build 37081 GameAssembly.dll rules so UI and engine never drift.
 struct ItemCapabilities {
     bool isStackable = false;
     bool isEnchantable = false;
+    bool isSimEnchantable = false;      // Build 37081 IsEnchantable @ 0x0B49BC0 (excludes Orbs, Lights, misc offhands)
+    bool canHaveGems = false;           // Build 37081 CanHaveGems @ 0x0B49D18 (includes non-Unique Rings & Quivers; excludes Tools/Orbs/Lights/Trinkets)
     bool hasStatsAndDurability = false; // true for gear + Tools (IsEquipmentPiece @ 0x180A0E27C)
-    bool usesPotential = false;         // false for Unique, Ring, lights, orbs, hooks, plagueWhip
-    bool canAddFusionLinks = false;     // true for non-Unique Potential non-offhand (excludes Shields, Quivers, Tomes, Pipes)
-    bool canHaveSockets = false;        // false for Ring & non-enchantable
-    int8_t maxSafeForcedRarity = -1;    // -1=don't force, 0=White only (Pipes), 1=Magic max (Rings/Quivers), 2=Plagued max
+    bool usesPotential = false;         // !IsUnique && CanHaveGems (includes non-Unique Rings & Quivers)
+    bool canAddFusionLinks = false;     // Vanilla manual links: non-Unique Potential non-offhand non-Ring (Free Mode allows all usesPotential)
+    bool canHaveSockets = false;        // true for all CanHaveGems non-Unique items & socketable Unique items
+    bool hasUpgradeLevel = false;       // Build 37081 HasUpgradeLevel @ 0x00BC103C: Mainhand Weapons & Armor only
+    int32_t normalMaxLevel = 1;         // Open Beta Blacksmith cap: 34 for Weapons/Armor/Shields, 1 (non-upgradeable) for Rings/Offhands/Tools
+    int8_t maxSafeForcedRarity = -1;    // -1=don't force, 0=White only (Pipes), 1=Magic max (Rings/Quivers), 2=Plagued max (SimBridge CreateInto)
 };
 ItemCapabilities QueryItemCapabilities(int64_t itemGuid, ItemCat fallbackCat) noexcept;
 
@@ -175,6 +205,7 @@ struct BagItemSnapshot {
     uint8_t creationLevel = 1;
     uint8_t level = 1;           // 1..40
     uint8_t rarity = 0;          // 0=Common, 1=Magic(Blue), 2=Plagued(Purple), 3=Unique(Gold)
+    int32_t seed = 0;            // Item.Seed (+0x014)
     uint16_t count = 1;          // Stack count
 
     bool equipped = false;
@@ -455,6 +486,8 @@ struct TransformItemRequest {
     uint8_t rarity = 0xFF;     // 0xFF = auto (preserve for gear, 0 for non-gear)
     uint16_t count = 0;        // 0 = auto (1 for gear, preserve/1 for stackables)
     bool resetAffixes = false; // if true, clears existing enchantments on transform
+    bool freeMode = false;     // Tier 2 Free Mode: bypass soft vanilla clamps (Tier 0 crash guards still apply)
+    bool clearIncompatibleRunes = true; // #23: sanitize old weapon runes incompatible with target WeaponClass
 };
 
 struct GiveItemRequest {
@@ -477,19 +510,26 @@ struct EditAffixSpec {
 struct EditItemStatsRequest {
     ItemRefHandle itemRef{};
     int64_t expectedGuid = 0; // Pin the item selected before a trade/transform
+    bool freeMode = false;    // Tier 2 Free Mode: bypass soft vanilla clamps (Tier 0 crash guards still apply)
     bool setLevel = false;
     uint8_t level = 1;             // 1..40
+    bool setCreationLevel = false;
+    uint8_t creationLevel = 1;     // 1..40 (Item.CreationLevel +0x010)
+    bool setSeed = false;
+    int32_t seed = 0;              // Item.Seed (+0x014)
     bool setRarity = false;
     uint8_t rarity = 0;            // 0..3
     bool setCount = false;
     uint16_t count = 1;            // 1..9999
     bool repairDurability = false;     // sets durability = maxDurability
+    bool setDurability = false;
+    int32_t durability = 100;          // custom Durability value
     bool setExtraGemSlots = false;
-    uint8_t extraGemSlots = 0;         // 0..3, strictly for non-Potential / Unique m_extraGemSlots (+0x170)
+    uint8_t extraGemSlots = 0;         // 0..3, strictly for non-Potential / Unique m_extraGemSlots
     bool setPotentialGemSlots = false;
-    uint8_t potentialGemSlots = 1;     // 1..4 White / 0..3 Blue or Purple (clamped <= 4 - nonPurpleAffixCount)
+    uint8_t potentialGemSlots = 1;     // 0..4 (Vanilla: 1..4 White / 0..3 Blue or Purple <= 4 - nonPurple; Free: 0..4)
     bool setFusionLinks = false;
-    uint8_t fusionLinks = 0;           // 0..2 (White non-offhand Potential gear only; gemSlots >= links*2)
+    uint8_t fusionLinks = 0;           // 0..2 (Vanilla: White non-offhand only; Free: any usesPotential with slots >= links*2)
     bool setStoredPotential = false;
     int32_t storedPotential = 0;       // 0..kMaxStoredPotential (999)
 };
@@ -497,8 +537,9 @@ struct EditItemStatsRequest {
 struct EditItemAffixesRequest {
     ItemRefHandle itemRef{};
     int64_t expectedGuid = 0; // Pin the item selected before a trade/transform
+    bool freeMode = false;    // Tier 2 Free Mode: allow any 0..6 valid affixes, White+affixes, Pipe/Unique/Tool edits
     std::vector<EditAffixSpec> affixes; // 0..kMaxItemAffixes (6)
-    bool autoUpgradeRarity = true;      // if !affixes.empty() && rarity == 0 -> Magic (1)
+    bool autoUpgradeRarity = true;      // Vanilla only: if !affixes.empty() && rarity == 0 -> Magic (1)
     bool setFacet = false;
     EditAffixSpec facet{};              // guid == 0 clears facet
 };
@@ -513,6 +554,7 @@ struct EditRuneSpec {
 struct EditItemRunesRequest {
     ItemRefHandle itemRef{};
     int64_t expectedGuid = 0;
+    bool freeMode = false;   // Tier 2 Free Mode: unlock static-slot overwrite & duplicate runes (<=16 passive cap always enforced)
     std::vector<EditRuneSpec> runes;
 };
 
@@ -520,26 +562,37 @@ struct EditGemSpec {
     bool operator==(const EditGemSpec&) const = default;
     int64_t gemGuid = 0;
     int64_t enchGuid = 0;
-    int16_t level = 1;       // 1..10 (or item drop-level curve for gems)
+    int16_t level = 0;       // 0..10 (kMinGemTier..kMaxAffixTier; native = (DropLevel + 1) / 4 -> Chipped=0, Mottled=5, Clear=10)
     int16_t exaltStacks = 0; // 0..3
 };
 
 struct EditItemGemsRequest {
     ItemRefHandle itemRef{};
     int64_t expectedGuid = 0;
+    bool freeMode = false;   // Tier 2 Free Mode: allow duplicate gems & custom enchGuid (valid runtime IDs always enforced)
     std::vector<EditGemSpec> gems;
 };
 
 struct CustomizeGearRequest {
     std::string mode; // "edit" | "transform" | "grant_and_forge"
+    bool freeMode = false; // Tier 2 Free Mode propagated end-to-end
     ItemRefHandle itemRef{};
     int64_t expectedGuid = 0;
     int64_t targetGuid = 0;
     bool setLevel = true;
     uint8_t level = 1;
+    bool setCreationLevel = false;
+    uint8_t creationLevel = 1;
+    bool setSeed = false;
+    int32_t seed = 0;
     bool setRarity = true;
     uint8_t rarity = 0;
+    bool setCount = false;
+    uint16_t count = 1;
     bool repairDurability = false;
+    bool setDurability = false;
+    int32_t durability = 100;
+    bool clearIncompatibleRunes = true; // #23: sanitize old weapon runes on transform
     bool setPotentialGemSlots = false;
     uint8_t potentialGemSlots = 1;
     bool setFusionLinks = false;
@@ -713,6 +766,13 @@ struct LiveSnapshot {
     int32_t coopSyncLastRxResult = 0;
 #endif
     SharedBagList bagItems;
+
+    // Whole-hero modifier & passive-rune budgets (Build 37081: #24 81-mod cap, #23 16-passive-rune cap)
+    int32_t heroActiveModifierCount = 0;
+    int32_t heroModifierCapacity = kHeroModifierCapacity;
+    bool heroActiveModifierCountLive = false; // true when read directly from Quantum.ModifierComponent
+    int32_t heroPassiveRuneModCount = 0;
+    int32_t heroPassiveRuneCapacity = kHeroPassiveRuneCapacity;
 
     // Live Hero Position & Nearby Shortcuts Radar (Phase 3)
     bool heroPosValid = false;

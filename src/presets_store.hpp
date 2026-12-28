@@ -57,7 +57,10 @@ struct BuildPreset {
     uint8_t rarity = 2;             // 0=Common, 1=Magic, 2=Plagued, 3=Unique
     uint8_t potentialGemSlots = 2;
     uint8_t fusionLinks = 0;
+    bool freeMode = false;
+    EditAffixSpec facet{};
     std::vector<EditAffixSpec> affixes;
+    std::vector<EditGemSpec> gems;
 };
 
 namespace detail_presets {
@@ -483,6 +486,11 @@ public:
         j += "  \"rarity\": " + std::to_string(p.rarity) + ",\n";
         j += "  \"potentialGemSlots\": " + std::to_string(p.potentialGemSlots) + ",\n";
         j += "  \"fusionLinks\": " + std::to_string(p.fusionLinks) + ",\n";
+        j += "  \"freeMode\": " + std::string(p.freeMode ? "true" : "false") + ",\n";
+        if (p.facet.guid != 0) {
+            j += "  \"facet\": {\"guid\":\"" + std::to_string(p.facet.guid) + "\",\"exalt\":" +
+                 std::to_string(p.facet.exaltStacks) + ",\"level\":" + std::to_string(p.facet.level) + "},\n";
+        }
         j += "  \"affixes\": [";
         for (size_t i = 0; i < p.affixes.size(); ++i) {
             const auto& a = p.affixes[i];
@@ -490,7 +498,19 @@ public:
             j += "{\"guid\":\"" + std::to_string(a.guid) + "\",\"exalt\":" +
                  std::to_string(a.exaltStacks) + ",\"level\":" + std::to_string(a.level) + "}";
         }
-        j += "]\n}\n";
+        j += "]";
+        if (!p.gems.empty()) {
+            j += ",\n  \"gems\": [";
+            for (size_t i = 0; i < p.gems.size(); ++i) {
+                const auto& g = p.gems[i];
+                if (i > 0) j += ", ";
+                j += "{\"gemGuid\":\"" + std::to_string(g.gemGuid) + "\",\"enchGuid\":\"" +
+                     std::to_string(g.enchGuid) + "\",\"exalt\":" +
+                     std::to_string(g.exaltStacks) + ",\"level\":" + std::to_string(g.level) + "}";
+            }
+            j += "]";
+        }
+        j += "\n}\n";
         return j;
     }
 
@@ -542,6 +562,61 @@ public:
                 if (!c.ParseBounded(p.potentialGemSlots, 0, kMaxPotentialGemSlots)) return false;
             } else if (key == "fusionLinks") {
                 if (!c.ParseBounded(p.fusionLinks, 0, kMaxFusionLinks)) return false;
+            } else if (key == "freeMode") {
+                if (!c.ParseBool(p.freeMode)) return false;
+            } else if (key == "facet") {
+                if (!c.Consume('{')) return false;
+                EditAffixSpec spec{};
+                c.SkipWs();
+                if (c.p < c.end && *c.p == '}') {
+                    ++c.p;
+                } else {
+                    for (;;) {
+                        std::string fk;
+                        if (!c.ParseString(fk) || !c.Consume(':')) return false;
+                        if (fk == "guid") { if (!c.ParseInt64(spec.guid)) return false; }
+                        else if (fk == "exalt" || fk == "exaltStacks") { if (!c.ParseBounded(spec.exaltStacks, 0, kMaxAffixExalt)) return false; }
+                        else if (fk == "level") { if (!c.ParseBounded(spec.level, kMinAffixTier, kMaxAffixTier)) return false; }
+                        else if (!c.SkipValue()) return false;
+                        if (c.Consume(',')) continue;
+                        if (!c.Consume('}')) return false;
+                        break;
+                    }
+                }
+                p.facet = spec;
+            } else if (key == "gems") {
+                if (!c.Consume('[')) return false;
+                c.SkipWs();
+                if (c.p < c.end && *c.p == ']') {
+                    ++c.p;
+                } else {
+                    for (;;) {
+                        if (!c.Consume('{')) return false;
+                        EditGemSpec spec{};
+                        c.SkipWs();
+                        if (c.p < c.end && *c.p == '}') {
+                            ++c.p;
+                        } else {
+                            for (;;) {
+                                std::string gk;
+                                if (!c.ParseString(gk) || !c.Consume(':')) return false;
+                                if (gk == "gemGuid") { if (!c.ParseInt64(spec.gemGuid)) return false; }
+                                else if (gk == "enchGuid") { if (!c.ParseInt64(spec.enchGuid)) return false; }
+                                else if (gk == "exalt" || gk == "exaltStacks") { if (!c.ParseBounded(spec.exaltStacks, 0, kMaxAffixExalt)) return false; }
+                                else if (gk == "level") { if (!c.ParseBounded(spec.level, kMinGemTier, kMaxAffixTier)) return false; }
+                                else if (!c.SkipValue()) return false;
+                                if (c.Consume(',')) continue;
+                                if (!c.Consume('}')) return false;
+                                break;
+                            }
+                        }
+                        if (!spec.gemGuid || p.gems.size() >= kMaxItemGems) return false;
+                        p.gems.push_back(spec);
+                        if (c.Consume(',')) continue;
+                        if (!c.Consume(']')) return false;
+                        break;
+                    }
+                }
             } else if (key == "affixes") {
                 if (!c.Consume('[')) return false;
                 c.SkipWs();

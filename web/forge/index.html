@@ -96,9 +96,10 @@
 
       <!-- ============ LEFT PANEL: PAPERDOLL & GEAR SELECTOR ============ -->
       <aside class="forge-panel forge-left" aria-label="装备栏与物品选择">
-        <div class="panel-mode-tabs" role="tablist" aria-label="工作模式">
-          <button id="btnModeEdit" type="button" role="tab" class="mode-tab" aria-selected="true" data-sfx="tab" data-f-i18n="modeEdit">改造现有装备</button>
-          <button id="btnModeNew" type="button" role="tab" class="mode-tab" aria-selected="false" data-sfx="tab" data-f-i18n="modeNew">全新锻造定制</button>
+        <div class="panel-mode-tabs panel-mode-tabs-3" role="tablist" aria-label="工作模式">
+          <button id="btnModeEdit" type="button" role="tab" class="mode-tab" aria-selected="true" data-sfx="tab" data-f-i18n="modeEdit">改造现有</button>
+          <button id="btnModeNew" type="button" role="tab" class="mode-tab" aria-selected="false" data-sfx="tab" data-f-i18n="modeNew">全新锻造</button>
+          <button id="btnModeTransform" type="button" role="tab" class="mode-tab" aria-selected="false" data-sfx="tab" data-f-i18n="modeTransform">替换模板</button>
         </div>
 
         <!-- Edit Owned Pane: Paperdoll + Bag Gear Grid -->
@@ -149,8 +150,9 @@
           </section>
         </div>
 
-        <!-- Forge New Pane: Full Catalog Browser -->
+        <!-- Forge New / Replace Template Pane: Full Catalog Browser -->
         <div id="leftPaneNew" class="left-pane-body" hidden>
+          <div id="transformSourceBanner" class="transform-source-banner" hidden></div>
           <div class="search-field">
             <img class="search-ico" data-sprite="IconSearch" alt="" aria-hidden="true" />
             <input id="inputCatalogSearch" type="search" class="forge-input forge-input-search" autocomplete="off" placeholder="搜索装备名 / 英文 / 类型…" data-f-ph="searchCatalog" />
@@ -158,6 +160,10 @@
           <div class="filter-chip-row" id="catalogCatPills" role="group" aria-label="装备分类"></div>
           <div class="filter-chip-row filter-chip-row-sub" id="catalogSubPills" role="group" aria-label="子类型筛选" hidden></div>
           <div class="filter-chip-row filter-chip-row-rarity" id="catalogRarityPills" role="group" aria-label="稀有度筛选"></div>
+          <div class="catalog-class-filters" id="catalogClassFilters">
+            <select id="selectCatalogWeaponClass" class="forge-select" aria-label="武器类型筛选"></select>
+            <select id="selectCatalogCharClass" class="forge-select" aria-label="职业筛选"></select>
+          </div>
           <div class="section-mini-head">
             <span class="mini-title" data-f-i18n="catalogTitle">装备图鉴</span>
             <span id="catalogGearCount" class="mini-count tabular">0</span>
@@ -272,6 +278,9 @@
                 <div class="tt-set-desc" id="ttSetDesc"></div>
               </section>
 
+              <!-- In-Game Flavor Text Block -->
+              <p id="ttFlavorText" class="tt-flavor-text" hidden></p>
+
               <!-- Footer Flavour / Metadata Line inside Tooltip -->
               <footer class="tt-card-foot">
                 <span id="ttDurabilityText" class="tabular">—</span>
@@ -283,21 +292,28 @@
           <!-- Compliance & Primary Action Bar -->
           <div class="forge-action-bar">
             <div class="compliance-row">
-              <label class="strict-toggle">
-                <input id="chkStrictMode" type="checkbox" checked />
-                <span class="strict-track" aria-hidden="true"><span class="strict-thumb"></span></span>
-                <span class="strict-label" data-f-i18n="strictMode">严格遵守游戏原版规则</span>
-              </label>
+              <div class="mode-seg-toggle" id="ruleModeToggle" role="group" aria-label="规则模式">
+                <input id="chkStrictMode" type="checkbox" checked class="sr-only-check" />
+                <button id="btnRuleVanilla" type="button" class="rule-seg-btn is-active" aria-pressed="true" data-sfx="tap" data-f-i18n="ruleVanilla">原版规则</button>
+                <button id="btnRuleFree" type="button" class="rule-seg-btn" aria-pressed="false" data-sfx="tap" data-f-i18n="ruleFree">深度自由</button>
+              </div>
+              <div class="hero-meters-row" id="heroMetersRow">
+                <span id="meterHeroMods" class="budget-meter is-ok tabular" title="角色全身活跃效果上限 81 (#24)">0 / 81</span>
+                <span id="meterPassiveRunes" class="budget-meter is-ok tabular" title="全身被动修饰符文上限 16 (#23)">0 / 16</span>
+              </div>
               <span id="compliancePill" class="compliance-pill is-ok">等待选择装备</span>
             </div>
 
+            <div id="npcDowngradeBanner" class="hazard-banner" role="alert" hidden></div>
             <div id="validationList" class="validation-list" role="status" hidden></div>
 
             <div class="cta-row">
               <button id="btnApplyForge" type="button" class="btn-brass-primary" data-sfx="primary">
                 <span id="lblApplyForge">应用改造到装备</span>
               </button>
-              <button id="btnMaxExalt" type="button" class="btn-secondary" data-sfx="tap" data-f-i18n="maxExalt">一键满级升华</button>
+              <button id="btnMaxExalt" type="button" class="btn-secondary" data-sfx="tap" data-f-i18n="maxExalt">一键拉满</button>
+              <button id="btnCopyBuild" type="button" class="btn-secondary" data-sfx="tap" data-f-i18n="copyBuild">复制配装</button>
+              <button id="btnPasteBuild" type="button" class="btn-secondary" data-sfx="tap" data-f-i18n="pasteBuild" disabled>粘贴</button>
               <button id="btnAutoFix" type="button" class="btn-secondary" data-sfx="tap" data-f-i18n="autoFix" hidden>自动修正</button>
               <button id="btnSavePresetQuick" type="button" class="btn-secondary" data-sfx="tap" data-f-i18n="savePreset">存预设</button>
               <button id="btnResetDraft" type="button" class="btn-secondary btn-subtle-danger" data-sfx="tap" data-f-i18n="resetDraft">重置</button>
@@ -320,13 +336,19 @@
         <div id="cfgPaneBase" class="cfg-pane" role="tabpanel">
           <div class="cfg-group">
             <div class="cfg-group-head">
-              <label class="cfg-label" for="inputForgeLevel" data-f-i18n="itemLevel">装备等级 (1–40)</label>
+              <label class="cfg-label" for="inputForgeLevel" id="lblForgeLevel" data-f-i18n="itemLevel">装备等级 (1–34)</label>
               <span class="cfg-value-readout tabular" id="readoutLevel">Lv. 1</span>
             </div>
             <div class="slider-row">
-              <input id="rangeForgeLevel" type="range" min="1" max="40" value="1" class="forge-range" aria-label="装备等级滑块" />
-              <input id="inputForgeLevel" type="number" min="1" max="40" value="1" class="forge-input forge-input-num tabular" />
+              <input id="rangeForgeLevel" type="range" min="1" max="34" value="1" class="forge-range" aria-label="装备等级滑块" />
+              <input id="inputForgeLevel" type="number" min="1" max="34" value="1" class="forge-input forge-input-num tabular" />
             </div>
+            <div id="levelTierBtns" class="seg-btn-row level-tier-row">
+              <button type="button" class="seg-btn" data-lvl-preset="11" data-sfx="tap">T3 · Lv11</button>
+              <button type="button" class="seg-btn" data-lvl-preset="19" data-sfx="tap">T5 · Lv19</button>
+              <button type="button" class="seg-btn" data-lvl-preset="34" data-sfx="tap">T6 · Lv34</button>
+            </div>
+            <span id="levelRuleHint" class="cfg-hint" hidden></span>
           </div>
 
           <div class="cfg-group">
@@ -342,7 +364,36 @@
               <input id="chkRepairDurability" type="checkbox" checked />
               <span data-f-i18n="repairDurability">应用时同时修满耐久度</span>
             </label>
+            <label class="cfg-check-row" id="wrapClearIncompatRunes" hidden>
+              <input id="chkClearIncompatRunes" type="checkbox" checked />
+              <span data-f-i18n="clearIncompatRunes">替换武器时自动清理不兼容符文 (#23)</span>
+            </label>
           </div>
+
+          <details id="cfgAdvancedBase" class="cfg-group cfg-advanced-details">
+            <summary class="cfg-advanced-summary" data-f-i18n="advancedBaseTitle">高级底材属性（生成等级 / 种子 / 耐久 / 数量）</summary>
+            <div class="cfg-advanced-grid">
+              <label class="cfg-adv-field">
+                <span class="cfg-sublabel" data-f-i18n="creationLevelLabel">生成等级 (1–40)</span>
+                <input id="inputCreationLevel" type="number" min="1" max="40" value="40" class="forge-input forge-input-num tabular" />
+              </label>
+              <label class="cfg-adv-field">
+                <span class="cfg-sublabel" data-f-i18n="seedLabel">物品种子 (Seed)</span>
+                <div class="adv-inline-row">
+                  <input id="inputItemSeed" type="number" step="1" value="0" class="forge-input forge-input-num tabular" />
+                  <button id="btnRerollSeed" type="button" class="btn-mini" data-sfx="tap" data-f-i18n="rerollSeed">随机</button>
+                </div>
+              </label>
+              <label class="cfg-adv-field">
+                <span class="cfg-sublabel" data-f-i18n="customDurabilityLabel">自定义耐久</span>
+                <input id="inputCustomDurability" type="number" min="0" max="100000" value="100" class="forge-input forge-input-num tabular" />
+              </label>
+              <label class="cfg-adv-field">
+                <span class="cfg-sublabel" data-f-i18n="stackCountLabel">堆叠数量 (1–9999)</span>
+                <input id="inputStackCount" type="number" min="1" max="9999" value="1" class="forge-input forge-input-num tabular" />
+              </label>
+            </div>
+          </details>
 
           <div class="cfg-group" id="cfgPotentialGroup">
             <div class="cfg-group-head">
@@ -370,7 +421,7 @@
             </div>
           </div>
 
-          <div class="cfg-group">
+          <div class="cfg-group" id="cfgFacetGroup">
             <div class="cfg-group-head">
               <span class="cfg-label" data-f-i18n="facetTitle">装备刻面 (Facet)</span>
               <button id="btnClearFacet" type="button" class="btn-mini" data-sfx="tap" data-f-i18n="clear">清除</button>
@@ -396,6 +447,10 @@
                 <input id="chkShowIncompatAffix" type="checkbox" checked />
                 <span data-f-i18n="showIncompatible">显示不兼容项</span>
               </label>
+              <label class="cfg-check-row-sm" id="wrapShowRetiredAffix" hidden>
+                <input id="chkShowRetiredAffix" type="checkbox" />
+                <span data-f-i18n="showRetired">含退役</span>
+              </label>
               <span id="affixPickerCount" class="mini-count tabular">0</span>
             </div>
             <div id="affixTargetBanner" class="target-slot-banner" hidden></div>
@@ -407,6 +462,8 @@
         <div id="cfgPaneRunes" class="cfg-pane" role="tabpanel" hidden>
           <div class="picker-toolbar">
             <div class="slot-selector-bar" id="runeSlotSelector"></div>
+            <div class="rune-slot-actions-bar" id="runeSlotActionsBar"></div>
+            <div id="runeHudHint" class="cfg-hint" hidden></div>
             <div class="search-field">
               <img class="search-ico" data-sprite="IconSearch" alt="" aria-hidden="true" />
               <input id="inputRuneSearch" type="search" class="forge-input forge-input-search" placeholder="搜索符文名 / 效果…" data-f-ph="searchRune" />
@@ -427,6 +484,7 @@
         <div id="cfgPaneGems" class="cfg-pane" role="tabpanel" hidden>
           <div class="picker-toolbar">
             <div class="slot-selector-bar" id="gemSocketSelector"></div>
+            <div id="gemActiveDetail" class="gem-active-detail" hidden></div>
             <div class="search-field">
               <img class="search-ico" data-sprite="IconSearch" alt="" aria-hidden="true" />
               <input id="inputGemSearch" type="search" class="forge-input forge-input-search" placeholder="搜索宝石 / 词条效果…" data-f-ph="searchGem" />
@@ -447,9 +505,11 @@
           <div class="preset-toolbar">
             <div class="preset-save-row">
               <input id="inputPresetName" type="text" maxlength="48" class="forge-input" placeholder="输入配装预设名称…" data-f-ph="presetNamePh" />
-              <button id="btnPresetSave" type="button" class="btn-brass-sm" data-sfx="primary" data-f-i18n="save">保存</button>
+              <button id="btnPresetSave" type="button" class="btn-brass-sm" data-sfx="primary" data-f-i18n="save">存整装</button>
+              <button id="btnPresetSaveTemplate" type="button" class="btn-mini" data-sfx="tap" data-f-i18n="saveTemplate">存通用模板</button>
             </div>
             <div class="preset-io-row">
+              <button id="btnPresetSync" type="button" class="btn-mini" data-sfx="tap" data-f-i18n="syncPresets">同步服务端</button>
               <button id="btnPresetExport" type="button" class="btn-mini" data-sfx="tap" data-f-i18n="exportJson">导出 JSON</button>
               <button id="btnPresetImport" type="button" class="btn-mini" data-sfx="tap" data-f-i18n="importJson">导入 JSON</button>
               <input id="inputPresetFile" type="file" accept=".json,application/json" hidden />

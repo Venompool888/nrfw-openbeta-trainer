@@ -650,7 +650,7 @@ void UninstallWithPendingUpgrade(const Image& image) {
     std::puts("PASS UninstallSimBridge zeroes upgradeBudget and stays hooked until .LrestoreCosts clears upgradeMask");
 }
 
-void PausedJobAdoption(TrainerEngine::Impl& e, const Image& image) {
+void PausedJobAdoption(TrainerEngine::Impl& e, const Image& image, bool fromV12 = false) {
     Realm realm(e);
     Simulation sim(realm, image);
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -693,16 +693,26 @@ void PausedJobAdoption(TrainerEngine::Impl& e, const Image& image) {
     next.simTargets.assetOptClass = uintptr_t(&sim.assetClass);
     next.simTargets.vtableSlotAddr = uintptr_t(&sim.slot);
     next.simTargets.origUpdate = uintptr_t(&Original);
-    CHECK(AttachCostFixture(next));
+    if (fromV12) {
+        mb.stubVersion = 12;
+        mb.layoutTag = 0x424C4754u;
+        const auto oldSlot = sim.slot;
+        CHECK(!AttachCostFixture(next));
+        CHECK(sim.slot == oldSlot);
+    } else {
+        CHECK(AttachCostFixture(next));
+    }
     CHECK(mb.toggles.upgradeBudget == 0 && mb.toggles.upgradeMask == kAllUpgradeSites && mb.toggles.upgradeActive == 1);
     CHECK(!next.BindToggles(sim.world)); // must wait until upgradeMask == 0
     sim.tick();
     CHECK(image.profile.Matches(e.proc, image.base, State::Original));
     CHECK(mb.toggles.upgradeMask == 0 && mb.toggles.upgradeActive == 0 && !mb.toggles.NeedsRelease());
+    if (fromV12) CHECK(AttachCostFixture(next));
     CHECK(next.BindToggles(sim.world)); // unblocked after first resume tick
     next.UninstallSimBridge();
     CHECK(sim.slot == &Original && DestroyWindow(HWND(next.ownerWindow)));
-    std::puts("PASS paused F7 job kill adoption zeroes upgradeBudget, blocks BindToggles, and restores on resume");
+    std::puts(fromV12 ? "PASS v12 to v13 replacement waits for F7 restoration"
+                       : "PASS paused F7 job kill adoption zeroes upgradeBudget, blocks BindToggles, and restores on resume");
 }
 
 struct CombinedWorld {
@@ -1101,6 +1111,7 @@ void RunSuite(const Profile& profile) {
     for (size_t n = 0; n <= kSiteCount; ++n) WholeJobExit(e, image, n);
     std::puts("PASS F7 job termination at all 9 writes and after activation, including conflicts and retries");
     PausedJobAdoption(e, image);
+    PausedJobAdoption(e, image, true);
     ProtectedRecovery(image);
     DetachedPublish(image);
     UninstallWithPendingUpgrade(image);

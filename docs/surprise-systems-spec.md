@@ -14,7 +14,7 @@ See LICENSE and NOTICE in the repository root.
 
 > **Scope**: Pure external Windows process memory (`OpenProcess` + `ReadProcessMemory` / `WriteProcessMemory`, plus existing crash-safe `SimBridge v6`/`v7` semantics from [src/toggle_update.S](../src/toggle_update.S)). **Zero** DLL injection, **zero** remote threads, **zero** game files modified.
 > **Target Build**: Steam Open Beta **Build `27503322` / BuildID `36823`** (`GameAssembly.dll` = `119,484,416` bytes; live `global-metadata.dat` v39 = `28,789,116` bytes, `30,641` types, `126` images).
-> **Methodology**: Every struct size, field offset, enum integer value, and instruction proof below was extracted directly from the live Build `36823` `GameAssembly.dll` (`MetadataRegistration` + `CodeRegistration`) and `global-metadata.dat`, then cross-checked with `rizin` x86-64 disassembly and `open beta/quantum/beta-fields.jsonl` / `open beta/atlas/whispers.tsv`.
+> **Methodology**: Unless a different build is specified, struct sizes, field offsets, enum values, and instructions come from Build `36823` `GameAssembly.dll` (`MetadataRegistration` + `CodeRegistration`) and `global-metadata.dat`, cross-checked with `rizin` x86-64 disassembly and `open beta/quantum/beta-fields.jsonl` / `open beta/atlas/whispers.tsv`.
 > **Rule**: All RVAs shown in this document are **disassembly evidence only**. Trainer code MUST resolve `Il2CppClass*`, `ComponentTypeId`s, and field offsets dynamically via PE export parsing (see [quantum-memory-spec.md](quantum-memory-spec.md) §1 & §4.1) — **zero hardcoded game RVAs**.
 
 > [!IMPORTANT]
@@ -50,7 +50,7 @@ See LICENSE and NOTICE in the repository root.
 | | All 155 Stats (`Armor`, `Crit`, `PoiseDef`, `Speed`, etc.) | `VERIFIED` | `StatsComponent._Stats_` (`+0x00`, 155×`PackedStatValue` 8B) | No |
 | | Active Zone / Region Name | `READ_ONLY` | `Transform3D.Position` + static region bounds (or View `ZonesAPI`) | No |
 | **7. Restorable QoL Toggles** | Infinite Poise / Uninterruptible | `VERIFIED` | `PoiseComponent + 0x20` (`m_infiniteEnabled`) | Yes (`ToggleField`) |
-| | Instagib / 1-Hit Kill *(solo risk)* | `VERIFIED` | `HeroComponent + 0xCA8` bit `0x08` | Yes (`ToggleField`) |
+| | Instagib / 1-Hit Kill (local solo) | Combat test pending | Build `37081` requires both the `0x08` flag and the `AmountTaken` correction | Yes (flag and restore) |
 | | Ignore Item Requirements | `VERIFIED` | `HeroComponent + 0xCA8` bit `0x20` | Yes (`ToggleField`) |
 | | Force Torn Drops *(bonus)* | `VERIFIED` | `HeroComponent + 0xCA8` bit `0x40` | Yes (`ToggleField`) |
 | | Keep Items on Death *(bonus)* | `VERIFIED` | `HeroComponent + 0xCA8` bit `0x02` | Yes (`ToggleField`) |
@@ -419,9 +419,10 @@ All `VERIFIED` toggles below plug cleanly into the existing `SimBridge v6`/`v7` 
      - `PoiseComponent.ApplyStagger` (`0x7E3AAB`): `cmp byte [rbp+0x20], 0; jz proceed; ret`
      - `PoiseComponent.ApplyInterruption` (`0x7E3B7D`): `cmp byte [rsi+0x20], 0; jz proceed; ret`
    - Exact same native pattern as F1–F3! Zero knockback/stagger/interrupt!
-2. **Instagib / 1-Hit Kill** — **`VERIFIED` *(Solo risk warning: may skip boss phase transitions!)***
-   - Target: `HeroComponent` (`+0xCA8 DebugFlags`), bit **`0x08`** (`HeroComponentDebugFlags.Instagib`).
-   - Check in UI tooltip: warn player to turn off during scripted multi-phase boss fights.
+2. **Instagib / 1-Hit Kill** — [Build `37081`](build-37081.md), local solo only
+   - Static analysis and read-only runtime checks confirm bit `0x08` in `HeroComponent.DebugFlags` (`+0xCA8`). The Instagib branch in `DamageResolverSystem.ApplyDamage` writes the target’s current HP to `DamageResponse.AmountRaw` (`+0x08`). The game then deducts damage using `AmountTaken` (`+0x10`), so the flag alone can leave ordinary damage unchanged.
+   - The trainer resolves the method through IL2CPP and validates the branch at runtime. Unknown builds or mismatched instructions keep the toggle unavailable. While enabled, the trainer redirects only that write to `AmountTaken`. The frame callback restores the instruction when the toggle turns off or the trainer window disappears.
+   - **Combat test pending.** Check that a weak hit kills an unprotected ordinary enemy while enabled and that normal damage resumes after disabling or exiting the trainer. Verify that shields, immunity and death prevention still apply. Disable before scripted multi-phase bosses to avoid skipping transitions.
 3. **Ignore Item Requirements** — **`VERIFIED`**
    - Target: `HeroComponent` (`+0xCA8 DebugFlags`), bit **`0x20`** (`HeroComponentDebugFlags.IgnoreItemRequirements`).
    - *Reminder: **`0x20` (`32`)**, NOT `0x10`!*

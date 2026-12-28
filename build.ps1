@@ -22,7 +22,8 @@ param(
     [switch]$TestToggles,
     [switch]$TestShortcuts,
     [switch]$TestClassGrid,
-    [switch]$TestCoopSyncProto
+    [switch]$TestCoopSyncProto,
+    [string]$BuildNote = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,6 +67,34 @@ function Resolve-GitShortSha {
     }
 }
 $GitSha = Resolve-GitShortSha
+
+function Resolve-GitBranch {
+    $candidates = @()
+    $cmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += $cmd.Source }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Git\cmd\git.exe") }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles "Git\cmd\git.exe") }
+    $gitExe = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $gitExe) { return "unknown" }
+    try {
+        $br = (& $gitExe rev-parse --abbrev-ref HEAD 2>$null | Out-String).Trim()
+        if (-not $br -or $LASTEXITCODE -ne 0) { return "unknown" }
+        return $br
+    } catch {
+        return "unknown"
+    }
+}
+$GitBranch = Resolve-GitBranch
+$IsDirty = $GitSha.EndsWith('+dirty')
+$DirtyLabel = if ($IsDirty) { 'dirty' } else { 'clean' }
+$BuiltAt = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+$SafeBuildNote = ($BuildNote -replace '[\r\n";\\]+', ' ').Trim()
+$StampSha = if ($GitSha -ne "") { $GitSha } else { "unknown" }
+$SafeBranch = ($GitBranch -replace '[\r\n";\\]+', ' ').Trim()
+$BuildStamp = "$TrainerVersion | $StampSha ($SafeBranch, $DirtyLabel) | $BuiltAt"
+if ($SafeBuildNote -ne "") {
+    $BuildStamp = "$BuildStamp | note: $SafeBuildNote"
+}
 
 if ($IsDevBuild) {
     $ExeName = "NRFW_OpenBeta_Trainer_DEV.exe"
@@ -253,14 +282,25 @@ if (Test-Path $PackWebScript) {
     }
 }
 
-# 1. Compile Win32 resources (manifest + version info + embedded nrfw_assets.pak)
+# 1. Generate build_stamp.h and compile Win32 resources (manifest + version info + embedded nrfw_assets.pak)
+$StampHeader = Join-Path $ObjDir "build_stamp.h"
+$StampEscaped = $BuildStamp.Replace('\', '\\').Replace('"', '\"')
+$StampLines = @(
+    "#pragma once",
+    "#define NRFW_BUILD_STAMP_STR `"$StampEscaped`""
+)
+if ($IsDevBuild -or ($SafeBuildNote -ne "")) {
+    $StampLines += "#define NRFW_RC_PRODUCT_VERSION `"$StampEscaped`""
+}
+[System.IO.File]::WriteAllText($StampHeader, ($StampLines -join "`r`n") + "`r`n", [System.Text.UTF8Encoding]::new($false))
+
 $RcFile  = Join-Path $SrcDir "app.rc"
 $ResFile = Join-Path $ObjDir "app.res"
 $LinkInputs = @()
 
 if (Test-Path $RcFile) {
     Write-Host "[1/3] Compiling resources (app.rc)..."
-    & $ZigExe rc "/I$SrcDir" "/fo" $ResFile $RcFile
+    & $ZigExe rc "/I$SrcDir" "/I$ObjDir" "/d" "NRFW_HAS_BUILD_STAMP_H" "/fo" $ResFile $RcFile
     if ($LASTEXITCODE -ne 0) {
         throw "Resource compilation failed with exit code $LASTEXITCODE"
     }
@@ -293,6 +333,8 @@ foreach ($optional in @(
 }
 
 $OptFlags = if ($Debug) { @("-O0", "-g") } else { @("-O2", "-s") }
+$OptFlags += "-I$ObjDir"
+$OptFlags += "-DNRFW_HAS_BUILD_STAMP_H"
 $OptFlags += "-DNRFW_BUILD_IS_DEV=$(if ($IsDevBuild) { 1 } else { 0 })"
 if ($GitSha -ne "") {
     $OptFlags += "-DNRFW_BUILD_GIT_SHA=\`"$GitSha\`""

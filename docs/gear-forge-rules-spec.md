@@ -401,15 +401,43 @@ Verified against `RarityConfigDataAsset` (GUID `1343165056715770811`) and `GameA
 | **Purple (`2`)** | `1..3` (`+ GemSlotCount <= 4`) | `1..2` (up to `4 regular + 2 purple = 6`) | `0..3` (`m_potential.GemSlotCount`) | **`0`** | `10` |
 | **Unique (`3`)** | Innate `Type=3` (keep as-is) | — | `min(4, 1 + m_extraGemSlots)` for socketable items | **`1`** when count ≥ 2, otherwise **`0`** | `0` |
 
-#### Per-Item Eligibility Functions (Disassembled)
-- **`CanUsePotential(itemData)` (`0x9C842C`)**: `!itemData.UniqueItemConfig.IsUnique && CanHaveGems(itemData.ItemType)`.
-- **`CanHaveGems(itemType)` (`0x9C8130`)**: `ShieldType != 0 || IsMainhandWeapon || IsGemEligibleOffhand (Tome=38, Pipe=39) || ArmourType != 0 || TrinketType == 1 (Ring)`. *(Wait: `GetGemSlotCount @ 0x9C7EFA` explicitly returns `(Rarity == 0) ? 1 : 0` for `TrinketType == 1 (Ring)`, so enchanted Blue/Purple/Unique Rings have **0** gem sockets!)*
-- **`IsPotentialOffhand(itemType)` (`0x94E318`)**: `ShieldType != 0 || QuiverType != 0 || WeaponType in {Orb(32), Light(33), Tome(38), Pipe(39), Trinket(41)}`. This excludes offhands from manual link addition.
-- **Non-Potential Offhands**: `lights (W=33)`, `orbs (W=32)`, `trinkets (W=41)`, `jawGutter/plagueWhip (W=0,S=0,Q=0)` -> `usesPotential = false`, `maxSafeForcedRarity = -1`.
-- **Rings (`TrinketType=1`) & Quivers (`QuiverType=1`)**: `T1 = 0, T2 = 0` weighted -> clamp forced rarity to **Magic max (`1`)**.
-- **Pipes (`WeaponType=39`)**: Clamp forced rarity to **White (`0`)** (`T1 = 0` weighted).
-- **Tomes (`W=38`) & Bowguns (`W=40`)**: `T0 > 0, T1 > 0, T2 > 0` weighted -> safe up to **Plagued (`2`)**.
-- **`RollPotential` (`0x94E06C`)**: On non-White items (`0x1864999`), calls `TryAddPotentialEnchantment` (`0x3A9C574`); failure triggers assertion + **`int 3`** (`0x18649E8`)!
+#### Per-Item Eligibility Functions (Build 37081 Disassembled)
+- **`CanHaveGems(itemType)` (`0x0B49D18`)**: `ArmourType != 0 || IsMainhandWeapon || IsGemEligibleOffhand (Shield || Quiver || Tome=38 || Pipe=39) || TrinketType == 1 (Ring)`. Returns `false` for Tools, Orbs (`W=32`), Lights (`W=33`), Offhand Trinkets (`W=41`), and misc offhands (`W=0,S=0,Q=0`).
+- **`CanUsePotential(itemData)` (`0x0B485FC`)**: `!itemData.UniqueItemConfig.IsUnique && CanHaveGems(itemData.ItemType)`. **ALL non-Unique Weapons, Shields, Armor, Rings, Quivers, Tomes, and Pipes have `CanUsePotential == true`!**
+- **`GetGemSlotCount` (`0x0B49904`)**:
+  - If `!CanHaveGems` -> `0` (gems are engine no-ops).
+  - If `CanUsePotential == true` (including **non-Unique Rings & Quivers** and **non-Unique items set to Gold in Free Mode**): returns **`m_potential.GemSlotCount` (`0..4`) directly**, ignoring `Rarity` and `nonPurpleAffixCount`! Writing `> 4` throws `IndexOutOfRangeException -> int3`.
+  - If `CanUsePotential == false` (**Unique** with `CanHaveGems == true`):
+    - **Unique Rings (`TrinketType == 1`)**: returns `(Rarity == 0) ? 1 : 0` (`0` at Gold, `1` at White).
+    - **Unique non-Ring gear**: returns `Clamp(BaseGemSlots[Rarity] + m_extraGemSlots, 0, 4)` where **`BaseGemSlots = { 0(White): 2, 1(Blue): 0, 2(Purple): 0, 3(Gold): 1 }`**. Auto fusion link (`GetFusionLinkCount`) = `GetGemSlotCount >= 2 ? 1 : 0`.
+- **`IsEnchantable` (`0x0B49BC0`)**: `true` for Mainhand Weapons, Armor, Shields, Quivers, Tomes, Pipes, Rings, Offhand Trinkets (`W=41`), and Tools (`ToolType != 0`); `false` for Orbs (`W=32`), Lights (`W=33`), and misc offhands (`W=0,S=0,Q=0`).
+- **`IsPotentialOffhand(itemType)` (`0x94E318`)**: `ShieldType != 0 || QuiverType != 0 || WeaponType in {Orb(32), Light(33), Tome(38), Pipe(39), Trinket(41)}`. Excludes offhands from Vanilla manual link addition (`CanAddFusionLink`), though `GetFusionLinkCount` & `DisplayGems` support `FusionLinkCount` `0..2` on any `CanUsePotential` item with `GemSlotCount >= FusionLinkCount * 2` in Free Mode.
+- **SimBridge `CreateInto` Safe Spawn Clamps (`RollPotential @ 0x1A1B761`)**:
+  - Non-Potential Offhands (`lights`, `orbs`, `trinkets`, `jawGutter/plagueWhip`) -> `maxSafeForcedRarity = -1`.
+  - Rings (`TrinketType=1`) & Quivers (`QuiverType=1`): `T1 = 0, T2 = 0` weighted -> clamp forced spawn rarity to **Magic max (`1`)**.
+  - Pipes (`WeaponType=39`): clamp forced spawn rarity to **White (`0`)** (`T1 = 0` weighted).
+  - Tomes (`W=38`) & Bowguns (`W=40`): safe up to **Plagued (`2`)**.
+  - Post-spawn dual-frame WPM edits bypass `RollPotential` safely in Free Mode.
+
+#### Build 37081 3-Tier Rule Architecture (Gear Forge 2.0)
+- **Tier 0 — Hard Engine Crash Guards (ALWAYS ENFORCED in both Vanilla & Free Mode)**:
+  - Buffer bounds: `m_count <= 6`, `m_potential.GemSlotCount <= 4`, `m_extraGemSlots <= 3`, `m_gemCount <= effectiveGemSlots <= 4`, `FusionLinkCount <= 2` AND `effectiveGemSlots >= FusionLinkCount * 2`, `RuneSlots` `0..7`.
+  - All populated affix/facet/gem/gem-enchant/rune GUIDs MUST resolve to non-zero runtime `SmallRefId`s.
+  - SimBridge `CreateInto` ALWAYS spawns with `MaxSafeForcedRarity`; Free Mode rarity/affix/socket overrides apply post-spawn via WPM.
+  - `#23` Weapon/Rune safety: require non-zero `ArmamentIdx`, block in-place Transform of currently equipped weapons, sanitize incompatible runes on weapon Transform (re-init 4 slots for 1H / 8 for 2H), enforce `<= 16` distinct passive-modifier (`EquippedModifier`) runes across `Utility + RH + LH` (`RefreshRuneModifiers` 16-slot stack `Span`).
+  - Engine no-op gates: disable Gems when `!CanHaveGems` (and Unique Ring at Rarity 3), disable Affixes when `!IsEnchantable`.
+  - Personal co-op scope (`writeAllowed`) preserved on all mutations.
+  - Non-blocking warnings: NPC White-downgrade assert trap (`ConvertPotentialRarity` asserts `nonPurple + GemSlotCount <= 4`) and `#24` Whole-Hero 81-modifier cap (`MaxModifierListCapacityForHero = 0x51`).
+- **Tier 1 — Vanilla Rules Mode (`freeMode = false`, default)**: Authentic Open Beta rules (`nonPurple + sockets <= 4`, `EnchantedGemSlotsMax = 3`, White-only non-offhand fusion links, White=0 affixes, Blue=0 purple, Purple<=2 purple, `allowedItemMask`, `GroupType`, `GemFamilyFlags`, `WeaponClass`, Unique innate/rarity lock, static rune slot lock, no duplicates).
+- **Tier 2 — Deep Free Mode (`freeMode = true`)**: Propagated end-to-end across C++ requests, HTTP JSON, and `memory_engine.cpp`. Unlocks 0..6 arbitrary affixes (incl. 0 downsides, White+affixes, Blue+purple, all 959 Hero-global/event/ClassTrait affixes, Unique innate & Facet edits), 0..4 sockets + 0..2 fusion links on Blue/Purple/Offhands/non-Unique Rings & Quivers (6 affixes + 4 gems simultaneously), persist-safe Gem Tier switching (`Chipped T0 / Mottled T5 / Clear T10`) + `ExaltStacks 0..3` + custom `enchGuid`, rune static-slot overwrite (`(flags & ~0x01) | 0x02 | 0x04`), and direct `CreationLevel`/`Seed`/`Durability` edits.
+
+#### Unmodded Vanilla Save/Load Persistence & Real-Activation Audit (Build 37081)
+Verified directly against `ToPersistent` (`0x00A52594`), `LoadPersistentItem` (`0x00AF2770..0x00AF2F19`), `GemEnchantment::TryFromPersistent` (`0x03BF4AB4`), `ItemStatsSystem` (`0x00B4639B`), and `GetItemStatMask` (`0x00B4855C`):
+- **`ValidatePersistentItem` / `ValidatePersistentItemEnchantments`**: 0 callers in Build 37081 — never runs on save or load. All Free Mode rarity, 0..6 affix, 0-downside, 4-socket, 1–2 fusion link, Ring/Quiver socket, Unique affix/facet/`m_extraGemSlots`, and `RuneSlots[0..7]` edits persist 100% verbatim across unmodded save/reload.
+- **Gem `Enchantment.Level` Reset on Reload (`GemEnchantment::TryFromPersistent @ 0x03BF4B42`)**: While `m_gem`, custom `enchGuid`, and `ExaltStacks (0..3)` persist verbatim, `GemEnchantment.Enchantment.Level` is unconditionally overwritten with `gemData.get_EnchantmentLevel()` (`Chipped=0, Mottled=5, Clear=10`) on every reload. Gear Forge 2.0 therefore normalizes written gem `Level` to native `(DropLevel + 1) / 4` and provides persist-safe Gem Tier sibling switching (`Chipped/Mottled/Clear` via `gemGuid`) + `ExaltStacks 0..3`.
+- **Slot-Local `GetItemStatMask` & `DamageSchoolOverride` Guards (Tier 0, ALWAYS enforced)**:
+  - `Mainhand = 0x06CA101F`, `Armor = 0x00301F61`, `Shield = 0x010430C1`, `Tool = 0x1801D010` (`FishingRod = 0xF801D010`), `Offhand = 0x00001001` (bit 12 cleared if `durability <= 0`, bit 0 cleared if `weight <= 0`), `Ring = 0x00000000`.
+  - Any affix with `(itemStatMask & ~supportedItemStatMask) != 0`, `isDamageOverride && !canAttack`, `deadStub` (`extraGemSlot` `1998447882062557331`, empty `Modifiers: []`), same-item `ExclusiveGroup != 0` collision, or same-item duplicate `hasHeroModifier` (which deduplicates at `MaxStacks=1` in `ModifierSystem::AddModifier`) is blocked in Tier 0 so every equipped affix genuinely activates and persists in the 100% unmodded game.
 
 ### 3.5 All 37 Valid Facets (`m_facet`, `EnchantmentType = 4`)
 
@@ -526,3 +554,24 @@ All offsets verified against `global-metadata.dat` v39 and `GameAssembly.dll` di
 - **Direct dual-frame `WriteProcessMemory` (`fVer` + `fPred`)**: **100% sufficient** for modifying `RuneSlots[0..7]` (`m_rune` & `m_flags`), `m_enchantments[0..5]` + `m_count`, `m_gemEnchantments[0..3]` + `m_gemCount`, `m_potential.{StoredPoints, FusionLinkCount, GemSlotCount}`, `m_facet`, `m_extraGemSlots`, `m_reRollCount`, `Rarity`, `Level`, and `Durability`. Always match items by `ItemRef` independently on both frames, then run Protocol C (`ItemsPendingStatsUpdate` + dirty bump + `StatsComponent.m_updateRequested = 1`).
 - **SimBridge required ONLY for**: creating brand-new items in empty slots (`InventoryAPI::CreateInto`) and gold operations (`AddGold` / `RemoveGold`) — unchanged from [item-spawner-spec.md](item-spawner-spec.md).
 - **Clear invariant helper (`ClearPotentialGemState @ 0x3A97FB4`)**: Disassembly confirms it zeroes all 32 bytes of `m_gemEnchantments[0..3]` (`+0x30..+0x4F`), `m_gemCount` (`+0x57`), `m_extraGemSlots` (`+0x58`), `FusionLinkCount` (`+0x08`), and `GemSlotCount` (`+0x09`).
+
+---
+
+## 6. Build 37081 Open Beta Level Caps, Tooltip Visibility & Formatting Precision
+
+All rules below were verified directly against `GameAssembly.dll` (Build 37081), `beta-config.json`, and `beta-all.jsonl`:
+
+1. **Upgradeable Categories & Normal Level Caps (`HasUpgradeLevel @ 0x00BC103C`, `UI_GetMaxItemUpgradeLevel @ 0x04B0C5E8`)**:
+   - `HasUpgradeLevel(itemType)` returns **`true` ONLY for Mainhand Weapons (incl. Bowgun) and Armor (`Helm/Body/Pants/Gloves`)**. It returns **`false`** for Shields, Offhands (`Quiver/Tome/Pipe/Orb/Light/Trinket`), Rings, and Gathering Tools.
+   - Open Beta Blacksmith T6 normal cap (`UpgradeLevels.length` / `ActivityUpgradeLevelCapCurve` T1..T6 = `3, 7, 11, 15, 19, 34`): **`normalMaxLevel = 34`** for Weapons, Armor, and Shields. Rings, Offhands, and Gathering Tools have `UpgradeTemplate = 0` (`normalMaxLevel = 1`, non-upgradeable).
+   - Engine hard clamp (`ItemConfigData.MaxUpgradeLevel`) remains `40` (accessible in Free Mode for upgradeable gear; `MaximizeGear()` targets `34` and leaves non-upgradeable gear level untouched).
+2. **`GetRequiredLevel` (`0x03C5A204`) & `ItemTooltip` Visibility Matrix**:
+   - **Top-right Level Diamond** (`HasUpgradeLevel @ 0x00BC103C`): Shown ONLY on Mainhand Weapons & Armor; hidden on Rings, Tools, Shields, Offhands.
+   - **`需要等级` / Required Level** (`PopulateItemRequirements @ 0x04AD36CC`): Shown ONLY on Mainhand Weapons & Armor (`LevelRequirementsScalingCurve(Item.CreationLevel)`) and Gathering Tools (`ItemData.DropLevel`, e.g. Spruce Fishing Rod = `8`); hidden on Rings, Shields, Offhands.
+   - **Durability** (`PopulateDurability @ 0x04ACDED8`): Shown whenever `maxDurability > 0` (including Rings and Tools).
+   - **Weight** (`PopulateWeightInfo @ 0x04AD5F10`): Shown on Weapons, Armor, Shields, Offhands, and Rings (`0.0`); hidden on Gathering Tools.
+3. **Gathering Tool `GetMaxEnchantments` (`0x01321BBC` / `UI_UpdateEnchantmentCount @ 0x04AD96E0`)**:
+   - Gathering Tools have `CanUsePotential == false`; vanilla `RarityConfig` caps Blue Tools at **`3`** regular affixes (`附魔 3/3`) and Purple Tools (Pickaxe/Axe/Shovel) at **`5`** (`3` regular + `2` purple = `附魔 X/5`). Unique items render plain `附魔` with no `X/Y` counter (`0x04AD9782`).
+4. **Curve Precision & Modifier Unit Classification**:
+   - `scripts/generate_forge_rules.mjs` stores decoded Q16.16 curve key values at **6 decimal places** (`round(v, 6)`) so values like `11467 / 65536 = 0.174973` round faithfully to **`17%`** (not `18%`).
+   - `ItemStatModifier` (`3c643c6d...`) and Hero `StatModifier` (`4edd3a7a...`) use separate `StatType` enums (e.g. `StatType 32` is `%` `fishingRareBiteChance` on `ItemStatModifier`, but flat `regenHealthInCombat` on Hero `StatModifier`). Percentage classification separates both enums and treats fractional event/trigger modifiers (`statType == -1, modType == 0`) as `%`.

@@ -34,6 +34,7 @@ const NON_GAME_ACTIONS = new Set([
   '/api/updater/apply-zh', '/api/updater/cancel-zh', '/api/updater/game-dir',
   '/api/zh-patch/hot-reload', '/api/lang',
   '/api/whispers/refresh', '/api/presets/save', '/api/presets/delete',
+  '/api/forge/presets', '/api/forge/presets/save', '/api/forge/presets/delete',
   '/api/loadouts/save', '/api/loadouts/delete',
   '/api/access-mode',
 ]);
@@ -188,16 +189,21 @@ export function itemCapabilities(item, live = {}) {
   const raw = item?.cap || {};
   const cat = Number(item?.cat ?? 15);
   const gear = cat >= 0 && cat <= 6;
-  const stats = raw.stats ?? raw.hasStatsAndDurability ?? (gear || cat === 12 || !!(live.hasStats || live.hasDurability || live.hasEnchantment));
-  const enchantable = raw.enchantable ?? raw.isEnchantable ?? (gear || !!live.hasEnchantment);
+  const tool = cat === 12;
+  const stats = raw.stats ?? raw.hasStatsAndDurability ?? (gear || tool || !!(live.hasStats || live.hasDurability || live.hasEnchantment));
+  // Only tools with a catalogued enchantment pool can be enchanted.
+  const enchantable = raw.enchantable ?? raw.isEnchantable ?? (gear || (!tool && !!live.hasEnchantment));
+  const simEnchantable = raw.simEnchantable ?? raw.isSimEnchantable ?? enchantable;
+  const canHaveGems = raw.canHaveGems ?? raw.sockets ?? raw.canHaveSockets ?? (gear && !(item?.isUnique && cat === 6));
   const stackable = !stats && !live.hasWeapon && (raw.stackable ?? raw.isStackable ?? (item?.maxStack == null || item.maxStack > 1));
   const maxRarity = raw.maxRarity ?? raw.maxSafeForcedRarity ?? (enchantable ? 2 : -1);
-  const potential = raw.potential ?? raw.usesPotential ?? (gear && cat !== 6 && !item?.isUnique);
+  const potential = raw.potential ?? raw.usesPotential ?? (canHaveGems && !item?.isUnique);
   return {
-    stackable, enchantable, stats, potential, maxRarity,
+    stackable, enchantable, simEnchantable, canHaveGems, stats, potential, maxRarity, tool,
     canSetRarity: enchantable && !item?.isUnique && maxRarity > 0,
-    links: raw.links ?? raw.canAddFusionLinks ?? (potential && cat !== 1),
-    sockets: raw.sockets ?? raw.canHaveSockets ?? (gear && cat !== 6),
+    links: raw.links ?? raw.canAddFusionLinks ?? (potential && cat !== 1 && cat !== 6),
+    sockets: raw.sockets ?? raw.canHaveSockets ?? canHaveGems,
+    canHaveRunes: raw.canHaveRunes ?? (cat === 0 || cat === 1 || !!live.hasWeapon),
   };
 }
 
@@ -303,6 +309,7 @@ export class TrainerApiClient {
     this.finleyCatalog = null;
     this.whisperCatalog = null;
     this.presets = [];
+    this.forgePresets = [];
     this.loadouts = [];
     this.catalogsLoaded = false;
 
@@ -1118,18 +1125,28 @@ export class TrainerApiClient {
 
   transformItem(req) {
     const payload = {
-      ...req,
-      targetGuid: String(req.targetGuid ?? '0'),
+      ...(req || {}),
+      targetGuid: String(req?.targetGuid ?? '0'),
     };
+    if (payload.freeMode !== undefined) payload.freeMode = Boolean(payload.freeMode);
+    if (payload.clearIncompatibleRunes !== undefined) {
+      payload.clearIncompatibleRunes = Boolean(payload.clearIncompatibleRunes);
+    }
     return this._postAction('/api/inventory/transform', payload);
   }
 
   editItemStats(req) {
-    return this._postAction('/api/inventory/edit-stats', req || {});
+    const payload = { ...(req || {}) };
+    if (payload.freeMode !== undefined) payload.freeMode = Boolean(payload.freeMode);
+    if (payload.creationLevel !== undefined) payload.creationLevel = Number(payload.creationLevel);
+    if (payload.seed !== undefined) payload.seed = Math.trunc(Number(payload.seed) || 0);
+    if (payload.durability !== undefined) payload.durability = Math.max(0, Math.min(100000, Math.trunc(Number(payload.durability) || 0)));
+    return this._postAction('/api/inventory/edit-stats', payload);
   }
 
   editItemAffixes(req) {
     const payload = { ...(req || {}) };
+    if (payload.freeMode !== undefined) payload.freeMode = Boolean(payload.freeMode);
     if (Array.isArray(payload.affixes)) {
       payload.affixes = payload.affixes.map((af) => ({
         guid: String(af.guid ?? '0'),
@@ -1155,6 +1172,7 @@ export class TrainerApiClient {
       delete payload.itemRef;
     }
     delete payload.revision;
+    if (payload.freeMode !== undefined) payload.freeMode = Boolean(payload.freeMode);
     if (payload.expectedGuid !== undefined) payload.expectedGuid = String(payload.expectedGuid);
     if (Array.isArray(payload.runes)) {
       payload.runes = payload.runes.map((r) => ({
@@ -1174,14 +1192,19 @@ export class TrainerApiClient {
       delete payload.itemRef;
     }
     delete payload.revision;
+    if (payload.freeMode !== undefined) payload.freeMode = Boolean(payload.freeMode);
     if (payload.expectedGuid !== undefined) payload.expectedGuid = String(payload.expectedGuid);
     if (Array.isArray(payload.gems)) {
-      payload.gems = payload.gems.map((g) => ({
-        gemGuid: String(g.gemGuid ?? '0'),
-        enchGuid: String(g.enchGuid ?? '0'),
-        level: Number(g.level) || 1,
-        exaltStacks: Number(g.exaltStacks) || 0,
-      }));
+      payload.gems = payload.gems.map((g) => {
+        const rawLv = Number(g.level);
+        const level = Number.isFinite(rawLv) ? Math.max(0, Math.min(10, Math.trunc(rawLv))) : 0;
+        return {
+          gemGuid: String(g.gemGuid ?? '0'),
+          enchGuid: String(g.enchGuid ?? '0'),
+          level,
+          exaltStacks: Number(g.exaltStacks) || 0,
+        };
+      });
     }
     return this._postAction('/api/inventory/edit-gems', payload);
   }
@@ -1194,6 +1217,16 @@ export class TrainerApiClient {
       delete payload.itemRef;
     }
     delete payload.revision;
+    if (payload.freeMode !== undefined) payload.freeMode = Boolean(payload.freeMode);
+    if (payload.clearIncompatibleRunes !== undefined) {
+      payload.clearIncompatibleRunes = Boolean(payload.clearIncompatibleRunes);
+    }
+    if (payload.creationLevel !== undefined) payload.creationLevel = Number(payload.creationLevel);
+    if (payload.seed !== undefined) payload.seed = Math.trunc(Number(payload.seed) || 0);
+    if (payload.durability !== undefined) {
+      payload.durability = Math.max(0, Math.min(100000, Math.trunc(Number(payload.durability) || 0)));
+    }
+    if (payload.count !== undefined) payload.count = Math.max(1, Math.min(9999, Math.trunc(Number(payload.count) || 1)));
     if (payload.expectedGuid !== undefined) payload.expectedGuid = String(payload.expectedGuid);
     if (payload.targetGuid !== undefined) payload.targetGuid = String(payload.targetGuid);
     if (Array.isArray(payload.affixes)) {
@@ -1211,12 +1244,16 @@ export class TrainerApiClient {
       };
     }
     if (Array.isArray(payload.gems)) {
-      payload.gems = payload.gems.map((g) => ({
-        gemGuid: String(g.gemGuid ?? '0'),
-        enchGuid: String(g.enchGuid ?? '0'),
-        level: Number(g.level) || 1,
-        exaltStacks: Number(g.exaltStacks) || 0,
-      }));
+      payload.gems = payload.gems.map((g) => {
+        const rawLv = Number(g.level);
+        const level = Number.isFinite(rawLv) ? Math.max(0, Math.min(10, Math.trunc(rawLv))) : 0;
+        return {
+          gemGuid: String(g.gemGuid ?? '0'),
+          enchGuid: String(g.enchGuid ?? '0'),
+          level,
+          exaltStacks: Number(g.exaltStacks) || 0,
+        };
+      });
     }
     if (Array.isArray(payload.runes)) {
       payload.runes = payload.runes.map((r) => ({
@@ -1404,6 +1441,29 @@ export class TrainerApiClient {
     const data = await this._fetchJson('/api/presets');
     this.presets = Array.isArray(data?.presets) ? data.presets : [];
     return data;
+  }
+
+  // ---- Unified Gear Forge 2.0 Presets (shared with Win32 designs.json) ----
+
+  async getForgePresets() {
+    const data = await this._fetchJson('/api/forge/presets');
+    this.forgePresets = Array.isArray(data?.presets) ? data.presets : [];
+    return data;
+  }
+
+  saveForgePreset(preset) {
+    return this._postAction('/api/forge/presets', preset || {});
+  }
+
+  importForgePresets(presets, merge = true) {
+    return this._postAction('/api/forge/presets', {
+      presets: Array.isArray(presets) ? presets : [],
+      merge: Boolean(merge),
+    });
+  }
+
+  deleteForgePreset(id) {
+    return this._postAction('/api/forge/presets/delete', { id: String(id ?? '') });
   }
 
   restockVendors() {

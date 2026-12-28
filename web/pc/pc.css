@@ -1979,3 +1979,192 @@ dialog#dllUpdateDialog::backdrop { overflow: hidden; overscroll-behavior: contai
   .inspector-fields, .potential-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .isola-map-wrap { height: 420px; }
 }
+
+
+/* ==================== GEAR FORGE 2.0 PC PARITY ==================== */
+.inspector-header-wrap {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pc-forge2-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pc-free-toggle {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(207, 166, 91, 0.36);
+  background: rgba(207, 166, 91, 0.08);
+  color: var(--accent-gold, #e6c174);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pc-adv-details {
+  margin-top: 8px;
+  border: 1px solid rgba(232, 224, 210, 0.08);
+  border-radius: 8px;
+  background: rgba(16, 15, 13, 0.52);
+  padding: 6px 10px;
+}
+
+.pc-adv-summary {
+  list-style: none;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-gold, #cfa65b);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+}
+
+.pc-adv-summary::before {
+  content: "▸";
+  transition: transform 0.16s ease;
+}
+
+.pc-adv-details[open] > .pc-adv-summary::before {
+  transform: rotate(90deg);
+}
+
+.pc-adv-grid {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.pc-seed-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.pc-seed-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.mode-switch-5 {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.pc-class-filter-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.pc-gem-family-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 6px;
+  max-height: 250px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.pc-gem-card {
+  border: 1px solid rgba(232, 224, 210, 0.09);
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: rgba(20, 18, 16, 0.78);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pc-gem-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary, #e8e0d2);
+}
+
+.pc-gem-card-sub {
+  font-size: 11px;
+  color: var(--text-muted-lift, #9e9384);
+  line-height: 1.3;
+}
+
+.pc-gem-tier-btns {
+  display: flex;
+  gap: 4px;
+}
+
+.pc-gem-tier-btns .btn {
+  flex: 1;
+  padding: 2px 4px;
+  font-size: 11px;
+}
+
+.badge-warn {
+  background: rgba(224, 173, 85, 0.18);
+  color: #f4cc78;
+  border: 1px solid rgba(224, 173, 85, 0.45);
+}
+
+.badge-danger {
+  background: rgba(217, 107, 107, 0.22);
+  color: #ffb0b0;
+  border: 1px solid rgba(217, 107, 107, 0.55);
+}
+
+@media (max-width: 900px) {
+  .pc-adv-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Wave 3: Build 37081 level quick-tier chips & comfortable readability */
+.pc-lvl-chips {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.pc-lvl-chips-inline {
+  display: inline-flex;
+  margin-top: 0;
+}
+
+.pc-lvl-chip {
+  flex: 1;
+  min-height: 22px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(207, 166, 91, 0.28);
+  background: rgba(24, 21, 18, 0.84);
+  color: var(--text-secondary, #c2b7a7);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.pc-lvl-chip:hover {
+  border-color: var(--accent-gold, #cfa65b);
+  background: rgba(207, 166, 91, 0.16);
+  color: var(--accent-gold-hover, #e6c174);
+}
+
+.active-affix-row {
+  font-size: 0.81rem;
+  line-height: 1.4;
+}
+
+.catalog-row-name {
+  font-size: 0.8rem;
+}
+
+.catalog-row-meta {
+  font-size: 0.72rem;
+}

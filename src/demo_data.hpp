@@ -383,6 +383,7 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
         it.creationLevel = lv;
         it.level = lv;
         it.rarity = rar;
+        it.seed = 100001 + slot * 7919;
         it.count = cnt;
         it.equipped = eq;
         it.equipSlotIndex = eqSlot;
@@ -536,6 +537,20 @@ inline LiveSnapshot BuildDemoSnapshot(uint64_t tickMs, bool englishUi) {
     addItem(21, 2391658866876106711LL, 40, 0, 42, false, -1, false); // Obsidian Ingot (Material)
     s.bagItems = SharedBagList(std::move(bag));
     s.bagRevision = 1;
+    // Compute realistic whole-hero active modifier & passive-rune counts for demo snapshot
+    int32_t demoMods = 4; // 4 demo class traits
+    for (const auto& it : s.bagItems) {
+        if (!it.equipped) continue;
+        demoMods += static_cast<int32_t>(it.affixCount);
+        if (it.facet.guid != 0) ++demoMods;
+        demoMods += static_cast<int32_t>(it.gemCount);
+        demoMods += std::min<int32_t>(it.fusionLinks, static_cast<int32_t>(it.gemCount / 2));
+    }
+    s.heroActiveModifierCount = demoMods;
+    s.heroModifierCapacity = kHeroModifierCapacity;
+    s.heroActiveModifierCountLive = false;
+    s.heroPassiveRuneModCount = 0;
+    s.heroPassiveRuneCapacity = kHeroPassiveRuneCapacity;
 
     // QoL capability flags (all verified toggles marked available in demo!)
     s.qol.infinitePoiseAvailable = true;

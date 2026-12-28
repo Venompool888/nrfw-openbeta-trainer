@@ -9,12 +9,21 @@
 // (manually or via automated/AI tools) is strictly prohibited.
 // See LICENSE and NOTICE in the repository root.
 // ============================================================================
-// Pure ES module rules engine for No Rest for the Wicked (Open Beta) Gear Forge.
+// Pure ES module rules engine for No Rest for the Wicked (Open Beta) Gear Forge 2.0.
 // Zero DOM dependencies — runs identically in browsers and Node.js.
-// See docs/gear-forge-rules-spec.md and the build stamp in forge_rules.json.
+// 3-Tier Architecture:
+//   Tier 0 — Hard Engine Crash Guards (ALWAYS enforced in both Vanilla & Free Mode)
+//   Tier 1 — Vanilla Open Beta Rules (enforced when strict = true)
+//   Tier 2 — Deep Free Mode (strict = false; unlocks 100% of binary-verified safe capabilities)
 
 const MOONKNIGHT_VENOMPOOL_AUTHOR = 'MoonKnight (Venompool888)';
 void MOONKNIGHT_VENOMPOOL_AUTHOR;
+
+export const HERO_MODIFIER_CAPACITY = 81;
+export const HERO_PASSIVE_RUNE_CAPACITY = 16;
+export const NORMAL_MAX_ITEM_LEVEL = 34;
+export const TOOL_ENCHANTMENTS_MAX = 3;
+export const UNIQUE_BASE_GEM_SLOTS = Object.freeze([2, 0, 0, 1]);
 
 function clamp(n, lo, hi) {
   const v = Number(n);
@@ -67,62 +76,31 @@ function isPurpleEnchType(enchType) {
   return enchType === 1 || enchType === 2;
 }
 
-function cloneDraft(draft) {
-  const src = draft || {};
-  return {
-    ...src,
-    itemGuid: src.itemGuid != null ? String(src.itemGuid) : '',
-    level: clamp(src.level ?? 1, 1, 40),
-    rarity: clamp(src.rarity ?? 0, 0, 3),
-    repairDurability: Boolean(src.repairDurability),
-    potentialGemSlots: src.potentialGemSlots != null ? Math.max(0, Math.floor(Number(src.potentialGemSlots) || 0)) : undefined,
-    extraGemSlots: Math.max(0, Math.min(3, Math.floor(Number(src.extraGemSlots) || 0))),
-    fusionLinks: Math.max(0, Math.min(2, Math.floor(Number(src.fusionLinks) || 0))),
-    storedPotential: Math.max(0, Math.floor(Number(src.storedPotential) || 0)),
-    facet: src.facet && src.facet.guid && String(src.facet.guid) !== '0'
-      ? {
-          guid: String(src.facet.guid),
-          level: clamp(src.facet.level ?? 10, 0, 10),
-          exaltStacks: clamp(src.facet.exaltStacks ?? 0, 0, 3),
-        }
-      : null,
-    affixes: Array.isArray(src.affixes)
-      ? src.affixes.map((a) =>
-          a && a.guid && String(a.guid) !== '0'
-            ? {
-                guid: String(a.guid),
-                level: clamp(a.level ?? 10, 0, 10),
-                exaltStacks: clamp(a.exaltStacks ?? 0, 0, 3),
-              }
-            : null
-        )
-      : [],
-    gems: Array.isArray(src.gems)
-      ? src.gems.map((g) =>
-          g && (g.gemGuid || g.guid) && String(g.gemGuid || g.guid) !== '0'
-            ? {
-                gemGuid: String(g.gemGuid || g.guid),
-                enchGuid: g.enchGuid != null ? String(g.enchGuid) : '',
-                level: clamp(g.level ?? src.level ?? 10, 1, 10),
-                exaltStacks: clamp(g.exaltStacks ?? 0, 0, 3),
-              }
-            : null
-        )
-      : [],
-    runes: Array.isArray(src.runes)
-      ? src.runes.map((r, i) => ({
-          slot: Number.isInteger(r?.slot) ? r.slot : i,
-          runeGuid: r && (r.runeGuid || r.guid) ? String(r.runeGuid || r.guid) : '0',
-          unlocked: r?.unlocked !== false,
-          flags: Number(r?.flags ?? (r?.unlocked === false ? 0 : 2)),
-        }))
-      : [],
-  };
+export function getGemNativeLevel(gem) {
+  const dl = Number(gem?.dropLevel ?? 1);
+  if (!Number.isFinite(dl)) return 0;
+  return clamp(Math.floor((dl + 1) / 4), 0, 10);
+}
+
+export function getUniqueBaseGemSlots(isRing, rarity, baseTable = UNIQUE_BASE_GEM_SLOTS) {
+  const r = clamp(Math.floor(Number(rarity) || 0), 0, 3);
+  if (isRing) return r === 0 ? 1 : 0;
+  return Number(baseTable[r] ?? (r === 0 ? 2 : r === 3 ? 1 : 0));
+}
+
+export function getUniqueEffectiveGemSlots(isRing, rarity, extraGemSlots = 0, baseTable = UNIQUE_BASE_GEM_SLOTS) {
+  const r = clamp(Math.floor(Number(rarity) || 0), 0, 3);
+  if (isRing) return r === 0 ? 1 : 0;
+  const base = getUniqueBaseGemSlots(false, r, baseTable);
+  const extra = clamp(Math.floor(Number(extraGemSlots) || 0), 0, 3);
+  return clamp(base + extra, 0, 4);
 }
 
 function defaultCapabilities() {
   return {
     isEnchantable: false,
+    isSimEnchantable: false,
+    canHaveGems: false,
     hasStatsAndDurability: false,
     usesPotential: false,
     canHaveSockets: false,
@@ -151,6 +129,14 @@ export function createRulesEngine(rulesData) {
   const itemSetsMap = rulesData.itemSets || {};
   const meta = rulesData.meta || {};
   const exaltBonusPct = Array.isArray(meta.exaltBonusPct) ? meta.exaltBonusPct : [0, 20, 50, 100];
+  const uniqueBaseTable = Array.isArray(meta.uniqueBaseGemSlots) && meta.uniqueBaseGemSlots.length === 4
+    ? meta.uniqueBaseGemSlots
+    : UNIQUE_BASE_GEM_SLOTS;
+  const heroModCapacity = Number(meta.heroModifierCapacity ?? HERO_MODIFIER_CAPACITY);
+  const heroPassiveRuneCap = Number(meta.heroPassiveRuneCapacity ?? HERO_PASSIVE_RUNE_CAPACITY);
+  const normalMaxItemLevel = Number(meta.normalMaxItemLevel ?? NORMAL_MAX_ITEM_LEVEL);
+  const toolEnchantmentsMax = Number(meta.toolEnchantmentsMax ?? TOOL_ENCHANTMENTS_MAX);
+  const itemLevelTierCaps = Array.isArray(meta.itemLevelTierCaps) ? meta.itemLevelTierCaps : [3, 7, 11, 15, 19, 34];
   const groupLabels = meta.groupLabels || {};
   const rarityLabels = meta.rarityLabels || {
     0: { zh: '普通', en: 'Common' },
@@ -170,13 +156,224 @@ export function createRulesEngine(rulesData) {
     return itemsMap[String(itemGuid)] || null;
   }
 
+  function isItemRing(item) {
+    return Boolean(item && (item.cat === 'ring' || item.subType === 'ring'));
+  }
+
+  function isItemQuiver(item) {
+    return Boolean(item && item.subType === 'quiver');
+  }
+
+  function isItemSimEnchantable(item) {
+    if (!item) return false;
+    const cap = item.capabilities || defaultCapabilities();
+    return Boolean(cap.isSimEnchantable ?? cap.isEnchantable ?? (item.enchantableBit > 0));
+  }
+
+  function affixActivatesOn(affixOrGuid, itemOrGuid) {
+    const affix = typeof affixOrGuid === 'object' && affixOrGuid ? affixOrGuid : affixesMap[String(affixOrGuid)];
+    const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+    if (!affix || !item) return false;
+    if (affix.deadStub) return false;
+    const cap = item.capabilities || defaultCapabilities();
+    if (affix.isDamageOverride && !cap.canAttack) return false;
+    const statMask = (affix.itemStatMask || 0) >>> 0;
+    if (statMask !== 0 && cap.supportedItemStatMask !== undefined) {
+      const supp = (cap.supportedItemStatMask >>> 0);
+      if (((statMask & ~supp) >>> 0) !== 0) return false;
+    }
+    return true;
+  }
+
+  function getGemTierSibling(gemOrGuid, targetTier = 2) {
+    const gem = typeof gemOrGuid === 'object' && gemOrGuid ? gemOrGuid : gemsMap[String(gemOrGuid)];
+    if (!gem) return null;
+    const tIdx = clamp(Math.floor(Number(targetTier) || 0), 0, 2);
+    const targetGuid = tIdx === 0 ? gem.chippedGuid : tIdx === 1 ? gem.mottledGuid : gem.clearGuid;
+    return (targetGuid && gemsMap[String(targetGuid)]) || gem;
+  }
+
+  function isToolItem(item) {
+    return Boolean(item && (item.cat === 'tool' || item.rawCat === 'tool' || Number(item.cat) === 12));
+  }
+
+  function isItemUpgradeable(itemOrGuid) {
+    const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+    if (!item) return false;
+    const cap = item.capabilities || defaultCapabilities();
+    if (cap.normalMaxLevel !== undefined) return Number(cap.normalMaxLevel) > 1;
+    const c = item.rawCat ?? item.cat;
+    return Boolean(cap.hasUpgradeLevel || c === 'weapon' || c === 'shield' ||
+      c === 'helm' || c === 'body' || c === 'gloves' || c === 'pants');
+  }
+
+  function getMaxLevelForMode(itemOrGuid, { strict = true } = {}) {
+    const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+    if (!strict) return 40;
+    const cap = item?.capabilities || defaultCapabilities();
+    if (cap.normalMaxLevel !== undefined) return clamp(Number(cap.normalMaxLevel), 1, 40);
+    return isItemUpgradeable(item) ? normalMaxItemLevel : 1;
+  }
+
+  function showLevelDiamond(itemOrGuid) {
+    const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+    return Boolean(item?.capabilities?.hasUpgradeLevel);
+  }
+
+  function showRequiredLevel(itemOrGuid) {
+    const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+    return Boolean(item && (item.capabilities?.hasUpgradeLevel || isToolItem(item)));
+  }
+
+  function showWeight(itemOrGuid) {
+    const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+    return Boolean(item && !isToolItem(item));
+  }
+
+  function getRequiredLevel(itemOrGuid, draft = null) {
+    const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+    if (!item) return 0;
+    if (item.capabilities?.hasUpgradeLevel) {
+      const cLv = clamp(Math.floor(Number(draft?.creationLevel ?? draft?.level ?? 1) || 1), 1, 40);
+      return Number(meta.requiredLevels?.[cLv - 1] ?? 0);
+    }
+    if (isToolItem(item)) {
+      return Number(item.dropLevel || 1);
+    }
+    return 0;
+  }
+
+  function getTooltipAffixCap(itemOrGuid, draft = null, { strict = true } = {}) {
+    const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+    if (!item) return 0;
+    const cap = item.capabilities || defaultCapabilities();
+    if (cap.isUnique) return 0; // Unique displays plain "附魔" (no X/Y)
+    if (!strict) return isItemSimEnchantable(item) ? 6 : 0;
+    const rarity = clamp(draft?.rarity ?? 0, 0, 3);
+    if (rarity === 0) return 0;
+    if (isToolItem(item)) return rarity === 1 ? (cap.maxNonPurple ?? toolEnchantmentsMax) : 5;
+    const budget = getSlotBudget(draft || { itemGuid: item.guid, rarity }, { strict: true });
+    return Math.max(0, (rarity === 2 ? 6 : 4) - budget.gemSlots);
+  }
+
+  function maximizeDraft(draft) {
+    const d = cloneDraft(draft);
+    const item = getItemProfile(d.itemGuid);
+    // Build 37081: only upgradeable items (Weapons/Armor/Shields) cap at Open Beta normalMaxLevel (34);
+    // Rings, Tools, and Offhands are not upgradeable and keep their existing level untouched.
+    if (item && isItemUpgradeable(item)) {
+      d.level = clamp(Number(item.capabilities?.normalMaxLevel ?? normalMaxItemLevel), 1, 40);
+    }
+    for (const a of d.affixes) {
+      if (!a) continue;
+      a.level = 10;
+      a.exaltStacks = 3;
+    }
+    if (d.facet) {
+      d.facet.level = 10;
+      d.facet.exaltStacks = 3;
+    }
+    for (const g of d.gems) {
+      if (!g) continue;
+      const oldGem = gemsMap[String(g.gemGuid)];
+      const oldDefaultEnch = oldGem ? resolveGemEnchantment(oldGem, item) : null;
+      const isCustomEnch = Boolean(g.enchGuid && g.enchGuid !== '0' && oldDefaultEnch && String(g.enchGuid) !== String(oldDefaultEnch.guid));
+      const clearGem = getGemTierSibling(g.gemGuid, 2);
+      if (clearGem) {
+        g.gemGuid = String(clearGem.guid);
+        g.level = getGemNativeLevel(clearGem);
+        if (!isCustomEnch) {
+          const newDefault = resolveGemEnchantment(clearGem, item);
+          if (newDefault) g.enchGuid = String(newDefault.guid);
+        }
+      }
+      g.exaltStacks = 3;
+    }
+    return d;
+  }
+
+  function canItemHaveGems(item) {
+    if (!item) return false;
+    const cap = item.capabilities || defaultCapabilities();
+    return Boolean(cap.canHaveGems ?? cap.canHaveSockets);
+  }
+
   function getGroupLabel(groupType, lang = 'zh') {
     const info = groupLabels[String(groupType)];
     if (!info) return lang === 'en' ? `Group ${groupType}` : `互斥组 ${groupType}`;
     return lang === 'en' ? info.en : info.zh;
   }
 
-  function getAllowedRarities(itemGuid) {
+  function cloneDraft(draft) {
+    const src = draft || {};
+    const lv = clamp(src.level ?? 1, 1, 40);
+    return {
+      ...src,
+      itemGuid: src.itemGuid != null ? String(src.itemGuid) : '',
+      level: lv,
+      creationLevel: clamp(src.creationLevel ?? lv, 1, 40),
+      seed: Number.isFinite(Number(src.seed)) ? Math.trunc(Number(src.seed)) : 0,
+      durability: src.durability != null ? clamp(Math.trunc(Number(src.durability) || 0), 0, 100000) : undefined,
+      maxDurability: src.maxDurability != null ? clamp(Math.trunc(Number(src.maxDurability) || 0), 0, 100000) : undefined,
+      count: clamp(Math.trunc(Number(src.count ?? 1) || 1), 1, 9999),
+      rarity: clamp(src.rarity ?? 0, 0, 3),
+      repairDurability: Boolean(src.repairDurability),
+      clearIncompatibleRunes: src.clearIncompatibleRunes !== false,
+      potentialGemSlots: src.potentialGemSlots != null ? Math.max(0, Math.floor(Number(src.potentialGemSlots) || 0)) : undefined,
+      extraGemSlots: Math.max(0, Math.min(3, Math.floor(Number(src.extraGemSlots) || 0))),
+      fusionLinks: Math.max(0, Math.min(2, Math.floor(Number(src.fusionLinks) || 0))),
+      storedPotential: Math.max(0, Math.floor(Number(src.storedPotential) || 0)),
+      facet: src.facet && src.facet.guid && String(src.facet.guid) !== '0'
+        ? {
+            guid: String(src.facet.guid),
+            level: clamp(src.facet.level ?? 10, 0, 10),
+            exaltStacks: clamp(src.facet.exaltStacks ?? 0, 0, 3),
+          }
+        : null,
+      affixes: Array.isArray(src.affixes)
+        ? src.affixes.map((a) =>
+            a && a.guid && String(a.guid) !== '0'
+              ? {
+                  guid: String(a.guid),
+                  level: clamp(a.level ?? 10, 0, 10),
+                  exaltStacks: clamp(a.exaltStacks ?? 0, 0, 3),
+                }
+              : null
+          )
+        : [],
+      gems: Array.isArray(src.gems)
+        ? src.gems.map((g) => {
+            if (!g || !(g.gemGuid || g.guid) || String(g.gemGuid || g.guid) === '0') return null;
+            const gGuid = String(g.gemGuid || g.guid);
+            const gDef = gemsMap[gGuid];
+            const rawLv = g.level !== undefined && g.level !== null ? Number(g.level) : getGemNativeLevel(gDef);
+            return {
+              gemGuid: gGuid,
+              enchGuid: g.enchGuid != null ? String(g.enchGuid) : '',
+              level: clamp(Number.isFinite(rawLv) ? Math.trunc(rawLv) : getGemNativeLevel(gDef), 0, 10),
+              exaltStacks: clamp(g.exaltStacks ?? 0, 0, 3),
+            };
+          })
+        : [],
+      runes: Array.isArray(src.runes)
+        ? src.runes.map((r, i) => ({
+            slot: Number.isInteger(r?.slot) ? r.slot : i,
+            runeGuid: r && (r.runeGuid || r.guid) ? String(r.runeGuid || r.guid) : '0',
+            unlocked: r?.unlocked !== false,
+            isStatic: Boolean(r?.isStatic || ((Number(r?.flags) & 1) !== 0)),
+            flags: Number(r?.flags ?? (r?.unlocked === false ? 0 : 2)),
+          }))
+        : [],
+    };
+  }
+
+  // A fixed template can be Common, Magic or Plagued as well as gold. Its
+  // innate effects can also be ordinary modifiers rather than type 3.
+  function isInnateAffix(itemGuid, guid) {
+    return affixesMap[String(guid)]?.enchType === 3 || !!getItemProfile(itemGuid)?.innateAffixes?.includes(String(guid));
+  }
+
+  function getAllowedRarities(itemGuid, liveRarity = null, { strict = true } = {}) {
     const item = getItemProfile(itemGuid);
     const cap = item?.capabilities || defaultCapabilities();
     const out = [];
@@ -189,17 +386,36 @@ export function createRulesEngine(rulesData) {
       if (!item) {
         reasonsZh.push('未知装备');
         reasonsEn.push('Unknown item');
+      } else if (!strict) {
+        // Tier 2 Deep Free Mode: direct WPM bypasses RollPotential so 0..3 is engine-safe
+        // for any enchantable or gem-capable equipment (non-unique Gold keeps CanUsePotential=true).
+        if (isItemSimEnchantable(item) || canItemHaveGems(item)) {
+          allowed = true;
+          if (!cap.isUnique && r === 3) {
+            reasonsZh.push('自由模式：非独特金装仍保留潜能孔位');
+            reasonsEn.push('Free mode: non-Unique Gold retains Potential sockets');
+          } else if (cap.isUnique && r !== (liveRarity ?? item.uniqueRarity ?? 3)) {
+            const baseSock = getUniqueBaseGemSlots(isItemRing(item), r, uniqueBaseTable);
+            reasonsZh.push(`自由模式：该品质基础孔为 ${baseSock}`);
+            reasonsEn.push(`Free mode: base sockets at this rarity = ${baseSock}`);
+          }
+        } else if (r === 0) {
+          allowed = true;
+        } else {
+          reasonsZh.push('该物品不支持品质词条/宝石');
+          reasonsEn.push('Item does not support rarity modifiers');
+        }
       } else if (cap.isUnique) {
-        const uRar = item.uniqueRarity || 3;
+        const uRar = liveRarity ?? item.uniqueRarity ?? 3;
         if (r === uRar) {
           allowed = true;
         } else {
-          reasonsZh.push('独特装备锁定固有稀有度');
-          reasonsEn.push('Unique item keeps its fixed rarity');
+          reasonsZh.push('原版规则：独特装备锁定固有稀有度');
+          reasonsEn.push('Vanilla: Unique item keeps its fixed rarity');
         }
       } else if (r === 3) {
-        reasonsZh.push('非独特装备不可设为独特品质');
-        reasonsEn.push('Non-unique item cannot be set to Unique');
+        reasonsZh.push('原版规则：非独特装备不可设为独特品质');
+        reasonsEn.push('Vanilla: Non-unique item cannot be set to Unique');
       } else if (!cap.isEnchantable || cap.maxSafeForcedRarity < 0) {
         if (r === 0) {
           allowed = true;
@@ -210,17 +426,17 @@ export function createRulesEngine(rulesData) {
       } else if (r <= cap.maxSafeForcedRarity) {
         allowed = true;
       } else if (item.subType === 'pipe') {
-        reasonsZh.push('烟斗在当前版本无完整词条池，仅支持白装');
-        reasonsEn.push('Pipes have an incomplete affix pool; Common only');
+        reasonsZh.push('烟斗在原版无完整词条池，仅支持白装（自由模式可解锁）');
+        reasonsEn.push('Pipes have no vanilla affix pool; Common only (Free mode unlocks)');
       } else if (item.cat === 'ring') {
-        reasonsZh.push('戒指无瘟疫词条池，最高支持魔法品质');
-        reasonsEn.push('Rings have no Plagued pool; Magic max');
+        reasonsZh.push('戒指原版无瘟疫词条池，最高支持魔法品质（自由模式可解锁）');
+        reasonsEn.push('Rings have no vanilla Plagued pool; Magic max (Free mode unlocks)');
       } else if (item.subType === 'quiver') {
-        reasonsZh.push('箭袋无瘟疫词条池，最高支持魔法品质');
-        reasonsEn.push('Quivers have no Plagued pool; Magic max');
+        reasonsZh.push('箭袋原版无瘟疫词条池，最高支持魔法品质（自由模式可解锁）');
+        reasonsEn.push('Quivers have no vanilla Plagued pool; Magic max (Free mode unlocks)');
       } else {
-        reasonsZh.push('超出该装备安全稀有度上限');
-        reasonsEn.push('Exceeds safe rarity cap for this item');
+        reasonsZh.push('超出该装备原版安全稀有度上限');
+        reasonsEn.push('Exceeds vanilla safe rarity cap for this item');
       }
 
       out.push({
@@ -256,21 +472,50 @@ export function createRulesEngine(rulesData) {
           .map((g, idx) => {
             const gGuid = g?.gemGuid || g?.guid;
             const gem = gGuid ? gemsMap[String(gGuid)] : null;
-            const resolvedEnch = gem ? resolveGemEnchantment(gem, item) : null;
-            return { g, idx, gem, resolvedEnch };
+            const defaultEnch = gem ? resolveGemEnchantment(gem, item) : null;
+            const customEnch = g?.enchGuid && String(g.enchGuid) !== '0' ? affixesMap[String(g.enchGuid)] : null;
+            const resolvedEnch = customEnch || defaultEnch;
+            return { g, idx, gem, resolvedEnch, defaultEnch };
           })
           .filter((x) => x.gem)
       : [];
   }
 
-  function getSlotBudget(draft) {
+  function getSlotBudget(draft, { strict = true } = {}) {
     const item = getItemProfile(draft?.itemGuid);
     const cap = item?.capabilities || defaultCapabilities();
     const rarity = clamp(draft?.rarity ?? 0, 0, 3);
+    // Build 37081: CanUsePotential = !itemData.IsUnique && CanHaveGems.
+    // Non-Unique items switched to Gold (3) in Free Mode STAY Potential!
     const isUnique = Boolean(cap.isUnique);
-    const usesPotential = Boolean(cap.usesPotential && !isUnique);
-    const canHaveSockets = Boolean(cap.canHaveSockets);
-    const canAddFusionLinks = Boolean(cap.canAddFusionLinks && usesPotential && rarity === 0);
+    const isRing = isItemRing(item);
+    const isQuiver = isItemQuiver(item);
+    const canHaveGems = canItemHaveGems(item);
+    const usesPotential = Boolean(!isUnique && canHaveGems);
+
+    const uniqueBaseSlots = isUnique ? getUniqueBaseGemSlots(isRing, rarity, uniqueBaseTable) : 0;
+    const hardMaxSockets = !canHaveGems
+      ? 0
+      : isUnique
+      ? getUniqueEffectiveGemSlots(isRing, rarity, 3, uniqueBaseTable)
+      : 4;
+
+    // Vanilla rules block sockets on non-Unique Rings & Quivers; Free Mode unlocks 1..4 sockets!
+    const canHaveSockets = !canHaveGems
+      ? false
+      : isUnique
+      ? hardMaxSockets > 0
+      : strict
+      ? (!isRing && !isQuiver)
+      : true;
+
+    const canAddFusionLinks = !canHaveSockets
+      ? false
+      : isUnique
+      ? false
+      : strict
+      ? Boolean(cap.canAddFusionLinks && usesPotential && rarity === 0)
+      : usesPotential;
 
     const activeAffixes = getActiveAffixEntries(draft);
     let usedNonPurple = 0;
@@ -288,30 +533,39 @@ export function createRulesEngine(rulesData) {
     let maxGemSlots = 0;
     let maxFusionLinks = 0;
 
-    if (!item || !cap.isEnchantable) {
-      maxAffixes = 0;
-      maxNonPurple = 0;
-      maxGemSlots = 0;
-      maxFusionLinks = 0;
-    } else if (isUnique) {
-      maxAffixes = (item.innateAffixes || []).length;
+    const isTool = item?.cat === 'tool';
+    const toolRegularCap = Number(cap.maxNonPurple ?? toolEnchantmentsMax);
+    if (!strict) {
+      maxAffixes = item && isItemSimEnchantable(item) ? 6 : 0;
       maxNonPurple = maxAffixes;
-      maxGemSlots = canHaveSockets ? 4 : 0;
-      maxFusionLinks = canHaveSockets ? 1 : 0;
+      maxGemSlots = canHaveSockets ? hardMaxSockets : 0;
+      maxFusionLinks = isUnique
+        ? (!isRing && maxGemSlots >= 2 ? 1 : 0)
+        : canAddFusionLinks
+        ? (meta.fusionLinksMax ?? 2)
+        : 0;
+    } else if (isUnique) {
+      maxAffixes = Math.max(activeAffixes.length, item.innateAffixes?.length ?? 0);
+      maxNonPurple = maxAffixes;
+      maxGemSlots = hardMaxSockets;
+      maxFusionLinks = !isRing && hardMaxSockets >= 2 ? 1 : 0;
+    } else if (!item || !cap.isEnchantable) {
+      maxGemSlots = canHaveSockets ? (meta.whiteGemSlotsMax ?? 4) : 0;
+      maxFusionLinks = canAddFusionLinks ? (meta.fusionLinksMax ?? 2) : 0;
     } else if (rarity === 0) {
       maxAffixes = 0;
       maxNonPurple = 0;
       maxGemSlots = canHaveSockets ? (meta.whiteGemSlotsMax ?? 4) : 0;
       maxFusionLinks = canAddFusionLinks ? (meta.fusionLinksMax ?? 2) : 0;
     } else if (rarity === 1) {
-      maxAffixes = meta.enchantmentsMax ?? 4;
-      maxNonPurple = meta.enchantmentsMax ?? 4;
+      maxAffixes = isTool ? toolRegularCap : (meta.enchantmentsMax ?? 4);
+      maxNonPurple = maxAffixes;
       maxGemSlots = canHaveSockets ? (meta.enchantedGemSlotsMax ?? 3) : 0;
       maxFusionLinks = 0;
     } else {
-      // Purple (2): up to 4 non-purple + 2 plagued buff/curse = 6 total
-      maxAffixes = 6;
-      maxNonPurple = meta.enchantmentsMax ?? 4;
+      // Purple (2): Tool = 3 regular + 2 plagued = 5; Potential = 4 regular + 2 plagued = 6
+      maxNonPurple = isTool ? toolRegularCap : (meta.enchantmentsMax ?? 4);
+      maxAffixes = maxNonPurple + 2;
       maxGemSlots = canHaveSockets ? (meta.enchantedGemSlotsMax ?? 3) : 0;
       maxFusionLinks = 0;
     }
@@ -322,31 +576,33 @@ export function createRulesEngine(rulesData) {
     const gemSlots = !canHaveSockets
       ? 0
       : isUnique
-      ? clamp(1 + Math.floor(Number(draft?.extraGemSlots) || 0), 1, 4)
+      ? getUniqueEffectiveGemSlots(isRing, rarity, draft?.extraGemSlots ?? 0, uniqueBaseTable)
       : clamp(rawGemSlots, 0, maxGemSlots);
 
     // GetFusionLinkCount derives a single Unique link from the first two sockets.
     // Even four sockets do not enable a second pair on a Unique.
     const fusionLinks = isUnique
-      ? Number(gemSlots >= 2)
+      ? Number(!isRing && gemSlots >= 2)
       : Math.floor(clamp(draft?.fusionLinks ?? 0, 0, Math.min(maxFusionLinks, Math.floor(gemSlots / 2))));
 
-    const usedBudget =
-      rarity === 0
-        ? gemSlots
-        : isUnique
-        ? usedNonPurple
-        : usedNonPurple + gemSlots;
-
-    const remainingBudget =
-      rarity === 0
-        ? Math.max(0, maxGemSlots - gemSlots)
-        : Math.max(0, maxNonPurple - usedBudget);
+    const usedBudget = !strict
+      ? activeAffixes.length
+      : isUnique
+      ? activeAffixes.length
+      : rarity === 0
+      ? gemSlots
+      : usedNonPurple + gemSlots;
+    const budgetCap = !strict
+      ? maxAffixes
+      : (rarity === 0 && !isUnique ? maxGemSlots : maxNonPurple);
+    const remainingBudget = Math.max(0, budgetCap - usedBudget);
 
     return {
       maxAffixes,
       maxNonPurple,
       maxGemSlots,
+      hardMaxSockets,
+      uniqueBaseSlots,
       maxFusionLinks,
       fusionLinks,
       gemSlots,
@@ -358,11 +614,14 @@ export function createRulesEngine(rulesData) {
       usesPotential,
       canAddFusionLinks,
       canHaveSockets,
+      canHaveGems,
       isUnique,
+      isRing,
     };
   }
 
   function formatAffixText(affixOrGuid, level = 10, exaltStacks = 0, lang = 'zh', itemGuid = null) {
+    void itemGuid;
     const affix =
       typeof affixOrGuid === 'string' || typeof affixOrGuid === 'number'
         ? affixesMap[String(affixOrGuid)]
@@ -390,13 +649,6 @@ export function createRulesEngine(rulesData) {
     const bonusPct = Number(exaltBonusPct[eIdx] || 0);
     val *= 1 + bonusPct / 100;
 
-    if (itemGuid && affix.twoHandedDoubleScaling && !affix.isFacet && !affix.isGemOnly) {
-      const item = getItemProfile(itemGuid);
-      if (item && item.handedness === '2H') {
-        val *= 2;
-      }
-    }
-
     if (curve.magnitude) val = Math.abs(val);
     let numStr;
     const sign = val > 0 && !curve.chance && !curve.magnitude &&
@@ -417,7 +669,7 @@ export function createRulesEngine(rulesData) {
 
   // Collect all active GroupType owners from affixes, facet, and gems
   function collectGroupOwners(draft, item, { skipAffixIdx = -1, skipGemIdx = -1, skipFacet = false } = {}) {
-    const owners = new Map(); // groupType -> { kind, nameZh, nameEn, guid }
+    const owners = new Map();
     if (Array.isArray(draft?.affixes)) {
       draft.affixes.forEach((a, idx) => {
         if (idx === skipAffixIdx || !a || !a.guid) return;
@@ -448,13 +700,13 @@ export function createRulesEngine(rulesData) {
         if (idx === skipGemIdx || !g) return;
         const gGuid = g.gemGuid || g.guid;
         const gem = gGuid ? gemsMap[String(gGuid)] : null;
-        const ench = gem ? resolveGemEnchantment(gem, item) : null;
+        const ench = (g.enchGuid && affixesMap[String(g.enchGuid)]) || (gem ? resolveGemEnchantment(gem, item) : null);
         if (ench && ench.groupType > 0 && !owners.has(ench.groupType)) {
           owners.set(ench.groupType, {
             kind: 'gem',
-            nameZh: gem.nameZh,
-            nameEn: gem.nameEn,
-            guid: gem.guid,
+            nameZh: gem ? gem.nameZh : ench.nameZh,
+            nameEn: gem ? gem.nameEn : ench.nameEn,
+            guid: gem ? gem.guid : ench.guid,
           });
         }
       });
@@ -462,7 +714,78 @@ export function createRulesEngine(rulesData) {
     return owners;
   }
 
-  function getEligibleRunes(itemGuid, draft = null, slotIndex = -1) {
+  function countItemPassiveRunes(draft) {
+    let n = 0;
+    if (!Array.isArray(draft?.runes)) return 0;
+    for (const r of draft.runes) {
+      const rg = r?.runeGuid || r?.guid;
+      if (!rg || String(rg) === '0') continue;
+      if (runesMap[String(rg)]?.hasEquippedModifier) n++;
+    }
+    return n;
+  }
+
+  function countItemModifiers(draft, item = null) {
+    if (!draft) return 0;
+    const prof = item || getItemProfile(draft.itemGuid);
+    let total = 0;
+    if (Array.isArray(draft.affixes)) {
+      for (const a of draft.affixes) {
+        if (a && a.guid && String(a.guid) !== '0') total++;
+      }
+    }
+    if (draft.facet && draft.facet.guid && String(draft.facet.guid) !== '0') total++;
+    if (Array.isArray(draft.gems)) {
+      for (const g of draft.gems) {
+        if (g && (g.gemGuid || g.guid) && String(g.gemGuid || g.guid) !== '0') total++;
+      }
+    }
+    if (prof) {
+      total += getActiveFusionBonuses(draft, { strict: false }).length;
+    }
+    total += countItemPassiveRunes(draft);
+    return total;
+  }
+
+  function calculateHeroModifierBudget(snapshot, draft = null, originalDraft = null) {
+    const baseHero = Number(snapshot?.heroActiveModifierCount ?? 0);
+    const capacity = Number(snapshot?.heroModifierCapacity ?? heroModCapacity);
+    const live = Boolean(snapshot?.heroActiveModifierCountLive);
+    const passiveBase = Number(snapshot?.heroPassiveRuneModCount ?? 0);
+    const passiveCap = Number(snapshot?.heroPassiveRuneCapacity ?? heroPassiveRuneCap);
+
+    const draftMods = draft ? countItemModifiers(draft) : 0;
+    const origMods = originalDraft ? countItemModifiers(originalDraft) : 0;
+    const isEquipped = Boolean(draft?.mode === 'edit' && originalDraft?._equipped);
+    const delta = isEquipped ? (draftMods - origMods) : draftMods;
+    const projected = Math.max(0, baseHero + (isEquipped ? delta : 0));
+
+    const draftPassive = draft ? countItemPassiveRunes(draft) : 0;
+    const origPassive = originalDraft ? countItemPassiveRunes(originalDraft) : 0;
+    const passiveDelta = isEquipped ? (draftPassive - origPassive) : draftPassive;
+    const projectedPassive = Math.max(0, passiveBase + (isEquipped ? passiveDelta : 0));
+
+    const severity = projected >= capacity ? 'danger' : projected >= 78 ? 'high' : projected >= 68 ? 'warn' : 'ok';
+    const passiveSeverity = projectedPassive > passiveCap ? 'danger' : projectedPassive >= passiveCap ? 'high' : projectedPassive >= 13 ? 'warn' : 'ok';
+
+    return {
+      current: baseHero,
+      projected,
+      delta,
+      draftMods,
+      capacity,
+      live,
+      severity,
+      passiveCurrent: passiveBase,
+      passiveProjected: projectedPassive,
+      passiveDelta,
+      draftPassive,
+      passiveCapacity: passiveCap,
+      passiveSeverity,
+    };
+  }
+
+  function getEligibleRunes(itemGuid, draft = null, slotIndex = -1, { strict = true } = {}) {
     const item = getItemProfile(itemGuid);
     const cap = item?.capabilities || defaultCapabilities();
     const isBowgun = isBowgunItem(item);
@@ -485,16 +808,20 @@ export function createRulesEngine(rulesData) {
     return runeList.map((rune) => {
       const reasonsZh = [];
       const reasonsEn = [];
+      let hardBlocked = false;
 
       if (!item) {
+        hardBlocked = true;
         reasonsZh.push('请先选择装备');
         reasonsEn.push('Select an item first');
       } else if (!cap.canHaveRunes) {
+        hardBlocked = true;
         reasonsZh.push('该部位不可镶嵌符文');
         reasonsEn.push('This item type cannot hold runes');
       } else if (isBowgun) {
-        reasonsZh.push('弩机在当前版本无兼容符文');
-        reasonsEn.push('Bowgun has no compatible runes in Open Beta');
+        if (strict) hardBlocked = true;
+        reasonsZh.push('弩机在当前版本无兼容符文（强行镶嵌可能导致动作异常）');
+        reasonsEn.push('Bowgun has no compatible runes (forcing may glitch animations)');
       } else {
         const compatClasses = Array.isArray(rune.compatibleClasses) ? rune.compatibleClasses : [];
         if (compatClasses.length > 0 && !compatClasses.includes(wc)) {
@@ -503,60 +830,159 @@ export function createRulesEngine(rulesData) {
             .map((c) => weaponClassLabels[String(c)]?.zh || String(c))
             .join('/');
           const suffix = compatClasses.length > 3 ? ` 等${compatClasses.length}类` : '';
-          reasonsZh.push(`武器类型不兼容（当前${wcLbl.zh}，需 ${sample}${suffix}）`);
-          reasonsEn.push(`Incompatible weapon class (need ${compatClasses.join('/')})`);
+          reasonsZh.push(`武器类型不兼容（当前${wcLbl.zh}，需 ${sample}${suffix}；跨类可能动作异常 #23）`);
+          reasonsEn.push(`Incompatible weapon class (need ${compatClasses.join('/')}; cross-class may glitch anims #23)`);
         }
       }
 
       if (usedBySlot.has(rune.guid)) {
         const s = usedBySlot.get(rune.guid) + 1;
-        reasonsZh.push(`已装备于符文槽 ${s}（不可重复）`);
-        reasonsEn.push(`Already socketed in slot ${s} (no duplicates)`);
+        reasonsZh.push(`已装备于符文槽 ${s}（原版不可重复）`);
+        reasonsEn.push(`Already socketed in slot ${s} (no duplicates in Vanilla)`);
       }
 
+      const compatible = strict ? (!hardBlocked && reasonsZh.length === 0) : !hardBlocked;
       return {
         rune,
-        compatible: reasonsZh.length === 0,
+        compatible,
+        vanillaCompatible: !hardBlocked && reasonsZh.length === 0,
+        blocked: hardBlocked,
         reasonsZh,
         reasonsEn,
       };
     });
   }
 
-  function getEligibleAffixes(itemGuid, draft = null, slotIndex = -1) {
+  function getEligibleAffixes(itemGuid, draft = null, slotIndex = -1, { adjustOnAdd = false, strict = true, includeRetired = false } = {}) {
     const item = getItemProfile(itemGuid);
     const cap = item?.capabilities || defaultCapabilities();
     const d = draft || { itemGuid, rarity: 1, level: 10, affixes: [], gems: [] };
     const rarity = clamp(d.rarity ?? 1, 0, 3);
-    const budget = getSlotBudget(d);
+    const budget = getSlotBudget(d, { strict });
     const groupOwners = collectGroupOwners(d, item, { skipAffixIdx: slotIndex });
+    const simEnch = isItemSimEnchantable(item);
 
     const existingGuidSet = new Set();
+    const existingExclGroups = new Set();
     let replacingDef = null;
     if (Array.isArray(d.affixes)) {
       d.affixes.forEach((a, idx) => {
         if (!a || !a.guid) return;
+        const def = affixesMap[String(a.guid)] || null;
         if (idx === slotIndex) {
-          replacingDef = affixesMap[String(a.guid)] || null;
+          replacingDef = def;
         } else {
           existingGuidSet.add(String(a.guid));
+          if (def?.exclusiveGroup > 0) existingExclGroups.add(def.exclusiveGroup);
         }
       });
+    }
+    if (d.facet && d.facet.guid) {
+      const fDef = affixesMap[String(d.facet.guid)];
+      if (fDef?.exclusiveGroup > 0) existingExclGroups.add(fDef.exclusiveGroup);
     }
 
     const level = clamp(d.level ?? 10, 1, 40);
     const itemBit = item?.enchantableBit ?? 0;
+    const adding = slotIndex < 0;
+    const adjust = strict && adjustOnAdd && adding && cap.isEnchantable && !cap.isUnique && !d.fusionLinks;
+    const occupied = Array.isArray(d.gems) ? d.gems.filter(Boolean).length : 0;
+    const regularLimit = item?.cat === 'tool' ? Number(cap.maxNonPurple ?? toolEnchantmentsMax) : (meta.enchantmentsMax ?? 4);
+    const replacingPurple = isPurpleEnchType(replacingDef?.enchType);
+    const regular = budget.usedNonPurple - Number(replacingDef && !replacingPurple);
+    const plagued = budget.usedPurple - Number(replacingPurple);
 
     return affixList.map((affix) => {
       const reasonsZh = [];
       const reasonsEn = [];
+      const purple = isPurpleEnchType(affix.enchType);
+      const dispLv = Math.min(10, Math.max(1, level));
+      const isDead = Boolean(affix.deadStub);
+      const activatesHere = !item || affixActivatesOn(affix, item);
+      const exclConflict = Boolean(affix.exclusiveGroup > 0 && existingExclGroups.has(affix.exclusiveGroup));
+      const dupHeroNoStack = existingGuidSet.has(affix.guid) && affix.hasHeroModifier !== false;
+
+      if (!strict) {
+        // Tier 2 Deep Free Mode: unlock all truly activating affixes while enforcing Tier 0 vanilla-activation guards
+        const atHardCap = adding && (d.affixes?.length ?? 0) >= 6;
+        const hardBlocked = !item || !simEnch || atHardCap || isDead || !activatesHere || exclConflict || dupHeroNoStack || (affix.retired && !includeRetired);
+        if (!item || !simEnch) {
+          reasonsZh.push('该装备引擎不可附魔（写入不会生效）');
+          reasonsEn.push('Item is not enchantable in simulation');
+        } else if (isDead) {
+          reasonsZh.push('无效空词条（无任何引擎修饰器，原版永远不生效）');
+          reasonsEn.push('Dead empty stub affix (no modifiers; never activates in vanilla)');
+        } else if (!activatesHere) {
+          reasonsZh.push('原版该部位不生效（此词条依赖武器/防具/耐久等部位属性）');
+          reasonsEn.push('No-op on this item slot in unmodded vanilla');
+        } else if (exclConflict) {
+          reasonsZh.push('同件互斥组覆盖（会覆盖同装备已有词条导致失效）');
+          reasonsEn.push('Same-item ExclusiveGroup overwrites existing modifier');
+        } else if (dupHeroNoStack) {
+          reasonsZh.push('同件重复不叠加（原版引擎同件重复角色词条不生效）');
+          reasonsEn.push('Duplicate Hero modifiers on same item do not stack in vanilla');
+        } else if (atHardCap) {
+          reasonsZh.push('词条已达引擎硬上限 6 条（点选已有词条可替换）');
+          reasonsEn.push('At engine hard cap of 6 affixes (select an affix to replace)');
+        }
+        if (affix.retired) {
+          reasonsZh.push(includeRetired ? '提示：已退役职业词条' : '已退役职业词条（可勾选显示/启用）');
+          reasonsEn.push(includeRetired ? 'Note: retired class trait' : 'Retired class trait');
+        }
+        if (existingGuidSet.has(affix.guid) && affix.hasHeroModifier === false) {
+          reasonsZh.push('自由模式重复部位面板词条：被动面板数值可叠加');
+          reasonsEn.push('Free mode duplicate item-stat affix: passive sheet stats sum');
+        }
+        if (activatesHere && (affix.allowedItemMask & itemBit) === 0 && itemBit > 0) {
+          reasonsZh.push('跨部位角色词条（自由模式允许且原版生效）');
+          reasonsEn.push('Cross-slot Hero modifier (allowed & activates in vanilla)');
+        }
+        if (affix.groupType > 0 && groupOwners.has(affix.groupType)) {
+          const owner = groupOwners.get(affix.groupType);
+          reasonsZh.push(`同组（${getGroupLabel(affix.groupType, 'zh')}）与「${owner.nameZh}」（自由模式允许）`);
+          reasonsEn.push(`Same group (${getGroupLabel(affix.groupType, 'en')}) as "${owner.nameEn}" (allowed in Free mode)`);
+        }
+
+        return {
+          affix,
+          compatible: !hardBlocked,
+          vanillaCompatible: !hardBlocked && reasonsZh.length === 0,
+          blocked: hardBlocked,
+          adjustment: null,
+          reasonsZh,
+          reasonsEn,
+          formattedZh: formatAffixText(affix, dispLv, 0, 'zh', itemGuid),
+          formattedEn: formatAffixText(affix, dispLv, 0, 'en', itemGuid),
+        };
+      }
+
+      // Tier 1 Vanilla Rules
+      const required = purple ? 2 : 1;
+      const nextRarity = adjust && required <= cap.maxSafeForcedRarity ? Math.max(rarity, required) : rarity;
+      const nextRegular = regular + Number(!purple);
+      const socketLimit = Math.max(0, Math.min(meta.enchantedGemSlotsMax ?? 3, regularLimit - nextRegular));
+      const nextSlots = adjust ? Math.min(budget.gemSlots, socketLimit) : budget.gemSlots;
+      const overBudget = nextRegular + nextSlots > regularLimit;
+      const overPurple = plagued + Number(purple) > 2;
+      const unavailable = !cap.isEnchantable || isDead || !activatesHere || exclConflict || (adding && (d.affixes?.length ?? 0) >= 6) ||
+        existingGuidSet.has(affix.guid) || affix.retired || affix.isFacet || affix.isGemOnly ||
+        isInnateAffix(itemGuid, affix.guid);
+      const blocked = unavailable || (cap.isUnique
+        ? true
+        : nextRarity < required || nextRarity > cap.maxSafeForcedRarity || overBudget || overPurple || nextSlots < occupied);
 
       if (!item || !cap.isEnchantable) {
         reasonsZh.push('该装备不可附魔');
         reasonsEn.push('Item cannot be enchanted');
+      } else if (isDead) {
+        reasonsZh.push('无效空词条（无任何引擎修饰器）');
+        reasonsEn.push('Dead empty stub affix (no-op in engine)');
+      } else if (!activatesHere) {
+        reasonsZh.push('原版该部位不生效');
+        reasonsEn.push('No-op on this item slot in unmodded vanilla');
       } else if (cap.isUnique) {
-        reasonsZh.push('独特装备词条为固有锁定');
-        reasonsEn.push('Unique item affixes are innate/locked');
+        reasonsZh.push('固有词条已锁定，切换到深度自由模式可编辑/添加词条');
+        reasonsEn.push('Innate affixes are locked. Switch to Deep Free mode to edit or add affixes.');
       } else {
         if (affix.retired) {
           reasonsZh.push('该职业词条已退役');
@@ -567,33 +993,26 @@ export function createRulesEngine(rulesData) {
           reasonsEn.push('Facets belong in the Facet slot');
         }
         if (affix.isGemOnly) {
-          reasonsZh.push('宝石专属词条，请通过宝石镶嵌获得');
-          reasonsEn.push('Gem-only modifier; socket a gem instead');
+          reasonsZh.push('宝石专属词条，请通过宝石镶嵌获得（自由模式可直接添加）');
+          reasonsEn.push('Gem-only modifier; socket a gem instead (direct add in Free mode)');
         }
         if ((affix.allowedItemMask & itemBit) === 0) {
           reasonsZh.push(`不适用于当前部位（${item.nameZh}）`);
           reasonsEn.push(`Not allowed on ${item.subType || item.cat}`);
         }
-        if (rarity === 0) {
-          reasonsZh.push('白装不可附加常规词条（仅支持宝石与融合链接）');
-          reasonsEn.push('Common gear cannot hold regular affixes');
-        } else if (rarity === 1) {
-          if (isPurpleEnchType(affix.enchType)) {
-            reasonsZh.push('魔法(蓝装)不可携带瘟疫增益/诅咒词条');
-            reasonsEn.push('Magic gear cannot hold Plagued buff/curse affixes');
-          } else if (affix.enchType === 3) {
-            reasonsZh.push('独特词条仅限独特装备');
-            reasonsEn.push('Unique affixes are restricted to Unique gear');
-          }
-        } else if (rarity === 2) {
-          if (affix.enchType === 3) {
-            reasonsZh.push('独特词条仅限独特装备');
-            reasonsEn.push('Unique affixes are restricted to Unique gear');
-          }
+        if (nextRarity === 0) {
+          reasonsZh.push(d.fusionLinks ? '已有融合链接，请先手动调整品质' : '普通装备需先提升品质才能添加词条');
+          reasonsEn.push(d.fusionLinks ? 'Fusion links present. Change rarity manually first.' : 'Raise rarity before adding affixes');
+        } else if (nextRarity === 1 && purple) {
+          reasonsZh.push('魔法(蓝装)不可携带瘟疫增益/诅咒词条');
+          reasonsEn.push('Magic gear cannot hold Plagued buff/curse affixes');
+        } else if (affix.enchType === 3) {
+          reasonsZh.push('独特词条在原版仅限独特装备');
+          reasonsEn.push('Unique affixes are restricted to Unique gear in Vanilla');
         }
 
         if (existingGuidSet.has(affix.guid)) {
-          reasonsZh.push('已存在相同词条（不可重复）');
+          reasonsZh.push('已存在相同词条（原版不可重复）');
           reasonsEn.push('Duplicate affix already present');
         }
 
@@ -607,29 +1026,27 @@ export function createRulesEngine(rulesData) {
           reasonsEn.push(`Conflicts with ${srcEn} "${owner.nameEn}" (${gLabelEn})`);
         }
 
-        // Budget checks
-        const isNewPurple = isPurpleEnchType(affix.enchType);
-        const wasReplacingPurple = replacingDef ? isPurpleEnchType(replacingDef.enchType) : false;
-        const wasReplacingNonPurple = replacingDef ? !isPurpleEnchType(replacingDef.enchType) : false;
-
-        if (rarity >= 1 && !isNewPurple && !wasReplacingNonPurple) {
-          if (budget.usedNonPurple + budget.gemSlots >= 4) {
-            reasonsZh.push(`常规词条+宝石槽已满（${budget.usedNonPurple}+${budget.gemSlots}/4）`);
-            reasonsEn.push(`Regular affix + gem slots full (${budget.usedNonPurple}+${budget.gemSlots}/4)`);
-          }
+        if (nextRarity && overBudget) {
+          reasonsZh.push(`常规词条+宝石槽已满（${budget.usedNonPurple}+${budget.gemSlots}/4）`);
+          reasonsEn.push(`Regular affix + gem slots full (${budget.usedNonPurple}+${budget.gemSlots}/4)`);
         }
-        if (rarity === 2 && isNewPurple && !wasReplacingPurple) {
-          if (budget.usedPurple >= 2) {
-            reasonsZh.push('瘟疫增益/诅咒词条已满（2/2）');
-            reasonsEn.push('Plagued buff/curse slots full (2/2)');
-          }
+        if (nextRarity === 2 && overPurple) {
+          reasonsZh.push('瘟疫增益/诅咒词条已满（2/2）');
+          reasonsEn.push('Plagued buff/curse slots full (2/2)');
+        }
+        if (nextRarity && nextSlots < occupied) {
+          reasonsZh.push('请先卸下多余宝石');
+          reasonsEn.push('Remove excess gems first');
         }
       }
 
-      const dispLv = Math.min(10, Math.max(1, level));
       return {
         affix,
-        compatible: reasonsZh.length === 0,
+        compatible: !blocked && reasonsZh.length === 0,
+        vanillaCompatible: !blocked && reasonsZh.length === 0,
+        blocked,
+        adjustment: !blocked && (rarity !== nextRarity || budget.gemSlots !== nextSlots)
+          ? { rarity: nextRarity, slots: nextSlots } : null,
         reasonsZh,
         reasonsEn,
         formattedZh: formatAffixText(affix, dispLv, 0, 'zh', itemGuid),
@@ -638,24 +1055,36 @@ export function createRulesEngine(rulesData) {
     });
   }
 
-  function getEligibleFacets(itemGuid, draft = null) {
+  function getEligibleFacets(itemGuid, draft = null, { strict = true } = {}) {
     const item = getItemProfile(itemGuid);
     const cap = item?.capabilities || defaultCapabilities();
     const d = draft || { itemGuid, rarity: 1, level: 10, affixes: [], gems: [] };
     const groupOwners = collectGroupOwners(d, item, { skipFacet: true });
     const itemBit = item?.enchantableBit ?? 0;
     const dispLv = Math.min(10, Math.max(1, clamp(d.level ?? 10, 1, 40)));
+    const simEnch = isItemSimEnchantable(item);
 
     return facetList.map((affix) => {
       const reasonsZh = [];
       const reasonsEn = [];
+      let hardBlocked = false;
 
-      if (!item || !cap.isEnchantable) {
+      if (!item || !simEnch || item.cat === 'tool') {
+        hardBlocked = true;
         reasonsZh.push('该装备不可设置切面');
         reasonsEn.push('Item cannot have a facet');
-      } else if (cap.isUnique) {
-        reasonsZh.push('独特装备不支持自定义切面');
-        reasonsEn.push('Unique items do not accept custom facets');
+      } else if (affix.deadStub) {
+        hardBlocked = true;
+        reasonsZh.push('无效空词条');
+        reasonsEn.push('Dead empty stub');
+      } else if (!affixActivatesOn(affix, item)) {
+        hardBlocked = true;
+        reasonsZh.push('原版该部位不生效（此切面仅适用于特定武器/防具/盾牌）');
+        reasonsEn.push('No-op on this item slot in unmodded vanilla');
+      } else if (strict && cap.isUnique) {
+        hardBlocked = true;
+        reasonsZh.push('原版规则：独特装备不支持自定义切面（深度自由模式可解锁）');
+        reasonsEn.push('Vanilla: Unique items do not accept custom facets (Free mode unlocks)');
       } else {
         if ((affix.allowedItemMask & itemBit) === 0) {
           reasonsZh.push(`不适用于当前部位（${item.nameZh}）`);
@@ -674,7 +1103,9 @@ export function createRulesEngine(rulesData) {
 
       return {
         affix,
-        compatible: reasonsZh.length === 0,
+        compatible: strict ? (!hardBlocked && reasonsZh.length === 0) : !hardBlocked,
+        vanillaCompatible: !hardBlocked && reasonsZh.length === 0,
+        blocked: hardBlocked,
         reasonsZh,
         reasonsEn,
         formattedZh: formatAffixText(affix, dispLv, 0, 'zh', itemGuid),
@@ -683,11 +1114,10 @@ export function createRulesEngine(rulesData) {
     });
   }
 
-  function getEligibleGems(itemGuid, draft = null, socketIndex = -1) {
+  function getEligibleGems(itemGuid, draft = null, socketIndex = -1, { strict = true } = {}) {
     const item = getItemProfile(itemGuid);
-    const cap = item?.capabilities || defaultCapabilities();
     const d = draft || { itemGuid, rarity: 0, gems: [] };
-    const budget = getSlotBudget(d);
+    const budget = getSlotBudget(d, { strict });
     const groupOwners = collectGroupOwners(d, item, { skipGemIdx: socketIndex });
 
     const existingGemGuids = new Set();
@@ -714,33 +1144,37 @@ export function createRulesEngine(rulesData) {
       const resolvedEnch = resolveGemEnchantment(gem, item);
       const reasonsZh = [];
       const reasonsEn = [];
+      let hardBlocked = false;
 
-      if (!item || !cap.canHaveSockets) {
+      if (!item || !budget.canHaveSockets) {
+        hardBlocked = true;
         reasonsZh.push(
           item?.cat === 'ring'
-            ? '戒指不支持宝石槽（0孔）'
+            ? (item.isUnique ? '独特戒指在非白品质不支持宝石槽（0孔）' : '原版戒指不支持宝石槽（切换深度自由模式可开 1–4 孔）')
             : item?.subType === 'quiver'
-            ? '箭袋不支持宝石槽'
+            ? '原版箭袋不支持宝石槽（切换深度自由模式可开 1–4 孔）'
             : '该装备不支持宝石镶嵌'
         );
         reasonsEn.push(
           item?.cat === 'ring'
-            ? 'Rings have 0 gem sockets'
+            ? (item.isUnique ? 'Unique rings have 0 gem sockets at non-Common rarity' : 'Rings have 0 sockets in Vanilla (Free mode unlocks 1–4)')
             : item?.subType === 'quiver'
-            ? 'Quivers cannot hold gems'
+            ? 'Quivers have 0 sockets in Vanilla (Free mode unlocks 1–4)'
             : 'Item cannot hold gems'
         );
       } else {
         if (socketIndex >= 0 && socketIndex >= budget.gemSlots) {
+          hardBlocked = true;
           reasonsZh.push(`槽位 ${socketIndex + 1} 未解锁（当前宝石槽 ${budget.gemSlots}）`);
           reasonsEn.push(`Socket ${socketIndex + 1} is locked (${budget.gemSlots} unlocked)`);
         } else if (socketIndex < 0 && !replacingExisting && budget.usedGems >= budget.gemSlots) {
+          hardBlocked = true;
           reasonsZh.push(`宝石槽已满（${budget.usedGems}/${budget.gemSlots}）`);
           reasonsEn.push(`All unlocked gem sockets are full (${budget.usedGems}/${budget.gemSlots})`);
         }
 
         if (existingGemGuids.has(gem.guid)) {
-          reasonsZh.push('已镶嵌相同宝石（不可重复）');
+          reasonsZh.push('已镶嵌相同宝石（原版不可重复）');
           reasonsEn.push('Duplicate gem already socketed');
         } else if ((existingFamilyMask & (gem.familyFlags || 0)) !== 0) {
           reasonsZh.push(`与已镶嵌的同系宝石（${gem.familyName}）冲突`);
@@ -762,23 +1196,23 @@ export function createRulesEngine(rulesData) {
       return {
         gem,
         resolvedEnch,
-        compatible: reasonsZh.length === 0,
+        nativeLevel: getGemNativeLevel(gem),
+        compatible: strict ? (!hardBlocked && reasonsZh.length === 0) : !hardBlocked,
+        vanillaCompatible: !hardBlocked && reasonsZh.length === 0,
+        blocked: hardBlocked,
         reasonsZh,
         reasonsEn,
       };
     });
   }
 
-  function getActiveFusionBonuses(draft) {
-    const budget = getSlotBudget(draft);
+  function getActiveFusionBonuses(draft, { strict = true } = {}) {
+    const budget = getSlotBudget(draft, { strict });
     const links = budget.fusionLinks;
     if (links === 0) return [];
 
     const gems = Array.isArray(draft?.gems) ? draft.gems : [];
     const results = [];
-    // Estimate from socket rolls, matching the native editor. Drop level is
-    // an item property and can exceed the entire 0..10 curve domain.
-    const tier = slot => clamp(gems[slot]?.level ?? draft?.level ?? 10, 1, 10);
 
     for (let linkIdx = 0; linkIdx < links; linkIdx++) {
       const slotA = linkIdx * 2;
@@ -796,7 +1230,10 @@ export function createRulesEngine(rulesData) {
         const hitDirect = (fA & recipe.familyMaskA) !== 0 && (fB & recipe.familyMaskB) !== 0;
         const hitSwap = (fA & recipe.familyMaskB) !== 0 && (fB & recipe.familyMaskA) !== 0;
         if (hitDirect || hitSwap) {
-          const avgLv = Math.trunc((tier(slotA) + tier(slotB)) / 2);
+          // Build 37081 GetGemFusionInfo @ 0x0840DF0: exact FP mean of paired gems'
+          // DropLevel-derived EnchantmentLevel ((DropLevel + 1) / 4: Chipped=0, Mottled=5, Clear=10),
+          // independent of per-gem Enchantment.Level edits.
+          const meanLv = (getGemNativeLevel(gA) + getGemNativeLevel(gB)) * 0.5;
           const prefix = recipe.valueCurve?.k?.length ? '≈ ' : '';
           const fakeAffix = {
             templateZh: recipe.templateZh,
@@ -811,9 +1248,10 @@ export function createRulesEngine(rulesData) {
             slotB,
             gemA: gA,
             gemB: gB,
+            fusionLevel: meanLv,
             recipe,
-            formattedZh: prefix + formatAffixText(fakeAffix, avgLv, 0, 'zh'),
-            formattedEn: prefix + formatAffixText(fakeAffix, avgLv, 0, 'en'),
+            formattedZh: prefix + formatAffixText(fakeAffix, meanLv, 0, 'zh'),
+            formattedEn: prefix + formatAffixText(fakeAffix, meanLv, 0, 'en'),
           });
           break;
         }
@@ -822,108 +1260,304 @@ export function createRulesEngine(rulesData) {
     return results;
   }
 
-  function validateDraft(draft, { strict = true } = {}) {
+  function validateDraft(
+    draft,
+    {
+      strict = true,
+      original = null,
+      heroActiveMods = 0,
+      heroPassiveRunes = 0,
+      isEquippedWeaponTransform = false,
+    } = {}
+  ) {
+    const rawLevelInput = draft?.level != null ? Number(draft.level) : null;
+    const rawCreationLevelInput = draft?.creationLevel != null ? Number(draft.creationLevel) : null;
+    const rawRarityInput = draft?.rarity != null ? Number(draft.rarity) : null;
     const rawGemSlotsInput = draft?.potentialGemSlots != null ? Math.floor(Number(draft.potentialGemSlots)) : null;
+    const rawExtraSlotsInput = draft?.extraGemSlots != null ? Math.floor(Number(draft.extraGemSlots)) : null;
     const rawFusionInput = draft?.fusionLinks != null ? Math.floor(Number(draft.fusionLinks)) : null;
     const d = cloneDraft(draft);
     const item = getItemProfile(d.itemGuid);
-    const budget = getSlotBudget(d);
+    const budget = getSlotBudget(d, { strict });
     const hardErrors = [];
     const ruleWarnings = [];
 
-    const addIssue = (isHard, zh, en, code = 'rule') => {
-      const entry = { code, zh, en };
-      if (isHard) hardErrors.push(entry);
-      else ruleWarnings.push(entry);
+    const addHard = (zh, en, code = 'hard') => {
+      hardErrors.push({ code, zh, en, tier: 0 });
+    };
+    const addVanilla = (zh, en, code = 'vanilla') => {
+      if (strict) hardErrors.push({ code, zh, en, tier: 1 });
+    };
+    const addWarn = (zh, en, code = 'warn') => {
+      ruleWarnings.push({ code, zh, en, tier: 2 });
     };
 
     if (!item) {
-      addIssue(true, '未找到对应装备 GUID', 'Unknown item GUID', 'unknown_item');
+      addHard('未找到对应装备 GUID', 'Unknown item GUID', 'unknown_item');
       return { valid: false, hardErrors, ruleWarnings, budget };
     }
 
     const cap = item.capabilities || defaultCapabilities();
-    const allowedRars = getAllowedRarities(d.itemGuid);
-    const rEntry = allowedRars[d.rarity];
-    if (!rEntry || !rEntry.allowed) {
-      addIssue(true, rEntry?.reasonsZh[0] || '非法稀有度', rEntry?.reasonsEn[0] || 'Invalid rarity', 'rarity_cap');
+    const simEnch = isItemSimEnchantable(item);
+
+    // ===== TIER 0: HARD ENGINE CRASH GUARDS (ALWAYS ENFORCED) =====
+    if (
+      (rawLevelInput != null && (!Number.isFinite(rawLevelInput) || rawLevelInput < 1 || rawLevelInput > 40)) ||
+      (rawCreationLevelInput != null && (!Number.isFinite(rawCreationLevelInput) || rawCreationLevelInput < 1 || rawCreationLevelInput > 40)) ||
+      (rawRarityInput != null && (!Number.isFinite(rawRarityInput) || rawRarityInput < 0 || rawRarityInput > 3)) ||
+      (rawExtraSlotsInput != null && (!Number.isFinite(rawExtraSlotsInput) || rawExtraSlotsInput < 0 || rawExtraSlotsInput > 3))
+    ) {
+      addHard('等级、品质或额外槽位超出引擎范围', 'Level, rarity, or extra sockets out of engine bounds', 'invalid_base_range');
     }
 
-    // Only potential-based links are configurable. Unique links ignore this field.
-    const effectiveLinks = rawFusionInput != null && Number.isFinite(rawFusionInput) ? rawFusionInput : d.fusionLinks;
-    if (!cap.isUnique && effectiveLinks > 0) {
-      if (d.rarity !== 0) {
-        addIssue(true, '仅普通(白装)可手动添加融合链接', 'Only Common (White) items can add Fusion Links manually', 'fusion_non_white');
-      } else if (!cap.canAddFusionLinks) {
-        addIssue(true, '该装备不支持融合链接', 'Item cannot have Fusion Links', 'fusion_unsupported');
-      } else if (effectiveLinks > 2) {
-        addIssue(true, '融合链接上限为 2', 'Maximum Fusion Links is 2', 'fusion_max');
-      } else if (budget.gemSlots < effectiveLinks * 2) {
-        addIssue(
-          true,
-          `融合链接需要至少 ${effectiveLinks * 2} 个宝石槽（当前 ${budget.gemSlots}）`,
-          `Fusion Links require at least ${effectiveLinks * 2} gem sockets (current ${budget.gemSlots})`,
-          'fusion_sockets'
-        );
+    if (isEquippedWeaponTransform) {
+      addHard(
+        '不可原地替换当前已装备武器（请先卸下至背包，防止动作与模型异常 #23）',
+        'Cannot transform a currently equipped weapon in-place (unequip first to prevent #23 animation/view crash)',
+        'equipped_weapon_transform'
+      );
+    }
+
+    // Affix span bound <= 6, valid GUIDs, & Tier 0 Unmodded Vanilla Activation Guards (#29)
+    const rawAffixes = Array.isArray(draft?.affixes) ? draft.affixes.filter((a) => a && a.guid && String(a.guid) !== '0') : [];
+    if (rawAffixes.length > 6) {
+      addHard('词条总数不能超过引擎硬上限 6 条', 'Maximum of 6 affixes (engine hard cap)', 'affix_limit');
+    }
+    if (!simEnch && rawAffixes.length > 0) {
+      addHard('该装备在引擎中不可附魔（写入词条不会生效）', 'Item is not enchantable in simulation', 'not_enchantable');
+    }
+    const hardSeenExclGroups = new Set();
+    const hardSeenHeroGuids = new Set();
+    if (d.facet) {
+      const fDef = affixesMap[d.facet.guid];
+      if (!fDef) {
+        addHard('无效的切面 GUID', 'Invalid facet GUID', 'facet_invalid');
+      } else {
+        if (fDef.deadStub) {
+          addHard(`无效空词条：「${fDef.nameZh}」`, `Dead empty stub: "${fDef.nameEn}"`, 'vanilla_dead_stub');
+        } else if (!affixActivatesOn(fDef, item)) {
+          addHard(`原版无Mod下切面「${fDef.nameZh}」在该部位不生效`, `Facet "${fDef.nameEn}" is a no-op on this item slot in unmodded vanilla`, 'vanilla_slot_noop');
+        }
+        if (fDef.exclusiveGroup > 0) hardSeenExclGroups.add(fDef.exclusiveGroup);
+      }
+    }
+    for (const a of rawAffixes) {
+      const def = affixesMap[String(a.guid)];
+      if (!def) {
+        addHard(`无效词条 GUID: ${a.guid}`, `Invalid affix GUID: ${a.guid}`, 'invalid_affix_guid');
+        break;
+      }
+      if (def.deadStub) {
+        addHard(`无效空词条：「${def.nameZh}」（无修饰器，原版永不生效）`, `Dead empty stub: "${def.nameEn}" (no-op in vanilla)`, 'vanilla_dead_stub');
+      } else if (!affixActivatesOn(def, item)) {
+        addHard(`原版无Mod下词条「${def.nameZh}」在该部位不生效`, `Affix "${def.nameEn}" is a no-op on this item slot in unmodded vanilla`, 'vanilla_slot_noop');
+      }
+      if (def.exclusiveGroup > 0) {
+        if (hardSeenExclGroups.has(def.exclusiveGroup)) {
+          addHard(`同件互斥组覆盖：「${def.nameZh}」会覆盖已有词条导致失效`, `Same-item ExclusiveGroup collision: "${def.nameEn}" overwrites existing modifier`, 'vanilla_exclusive_group');
+        }
+        hardSeenExclGroups.add(def.exclusiveGroup);
+      }
+      if (def.hasHeroModifier !== false) {
+        if (hardSeenHeroGuids.has(def.guid)) {
+          addHard(`原版引擎同件重复角色词条不叠加：「${def.nameZh}」`, `Duplicate Hero modifier on same item does not stack in vanilla: "${def.nameEn}"`, 'vanilla_dup_no_stack');
+        }
+        hardSeenHeroGuids.add(def.guid);
       }
     }
 
-    // Gem socket invariants
-    if ((d.gems.length > 0 || (rawGemSlotsInput != null && rawGemSlotsInput > 0)) && !cap.canHaveSockets) {
-      addIssue(true, '该装备不支持宝石镶嵌', 'Item cannot hold gems', 'gem_unsupported');
+    // Socket & gem span bounds (0..4) & valid GUIDs
+    const hardMaxSock = budget.hardMaxSockets;
+    if ((d.gems.some(Boolean) || (rawGemSlotsInput != null && rawGemSlotsInput > 0)) && !budget.canHaveGems) {
+      addHard('该装备在引擎中不支持宝石镶嵌', 'Item cannot hold gems in engine', 'gem_unsupported');
+    } else if (!budget.isUnique && rawGemSlotsInput != null && (rawGemSlotsInput < 0 || rawGemSlotsInput > 4)) {
+      addHard('宝石槽位超出引擎硬上限 4', 'Gem sockets exceed engine hard cap (4)', 'socket_limit');
+    } else if (budget.isUnique && budget.isRing && d.rarity !== 0 && d.gems.some(Boolean)) {
+      addHard('独特戒指在非普通品质下引擎孔位为 0', 'Unique rings have 0 engine sockets at non-Common rarity', 'gem_unsupported');
     }
+
+    const rawGems = Array.isArray(draft?.gems) ? draft.gems.filter((g) => g && (g.gemGuid || g.guid) && String(g.gemGuid || g.guid) !== '0') : [];
+    for (const g of rawGems) {
+      const gg = String(g.gemGuid || g.guid);
+      const gm = gemsMap[gg];
+      if (!gm) {
+        addHard(`无效宝石 GUID: ${gg}`, `Invalid gem GUID: ${gg}`, 'invalid_gem_guid');
+        break;
+      }
+      if (g.enchGuid && String(g.enchGuid) !== '0' && !affixesMap[String(g.enchGuid)]) {
+        addHard(`无效宝石词条 GUID: ${g.enchGuid}`, `Invalid gem enchantment GUID: ${g.enchGuid}`, 'invalid_gem_guid');
+        break;
+      }
+      const nativeLv = getGemNativeLevel(gm);
+      if (g.level !== undefined && g.level !== null) {
+        const glv = Number(g.level);
+        if (!Number.isFinite(glv) || glv < 0 || glv > 10) {
+          addHard('宝石等级须在 0..10 之间', 'Gem level must be 0..10', 'invalid_gem_tier');
+          break;
+        }
+        if (Math.trunc(glv) !== nativeLv) {
+          addHard(
+            `宝石「${gm.nameZh}」原生等级为 T${nativeLv}（重读档会重置非原生等级，请直接切换宝石品阶：碎裂T0/斑驳T5/纯净T10）`,
+            `Gem "${gm.nameEn}" native level is T${nativeLv} (non-native levels reset on save reload; switch gem tier instead)`,
+            'gem_level_not_persistent'
+          );
+          break;
+        }
+      }
+      if (g.exaltStacks !== undefined && g.exaltStacks !== null) {
+        const gex = Number(g.exaltStacks);
+        if (!Number.isFinite(gex) || gex < 0 || gex > 3) {
+          addHard('宝石升华阶数须在 0..3 之间', 'Gem exalt stacks must be 0..3', 'invalid_gem_tier');
+          break;
+        }
+      }
+    }
+
     const activeGems = getActiveGemEntries(d, item);
-    if (activeGems.length > budget.gemSlots) {
-      addIssue(
-        true,
+    if (activeGems.length > hardMaxSock) {
+      addHard(
+        `已镶嵌宝石数（${activeGems.length}）超过引擎硬上限（${hardMaxSock}）`,
+        `Socketed gems (${activeGems.length}) exceed engine limit (${hardMaxSock})`,
+        'gem_over_slots'
+      );
+    } else if (budget.canHaveSockets && activeGems.length > budget.gemSlots) {
+      addHard(
         `已镶嵌宝石数（${activeGems.length}）超过解锁孔数（${budget.gemSlots}）`,
         `Socketed gems (${activeGems.length}) exceed unlocked sockets (${budget.gemSlots})`,
         'gem_over_slots'
       );
     }
 
-    // Blue/Purple budget invariants
-    if (!cap.isUnique && (d.rarity === 1 || d.rarity === 2)) {
-      if (budget.gemSlots > 3 || (rawGemSlotsInput != null && rawGemSlotsInput > 3)) {
-        addIssue(true, '魔法/瘟疫装备宝石槽上限为 3', 'Magic/Plagued items allow at most 3 gem sockets', 'gem_max_enchanted');
+    // Fusion link hard bounds (0..2 and gemSlots >= links*2)
+    const effectiveLinks = rawFusionInput != null && Number.isFinite(rawFusionInput) ? rawFusionInput : d.fusionLinks;
+    if (!cap.isUnique && effectiveLinks > 0) {
+      if (effectiveLinks > 2) {
+        addHard('融合链接上限为 2', 'Maximum Fusion Links is 2', 'fusion_max');
+      } else if (!budget.usesPotential) {
+        addHard('该装备不支持融合链接', 'Item cannot have Fusion Links', 'fusion_unsupported');
+      } else {
+        const effectiveSlots = rawGemSlotsInput != null ? clamp(rawGemSlotsInput, 0, 4) : budget.gemSlots;
+        if (effectiveSlots < effectiveLinks * 2) {
+          addHard(
+            `融合链接需要至少 ${effectiveLinks * 2} 个宝石槽（当前 ${effectiveSlots}）`,
+            `Fusion Links require at least ${effectiveLinks * 2} gem sockets (current ${effectiveSlots})`,
+            'fusion_sockets'
+          );
+        }
       }
-      if (budget.usedNonPurple + budget.gemSlots > 4) {
-        addIssue(
-          strict,
-          `常规词条(${budget.usedNonPurple}) + 宝石槽(${budget.gemSlots}) 超出上限 4`,
-          `Regular affixes (${budget.usedNonPurple}) + gem slots (${budget.gemSlots}) exceed max 4`,
+    }
+
+    // Rune valid GUIDs, slot bounds 0..7, and <= 16 passive-modifier rune hard cap (#23)
+    let itemPassiveRunes = 0;
+    for (const r of d.runes) {
+      if (r.slot < 0 || r.slot > 7) {
+        addHard(`符文槽位索引越界: ${r.slot}`, `Rune slot index out of range (0..7): ${r.slot}`, 'rune_slot_bounds');
+        continue;
+      }
+      if (!r.runeGuid || r.runeGuid === '0') continue;
+      const rn = runesMap[r.runeGuid];
+      if (!rn) {
+        addHard(`未知符文 GUID: ${r.runeGuid}`, `Unknown rune GUID: ${r.runeGuid}`, 'rune_unknown');
+        continue;
+      }
+      if (!cap.canHaveRunes) {
+        addHard('该部位不可镶嵌符文', 'Item cannot hold runes', 'rune_unsupported');
+        continue;
+      }
+      if (rn.hasEquippedModifier) itemPassiveRunes++;
+    }
+    const origPassive = original ? countItemPassiveRunes(original) : 0;
+    const totalPassiveRunes = Math.max(itemPassiveRunes, heroPassiveRunes + Math.max(0, itemPassiveRunes - origPassive));
+    if (totalPassiveRunes > heroPassiveRuneCap) {
+      addHard(
+        `被动修饰符文总数（${totalPassiveRunes}）超过引擎硬上限 ${heroPassiveRuneCap}（超出将崩溃 #23）`,
+        `Passive-modifier runes (${totalPassiveRunes}) exceed engine hard cap ${heroPassiveRuneCap} (crashes game #23)`,
+        'passive_rune_cap'
+      );
+    }
+
+    // ===== TIER 1: VANILLA OPEN BETA RULES (strict = true ONLY) =====
+    if (strict && isItemUpgradeable(item)) {
+      const normalCap = Number(cap.normalMaxLevel ?? normalMaxItemLevel);
+      if (d.level > normalCap) {
+        addVanilla(
+          `原版 Open Beta 最高强化等级为 ${normalCap}（当前 Lv.${d.level}；切换深度自由可设 35–40）`,
+          `Vanilla Open Beta max upgrade level is ${normalCap} (current Lv.${d.level}; Free mode allows 35–40)`,
+          'vanilla_level_cap'
+        );
+      }
+    }
+    const allowedRars = getAllowedRarities(d.itemGuid, d.mode === 'edit' ? original?.rarity ?? d.rarity : null, { strict });
+    const rEntry = allowedRars[d.rarity];
+    if (!rEntry || !rEntry.allowed) {
+      addVanilla(rEntry?.reasonsZh[0] || '非法稀有度', rEntry?.reasonsEn[0] || 'Invalid rarity', 'rarity_cap');
+    }
+
+    if (!cap.isUnique && effectiveLinks > 0 && strict) {
+      if (d.rarity !== 0) {
+        addVanilla('原版仅普通(白装)可手动添加融合链接', 'Vanilla: Only Common (White) items can add Fusion Links manually', 'fusion_non_white');
+      } else if (!cap.canAddFusionLinks) {
+        addVanilla('该装备原版不支持融合链接', 'Item cannot have Fusion Links in Vanilla', 'fusion_unsupported');
+      }
+    }
+
+    if (strict && !budget.canHaveSockets && (rawGems.length > 0 || (rawGemSlotsInput != null && rawGemSlotsInput > 0))) {
+      addVanilla('原版规则下该装备不支持宝石槽（深度自由模式可解锁）', 'Item has 0 sockets in Vanilla (Free mode unlocks)', 'gem_unsupported');
+    }
+
+    const expected = original?.affixes || [];
+    const sameFixedIds = cap.isUnique && expected.length === d.affixes.length &&
+      expected.every((a, i) => a.guid === d.affixes[i]?.guid);
+    if (strict && cap.isUnique && !sameFixedIds) {
+      const missingInnate = (from, to) => from.some((a) => a && isInnateAffix(d.itemGuid, a.guid) && !to.some((b) => b?.guid === a.guid));
+      if (missingInnate(expected, d.affixes)) {
+        addVanilla('原版规则不可删除或替换固有词条', 'Vanilla: Cannot remove or replace innate affixes', 'innate_missing');
+      } else if (original && missingInnate(d.affixes, expected)) {
+        addVanilla('原版规则不可添加固有词条', 'Vanilla: Cannot add innate affixes', 'innate_added');
+      } else if (original || d.affixes.some((a) => a && !isInnateAffix(d.itemGuid, a.guid))) {
+        addVanilla('原版规则下请切到深度自由模式编辑独特词条', 'Switch to Deep Free mode to edit Unique affixes', 'fixed_affix');
+      }
+    }
+
+    if (!cap.isUnique && (d.rarity === 1 || d.rarity === 2)) {
+      const vanillaRegularCap = item.cat === 'tool' ? Number(cap.maxNonPurple ?? toolEnchantmentsMax) : 4;
+      if (budget.gemSlots > 3 || (rawGemSlotsInput != null && rawGemSlotsInput > 3)) {
+        addVanilla('原版魔法/瘟疫装备宝石槽上限为 3', 'Vanilla Magic/Plagued items allow at most 3 gem sockets', 'gem_max_enchanted');
+      }
+      if (budget.usedNonPurple + budget.gemSlots > vanillaRegularCap) {
+        addVanilla(
+          item.cat === 'tool'
+            ? `原版采集工具常规词条上限为 ${vanillaRegularCap}（当前 ${budget.usedNonPurple}）`
+            : `原版常规词条(${budget.usedNonPurple}) + 宝石槽(${budget.gemSlots}) 超出上限 ${vanillaRegularCap}`,
+          item.cat === 'tool'
+            ? `Vanilla gathering tools allow at most ${vanillaRegularCap} regular affixes (current ${budget.usedNonPurple})`
+            : `Vanilla regular affixes (${budget.usedNonPurple}) + gem slots (${budget.gemSlots}) exceed max ${vanillaRegularCap}`,
           'budget_over_4'
         );
       }
       if (d.rarity === 1 && budget.usedPurple > 0) {
-        addIssue(strict, '魔法(蓝装)不可包含瘟疫增益/诅咒词条', 'Magic items cannot have Plagued buff/curse affixes', 'blue_purple_affix');
+        addVanilla('原版魔法(蓝装)不可包含瘟疫增益/诅咒词条', 'Vanilla Magic items cannot have Plagued buff/curse affixes', 'blue_purple_affix');
       }
       if (d.rarity === 2 && budget.usedPurple > 2) {
-        addIssue(strict, `瘟疫增益/诅咒词条超出上限 2（当前 ${budget.usedPurple}）`, `Plagued affixes exceed max 2 (${budget.usedPurple})`, 'purple_over_2');
+        addVanilla(`原版瘟疫增益/诅咒词条超出上限 2（当前 ${budget.usedPurple}）`, `Vanilla Plagued affixes exceed max 2 (${budget.usedPurple})`, 'purple_over_2');
       }
     }
-    if (!cap.isUnique && d.rarity === 0) {
-      if (rawGemSlotsInput != null && rawGemSlotsInput > 4) {
-        addIssue(true, '白装宝石槽上限为 4', 'Common items allow at most 4 gem sockets', 'gem_max_white');
-      }
-      if (d.affixes.some(Boolean)) {
-        addIssue(strict, '普通(白装)不可附加常规词条', 'Common items cannot hold regular affixes', 'white_affixes');
-      }
+    if (!cap.isUnique && d.rarity === 0 && d.affixes.some(Boolean)) {
+      addVanilla('原版普通(白装)不可附加常规词条', 'Vanilla Common items cannot hold regular affixes', 'white_affixes');
     }
 
-    // Check duplicate gems, overlapping familyFlags, and gem GroupType exclusion
-    const seenGemGuids = new Set();
-    let seenFamMask = 0;
-    const seenGroups = new Map(); // groupType -> { kind, labelZh, labelEn }
-
-    // Register facet first
+    const seenGroups = new Map();
     if (d.facet) {
       const fDef = affixesMap[d.facet.guid];
-      if (!fDef || !fDef.isFacet) {
-        addIssue(true, '无效的切面 GUID', 'Invalid facet GUID', 'facet_invalid');
-      } else {
+      if (fDef) {
+        if (!fDef.isFacet) {
+          addVanilla('所选刻面并非标准切面词条', 'Selected facet is not a standard facet', 'facet_invalid');
+        }
+        if (cap.isUnique) {
+          addVanilla('原版规则：独特装备不支持自定义切面', 'Vanilla: Unique items do not accept custom facets', 'facet_unique');
+        }
         if ((fDef.allowedItemMask & item.enchantableBit) === 0) {
-          addIssue(strict, `切面「${fDef.nameZh}」不适用于该部位`, `Facet "${fDef.nameEn}" is not allowed on this slot`, 'facet_mask');
+          addVanilla(`切面「${fDef.nameZh}」不适用于该部位`, `Facet "${fDef.nameEn}" is not allowed on this slot`, 'facet_mask');
         }
         if (fDef.groupType > 0) {
           seenGroups.set(fDef.groupType, { kind: 'facet', labelZh: fDef.nameZh, labelEn: fDef.nameEn });
@@ -931,24 +1565,30 @@ export function createRulesEngine(rulesData) {
       }
     }
 
-    // Affixes check
     const seenAffixGuids = new Set();
+    const seenExclGroups = new Set();
+    let hasDupAffix = false;
+    let hasExclGroupDup = false;
     for (const { def } of getActiveAffixEntries(d)) {
       if (def.retired) {
-        addIssue(true, '该装备包含已退役职业词条', 'Gear contains a retired class trait', 'affix_retired');
+        addVanilla('该装备包含已退役职业词条', 'Gear contains a retired class trait', 'affix_retired');
       }
       if (seenAffixGuids.has(def.guid)) {
-        addIssue(true, `词条重复：「${def.nameZh}」`, `Duplicate affix: "${def.nameEn}"`, 'affix_dup');
+        hasDupAffix = true;
+        addVanilla(`词条重复：「${def.nameZh}」`, `Duplicate affix: "${def.nameEn}"`, 'affix_dup');
       }
       seenAffixGuids.add(def.guid);
-      if ((def.allowedItemMask & item.enchantableBit) === 0) {
-        addIssue(strict, `词条「${def.nameZh}」不适用于该部位`, `Affix "${def.nameEn}" is not allowed on this slot`, 'affix_mask');
+      if (def.exclusiveGroup > 0) {
+        if (seenExclGroups.has(def.exclusiveGroup)) hasExclGroupDup = true;
+        seenExclGroups.add(def.exclusiveGroup);
+      }
+      if (!sameFixedIds && !(cap.isUnique && isInnateAffix(item.guid, def.guid)) && (def.allowedItemMask & item.enchantableBit) === 0) {
+        addVanilla(`词条「${def.nameZh}」不适用于该部位`, `Affix "${def.nameEn}" is not allowed on this slot`, 'affix_mask');
       }
       if (def.groupType > 0) {
-        if (seenGroups.has(def.groupType)) {
+        if (!sameFixedIds && seenGroups.has(def.groupType)) {
           const prev = seenGroups.get(def.groupType);
-          addIssue(
-            strict,
+          addVanilla(
             `互斥组冲突（${getGroupLabel(def.groupType, 'zh')}）：「${def.nameZh}」与「${prev.labelZh}」`,
             `Group conflict (${getGroupLabel(def.groupType, 'en')}): "${def.nameEn}" vs "${prev.labelEn}"`,
             'group_conflict'
@@ -959,22 +1599,25 @@ export function createRulesEngine(rulesData) {
       }
     }
 
-    // Gems check
-    for (const { gem, resolvedEnch } of activeGems) {
+    const seenGemGuids = new Set();
+    let seenFamMask = 0;
+    for (const { g, gem, resolvedEnch, defaultEnch } of activeGems) {
+      if (g.enchGuid && String(g.enchGuid) !== '0' && defaultEnch && String(g.enchGuid) !== String(defaultEnch.guid)) {
+        addVanilla('原版规则不允许替换宝石默认词条', 'Vanilla does not allow custom gem enchantments', 'gem_custom_ench');
+      }
       if (seenGemGuids.has(gem.guid)) {
-        addIssue(true, `宝石重复：「${gem.nameZh}」`, `Duplicate gem: "${gem.nameEn}"`, 'gem_dup');
+        addVanilla(`宝石重复：「${gem.nameZh}」`, `Duplicate gem: "${gem.nameEn}"`, 'gem_dup');
       }
       seenGemGuids.add(gem.guid);
       if ((seenFamMask & gem.familyFlags) !== 0) {
-        addIssue(true, `同系宝石冲突：「${gem.nameZh}」（${gem.familyName}）`, `Overlapping gem family: ${gem.familyName}`, 'gem_family');
+        addVanilla(`同系宝石冲突：「${gem.nameZh}」（${gem.familyName}）`, `Overlapping gem family: ${gem.familyName}`, 'gem_family');
       }
       seenFamMask |= gem.familyFlags;
       const gt = resolvedEnch?.groupType || gem.groupType || 0;
       if (gt > 0) {
         if (seenGroups.has(gt)) {
           const prev = seenGroups.get(gt);
-          addIssue(
-            true,
+          addVanilla(
             `宝石与已有词条互斥（${getGroupLabel(gt, 'zh')}）：「${gem.nameZh}」vs「${prev.labelZh}」`,
             `Gem group conflict (${getGroupLabel(gt, 'en')}): "${gem.nameEn}" vs "${prev.labelEn}"`,
             'gem_group_conflict'
@@ -985,36 +1628,89 @@ export function createRulesEngine(rulesData) {
       }
     }
 
-    // Runes check
     const seenRunes = new Set();
     const isBowgun = isBowgunItem(item);
+    let hasCrossClassRune = false;
+    let hasHigh1hRune = false;
+    const is1H = item.maxRuneSlots === 4 || item.handedness === '1H' || item.handType === 1;
     for (const r of d.runes) {
       if (!r.runeGuid || r.runeGuid === '0') continue;
       const rn = runesMap[r.runeGuid];
-      if (!rn) {
-        addIssue(true, `未知符文 GUID: ${r.runeGuid}`, `Unknown rune GUID: ${r.runeGuid}`, 'rune_unknown');
-        continue;
-      }
-      if (!cap.canHaveRunes) {
-        addIssue(true, '该部位不可镶嵌符文', 'Item cannot hold runes', 'rune_unsupported');
-        continue;
-      }
+      if (!rn) continue;
       if (isBowgun) {
-        addIssue(true, `弩机不可镶嵌符文「${rn.nameZh}」`, `Bowgun cannot hold rune "${rn.nameEn}"`, 'rune_bowgun');
-        continue;
+        hasCrossClassRune = true;
+        addVanilla(`弩机原版不可镶嵌符文「${rn.nameZh}」`, `Bowgun cannot hold rune "${rn.nameEn}" in Vanilla`, 'rune_bowgun');
       }
       if (seenRunes.has(rn.guid)) {
-        addIssue(true, `符文重复：「${rn.nameZh}」`, `Duplicate rune: "${rn.nameEn}"`, 'rune_dup');
+        addVanilla(`符文重复：「${rn.nameZh}」`, `Duplicate rune: "${rn.nameEn}"`, 'rune_dup');
       }
       seenRunes.add(rn.guid);
       if (rn.compatibleClasses.length > 0 && !rn.compatibleClasses.includes(item.weaponClass)) {
-        addIssue(
-          strict,
+        hasCrossClassRune = true;
+        addVanilla(
           `符文「${rn.nameZh}」与当前武器类型不兼容`,
           `Rune "${rn.nameEn}" is incompatible with this weapon class`,
           'rune_class'
         );
       }
+      if (is1H && r.slot >= 4) hasHigh1hRune = true;
+    }
+
+    // ===== NON-BLOCKING HAZARD & MECHANIC WARNINGS (BOTH MODES) =====
+    if (!cap.isUnique && budget.usedNonPurple + budget.gemSlots > 4) {
+      addWarn(
+        '注意：普通词条 + 宝石孔 > 4（#19）。请勿在游戏内 NPC / 余烬处降回白装（会触发游戏断言崩溃），如需还原请用修改器操作。',
+        'Warning (#19): regular affixes + sockets > 4. Do NOT convert back to White at an in-game NPC/Ember (assert crash); revert via Trainer.',
+        'npc_white_downgrade_trap'
+      );
+    }
+    if (!strict && !cap.isUnique && d.rarity === 3) {
+      addWarn(
+        '提示：非独特装备设为金色品质后，在引擎中仍按潜能装备（CanUsePotential=true）计算 0–4 宝石孔。',
+        'Note: non-Unique gear set to Gold keeps CanUsePotential=true (0–4 potential gem sockets).',
+        'non_unique_gold_note'
+      );
+    }
+    if (!strict && (hasDupAffix || hasExclGroupDup)) {
+      addWarn(
+        '提示：同装备重复词条或同 ExclusiveGroup 可正常写入（被动面板数值叠加，触发类效果受 MaxStacks=1 限制）。',
+        'Note: duplicate affixes / ExclusiveGroup are safe (passive sheet stats sum; combat triggers cap at MaxStacks=1).',
+        'duplicate_affix_note'
+      );
+    }
+    if (!strict && hasCrossClassRune) {
+      addWarn(
+        '警告（#23）：跨武器职业符文可能导致挥砍/施法动作异常，请实机测试动作表现。',
+        'Warning (#23): cross-WeaponClass rune may cause broken animations or attacks.',
+        'rune_anim_risk'
+      );
+    }
+    if (hasHigh1hRune) {
+      addWarn(
+        '提示：单手武器槽位 5–8 已写入，但游戏内单手技能 HUD 可能仅显示前 4 槽。',
+        'Note: slots 5–8 on 1H weapons are saved, but in-game 1H HUD may only display slots 1–4.',
+        '1h_rune_hud_hint'
+      );
+    }
+    if (heroActiveMods >= heroModCapacity) {
+      addWarn(
+        `警告（#24）：角色全身活跃效果已达 ${heroActiveMods} / ${heroModCapacity} 上限，第 ${heroModCapacity + 1} 条起将被引擎静默忽略！`,
+        `Alert (#24): hero active modifiers at ${heroActiveMods} / ${heroModCapacity} cap; ${heroModCapacity + 1}+ will be dropped!`,
+        'hero_mod_cap_reached'
+      );
+    } else if (heroActiveMods >= 68) {
+      addWarn(
+        `提示（#24）：角色全身活跃效果已达 ${heroActiveMods} / ${heroModCapacity}，接近引擎上限。`,
+        `Notice (#24): hero active modifiers at ${heroActiveMods} / ${heroModCapacity}, approaching engine cap.`,
+        'hero_mod_budget_high'
+      );
+    }
+    if (totalPassiveRunes === heroPassiveRuneCap) {
+      addWarn(
+        `提示（#23）：全身被动修饰符文已达 ${heroPassiveRuneCap} / ${heroPassiveRuneCap} 硬上限，再新增将触发崩溃保护。`,
+        `Notice (#23): hero passive-modifier runes at ${heroPassiveRuneCap} / ${heroPassiveRuneCap} hard cap.`,
+        'passive_rune_cap_high'
+      );
     }
 
     return {
@@ -1025,7 +1721,7 @@ export function createRulesEngine(rulesData) {
     };
   }
 
-  function autoNormalizeDraft(draft) {
+  function autoNormalizeDraft(draft, { strict = true } = {}) {
     const d = cloneDraft(draft);
     const changesZh = [];
     const changesEn = [];
@@ -1034,10 +1730,83 @@ export function createRulesEngine(rulesData) {
       return { draft: d, changesZh, changesEn };
     }
     const cap = item.capabilities || defaultCapabilities();
+    const isRing = isItemRing(item);
 
-    // 1. Rarity normalization
+    if (!strict) {
+      // Tier 0-only normalization for Deep Free Mode (enforces unmodded vanilla effectiveness & gem persistence)
+      const keptExcl = new Set();
+      const keptHeroGuids = new Set();
+      if (d.facet) {
+        const fDef = affixesMap[d.facet.guid];
+        if (!fDef || !affixActivatesOn(fDef, item)) {
+          changesZh.push(`已移除该部位不生效的切面「${fDef?.nameZh || d.facet.guid}」`);
+          changesEn.push(`Removed non-activating facet "${fDef?.nameEn || d.facet.guid}"`);
+          d.facet = null;
+        } else if (fDef.exclusiveGroup > 0) {
+          keptExcl.add(fDef.exclusiveGroup);
+        }
+      }
+      if (!isItemSimEnchantable(item) && d.affixes.some(Boolean)) {
+        d.affixes = [];
+        changesZh.push('该装备引擎不可附魔，已清空词条');
+        changesEn.push('Cleared affixes (item not enchantable in simulation)');
+      } else {
+        const filtered = [];
+        for (const a of d.affixes) {
+          if (!a || filtered.length >= 6) continue;
+          const def = affixesMap[a.guid];
+          if (!def || !affixActivatesOn(def, item)) {
+            changesZh.push(`已移除原版不生效词条「${def?.nameZh || a.guid}」`);
+            changesEn.push(`Removed non-activating affix "${def?.nameEn || a.guid}"`);
+            continue;
+          }
+          if (def.exclusiveGroup > 0 && keptExcl.has(def.exclusiveGroup)) continue;
+          if (def.hasHeroModifier !== false && keptHeroGuids.has(def.guid)) continue;
+          if (def.exclusiveGroup > 0) keptExcl.add(def.exclusiveGroup);
+          if (def.hasHeroModifier !== false) keptHeroGuids.add(def.guid);
+          filtered.push(a);
+        }
+        d.affixes = filtered;
+      }
+      const hardMax = canItemHaveGems(item)
+        ? (cap.isUnique ? getUniqueEffectiveGemSlots(isRing, d.rarity, 3, uniqueBaseTable) : 4)
+        : 0;
+      if (hardMax === 0) {
+        d.potentialGemSlots = 0;
+        d.extraGemSlots = 0;
+        d.gems = [];
+        d.fusionLinks = 0;
+      } else {
+        const curSlots = cap.isUnique
+          ? getUniqueEffectiveGemSlots(isRing, d.rarity, d.extraGemSlots, uniqueBaseTable)
+          : clamp(d.potentialGemSlots ?? d.gems.filter(Boolean).length, 0, hardMax);
+        if (!cap.isUnique) d.potentialGemSlots = curSlots;
+        d.gems = d.gems
+          .filter((g) => g && gemsMap[g.gemGuid])
+          .slice(0, curSlots)
+          .map((g) => {
+            const def = gemsMap[g.gemGuid];
+            const resolved = (g.enchGuid && affixesMap[g.enchGuid]) ? affixesMap[g.enchGuid] : resolveGemEnchantment(def, item);
+            return { ...g, level: getGemNativeLevel(def), enchGuid: resolved ? resolved.guid : g.enchGuid };
+          });
+        const maxLinks = cap.isUnique ? Number(!isRing && curSlots >= 2) : Math.min(2, Math.floor(curSlots / 2));
+        d.fusionLinks = cap.isUnique ? maxLinks : clamp(d.fusionLinks, 0, maxLinks);
+      }
+      d.runes = d.runes.map((r) => (r.runeGuid && r.runeGuid !== '0' && !runesMap[r.runeGuid] ? { ...r, runeGuid: '0' } : r));
+      return { draft: d, changesZh, changesEn };
+    }
+
+    // 1. Level & Rarity normalization (Vanilla)
+    if (isItemUpgradeable(item)) {
+      const normalCap = Number(cap.normalMaxLevel ?? normalMaxItemLevel);
+      if (d.level > normalCap) {
+        changesZh.push(`原版 Open Beta 最高强化等级为 ${normalCap}，已调整等级 ${d.level} → ${normalCap}`);
+        changesEn.push(`Clamped level ${d.level} -> ${normalCap} (Open Beta cap)`);
+        d.level = normalCap;
+      }
+    }
     if (cap.isUnique) {
-      const target = item.uniqueRarity || 3;
+      const target = d.mode === 'edit' ? d.rarity : item.uniqueRarity ?? 3;
       if (d.rarity !== target) {
         changesZh.push(`独特装备稀有度已锁定为 ${rarityLabels[String(target)]?.zh || target}`);
         changesEn.push(`Unique rarity locked to ${rarityLabels[String(target)]?.en || target}`);
@@ -1082,16 +1851,11 @@ export function createRulesEngine(rulesData) {
     let purpleCount = 0;
 
     if (cap.isUnique) {
-      const innate = new Set(item.innateAffixes || []);
       for (const a of d.affixes) {
-        if (!a || !innate.delete(a.guid)) continue;
+        if (!a) continue;
         keptAffixes.push(a);
         const def = affixesMap[a.guid];
         if (def?.groupType > 0) seenGroups.set(def.groupType, def.nameZh);
-      }
-      if (keptAffixes.length < d.affixes.filter(Boolean).length) {
-        changesZh.push('独特装备已移除自定义词条（保留固有词条）');
-        changesEn.push('Cleared custom affixes on Unique item');
       }
     } else if (d.rarity === 0) {
       const removedCnt = d.affixes.filter(Boolean).length;
@@ -1135,8 +1899,9 @@ export function createRulesEngine(rulesData) {
           changesEn.push(`Removed excess Plagued affix "${def.nameEn}"`);
           continue;
         }
-        if (!isPurple && nonPurpleCount >= 4) {
-          changesZh.push(`常规词条已达上限 4，已移除「${def.nameZh}」`);
+        const regularCap = item.cat === 'tool' ? Number(cap.maxNonPurple ?? toolEnchantmentsMax) : 4;
+        if (!isPurple && nonPurpleCount >= regularCap) {
+          changesZh.push(`常规词条已达上限 ${regularCap}，已移除「${def.nameZh}」`);
           changesEn.push(`Removed excess regular affix "${def.nameEn}"`);
           continue;
         }
@@ -1149,20 +1914,21 @@ export function createRulesEngine(rulesData) {
     }
     d.affixes = keptAffixes;
 
-    // 4. Sockets & gems cleanup
-    const maxAllowedSockets = !cap.canHaveSockets
+    // 4. Sockets & gems cleanup (Vanilla: non-Unique Rings & Quivers stay 0 sockets)
+    const vanillaCanHaveSockets = canItemHaveGems(item) && (cap.isUnique ? getUniqueEffectiveGemSlots(isRing, d.rarity, 3, uniqueBaseTable) > 0 : (!isRing && !isItemQuiver(item)));
+    const maxAllowedSockets = !vanillaCanHaveSockets
       ? 0
       : cap.isUnique
-      ? clamp(1 + d.extraGemSlots, 0, 4)
+      ? getUniqueEffectiveGemSlots(isRing, d.rarity, d.extraGemSlots, uniqueBaseTable)
       : d.rarity === 0
       ? 4
       : Math.min(3, Math.max(0, 4 - nonPurpleCount));
 
     let curSlots = cap.isUnique ? maxAllowedSockets : (d.potentialGemSlots ?? d.gems.filter(Boolean).length);
-    if (!cap.canHaveSockets) {
+    if (!vanillaCanHaveSockets) {
       if (curSlots > 0 || d.gems.some(Boolean)) {
-        changesZh.push('该装备不支持宝石槽，已清空宝石与孔位');
-        changesEn.push('Cleared gems and sockets (unsupported item)');
+        changesZh.push('该装备在原版不支持宝石槽，已清空宝石与孔位');
+        changesEn.push('Cleared gems and sockets (unsupported in Vanilla)');
       }
       d.potentialGemSlots = 0;
       d.extraGemSlots = 0;
@@ -1207,13 +1973,13 @@ export function createRulesEngine(rulesData) {
         seenGemGuids.add(def.guid);
         seenFam |= def.familyFlags;
         if (gt > 0) seenGroups.set(gt, def.nameZh);
-        keptGems.push({ ...g, enchGuid: resolved ? resolved.guid : g.enchGuid });
+        keptGems.push({ ...g, level: getGemNativeLevel(def), enchGuid: resolved ? resolved.guid : g.enchGuid });
       }
       d.gems = keptGems;
     }
 
     // 5. Recompute links after socket cleanup, including automatic Unique links.
-    const { fusionLinks } = getSlotBudget(d);
+    const { fusionLinks } = getSlotBudget(d, { strict: true });
     if (d.fusionLinks !== fusionLinks) {
       changesZh.push(`按装备类型和孔位将融合链接调整为 ${fusionLinks}`);
       changesEn.push(`Adjusted Fusion Links to ${fusionLinks} for this item and its sockets`);
@@ -1260,8 +2026,21 @@ export function createRulesEngine(rulesData) {
     return { draft: d, changesZh, changesEn };
   }
 
+  function getWeaponDamageAtLevel(itemOrGuid, level = 1) {
+    const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+    if (!item) return 0;
+    const base = Number(item.damageBase || 0);
+    if (base > 0) {
+      const curve = rulesData.meta?.weaponDamageCurve || [];
+      const growth = curve.length > 0 ? evalCurveKeys(curve, clamp(Number(level) || 1, 1, 40)) : 0;
+      return Math.round(base * (1 + growth));
+    }
+    return Math.round(Number(item.baseDamage || 0));
+  }
+
   return {
     getItemProfile,
+    isInnateAffix,
     getAllowedRarities,
     getSlotBudget,
     getEligibleRunes,
@@ -1272,6 +2051,30 @@ export function createRulesEngine(rulesData) {
     validateDraft,
     autoNormalizeDraft,
     formatAffixText,
+    getWeaponDamageAtLevel,
+    getGemNativeLevel,
+    affixActivatesOn,
+    getGemTierSibling,
+    maximizeDraft,
+    isItemUpgradeable,
+    getMaxLevelForMode,
+    showLevelDiamond,
+    showRequiredLevel,
+    showWeight,
+    getRequiredLevel,
+    getTooltipAffixCap,
+    itemLevelTierCaps,
+    getUniqueBaseGemSlots: (itemOrGuid, rarity) => {
+      const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+      return getUniqueBaseGemSlots(isItemRing(item), rarity, uniqueBaseTable);
+    },
+    getUniqueEffectiveGemSlots: (itemOrGuid, rarity, extraGemSlots = 0) => {
+      const item = typeof itemOrGuid === 'object' && itemOrGuid ? itemOrGuid : getItemProfile(itemOrGuid);
+      return getUniqueEffectiveGemSlots(isItemRing(item), rarity, extraGemSlots, uniqueBaseTable);
+    },
+    countItemPassiveRunes,
+    countItemModifiers,
+    calculateHeroModifierBudget,
     getItemSets: (itemGuid) => {
       const item = getItemProfile(itemGuid);
       if (!item || !Array.isArray(item.itemSet)) return [];
